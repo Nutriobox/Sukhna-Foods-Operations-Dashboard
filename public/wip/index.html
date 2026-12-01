@@ -1,47 +1,67 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sukhna WIP / FG — Receipts from Production</title>
+<link rel="icon" href="/pmr/logo.png">
 <style>
-  :root { --bg:#f3f4f6; --card:#fff; --ink:#111827; --sub:#6b7280; --line:#e5e7eb; --accent:#0d9488; --warn:#b45309; --warnbg:#fff7ed; }
-  * { box-sizing:border-box; }
-  body { margin:0; font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; background:var(--bg); color:var(--ink); }
-  .top { background:#0b1220; color:#fff; padding:14px 20px; display:flex; align-items:center; gap:14px; }
-  .top a { color:#93c5fd; text-decoration:none; font-size:14px; }
-  .top h1 { font-size:18px; margin:0; font-weight:650; }
-  .wrap { max-width:960px; margin:0 auto; padding:20px 16px 60px; }
-  .banner { background:var(--warnbg); border:1px solid #fed7aa; color:var(--warn); border-radius:10px; padding:12px 14px; font-size:14px; margin:16px 0 22px; }
-  .banner b { font-weight:700; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 18px 20px; margin:16px 0; }
-  .card h2 { margin:0 0 4px; font-size:17px; }
-  .card .tag { display:inline-block; font-size:12px; color:var(--sub); background:#f1f5f9; border-radius:999px; padding:2px 10px; margin-bottom:10px; }
-  .field { display:grid; grid-template-columns:200px 1fr; gap:10px; align-items:center; padding:8px 0; border-top:1px dashed var(--line); }
-  .field:first-of-type { border-top:0; }
-  .field label { font-size:14px; color:var(--ink); }
-  .field .ph { font-size:13px; color:var(--sub); background:#f8fafc; border:1px dashed var(--line); border-radius:8px; padding:8px 10px; }
-  .q { margin-top:14px; }
-  .q h3 { font-size:14px; margin:0 0 6px; }
-  .q ul { margin:0; padding-left:18px; font-size:13px; color:var(--sub); }
-  .q li { margin:3px 0; }
-  .muted { color:var(--sub); font-size:13px; }
-  @media (max-width:640px){ .field { grid-template-columns:1fr; } }
+  /* Scaffold for the WIP / FG receipt flows. Mirrors the Sukhna PMR page design (brand, container,
+     header, tabs, cards) so it sits in the same app. Inert: no fields submit, no API, no robot yet.
+     The real form, /api/wip-inbox and wip_agent.py (pywinauto) come after a supervised walkthrough. */
+  :root{--brand:#0b7a3b;--brand-d:#075c2c;--accent:#f08a24;--orange:#e75424;--bg:#f5f6f5;--card:#fff;--ink:#161a17;--mut:#6b746d;--line:#e2e6e3;--danger:#c0392b;--ok:#0b7a3b;--warn:#b45309;--warnbg:#fff7ed}
+  *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;font-size:14px;line-height:1.45}
+  .wrap{max-width:1200px;margin:0 auto;padding:16px}
+  header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  header img{width:46px;height:46px}
+  header h1{font-size:20px;margin:0;font-weight:800}
+  header p{margin:2px 0 0;color:var(--mut);font-size:12.5px}
+  .hd-right{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:13px;color:var(--mut)}
+  .linkbtn{background:none;border:none;color:var(--brand);font-weight:700;cursor:pointer;padding:0;font-size:13px}
+  .tabs{display:flex;gap:6px;margin-bottom:14px;border-bottom:1px solid var(--line)}
+  .tab{padding:10px 16px;border:none;background:none;font-weight:700;color:var(--mut);cursor:pointer;border-bottom:3px solid transparent;font-size:14px}
+  .tab.on{color:var(--brand);border-color:var(--brand)}
+  .banner{background:var(--warnbg);border:1px solid #fed7aa;color:var(--warn);border-radius:12px;padding:13px 15px;font-size:13.5px;margin-bottom:16px}
+  .banner b{font-weight:800}
+  .banner code{background:#fff3e0;border-radius:5px;padding:1px 5px;font-size:12.5px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 16px 18px;margin-bottom:14px}
+  .card h2{margin:0 0 4px;font-size:16px}
+  .tag{display:inline-block;font-size:12px;color:var(--mut);background:#f1f5f2;border-radius:999px;padding:3px 11px;margin-bottom:12px}
+  .field{display:grid;grid-template-columns:190px 1fr;gap:12px;align-items:center;padding:9px 0;border-top:1px dashed var(--line)}
+  .field:first-of-type{border-top:0}
+  .field label{font-size:13.5px;font-weight:600;color:var(--ink)}
+  .field .ph{font-size:13px;color:var(--mut);background:#f8faf9;border:1px dashed var(--line);border-radius:8px;padding:9px 11px}
+  .q{margin-top:16px}
+  .q h3{font-size:13.5px;margin:0 0 7px;color:var(--ink)}
+  .q ul{margin:0;padding-left:18px;font-size:13px;color:var(--mut)}
+  .q li{margin:4px 0}
+  .foot{color:var(--mut);font-size:13px;margin-top:4px}
+  .foot code{background:#eef2f0;border-radius:5px;padding:1px 5px;font-size:12px}
+  @media (max-width:640px){.hd-right{margin-left:0;width:100%}.field{grid-template-columns:1fr;gap:4px}}
 </style>
 </head>
 <body>
-  <div class="top">
-    <a href="/">&larr; Dashboard</a>
-    <h1>Sukhna WIP / FG &mdash; Receipts from Production</h1>
-  </div>
-  <div class="wrap">
-    <div class="banner">
-      <b>Scaffold &mdash; not live.</b> This page is a placeholder that mirrors the Sukhna PMR layout. The exact fields and steps
-      for <b>Receipt From Production &mdash; WIP</b> and <b>FG Receipt from Production</b> are being captured from a supervised
-      operator walkthrough; the real form, the <code>/api/wip-inbox</code> queue and the PACT robot (<code>wip_agent.py</code>, pywinauto)
-      are not built yet. Nothing on this page submits anything.
-    </div>
+<div class="wrap">
+  <header>
+    <img src="/pmr/logo.png" alt="Sukhna Foods">
+    <div><h1>Sukhna WIP / FG</h1><p>Record Receipt From Production (WIP) and FG Receipt from Production against a Job; the PACT robot posts them. Part of the Sukhna Foods Operations Dashboard.</p></div>
+    <div class="hd-right"><a class="linkbtn" href="/" style="text-decoration:none">← Dashboard</a></div>
+  </header>
 
+  <div class="banner">
+    <b>Scaffold &mdash; not live.</b> This page mirrors the Sukhna PMR layout. The exact fields and steps for
+    <b>Receipt From Production &mdash; WIP</b> and <b>FG Receipt from Production</b> are being captured from a supervised
+    operator walkthrough; the real form, the <code>/api/wip-inbox</code> queue and the PACT robot (<code>wip_agent.py</code>, pywinauto)
+    are not built yet. Nothing on this page submits anything.
+  </div>
+
+  <div class="tabs">
+    <button class="tab on" id="tabWip" onclick="showTab('wip')">Receipt From Production &mdash; WIP</button>
+    <button class="tab" id="tabFg" onclick="showTab('fg')">FG Receipt from Production</button>
+  </div>
+
+  <!-- WIP -->
+  <section id="wip">
     <div class="card">
       <h2>Receipt From Production &mdash; WIP</h2>
       <span class="tag">request · posts to PACT (planned)</span>
@@ -62,7 +82,10 @@
         </ul>
       </div>
     </div>
+  </section>
 
+  <!-- FG -->
+  <section id="fg" style="display:none">
     <div class="card">
       <h2>FG Receipt from Production</h2>
       <span class="tag">receipt · posts to PACT (planned) · approval stays manual</span>
@@ -81,10 +104,20 @@
         </ul>
       </div>
     </div>
+  </section>
 
-    <p class="muted">When the walkthrough is captured, this becomes a real planner (pick Job &rarr; quantity &rarr; submit),
-    posting to <code>/api/wip-inbox</code> &rarr; queue &rarr; the WIP/FG robot &mdash; the same pattern as Sukhna PMR, with
-    strict document numbers, crash-safe ledger markers, holds on unclear results, and duplicate protection.</p>
-  </div>
+  <p class="foot">When the walkthrough is captured, this becomes a real planner (pick Job &rarr; quantity &rarr; submit), posting to
+  <code>/api/wip-inbox</code> &rarr; queue &rarr; the WIP/FG robot &mdash; the same pattern as Sukhna PMR, with strict document
+  numbers, crash-safe ledger markers, holds on unclear results, and duplicate protection.</p>
+</div>
+
+<script>
+  function showTab(which){
+    document.getElementById('wip').style.display = which==='wip' ? '' : 'none';
+    document.getElementById('fg').style.display  = which==='fg'  ? '' : 'none';
+    document.getElementById('tabWip').classList.toggle('on', which==='wip');
+    document.getElementById('tabFg').classList.toggle('on', which==='fg');
+  }
+</script>
 </body>
 </html>

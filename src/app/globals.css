@@ -546,6 +546,9 @@
   .tile.pmr{--go:#c2410c}
   .tile.pmr .tile-band{background:linear-gradient(90deg,#e75424 0%,#fb923c 100%)}
   .tile.pmr .tile-ic{background:#ffedd5;color:#c2410c}
+  .tile.wip{--go:#0e7490}
+  .tile.wip .tile-band{background:linear-gradient(90deg,#0891b2 0%,#22d3ee 100%)}
+  .tile.wip .tile-ic{background:#cffafe;color:#0e7490}
 
   /* ===== Home button in topbar ===== */
   .homebtn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:#fff;border-radius:9px;padding:7px 12px;font-size:12.5px;font-weight:700;cursor:pointer;font-family:inherit;color:var(--ink-2)}
