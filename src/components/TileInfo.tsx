@@ -15,7 +15,7 @@ type FlowNode = { stage: string; detail?: string; branches?: string[]; edge?: st
 type Mode = "Automated" | "Semi-automated" | "Manual";
 export type TileKey =
   | "stock" | "sales" | "dispatch" | "salesorder" | "costing"
-  | "consumption" | "salary" | "closing" | "dispatchReport" | "pmr";
+  | "consumption" | "salary" | "closing" | "dispatchReport" | "pmr" | "wip";
 
 type Info = {
   title: string;
@@ -382,6 +382,38 @@ const INFO: Record<TileKey, Info> = {
         "Stuck on 'queued': someone is connected to the PACT server, the server is stopped, or the robot isn't running.",
         "No BOMs listed: the BOM snapshot hasn't synced; sync it from the Costing dashboard.",
         "Same plan says 'Already queued': it was submitted before; change it or check the Submitted tab.",
+      ],
+    },
+  },
+  wip: {
+    title: "Sukhna WIP / FG",
+    mode: "Semi-automated",
+    schedule: "Scaffold — in development; the PACT robot will post the receipt (not live yet)",
+    users: "Production, factory supervisors",
+    tasks: ["Plan WIP / FG receipts", "Submit to PACT", "Track receipt numbers"],
+    about:
+      "Record Receipt From Production (WIP) and FG Receipt from Production against a Job, and let the PACT robot post them. Scaffold only — the exact fields and steps are being captured from a supervised walkthrough before this goes live. FG approval stays a manual step.",
+    overview: [
+      { stage: "Pick the Job / receipt", detail: "[how the Job is picked — to be captured from the walkthrough]" },
+      { stage: "Enter received quantity", detail: "[full / partial, with wastage / rejection — to be captured]" },
+      { stage: "Submit to PACT", detail: "Queued once; the robot posts the receipt.", edge: "WIP/FG robot on the PACT server (planned)" },
+      { stage: "Track", detail: "Status and the WIP / FG document numbers per receipt (planned)." },
+    ],
+    notes: [
+      "Not live yet: the WIP/FG robot and the shared safety fixes (strict numbers, crash-safe ledger, holds, duplicate protection) must be finished first.",
+      "FG approval stays a manual step unless explicitly automated.",
+    ],
+    tech: {
+      stack: "Static app (public/wip/index.html) · Supabase · PACT robot on the EC2 Windows server (planned)",
+      nodes: [
+        { stage: "POST /api/wip-inbox", detail: "Will insert a queue row with the WIP/FG receipt request; a dedupe key stops double submits. (not built)" },
+        { stage: "wip_agent.py (pywinauto)", detail: "Will claim the row and drive desktop PACT to post the receipt, with write-ahead ledger markers and holds on unclear results. (not built)" },
+      ],
+      data: [
+        { name: "queue row", what: "One row per receipt request: payload, status, result (document number). (planned)" },
+      ],
+      troubleshoot: [
+        "Not live: the page is a scaffold; the form, API and robot are pending the walkthrough.",
       ],
     },
   },
