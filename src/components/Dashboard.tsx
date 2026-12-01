@@ -1825,6 +1825,17 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
             <span className="tile-go">Open {TileSvg.arrow}</span>
           </span>
         </a>
+        <a className="tile wip" href="/wip/index.html">
+          <span className="tile-band" />
+          <TileInfoButton k="wip" />
+          <span className="tile-body">
+            <span className="tile-ic">{TileSvg.boxes}</span>
+            <span className="tile-ttl">Sukhna WIP / FG</span>
+            <span className="tile-sub">Record Receipt From Production (WIP) and FG Receipt from Production against a Job, and let the PACT robot post them. Scaffold &mdash; fields pending a supervised walkthrough.</span>
+            <span className="tile-meta">WIP &amp; FG receipts · posts to PACT</span>
+            <span className="tile-go">Open {TileSvg.arrow}</span>
+          </span>
+        </a>
         <a className="tile dispatch" href="/dispatch-report">
           <span className="tile-band" />
           <TileInfoButton k="dispatchReport" />
