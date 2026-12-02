@@ -114,6 +114,28 @@
     .wtab input.chal{border:0;background:none;padding:0;width:auto}
     #wipPrintHead{display:block!important;margin-bottom:12px}
   }
+  /* --- Jobs list (page 1), styled like the PACT Jobs screen --- */
+  .jtoolbar{display:flex;gap:10px;align-items:center;margin:14px 0 10px;flex-wrap:wrap}
+  .jtab{width:100%;border-collapse:collapse;font-size:13px;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .jtab thead th{text-align:left;font-size:11px;letter-spacing:.4px;text-transform:uppercase;color:#6b746d;font-weight:800;padding:9px 12px;background:#f7f9f7;border-bottom:1px solid var(--line)}
+  .jtab td{padding:8px 12px;border-bottom:1px solid #f0f2f0}
+  .jtab tbody tr{cursor:pointer}
+  .jtab tbody tr:hover{background:#f6faf7}
+  .jtab tr.drow.sel,.jtab tr.jrow.sel{background:#fff7cc}
+  .jtab tr.drow.sel:hover,.jtab tr.jrow.sel:hover{background:#fdf3b8}
+  .jtab .codecell{display:flex;align-items:center;gap:8px}
+  .jtab .indent{padding-left:40px}
+  .jtab .tri{display:inline-flex;width:16px;height:16px;align-items:center;justify-content:center;color:#8a928b;transition:transform .12s;flex:0 0 16px}
+  .jtab .tri svg{width:11px;height:11px}
+  .jtab .tri.open{transform:rotate(90deg)}
+  .jtab .fic{flex:0 0 16px;display:inline-flex;color:var(--accent)}
+  .jtab .fic.j{color:#9aa29b}
+  .jtab .jcode{font-weight:700}
+  .jtab .smpl{color:#9aa29b;font-size:11.5px;font-weight:700}
+  .jtab .todaytag{display:inline-block;font-size:10.5px;font-weight:800;color:var(--brand-d);background:var(--brand-tint);border-radius:999px;padding:1px 7px;margin-left:6px}
+  .jtab .nores{color:var(--mut);text-align:center;padding:22px;cursor:default}
+  .jtab .nores:hover{background:none}
+  .refreshnote{font-size:12px;color:var(--brand-d);font-weight:700}
   @media (max-width:680px){.field{grid-template-columns:1fr;gap:5px}.cards3{grid-template-columns:1fr}}
 </style>
 </head>
@@ -134,7 +156,7 @@
     <aside class="side">
       <div class="sec">Production</div>
       <button class="nav" data-view="overview" onclick="showView('overview')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span><span class="lbl">Overview</span></button>
-      <button class="nav on" data-view="wip" onclick="showView('wip')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/></svg></span><span class="lbl">WIP receipts</span><span class="cnt">&ndash;</span></button>
+      <button class="nav on" data-view="wip" onclick="wipHome()"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/></svg></span><span class="lbl">WIP receipts</span><span class="cnt">&ndash;</span></button>
       <button class="nav" data-view="fg" onclick="showView('fg')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><span class="lbl">FG receipts</span><span class="cnt">&ndash;</span></button>
       <button class="nav" data-view="pending" onclick="showView('pending')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span class="lbl">Pending jobs</span><span class="cnt">&ndash;</span></button>
       <button class="nav" data-view="posted" onclick="showView('posted')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg></span><span class="lbl">Posted</span><span class="cnt">&ndash;</span></button>
@@ -157,21 +179,40 @@
         <div class="card" style="padding:16px 18px">
           <p class="muted" style="color:var(--mut);font-size:13.5px">Record <b>Receipt From Production (WIP)</b> and <b>FG Receipt from Production</b> against a Job, and let the PACT robot post them. Pick a section on the left to start.</p>
           <div style="display:flex;gap:10px;margin-top:14px;flex-wrap:wrap">
-            <button class="btn" onclick="showView('wip')">Open WIP receipts</button>
+            <button class="btn" onclick="wipHome()">Open WIP receipts</button>
             <button class="btn" onclick="showView('fg')">Open FG receipts</button>
           </div>
         </div>
       </section>
 
       <section id="view-wip" class="view on">
+
+      <!-- ===== PAGE 1: Jobs list (date list, Jobs-screen style) ===== -->
+      <div id="wipList">
+        <div class="crumbs">Production / WIP receipts</div>
+        <div class="h2">Jobs <span class="chip">sample data</span></div>
+        <div class="jtoolbar">
+          <div class="search" style="max-width:340px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg><input id="wipSearch" oninput="wipRenderList()" placeholder="Search code, name or date"></div>
+          <button class="btn" onclick="wipRefresh()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Refresh</button>
+          <span class="refreshnote" id="wipRefreshNote"></span>
+        </div>
+        <table class="jtab">
+          <thead><tr><th>Code</th><th>Name</th><th>Production Date</th></tr></thead>
+          <tbody id="wipListBody"></tbody>
+        </table>
+        <p class="foot" style="margin-top:10px">Click a date row to open its WIP sheet &mdash; <b>today</b> opens editable, past dates open read-only. Use the triangle to expand a date and see its sample jobs. All codes and names here are made-up samples.</p>
+      </div>
+
+      <!-- ===== PAGE 2: WIP entry sheet for the selected date ===== -->
+      <div id="wipEntry" style="display:none">
         <div id="wipPrintHead">
           <h2 style="margin:0 0 2px;font-size:18px">Sukhna &mdash; WIP sheet (sample draft)</h2>
           <div id="wipPrintDate" style="font-size:13px;color:#555"></div>
         </div>
-        <div class="crumbs">Production / WIP receipts</div>
+        <button class="btn" style="margin-bottom:12px" onclick="location.hash=''"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg> Back to jobs</button>
+        <div class="crumbs">Production / WIP receipts / <span id="wipEntryDate"></span></div>
         <div class="h2">Receipt From Production &mdash; WIP <span class="chip">sample data &middot; local draft</span></div>
 
-        <div class="datebar" id="wipDates"><!-- dates rendered by JS --></div>
         <div id="wipDayNote" class="foot" style="margin:2px 0 8px"></div>
 
         <div class="fnote">
@@ -203,8 +244,10 @@
             <li><b>Punched WIP source</b> &mdash; where the shown Punched value is read from (sample numbers shown here).</li>
             <li><b>Batches</b> &mdash; confirm max 3 batches per item and the &ldquo;previous batch must have an entry first&rdquo; rule.</li>
             <li><b>Submit</b> &mdash; what Submit should really do when wired (post to PACT? which document series?). Today it only saves a local draft and prints.</li>
+            <li><b>Read-only past dates</b> &mdash; is opening a past date as read-only (all inputs disabled) the right rule, or should some past edits be allowed? Not yet confirmed.</li>
           </ul>
         </div>
+      </div><!-- /#wipEntry -->
       </section>
 
       <section id="view-fg" class="view">
@@ -300,6 +343,21 @@
   SAMPLE_HISTORY[isoDaysAgo(1)] = { 'it-paneer':[120,0,0], 'it-khoya':[80,80,0], 'it-ghee':[30,0,0] };
   SAMPLE_HISTORY[isoDaysAgo(2)] = { 'it-paneer':[90,0,0],  'it-khoya':[80,0,0],  'it-ghee':[0,0,0]  };
 
+  /* ---- SAMPLE JOBS for the list (page 1). Made-up codes/names, NOT real jobs. ---- */
+  var SAMPLE_JOBS = [
+    { date: isoDaysAgo(0), code:'WB-1012', jobs:[ {code:'SJ-5043', name:'Sample Gravy A (sample)'}, {code:'SJ-5042', name:'Sample Kebab B (sample)'}, {code:'SJ-5041', name:'Sample Momo C (sample)'} ] },
+    { date: isoDaysAgo(1), code:'WB-1011', jobs:[ {code:'SJ-5039', name:'Sample Curry D (sample)'}, {code:'SJ-5038', name:'Sample Dal E (sample)'} ] },
+    { date: isoDaysAgo(2), code:'WB-1010', jobs:[ {code:'SJ-5035', name:'Sample Paneer F (sample)'} ] },
+    { date: isoDaysAgo(3), code:'WB-1008', jobs:[ {code:'SJ-5031', name:'Sample Rice G (sample)'}, {code:'SJ-5030', name:'Sample Bread H (sample)'} ] },
+    { date: isoDaysAgo(5), code:'WB-1005', jobs:[ {code:'SJ-5024', name:'Sample Soup I (sample)'} ] },
+    { date: isoDaysAgo(7), code:'WB-1001', jobs:[ {code:'SJ-5018', name:'Sample Snack J (sample)'} ] }
+  ];
+  var MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  function fmtDate(iso){ var p=iso.split('-'); return p[2]+' '+MONTHS[Number(p[1])-1]+' '+p[0]; }
+  function ddmmyyyy(iso){ var p=iso.split('-'); return p[2]+'-'+p[1]+'-'+p[0]; }
+  var wipExpanded = {};                 // { date: bool }
+  var wipSelectedDate = null;           // highlighted row in the list
+
   var LS_KEY = 'sukhna_wip_draft_v1';
   function loadDrafts(){ try { return JSON.parse(localStorage.getItem(LS_KEY) || '{}'); } catch(e){ return {}; } }
   function saveDraftForDate(date, data){ var all=loadDrafts(); all[date]=data; try { localStorage.setItem(LS_KEY, JSON.stringify(all)); } catch(e){} }
@@ -307,7 +365,8 @@
   var wipCurrentDate = TODAY;
   var wipState = {};   // { itemId: [challan,challan,challan] }  number or null
 
-  function wipDateMeta(date){ var m=DATES.filter(function(x){return x.d===date;})[0]; return m||{d:date,ro:true}; }
+  /* Today is editable; every other date is read-only (open question — see list). */
+  function wipDateMeta(date){ return { d:date, ro: date !== TODAY }; }
   function wipIsReadOnly(){ return wipDateMeta(wipCurrentDate).ro; }
 
   function wipInitStateForDate(date){
@@ -334,8 +393,10 @@
     wipCurrentDate = date;
     wipState = wipInitStateForDate(date);
     document.getElementById('wipSaved').textContent = '';
-    document.getElementById('wipPrintDate').textContent = 'Date: ' + date + (wipIsReadOnly() ? ' (read-only)' : ' (today)');
-    wipRenderDates(); wipRenderItems(); wipRenderWarnings(); wipUpdateDayNote(); wipUpdateSubmit();
+    var ro = wipIsReadOnly();
+    document.getElementById('wipEntryDate').innerHTML = fmtDate(date) + (ro ? ' <span class="smpl">(read-only)</span>' : ' <span class="todaytag">today</span>');
+    document.getElementById('wipPrintDate').textContent = 'Date: ' + fmtDate(date) + (ro ? ' (read-only)' : ' (today)');
+    wipRenderItems(); wipRenderWarnings(); wipUpdateDayNote(); wipUpdateSubmit();
   }
 
   function wipUpdateDayNote(){
@@ -348,15 +409,83 @@
     b.disabled = ro; b.style.opacity = ro ? .5 : 1; b.style.cursor = ro ? 'not-allowed' : 'pointer';
   }
 
-  function wipRenderDates(){
-    var host = document.getElementById('wipDates'); host.innerHTML = '';
-    DATES.forEach(function(x){
-      var b = document.createElement('button');
-      b.className = 'datebtn' + (x.d===wipCurrentDate ? ' on' : '');
-      b.onclick = function(){ wipSelectDate(x.d); };
-      b.innerHTML = '<span>' + x.d + '</span><small>' + (x.ro ? 'read-only' : 'today · editable') + '</small>';
-      host.appendChild(b);
+  /* ===== Router: the selected date lives in the URL hash (#date=YYYY-MM-DD) ===== */
+  function wipRoute(){
+    var m = location.hash.match(/^#date=(\d{4}-\d{2}-\d{2})$/);
+    if (m){ wipShowEntry(m[1]); } else { wipShowList(); }
+  }
+  function wipShowList(){
+    document.getElementById('wipEntry').style.display = 'none';
+    document.getElementById('wipList').style.display = '';
+    wipRenderList();
+    document.querySelector('.main').scrollTop = 0;
+  }
+  function wipShowEntry(date){
+    document.getElementById('wipList').style.display = 'none';
+    document.getElementById('wipEntry').style.display = '';
+    wipSelectedDate = date;
+    wipSelectDate(date);
+    document.querySelector('.main').scrollTop = 0;
+  }
+  function wipHome(){
+    if (location.hash){ location.hash = ''; }     // clears any #date=...; hashchange re-renders if WIP is on
+    showView('wip');
+    wipRoute();
+  }
+  window.addEventListener('hashchange', function(){
+    if (document.getElementById('view-wip').classList.contains('on')) wipRoute();
+  });
+
+  /* ===== Page 1: Jobs list ===== */
+  var TRI = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5l8 7-8 7z"/></svg>';
+  var ICO_FOLDER = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+  var ICO_FILE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>';
+
+  function wipToggle(date){ wipExpanded[date] = !wipExpanded[date]; wipRenderList(); }
+
+  function wipRenderList(){
+    var q = (document.getElementById('wipSearch').value || '').trim().toLowerCase();
+    var body = document.getElementById('wipListBody'); body.innerHTML = '';
+    var groups = SAMPLE_JOBS.slice().sort(function(a,b){ return a.date < b.date ? 1 : -1; }); // newest first
+    groups.forEach(function(g){
+      var dstr = ddmmyyyy(g.date), nice = fmtDate(g.date).toLowerCase();
+      var groupMatch = !q || g.code.toLowerCase().indexOf(q) > -1 || dstr.indexOf(q) > -1 || g.date.indexOf(q) > -1 || nice.indexOf(q) > -1;
+      var jobMatches = g.jobs.filter(function(j){ return !q || j.code.toLowerCase().indexOf(q) > -1 || j.name.toLowerCase().indexOf(q) > -1; });
+      if (q && !groupMatch && jobMatches.length === 0) return;
+      var expanded = q ? (jobMatches.length > 0 || wipExpanded[g.date]) : !!wipExpanded[g.date];
+      var sel = (g.date === wipSelectedDate);
+      var ro = g.date !== TODAY;
+
+      var tr = document.createElement('tr'); tr.className = 'drow' + (sel ? ' sel' : '');
+      tr.innerHTML =
+        '<td><span class="codecell"><span class="tri'+(expanded?' open':'')+'">'+TRI+'</span><span class="fic">'+ICO_FOLDER+'</span><span class="jcode">'+g.code+'</span></span></td>'
+        + '<td>'+dstr+' <span class="smpl">(sample)</span></td>'
+        + '<td>'+fmtDate(g.date)+(ro?'':'<span class="todaytag">today</span>')+'</td>';
+      body.appendChild(tr);
+      tr.querySelector('.tri').addEventListener('click', function(ev){ ev.stopPropagation(); wipToggle(g.date); });
+      tr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = '#date=' + g.date; });
+
+      if (expanded){
+        (q ? jobMatches : g.jobs).forEach(function(j){
+          var jr = document.createElement('tr'); jr.className = 'jrow' + (sel ? ' sel' : '');
+          jr.innerHTML =
+            '<td><span class="codecell indent"><span class="fic j">'+ICO_FILE+'</span><span class="jcode">'+j.code+'</span></span></td>'
+            + '<td>'+j.name+'</td>'
+            + '<td>'+fmtDate(g.date)+'</td>';
+          jr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = '#date=' + g.date; });
+          body.appendChild(jr);
+        });
+      }
     });
+    if (!body.children.length){
+      var tr = document.createElement('tr'); tr.innerHTML = '<td colspan="3" class="nores">No rows match your search.</td>'; body.appendChild(tr);
+    }
+  }
+
+  function wipRefresh(){
+    wipRenderList();
+    var n = document.getElementById('wipRefreshNote'); n.textContent = 'Refreshed ' + new Date().toLocaleTimeString();
+    setTimeout(function(){ if (n.textContent.indexOf('Refreshed') === 0) n.textContent = ''; }, 2500);
   }
 
   function wipRenderFormulaControls(){
@@ -463,7 +592,7 @@
   }
 
   /* init */
-  (function(){ wipRenderFormulaControls(); wipSelectDate(TODAY); })();
+  (function(){ wipRenderFormulaControls(); wipExpanded[TODAY] = true; wipRoute(); })();
 </script>
 </body>
 </html>
