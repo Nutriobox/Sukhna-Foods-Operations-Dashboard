@@ -76,6 +76,44 @@
   .foot code{background:#eef2f0;border-radius:5px;padding:1px 5px;font-size:12px}
   .view{display:none}.view.on{display:block}
   svg{display:block}
+  /* --- WIP entry screen (sample data, local draft only) --- */
+  .datebar{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 4px}
+  .datebtn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:7px 13px;font:inherit;font-weight:700;font-size:13px;cursor:pointer;color:var(--ink);display:flex;flex-direction:column;gap:1px;line-height:1.2;text-align:left}
+  .datebtn small{font-weight:700;font-size:10px;color:var(--mut)}
+  .datebtn.on{border-color:var(--brand);background:var(--brand-tint);color:var(--brand-d)}
+  .datebtn.on small{color:var(--brand-d)}
+  .fnote{font-size:12.5px;color:#475569;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:10px;padding:9px 12px;margin:10px 0 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .fnote b{color:#b45309}
+  .fnote select{font:inherit;font-size:12.5px;padding:3px 7px;border-radius:7px;border:1px solid var(--line);background:#fff}
+  .fnote code{background:#fff;border:1px solid #e2e8f0;border-radius:5px;padding:1px 6px;font-size:12px}
+  .witem{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin-bottom:12px}
+  .witem .hd{display:flex;align-items:baseline;gap:10px;margin-bottom:4px;flex-wrap:wrap}
+  .witem .hd .nm{font-weight:800;font-size:14.5px}
+  .witem .hd .id{font-size:12px;color:var(--mut)}
+  .wtab{width:100%;border-collapse:collapse;font-size:13px}
+  .wtab th{text-align:left;font-size:11px;letter-spacing:.4px;text-transform:uppercase;color:#9aa29b;font-weight:800;padding:6px 10px;border-bottom:1px solid var(--line)}
+  .wtab td{padding:7px 10px;border-bottom:1px solid #f0f2f0;vertical-align:middle}
+  .wtab tr:last-child td{border-bottom:0}
+  .wtab .num{font-variant-numeric:tabular-nums}
+  .wtab input.chal{width:88px;font:inherit;font-size:13px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;text-align:right}
+  .wtab input.chal:disabled{background:#f3f5f3;color:#9aa29b;cursor:not-allowed}
+  .wtab input.chal:focus{outline:2px solid var(--brand-tint);border-color:var(--brand)}
+  .pend.neg{color:#b91c1c;font-weight:800}
+  .flag{display:inline-block;font-size:10.5px;font-weight:800;color:var(--warn);background:var(--warnbg);border:1px solid #fed7aa;border-radius:999px;padding:1px 7px;margin-left:6px;white-space:nowrap}
+  .ph-cell{color:var(--mut);font-style:italic}
+  .warnbox:empty{display:none}
+  .warnbox{margin:2px 0 12px}
+  .wmsg{background:var(--warnbg);border:1px solid #fed7aa;color:var(--warn);border-radius:9px;padding:8px 12px;font-size:12.5px;margin-bottom:7px}
+  .savedNote{font-size:12.5px;color:var(--brand-d);font-weight:700;margin-left:12px}
+  #wipPrintHead{display:none}
+  @media print{
+    body{background:#fff}
+    .top,.side,.datebar,#wipDayNote,.fnote,.toolbar,.q,.foot,.banner,#wipSubmit,.savedNote{display:none!important}
+    .main{overflow:visible;padding:0}
+    .witem{break-inside:avoid;border-color:#ccc}
+    .wtab input.chal{border:0;background:none;padding:0;width:auto}
+    #wipPrintHead{display:block!important;margin-bottom:12px}
+  }
   @media (max-width:680px){.field{grid-template-columns:1fr;gap:5px}.cards3{grid-template-columns:1fr}}
 </style>
 </head>
@@ -106,7 +144,7 @@
     </aside>
 
     <main class="main">
-      <div class="banner" style="margin-bottom:18px"><b>Scaffold &mdash; not live.</b> This is a layout preview. The fields and flows for WIP and FG are pending a supervised operator walkthrough; the real form, the <code>/api/wip-inbox</code> queue and the PACT robot (<code>wip_agent.py</code>, pywinauto) are not built yet. Nothing here submits anything, and the counts are placeholders.</div>
+      <div class="banner" style="margin-bottom:18px"><b>Sample data &mdash; local draft only.</b> The WIP screen below uses sample items and numbers for layout and testing. <b>Submit &amp; Print</b> saves a draft in <em>this browser only</em> &mdash; no server, queue, database or PACT write, and nothing is sent to any API. FG and the other sections are still layout scaffold; the counts are placeholders.</div>
 
       <section id="view-overview" class="view">
         <div class="crumbs">Production / Overview</div>
@@ -126,29 +164,45 @@
       </section>
 
       <section id="view-wip" class="view on">
+        <div id="wipPrintHead">
+          <h2 style="margin:0 0 2px;font-size:18px">Sukhna &mdash; WIP sheet (sample draft)</h2>
+          <div id="wipPrintDate" style="font-size:13px;color:#555"></div>
+        </div>
         <div class="crumbs">Production / WIP receipts</div>
-        <div class="h2">Receipt From Production &mdash; WIP <span class="chip">posts to PACT</span></div>
-        <div class="toolbar">
-          <div class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg><input placeholder="Search a Job or material"></div>
-          <button class="btn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Refresh</button>
-          <button class="btn prim"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> New receipt</button>
+        <div class="h2">Receipt From Production &mdash; WIP <span class="chip">sample data &middot; local draft</span></div>
+
+        <div class="datebar" id="wipDates"><!-- dates rendered by JS --></div>
+        <div id="wipDayNote" class="foot" style="margin:2px 0 8px"></div>
+
+        <div class="fnote">
+          <b>Pending formula unconfirmed.</b>
+          <span>Active: <code id="wipFormulaLabel">&ndash;</code></span>
+          <label>Preview: <select id="wipFormulaSel" onchange="wipSetFormula(this.value)"></select></label>
+          <span>Defined once in the <code>FORMULA</code> block &mdash; switching here is preview only, not a decision.</span>
         </div>
-        <div class="card">
-          <div class="field"><label>Job / source</label><div class="ph">[how the Job is picked &mdash; to be captured]</div></div>
-          <div class="field"><label>Linked to</label><div class="ph">[Job? PMR? production WIP balance? &mdash; to be captured]</div></div>
-          <div class="field"><label>Material / product</label><div class="ph">[fields &mdash; to be captured]</div></div>
-          <div class="field"><label>Received quantity</label><div class="ph">[full / partial, unit &mdash; to be captured]</div></div>
-          <div class="field"><label>Batch / stage</label><div class="ph">[to be captured]</div></div>
-          <div class="field"><label>Wastage / rejection</label><div class="ph">[field or separate step? &mdash; to be captured]</div></div>
+
+        <div class="warnbox" id="wipWarnings"></div>
+
+        <div id="wipItems"><!-- items rendered by JS --></div>
+
+        <div style="display:flex;align-items:center;margin-top:4px;flex-wrap:wrap">
+          <button class="btn prim" id="wipSubmit" onclick="wipSubmitPrint()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z"/></svg>
+            Submit &amp; Print
+          </button>
+          <span class="savedNote" id="wipSaved"></span>
         </div>
-        <div class="q">
-          <h3>Open questions (from the walkthrough)</h3>
+
+        <div class="q" style="margin-top:18px">
+          <h3>Open questions</h3>
           <ul>
-            <li>Partial quantity &mdash; can less than the full Job qty be received, and does the Job stay open for the rest?</li>
-            <li>Wastage / rejection &mdash; where short or rejected qty is recorded.</li>
-            <li>Multiple receipts per Job &mdash; can one Job be received more than once (partial today, rest later)?</li>
-            <li>Existing receipt &mdash; how to check a Job/batch was already received before making a new one.</li>
-            <li>Success &mdash; the exact "Saved as &hellip; / [Posted]" banner and the WIP document-number series.</li>
+            <li><b>Pending formula</b> &mdash; is it <code>Ideal &minus; Punched</code> or <code>Ideal &minus; Actual</code>? And what is &ldquo;Actual&rdquo; &mdash; the Challan entry, or a separate measured value? Set in the <code>FORMULA</code> block (one place).</li>
+            <li><b>Negative Pending</b> &mdash; what should happen when Pending drops below zero (block / allow / flag)? Currently shown with a warning only, not blocked.</li>
+            <li><b>Over-quantity</b> &mdash; what should happen when Challan WIP exceeds Ideal? Currently shown with a warning only, not blocked.</li>
+            <li><b>Ideal WIP source</b> &mdash; where the fixed Ideal value comes from (sample numbers shown here).</li>
+            <li><b>Punched WIP source</b> &mdash; where the shown Punched value is read from (sample numbers shown here).</li>
+            <li><b>Batches</b> &mdash; confirm max 3 batches per item and the &ldquo;previous batch must have an entry first&rdquo; rule.</li>
+            <li><b>Submit</b> &mdash; what Submit should really do when wired (post to PACT? which document series?). Today it only saves a local draft and prints.</li>
           </ul>
         </div>
       </section>
@@ -212,6 +266,204 @@
     document.querySelectorAll('.nav').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-view') === name); });
     document.querySelector('.main').scrollTop = 0;
   }
+
+  /* ====================================================================
+     PENDING FORMULA  —  SINGLE SOURCE OF TRUTH. UNCONFIRMED.
+     Change `active` to pick the formula. Two candidates from the sketches:
+       IDEAL_MINUS_PUNCHED : Pending = Ideal - Punched
+       IDEAL_MINUS_ACTUAL  : Pending = Ideal - Actual   (Actual = Challan WIP entered; "Actual" itself unconfirmed)
+     Nothing else in this page computes Pending — only pendingOf() below.
+     ==================================================================== */
+  var FORMULA = {
+    active: 'IDEAL_MINUS_PUNCHED',   // <-- the one unconfirmed choice; not a decision
+    options: {
+      IDEAL_MINUS_PUNCHED: { label: 'Ideal − Punched',            fn: function(r){ return r.ideal - r.punched; } },
+      IDEAL_MINUS_ACTUAL:  { label: 'Ideal − Actual (Challan)',   fn: function(r){ return r.ideal - (r.challan || 0); } }
+    }
+  };
+  function pendingOf(r){ return FORMULA.options[FORMULA.active].fn(r); }
+
+  /* ---- SAMPLE DATA ONLY (not from PACT, not measured) ---- */
+  var SAMPLE_ITEMS = [
+    { id:'it-paneer', name:'Paneer 200g', ideal:120, punched:[40, 0, 0] },
+    { id:'it-khoya',  name:'Khoya 1kg',   ideal:80,  punched:[80, 20, 0] },
+    { id:'it-ghee',   name:'Ghee 500ml',  ideal:60,  punched:[0, 0, 0] }
+  ];
+  var MAX_BATCHES = 3;
+
+  function isoDaysAgo(n){ var d=new Date(); d.setDate(d.getDate()-n); return d.toISOString().slice(0,10); }
+  var TODAY = isoDaysAgo(0);
+  var DATES = [ { d:TODAY, ro:false }, { d:isoDaysAgo(1), ro:true }, { d:isoDaysAgo(2), ro:true } ];
+
+  /* sample saved history for past (read-only) dates [b1,b2,b3] */
+  var SAMPLE_HISTORY = {};
+  SAMPLE_HISTORY[isoDaysAgo(1)] = { 'it-paneer':[120,0,0], 'it-khoya':[80,80,0], 'it-ghee':[30,0,0] };
+  SAMPLE_HISTORY[isoDaysAgo(2)] = { 'it-paneer':[90,0,0],  'it-khoya':[80,0,0],  'it-ghee':[0,0,0]  };
+
+  var LS_KEY = 'sukhna_wip_draft_v1';
+  function loadDrafts(){ try { return JSON.parse(localStorage.getItem(LS_KEY) || '{}'); } catch(e){ return {}; } }
+  function saveDraftForDate(date, data){ var all=loadDrafts(); all[date]=data; try { localStorage.setItem(LS_KEY, JSON.stringify(all)); } catch(e){} }
+
+  var wipCurrentDate = TODAY;
+  var wipState = {};   // { itemId: [challan,challan,challan] }  number or null
+
+  function wipDateMeta(date){ var m=DATES.filter(function(x){return x.d===date;})[0]; return m||{d:date,ro:true}; }
+  function wipIsReadOnly(){ return wipDateMeta(wipCurrentDate).ro; }
+
+  function wipInitStateForDate(date){
+    var ro = wipDateMeta(date).ro;
+    var st = {};
+    SAMPLE_ITEMS.forEach(function(it){ st[it.id] = [null,null,null]; });
+    if (ro && SAMPLE_HISTORY[date]) {
+      SAMPLE_ITEMS.forEach(function(it){
+        var h = SAMPLE_HISTORY[date][it.id];
+        if (h) st[it.id] = h.map(function(v){ return (v===0 ? 0 : (v || null)); });
+      });
+    } else if (!ro) {
+      var drafts = loadDrafts();
+      if (drafts[date]) {
+        SAMPLE_ITEMS.forEach(function(it){
+          if (drafts[date][it.id]) st[it.id] = drafts[date][it.id].map(function(v){ return (v===null||v===undefined||v==='') ? null : Number(v); });
+        });
+      }
+    }
+    return st;
+  }
+
+  function wipSelectDate(date){
+    wipCurrentDate = date;
+    wipState = wipInitStateForDate(date);
+    document.getElementById('wipSaved').textContent = '';
+    document.getElementById('wipPrintDate').textContent = 'Date: ' + date + (wipIsReadOnly() ? ' (read-only)' : ' (today)');
+    wipRenderDates(); wipRenderItems(); wipRenderWarnings(); wipUpdateDayNote(); wipUpdateSubmit();
+  }
+
+  function wipUpdateDayNote(){
+    document.getElementById('wipDayNote').innerHTML = wipIsReadOnly()
+      ? 'Past date &mdash; <b>read-only</b>. Showing sample saved values.'
+      : 'Today &mdash; editable. <b>Submit &amp; Print</b> saves a draft in this browser only (no server, queue, database or PACT).';
+  }
+  function wipUpdateSubmit(){
+    var ro = wipIsReadOnly(); var b = document.getElementById('wipSubmit');
+    b.disabled = ro; b.style.opacity = ro ? .5 : 1; b.style.cursor = ro ? 'not-allowed' : 'pointer';
+  }
+
+  function wipRenderDates(){
+    var host = document.getElementById('wipDates'); host.innerHTML = '';
+    DATES.forEach(function(x){
+      var b = document.createElement('button');
+      b.className = 'datebtn' + (x.d===wipCurrentDate ? ' on' : '');
+      b.onclick = function(){ wipSelectDate(x.d); };
+      b.innerHTML = '<span>' + x.d + '</span><small>' + (x.ro ? 'read-only' : 'today · editable') + '</small>';
+      host.appendChild(b);
+    });
+  }
+
+  function wipRenderFormulaControls(){
+    var sel = document.getElementById('wipFormulaSel');
+    if (sel.options.length === 0) {
+      Object.keys(FORMULA.options).forEach(function(k){
+        var o=document.createElement('option'); o.value=k; o.textContent=FORMULA.options[k].label; sel.appendChild(o);
+      });
+    }
+    sel.value = FORMULA.active;
+    document.getElementById('wipFormulaLabel').textContent = FORMULA.options[FORMULA.active].label + ' (' + FORMULA.active + ')';
+  }
+  function wipSetFormula(k){ FORMULA.active = k; wipRenderFormulaControls(); wipRenderItems(); wipRenderWarnings(); }
+
+  function wipRenderItems(){
+    var ro = wipIsReadOnly();
+    var host = document.getElementById('wipItems'); host.innerHTML = '';
+    SAMPLE_ITEMS.forEach(function(it){
+      var card = document.createElement('div'); card.className = 'witem';
+      var rows = '';
+      for (var i=0; i<MAX_BATCHES; i++){
+        var challan = wipState[it.id][i];
+        var hasEntry = challan !== null && challan !== '';
+        var hasPrev  = i===0 ? true : (wipState[it.id][i-1] !== null && wipState[it.id][i-1] !== '');
+        var disabled = ro || !hasPrev;
+        var over = hasEntry && Number(challan) > it.ideal;
+        var pendCell;
+        if (FORMULA.active === 'IDEAL_MINUS_ACTUAL' && !hasEntry) {
+          pendCell = '<span class="ph-cell">[enter Challan]</span>';
+        } else {
+          var pend = pendingOf({ ideal: it.ideal, punched: it.punched[i], challan: hasEntry ? Number(challan) : 0 });
+          pendCell = '<span class="num pend' + (pend<0 ? ' neg' : '') + '">' + pend + '</span>' + (pend<0 ? '<span class="flag">neg?</span>' : '');
+        }
+        rows += '<tr>'
+          + '<td>Batch ' + (i+1) + '</td>'
+          + '<td class="num">' + it.ideal + '</td>'
+          + '<td><input id="chal-'+it.id+'-'+i+'" class="chal" type="number" inputmode="numeric" min="0" step="1" value="'+(hasEntry?challan:'')+'" '
+              + (disabled ? 'disabled ' : '') + 'data-item="'+it.id+'" data-b="'+i+'" oninput="wipOnInput(this)" placeholder="'+(disabled?'—':'0')+'">'
+              + '<span id="over-'+it.id+'-'+i+'">' + (over ? '<span class="flag">over Ideal?</span>' : '') + '</span></td>'
+          + '<td class="num">' + it.punched[i] + '</td>'
+          + '<td id="pend-'+it.id+'-'+i+'">' + pendCell + '</td>'
+          + '</tr>';
+      }
+      card.innerHTML = '<div class="hd"><span class="nm">'+it.name+'</span><span class="id">sample item · Ideal WIP '+it.ideal+' (sample)</span></div>'
+        + '<table class="wtab"><thead><tr><th>Batch</th><th>Ideal WIP</th><th>Challan WIP</th><th>Punched WIP</th><th>Pending</th></tr></thead><tbody>'+rows+'</tbody></table>';
+      host.appendChild(card);
+    });
+  }
+
+  function wipRecalcItem(id){
+    var it = SAMPLE_ITEMS.filter(function(x){ return x.id===id; })[0];
+    var ro = wipIsReadOnly();
+    for (var i=0; i<MAX_BATCHES; i++){
+      var challan = wipState[id][i];
+      var hasEntry = challan !== null && challan !== '';
+      var inp = document.getElementById('chal-'+id+'-'+i);
+      if (inp && !ro){
+        var hasPrev = i===0 ? true : (wipState[id][i-1] !== null && wipState[id][i-1] !== '');
+        inp.disabled = !hasPrev;
+        inp.placeholder = hasPrev ? '0' : '—';
+        if (!hasPrev && inp.value !== '') inp.value = '';
+      }
+      var pc = document.getElementById('pend-'+id+'-'+i);
+      if (pc){
+        if (FORMULA.active === 'IDEAL_MINUS_ACTUAL' && !hasEntry){ pc.innerHTML = '<span class="ph-cell">[enter Challan]</span>'; }
+        else { var pend = pendingOf({ ideal: it.ideal, punched: it.punched[i], challan: hasEntry ? Number(challan) : 0 });
+               pc.innerHTML = '<span class="num pend'+(pend<0?' neg':'')+'">'+pend+'</span>'+(pend<0?'<span class="flag">neg?</span>':''); }
+      }
+      var of = document.getElementById('over-'+id+'-'+i);
+      if (of){ of.innerHTML = (hasEntry && Number(challan) > it.ideal) ? '<span class="flag">over Ideal?</span>' : ''; }
+    }
+  }
+
+  function wipOnInput(el){
+    var id = el.getAttribute('data-item'); var b = parseInt(el.getAttribute('data-b'), 10);
+    wipState[id][b] = (el.value === '' ? null : Number(el.value));
+    if (wipState[id][b] === null){ for (var j=b+1; j<MAX_BATCHES; j++){ wipState[id][j] = null; var ix=document.getElementById('chal-'+id+'-'+j); if(ix){ ix.value=''; } } }
+    wipRecalcItem(id);
+    wipRenderWarnings();
+  }
+
+  function wipRenderWarnings(){
+    var box = document.getElementById('wipWarnings'); box.innerHTML = '';
+    var msgs = [];
+    SAMPLE_ITEMS.forEach(function(it){
+      for (var i=0; i<MAX_BATCHES; i++){
+        var challan = wipState[it.id][i];
+        if (challan === null || challan === '') continue;
+        var pend = pendingOf({ ideal: it.ideal, punched: it.punched[i], challan: Number(challan) });
+        if (pend < 0) msgs.push(it.name + ' · Batch ' + (i+1) + ': Pending is negative (' + pend + ') — behaviour unconfirmed.');
+        if (Number(challan) > it.ideal) msgs.push(it.name + ' · Batch ' + (i+1) + ': Challan WIP (' + challan + ') exceeds Ideal (' + it.ideal + ') — behaviour unconfirmed.');
+      }
+    });
+    msgs.forEach(function(m){ var d=document.createElement('div'); d.className='wmsg'; d.textContent='⚠ '+m; box.appendChild(d); });
+  }
+
+  function wipSubmitPrint(){
+    if (wipIsReadOnly()) return;
+    var out = {};
+    SAMPLE_ITEMS.forEach(function(it){ out[it.id] = wipState[it.id].slice(); });
+    saveDraftForDate(wipCurrentDate, out);   // browser localStorage only — no network, no API, no PACT
+    document.getElementById('wipSaved').textContent = 'Draft saved in this browser at ' + new Date().toLocaleTimeString() + ' (not submitted anywhere).';
+    window.print();
+  }
+
+  /* init */
+  (function(){ wipRenderFormulaControls(); wipSelectDate(TODAY); })();
 </script>
 </body>
 </html>
