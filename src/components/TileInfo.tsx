@@ -399,7 +399,7 @@ const INFO: Record<TileKey, Info> = {
     },
   },
   wip: {
-    title: "Sukhna WIP / FG",
+    title: "Sukhna Production Tracking",
     mode: "Semi-automated",
     schedule: "Scaffold — in development; the PACT robot will post the receipt (not live yet)",
     users: "Production, factory supervisors",
