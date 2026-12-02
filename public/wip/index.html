@@ -218,10 +218,8 @@
         <div id="wipDayNote" class="foot" style="margin:2px 0 8px"></div>
 
         <div class="fnote" id="wipFnote">
-          <b>Pending formula unconfirmed.</b>
-          <span>Active: <code id="wipFormulaLabel">&ndash;</code></span>
-          <label>Preview: <select id="wipFormulaSel" onchange="wipSetFormula(this.value)"></select></label>
-          <span>Defined once in the <code>FORMULA</code> block &mdash; switching here is preview only, not a decision.</span>
+          <b>Pending</b> = <code id="wipFormulaLabel">&ndash;</code>
+          <span>&mdash; computed per batch. Defined once in the <code>FORMULA</code> block.</span>
         </div>
 
         <div class="warnbox" id="wipWarnings"></div>
@@ -239,14 +237,14 @@
         <div class="q" id="wipOpenQ" style="margin-top:18px">
           <h3>Open questions</h3>
           <ul>
-            <li><b>Pending formula</b> &mdash; is it <code>Ideal &minus; Punched</code> or <code>Ideal &minus; Actual</code>? And what is &ldquo;Actual&rdquo; &mdash; the Challan entry, or a separate measured value? Set in the <code>FORMULA</code> block (one place).</li>
-            <li><b>Negative Pending</b> &mdash; what should happen when Pending drops below zero (block / allow / flag)? Currently shown with a warning only, not blocked.</li>
-            <li><b>Over-quantity</b> &mdash; what should happen when Challan WIP exceeds Ideal? Currently shown with a warning only, not blocked.</li>
-            <li><b>Ideal WIP source</b> &mdash; where the fixed Ideal value comes from (sample numbers shown here).</li>
-            <li><b>Punched WIP source</b> &mdash; where the shown Punched value is read from (sample numbers shown here).</li>
-            <li><b>Batches</b> &mdash; confirm max 3 batches per item and the &ldquo;previous batch must have an entry first&rdquo; rule.</li>
-            <li><b>Submit</b> &mdash; what Submit should really do when wired (post to PACT? which document series?). Today it only saves a local draft and prints.</li>
-            <li><b>Read-only past dates</b> &mdash; is opening a past date as read-only (all inputs disabled) the right rule, or should some past edits be allowed? Not yet confirmed.</li>
+            <li><b>Pending formula</b> &mdash; <b>confirmed</b>: <code>Ideal &minus; Punched &minus; Challan</code>, per batch.</li>
+            <li><b>Batches</b> &mdash; <b>confirmed</b>: max 3 per item; a batch enables only after the previous batch has an entry.</li>
+            <li><b>Past dates</b> &mdash; <b>confirmed</b>: today is editable, past dates are read-only (closed).</li>
+            <li><b>Submit target</b> &mdash; <b>confirmed</b>: entries save to a new <code>wip_entries</code> table, never to PACT. (Open: should Submit also enqueue to the <code>production_jobs</code> PMR pipeline?)</li>
+            <li><b>Ideal WIP source</b> &mdash; which PACT Job field is &ldquo;Ideal WIP&rdquo; (planned output qty?). To confirm before live-wiring.</li>
+            <li><b>Punched WIP source</b> &mdash; which PACT field is the per-batch &ldquo;Punched WIP&rdquo;. To confirm before live-wiring.</li>
+            <li><b>Negative Pending</b> &mdash; behaviour when Pending &lt; 0 (block / allow / flag)? Currently a warning only, not blocked.</li>
+            <li><b>Over-quantity</b> &mdash; behaviour when Challan WIP exceeds Ideal? Currently a warning only, not blocked.</li>
           </ul>
         </div>
       </div><!-- /#wipEntry -->
@@ -315,18 +313,14 @@
   /* ====================================================================
      PENDING FORMULA  —  SINGLE SOURCE OF TRUTH. UNCONFIRMED.
      Change `active` to pick the formula. Two candidates from the sketches:
-       IDEAL_MINUS_PUNCHED : Pending = Ideal - Punched
-       IDEAL_MINUS_ACTUAL  : Pending = Ideal - Actual   (Actual = Challan WIP entered; "Actual" itself unconfirmed)
-     Nothing else in this page computes Pending — only pendingOf() below.
+       CONFIRMED 2026-12-02: Pending = Ideal WIP − Punched WIP − Challan WIP (per batch).
+     Nothing else in this page computes Pending — only pendingOf() below. One place.
      ==================================================================== */
   var FORMULA = {
-    active: 'IDEAL_MINUS_PUNCHED',   // <-- the one unconfirmed choice; not a decision
-    options: {
-      IDEAL_MINUS_PUNCHED: { label: 'Ideal − Punched',            fn: function(r){ return r.ideal - r.punched; } },
-      IDEAL_MINUS_ACTUAL:  { label: 'Ideal − Actual (Challan)',   fn: function(r){ return r.ideal - (r.challan || 0); } }
-    }
+    label: 'Ideal − Punched − Challan',
+    fn: function(r){ return (r.ideal || 0) - (r.punched || 0) - (r.challan || 0); }
   };
-  function pendingOf(r){ return FORMULA.options[FORMULA.active].fn(r); }
+  function pendingOf(r){ return FORMULA.fn(r); }
 
   /* ---- SAMPLE DATA ONLY (not from PACT, not measured) ---- */
   var SAMPLE_ITEMS = [
@@ -335,6 +329,10 @@
     { id:'it-ghee',   name:'Ghee 500ml',  ideal:60,  punched:[0, 0, 0] }
   ];
   var MAX_BATCHES = 3;
+
+  /* Active items for the open sheet. In sample mode this is SAMPLE_ITEMS; in real
+     mode it is filled from /api/wip-sheet (empty => "Not connected"/"No items"). */
+  var wipItemsData = [];
 
   function isoDaysAgo(n){ var d=new Date(); d.setDate(d.getDate()-n); return d.toISOString().slice(0,10); }
   var TODAY = isoDaysAgo(0);
@@ -451,21 +449,65 @@
   function wipInitStateForDate(date){
     var ro = wipDateMeta(date).ro;
     var st = {};
-    SAMPLE_ITEMS.forEach(function(it){ st[it.id] = [null,null,null]; });
-    if (ro && SAMPLE_HISTORY[date]) {
-      SAMPLE_ITEMS.forEach(function(it){
-        var h = SAMPLE_HISTORY[date][it.id];
-        if (h) st[it.id] = h.map(function(v){ return (v===0 ? 0 : (v || null)); });
-      });
-    } else if (!ro) {
-      var drafts = loadDrafts();
-      if (drafts[date]) {
-        SAMPLE_ITEMS.forEach(function(it){
-          if (drafts[date][it.id]) st[it.id] = drafts[date][it.id].map(function(v){ return (v===null||v===undefined||v==='') ? null : Number(v); });
+    wipItemsData.forEach(function(it){ st[it.id] = [null,null,null]; });
+    // Saved sample history / browser drafts only ever apply in sample mode.
+    if (wipSampleAllowed()){
+      if (ro && SAMPLE_HISTORY[date]) {
+        wipItemsData.forEach(function(it){
+          var h = SAMPLE_HISTORY[date][it.id];
+          if (h) st[it.id] = h.map(function(v){ return (v===0 ? 0 : (v || null)); });
         });
+      } else if (!ro) {
+        var drafts = loadDrafts();
+        if (drafts[date]) {
+          wipItemsData.forEach(function(it){
+            if (drafts[date][it.id]) st[it.id] = drafts[date][it.id].map(function(v){ return (v===null||v===undefined||v==='') ? null : Number(v); });
+          });
+        }
       }
     }
     return st;
+  }
+
+  /* Real mode: the sheet's items (name, Ideal WIP, per-batch Punched WIP) come ONLY
+     from the PACT sheet cache via /api/wip-sheet. Empty/error/not-connected => no
+     numbers shown. Never any sample numbers on a live domain. */
+  function wipLoadSheet(date){
+    var sr = document.getElementById('wipSubmitRow');
+    fetch('/api/wip-sheet?date=' + encodeURIComponent(date), { headers:{ accept:'application/json' } })
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(d){
+        if (d && d.source === 'pact' && Array.isArray(d.items) && d.items.length){
+          wipItemsData = d.items.map(function(it){
+            return {
+              id: it.item_code,
+              name: it.item_name || it.item_code,
+              ideal: Number(it.ideal_wip) || 0,
+              punched: [0,1,2].map(function(b){
+                var row = (it.batches || []).filter(function(x){ return Number(x.batch) === b+1; })[0];
+                return row ? (Number(row.punched_wip) || 0) : 0;
+              })
+            };
+          });
+          wipState = wipInitStateForDate(date);
+          if (sr) sr.style.display = '';
+          wipRenderItems(); wipRenderWarnings(); wipUpdateDayNote(); wipUpdateSubmit();
+        } else {
+          wipItemsData = [];
+          if (sr) sr.style.display = 'none';
+          wipRenderItems();
+          document.getElementById('wipWarnings').innerHTML = '';
+          document.getElementById('wipDayNote').innerHTML = (d && d.source === 'empty')
+            ? '<b>No WIP items for this date.</b> Nothing in the PACT sheet cache for ' + fmtDate(date) + '.'
+            : '<b>Not connected to PACT yet.</b> Real Ideal / Punched / Pending values appear here once the PACT sheet cache is connected.';
+        }
+      })
+      .catch(function(){
+        wipItemsData = [];
+        if (sr) sr.style.display = 'none';
+        wipRenderItems();
+        document.getElementById('wipDayNote').innerHTML = '<b>WIP sheet unavailable.</b> Could not reach the sheet API.';
+      });
   }
 
   function wipSelectDate(date){
@@ -477,17 +519,20 @@
     var chip = document.getElementById('wipEntryChip');
     var ptitle = document.getElementById('wipPrintTitle');
     if (!wipSampleAllowed()){
-      // Real mode: no made-up numbers or sample scaffolding anywhere in the entry sheet.
+      // Real mode: no sample scaffolding; items come ONLY from the PACT sheet cache.
       if (fn) fn.style.display = 'none';
-      if (sr) sr.style.display = 'none';
+      if (sr) sr.style.display = 'none';     // wipLoadSheet re-shows it when real items load
       if (oq) oq.style.display = 'none';
       if (chip) chip.style.display = 'none';
       if (ptitle) ptitle.textContent = 'Sukhna — WIP sheet';
-      document.getElementById('wipEntryDate').textContent = fmtDate(date);
-      document.getElementById('wipPrintDate').textContent = 'Date: ' + fmtDate(date);
+      var ror = wipIsReadOnly();
+      document.getElementById('wipEntryDate').innerHTML = fmtDate(date) + (ror ? ' <span class="smpl">(read-only)</span>' : ' <span class="todaytag">today</span>');
+      document.getElementById('wipPrintDate').textContent = 'Date: ' + fmtDate(date) + (ror ? ' (read-only)' : ' (today)');
       document.getElementById('wipWarnings').innerHTML = '';
-      document.getElementById('wipDayNote').innerHTML = '<b>Not connected to PACT yet.</b> Real Ideal / Punched / Pending values will appear here once the read-only PACT cache is connected.';
-      wipRenderItems();   // renders the "Not connected to PACT yet" panel
+      document.getElementById('wipDayNote').innerHTML = '<b>Loading…</b>';
+      wipItemsData = [];
+      wipRenderItems();      // "Not connected" panel until the fetch resolves
+      wipLoadSheet(date);    // fills items from /api/wip-sheet (or leaves the panel)
       return;
     }
     if (fn) fn.style.display = '';
@@ -495,6 +540,7 @@
     if (oq) oq.style.display = '';
     if (chip) chip.style.display = '';
     if (ptitle) ptitle.innerHTML = 'Sukhna &mdash; WIP sheet (sample draft)';
+    wipItemsData = SAMPLE_ITEMS;
     wipState = wipInitStateForDate(date);
     var ro = wipIsReadOnly();
     document.getElementById('wipEntryDate').innerHTML = fmtDate(date) + (ro ? ' <span class="smpl">(read-only)</span>' : ' <span class="todaytag">today</span>');
@@ -503,9 +549,17 @@
   }
 
   function wipUpdateDayNote(){
-    document.getElementById('wipDayNote').innerHTML = wipIsReadOnly()
-      ? 'Past date &mdash; <b>read-only</b>. Showing sample saved values.'
-      : 'Today &mdash; editable. <b>Submit &amp; Print</b> saves a draft in this browser only (no server, queue, database or PACT).';
+    var ro = wipIsReadOnly();
+    var el = document.getElementById('wipDayNote');
+    if (wipSampleAllowed()){
+      el.innerHTML = ro
+        ? 'Past date &mdash; <b>read-only</b>. Showing sample saved values.'
+        : 'Today &mdash; editable. <b>Submit &amp; Print</b> saves a draft in this browser only (no server, queue, database or PACT).';
+    } else {
+      el.innerHTML = ro
+        ? 'Past date &mdash; <b>read-only</b> (closed).'
+        : 'Today &mdash; editable. <b>Submit &amp; Print</b> records your Challan WIP entries (to the WIP entries store, never to PACT) and prints.';
+    }
   }
   function wipUpdateSubmit(){
     var ro = wipIsReadOnly(); var b = document.getElementById('wipSubmit');
@@ -614,43 +668,34 @@
   }
 
   function wipRenderFormulaControls(){
-    var sel = document.getElementById('wipFormulaSel');
-    if (sel.options.length === 0) {
-      Object.keys(FORMULA.options).forEach(function(k){
-        var o=document.createElement('option'); o.value=k; o.textContent=FORMULA.options[k].label; sel.appendChild(o);
-      });
-    }
-    sel.value = FORMULA.active;
-    document.getElementById('wipFormulaLabel').textContent = FORMULA.options[FORMULA.active].label + ' (' + FORMULA.active + ')';
+    var el = document.getElementById('wipFormulaLabel');
+    if (el) el.textContent = FORMULA.label;
   }
-  function wipSetFormula(k){ FORMULA.active = k; wipRenderFormulaControls(); wipRenderItems(); wipRenderWarnings(); }
 
   function wipRenderItems(){
     var host = document.getElementById('wipItems'); host.innerHTML = '';
-    if (!wipSampleAllowed()){
-      // Real mode: never render the made-up sample Ideal/Punched numbers.
-      host.innerHTML = '<div class="empty" style="padding:26px 16px;text-align:center">'
-        + '<div style="font-size:15px;font-weight:700;margin-bottom:6px">Not connected to PACT yet</div>'
-        + '<div class="foot">The WIP entry sheet will show real Ideal, Punched and Pending values once the PACT cache is connected. No sample numbers are shown on the live site.</div></div>';
+    var sample = wipSampleAllowed();
+    if (!wipItemsData || !wipItemsData.length){
+      // No items: on the live site this means the PACT sheet cache isn't connected yet.
+      host.innerHTML = sample
+        ? '<div class="empty" style="padding:26px 16px;text-align:center"><div class="foot">No items for this date.</div></div>'
+        : '<div class="empty" style="padding:26px 16px;text-align:center">'
+          + '<div style="font-size:15px;font-weight:700;margin-bottom:6px">Not connected to PACT yet</div>'
+          + '<div class="foot">The WIP entry sheet will show real Ideal, Punched and Pending values once the PACT sheet cache is connected. No sample numbers are shown on the live site.</div></div>';
       return;
     }
     var ro = wipIsReadOnly();
-    SAMPLE_ITEMS.forEach(function(it){
+    wipItemsData.forEach(function(it){
       var card = document.createElement('div'); card.className = 'witem';
       var rows = '';
       for (var i=0; i<MAX_BATCHES; i++){
         var challan = wipState[it.id][i];
         var hasEntry = challan !== null && challan !== '';
         var hasPrev  = i===0 ? true : (wipState[it.id][i-1] !== null && wipState[it.id][i-1] !== '');
-        var disabled = ro || !hasPrev;
+        var disabled = ro || !hasPrev;   // Batch i enabled only after Batch i-1 has an entry
         var over = hasEntry && Number(challan) > it.ideal;
-        var pendCell;
-        if (FORMULA.active === 'IDEAL_MINUS_ACTUAL' && !hasEntry) {
-          pendCell = '<span class="ph-cell">[enter Challan]</span>';
-        } else {
-          var pend = pendingOf({ ideal: it.ideal, punched: it.punched[i], challan: hasEntry ? Number(challan) : 0 });
-          pendCell = '<span class="num pend' + (pend<0 ? ' neg' : '') + '">' + pend + '</span>' + (pend<0 ? '<span class="flag">neg?</span>' : '');
-        }
+        var pend = pendingOf({ ideal: it.ideal, punched: it.punched[i], challan: hasEntry ? Number(challan) : 0 });
+        var pendCell = '<span class="num pend' + (pend<0 ? ' neg' : '') + '">' + pend + '</span>' + (pend<0 ? '<span class="flag">neg?</span>' : '');
         rows += '<tr>'
           + '<td>Batch ' + (i+1) + '</td>'
           + '<td class="num">' + it.ideal + '</td>'
@@ -661,14 +706,16 @@
           + '<td id="pend-'+it.id+'-'+i+'">' + pendCell + '</td>'
           + '</tr>';
       }
-      card.innerHTML = '<div class="hd"><span class="nm">'+it.name+'</span><span class="id">sample item · Ideal WIP '+it.ideal+' (sample)</span></div>'
+      var meta = sample ? ('sample item · Ideal WIP '+it.ideal+' (sample)') : ('Ideal WIP ' + it.ideal);
+      card.innerHTML = '<div class="hd"><span class="nm">'+it.name+'</span><span class="id">'+meta+'</span></div>'
         + '<table class="wtab"><thead><tr><th>Batch</th><th>Ideal WIP</th><th>Challan WIP</th><th>Punched WIP</th><th>Pending</th></tr></thead><tbody>'+rows+'</tbody></table>';
       host.appendChild(card);
     });
   }
 
   function wipRecalcItem(id){
-    var it = SAMPLE_ITEMS.filter(function(x){ return x.id===id; })[0];
+    var it = wipItemsData.filter(function(x){ return x.id===id; })[0];
+    if (!it) return;
     var ro = wipIsReadOnly();
     for (var i=0; i<MAX_BATCHES; i++){
       var challan = wipState[id][i];
@@ -682,9 +729,8 @@
       }
       var pc = document.getElementById('pend-'+id+'-'+i);
       if (pc){
-        if (FORMULA.active === 'IDEAL_MINUS_ACTUAL' && !hasEntry){ pc.innerHTML = '<span class="ph-cell">[enter Challan]</span>'; }
-        else { var pend = pendingOf({ ideal: it.ideal, punched: it.punched[i], challan: hasEntry ? Number(challan) : 0 });
-               pc.innerHTML = '<span class="num pend'+(pend<0?' neg':'')+'">'+pend+'</span>'+(pend<0?'<span class="flag">neg?</span>':''); }
+        var pend = pendingOf({ ideal: it.ideal, punched: it.punched[i], challan: hasEntry ? Number(challan) : 0 });
+        pc.innerHTML = '<span class="num pend'+(pend<0?' neg':'')+'">'+pend+'</span>'+(pend<0?'<span class="flag">neg?</span>':'');
       }
       var of = document.getElementById('over-'+id+'-'+i);
       if (of){ of.innerHTML = (hasEntry && Number(challan) > it.ideal) ? '<span class="flag">over Ideal?</span>' : ''; }
@@ -701,9 +747,9 @@
 
   function wipRenderWarnings(){
     var box = document.getElementById('wipWarnings'); box.innerHTML = '';
-    if (!wipSampleAllowed()) return;   // no sample warnings in real mode
+    if (!wipItemsData.length) return;
     var msgs = [];
-    SAMPLE_ITEMS.forEach(function(it){
+    wipItemsData.forEach(function(it){
       for (var i=0; i<MAX_BATCHES; i++){
         var challan = wipState[it.id][i];
         if (challan === null || challan === '') continue;
@@ -716,13 +762,46 @@
   }
 
   function wipSubmitPrint(){
-    if (!wipSampleAllowed()) return;   // Submit & Print only exists in localhost sample mode
     if (wipIsReadOnly()) return;
-    var out = {};
-    SAMPLE_ITEMS.forEach(function(it){ out[it.id] = wipState[it.id].slice(); });
-    saveDraftForDate(wipCurrentDate, out);   // browser localStorage only — no network, no API, no PACT
-    document.getElementById('wipSaved').textContent = 'Draft saved in this browser at ' + new Date().toLocaleTimeString() + ' (not submitted anywhere).';
-    window.print();
+    if (!wipItemsData.length) return;
+    // Collect the Challan WIP entries actually made (per item, per batch).
+    var entries = [];
+    wipItemsData.forEach(function(it){
+      for (var i=0; i<MAX_BATCHES; i++){
+        var v = wipState[it.id][i];
+        if (v !== null && v !== '') entries.push({ item_code: it.id, item_name: it.name, batch: i+1, challan_wip: Number(v) });
+      }
+    });
+
+    if (wipSampleAllowed()){
+      // Sample mode: browser draft only — no network, no API, no PACT.
+      var out = {};
+      wipItemsData.forEach(function(it){ out[it.id] = wipState[it.id].slice(); });
+      saveDraftForDate(wipCurrentDate, out);
+      document.getElementById('wipSaved').textContent = 'Draft saved in this browser at ' + new Date().toLocaleTimeString() + ' (sample mode — not submitted anywhere).';
+      window.print();
+      return;
+    }
+
+    // Real mode: record entries via the contract endpoint (new wip_entries table, never PACT).
+    // The route is safe-by-default: it does not write while auth is off / the store is not live.
+    var btn = document.getElementById('wipSubmit'); if (btn) btn.disabled = true;
+    var saved = document.getElementById('wipSaved'); saved.textContent = 'Saving…';
+    fetch('/api/wip-entries', { method:'POST', headers:{ 'content-type':'application/json' },
+                                body: JSON.stringify({ date: wipCurrentDate, entries: entries }) })
+      .then(function(r){ return r.json().catch(function(){ return null; }); })
+      .then(function(d){
+        if (d && d.ok && d.saved){
+          saved.textContent = 'Saved ' + entries.length + ' batch entr' + (entries.length===1?'y':'ies') + ' at ' + new Date().toLocaleTimeString() + '.';
+          window.print();
+        } else if (d && d.source === 'not_connected'){
+          saved.textContent = 'Not connected to PACT / WIP store yet — nothing was saved.';
+        } else {
+          saved.textContent = 'Could not save entries. Nothing was written.';
+        }
+      })
+      .catch(function(){ saved.textContent = 'Could not reach the server. Nothing was written.'; })
+      .finally(function(){ if (btn) btn.disabled = false; wipUpdateSubmit(); });
   }
 
   /* init */
