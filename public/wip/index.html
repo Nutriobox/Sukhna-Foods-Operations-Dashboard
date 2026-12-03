@@ -920,16 +920,25 @@
       tr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = '#date=' + g.date; });
 
       if (expanded){
+        // One row per job + status (owner, 2026-12-03): batches of the same job with the same
+        // colour collapse into one row, e.g. "Batch 1 to 5" green, "Batch 1, 6" red.
+        var merged = [], byKey = {};
         (q ? jobMatches : g.jobs).forEach(function(j){
+          var iss = (j.issue_to_production === true || j.issue_to_production === 'Yes');
+          var k = (j.name || '') + '|' + (iss ? 1 : 0);
+          if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, batches: [] }; merged.push(byKey[k]); }
+          if (j.batch) byKey[k].batches.push(j.batch);
+        });
+        merged.forEach(function(j){
           // Issued to production = editable (green, "Edit Post"); anything else is locked (red).
           // Missing flag => locked, so nothing is editable unless the source says Yes.
-          var issued = (j.issue_to_production === true || j.issue_to_production === 'Yes');
+          var issued = j.issue_to_production === true;
           var jr = document.createElement('tr');
           jr.className = 'jrow ' + (issued ? 'ok' : 'no') + (sel ? ' sel' : '');
           jr.innerHTML =
             '<td><span class="codecell indent"><span class="fic j">'+ICO_FILE+'</span><span class="jcode">'+(j.code || '&mdash;')+'</span></span></td>'
             + '<td>'+j.name+'</td>'
-            + '<td class="batchno">'+(j.batch ? j.batch : '&mdash;')+'</td>'
+            + '<td class="batchno">'+wipBatchLabel(j.batches)+'</td>'
             + '<td>' + (issued
                 ? '<span class="issue-yes">Yes <button type="button" class="editpost">Edit Post</button></span>'
                 : '<span class="issue-no">No (locked)</span>') + '</td>'
@@ -944,6 +953,22 @@
     if (!body.children.length){
       var tr = document.createElement('tr'); tr.innerHTML = '<td colspan="5" class="nores">' + (q ? 'No rows match your search.' : 'No Process Flow jobs in the last 6 days yet.') + '</td>'; body.appendChild(tr);
     }
+  }
+
+  // ["Batch 1","Batch 2","Batch 3"] -> "Batch 1 to 3"; ["Batch 1","Batch 6"] -> "Batch 1, 6";
+  // runs and singles mix: "Batch 1 to 3, 6".
+  function wipBatchLabel(list){
+    if (!list || !list.length) return '&mdash;';
+    var nums = list.map(function(b){ return parseInt(String(b).replace(/\D+/g, ''), 10); });
+    if (nums.some(function(n){ return !isFinite(n); })) return list.join(', ');
+    nums = nums.filter(function(n, i){ return nums.indexOf(n) === i; }).sort(function(a, b){ return a - b; });
+    var parts = [], s = nums[0], p = nums[0];
+    for (var i = 1; i <= nums.length; i++){
+      if (i < nums.length && nums[i] === p + 1){ p = nums[i]; continue; }
+      parts.push(s === p ? String(s) : (p === s + 1 ? s + ', ' + p : s + ' to ' + p));
+      if (i < nums.length){ s = p = nums[i]; }
+    }
+    return 'Batch ' + parts.join(', ');
   }
 
   function wipRefresh(){
