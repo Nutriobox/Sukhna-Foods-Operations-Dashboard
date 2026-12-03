@@ -95,6 +95,50 @@ class ReportsSyncTest(unittest.TestCase):
         res = rs.sync_once(("fg", "wip"), fetcher=boom)
         self.assertEqual({k: v[0] for k, v in res.items()}, {"fg": "error", "wip": "error"})
 
+    def test_full_sync_marks_page_requests_done(self):
+        rs.sync_once(rs.KINDS, fetcher=lambda kinds: self.payload(
+            process_flow={"ok": True, "from": "a", "to": "b", "rows": [{"job_name": "J", "batch": "Batch 1", "production_date": "2026-12-03"}]},
+            wip={"ok": True, "from": "a", "to": "b", "rows": [dict(FG_ROW, stage="Stage 1")]},
+            fg={"ok": True, "from": "a", "to": "b", "rows": [FG_ROW]}))
+        req = [c for c in self.c.calls if c[1].startswith("pact_sync_requests")]
+        self.assertEqual(len(req), 1)
+        self.assertEqual(req[0][0], "PATCH")
+        self.assertIn("status=in.(queued,running)", req[0][1])
+        self.assertEqual(req[0][2]["status"], "done")
+
+    def test_partial_sync_does_not_close_requests(self):
+        rs.sync_once(("fg",), fetcher=lambda kinds: self.payload(fg={"ok": True, "from": "a", "to": "b", "rows": [FG_ROW]}))
+        self.assertFalse([c for c in self.c.calls if c[1].startswith("pact_sync_requests")])
+
+    def test_pending_does_nothing_without_request(self):
+        called = []
+        self.assertIsNone(rs.run_pending(fetcher=lambda k: called.append(k)))
+        self.assertEqual(called, [])
+
+    def test_pending_runs_when_queued(self):
+        class Q(Calls):
+            def __call__(s2, method, path, body=None, headers=None):
+                super().__call__(method, path, body, headers)
+                return [{"id": 7, "requested_at": "x"}] if method == "GET" and path.startswith("pact_sync_requests") else []
+        js.sb = q = Q()
+        res = rs.run_pending(fetcher=lambda kinds: self.payload(fg={"ok": False, "error": "x"}))
+        self.assertEqual(set(res), set(rs.KINDS))
+        marks = [c for c in q.calls if c[0] == "PATCH" and c[1].startswith("pact_sync_requests")]
+        self.assertEqual(marks[0][2]["status"], "running")
+        self.assertEqual(marks[-1][2]["status"], "error")
+
+    def test_date_files_uploaded_after_table_write(self):
+        sent = []
+        orig = rs.upload_date_files
+        rs.upload_date_files = lambda files: sent.append(files) or len(files)
+        try:
+            res = rs.apply_payload(self.payload(process_flow={"ok": True, "from": "a", "to": "b", "files": {"2026-12-03": "/x.csv"},
+                "rows": [{"job_name": "J", "batch": "Batch 1", "production_date": "2026-12-03"}]}), ("process_flow",))
+        finally:
+            rs.upload_date_files = orig
+        self.assertEqual(sent, [{"2026-12-03": "/x.csv"}])
+        self.assertIn("1 date file(s) saved", res["process_flow"][2])
+
 
 if __name__ == "__main__":
     unittest.main()

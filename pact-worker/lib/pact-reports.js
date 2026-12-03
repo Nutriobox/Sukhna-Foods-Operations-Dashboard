@@ -101,4 +101,28 @@ function parseReport(kind, payload, range) {
   return aggregateReceipts(byOrder(payload, REPORTS[kind].cols), kind, range);
 }
 
-module.exports = { REPORTS, byOrder, batchNo, aggregateReceipts, parseReport };
+// Full report lines -> one CSV text per production date inside [fromIso, toIso] (opens in Excel).
+// Header = the report's columns in order; dates as dd/mm/yyyy; UTF-8 BOM so Excel keeps symbols.
+function csvCell(v) {
+  if (v === null || v === undefined) return '';
+  let s = typeof v === 'object' ? JSON.stringify(v) : String(v);
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) { const d = PF.parseDate(s); if (d) { const [y, m, dd] = d.split('-'); s = `${dd}/${m}/${y}`; } }
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function dateCsvs(lines, fromIso, toIso) {
+  if (!lines || !lines.length) return {};
+  const cols = Object.keys(lines[0]);
+  const p = PF.picker(lines[0]);
+  if (!p.date) throw new Error('report lines have no Production Date column');
+  const byDate = {};
+  for (const l of lines) {
+    const d = PF.parseDate(l[p.date]);
+    if (!d || (fromIso && d < fromIso) || (toIso && d > toIso)) continue;
+    (byDate[d] = byDate[d] || []).push(cols.map((c) => csvCell(l[c])).join(','));
+  }
+  const out = {};
+  for (const [d, rows] of Object.entries(byDate)) out[d] = '\ufeff' + cols.map(csvCell).join(',') + '\r\n' + rows.join('\r\n') + '\r\n';
+  return out;
+}
+
+module.exports = { REPORTS, byOrder, batchNo, aggregateReceipts, parseReport, dateCsvs };

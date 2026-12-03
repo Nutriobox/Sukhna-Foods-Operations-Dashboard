@@ -13,11 +13,21 @@ that this run did not see (voucher/job removed in PACT). A report that failed or
 back with 0 rows is NOT written: its table keeps the last good data. Writes go ONLY to
 Supabase, never to PACT. Each report's result is logged in public.pact_jobs_sync_runs.
 
+Process Flow is also saved as one CSV per production date in Supabase Storage, bucket
+"pact-reports", path "<yyyy-mm-dd>/process-flow.csv" (the date folders; overwritten by each
+read so a folder always holds that day's latest report).
+
+"Sync from PACT" button (owner 2026-12-04): the WIP page adds a row to
+public.pact_sync_requests; --pending (cron every minute) runs a sync right away when a
+request is queued, and every finished sync marks the requests it covered as done.
+
 Env: same .env as jobs_sync.py (SUPABASE_URL, SUPABASE_SERVICE_KEY, PACT_*).
 Run:  python3 reports_sync.py --once [--only process_flow,wip,fg]
+      python3 reports_sync.py --pending        (only if a page request is queued)
+      python3 reports_sync.py --check-pending  (exit 0 if one is queued; used before taking the lock)
 """
 
-import os, sys, json, argparse, traceback, subprocess, urllib.parse, datetime
+import os, sys, json, argparse, traceback, subprocess, urllib.parse, urllib.request, urllib.error, datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -130,7 +140,57 @@ def apply_payload(payload, kinds=KINDS):
             result[kind] = ("ok", len(rows), "%s..%s, %s lines" % (rep["from"], rep["to"], rep.get("lines")))
         except Exception as e:
             result[kind] = ("error", len(rows), "supabase: %s" % str(e)[:300])
+            continue
+        if rep.get("files"):
+            try:
+                n = upload_date_files(rep["files"])
+                result[kind] = ("ok", len(rows), result[kind][2] + ", %d date file(s) saved" % n)
+            except Exception as e:   # the table is updated; only the saved copy failed
+                js.log("reports %s: %s" % (kind, e))
+                result[kind] = ("ok", len(rows), result[kind][2] + ", date files NOT saved (%s)" % str(e)[:120])
     return result
+
+
+BUCKET = os.environ.get("PACT_REPORTS_BUCKET", "pact-reports")
+
+
+def upload_date_files(files):
+    """Upload {date: local csv path} to <bucket>/<date>/process-flow.csv (upsert). Returns count."""
+    n = 0
+    for date, path in sorted((files or {}).items()):
+        if len(str(date)) != 10 or not os.path.exists(path):
+            continue
+        with open(path, "rb") as f:
+            data = f.read()
+        url = "%s/storage/v1/object/%s/%s/process-flow.csv" % (js.SB_URL, BUCKET, date)
+        req = urllib.request.Request(url, data=data, method="POST", headers={
+            "apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY,
+            "Content-Type": "text/csv; charset=utf-8", "x-upsert": "true", "cache-control": "no-cache"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                r.read()
+            n += 1
+        except urllib.error.HTTPError as e:
+            raise RuntimeError("storage upload %s -> HTTP %s: %s" % (date, e.code, e.read().decode("utf-8", "replace")[:300])) from None
+    return n
+
+
+# --- "Sync from PACT" requests from the page ----------------------------------------
+def queued_requests():
+    return js.sb("GET", "pact_sync_requests?select=id,requested_at&status=eq.queued&order=id.asc&limit=20") or []
+
+
+def finish_requests(started, result):
+    """Mark every request made before this run started as done / error."""
+    ok = [k for k, v in result.items() if v[0] == "ok"]
+    bad = ["%s: %s" % (k, v[2]) for k, v in result.items() if v[0] != "ok"]
+    status = "done" if ok and not bad else ("error" if not ok else "done")
+    note = ("read " + ", ".join(ok) if ok else "") + (("; failed " + "; ".join(bad)) if bad else "")
+    try:
+        js.sb("PATCH", "pact_sync_requests?status=in.(queued,running)&requested_at=lte.%s" % urllib.parse.quote(started),
+              body={"status": status, "finished_at": utc_now(), "note": note[:900]}, headers={"Prefer": "return=minimal"})
+    except Exception as e:
+        js.log("warn: could not update pact_sync_requests:", e)
 
 
 def _log_run(kind, status, row_count=None, note=None, started_at=None):
@@ -145,6 +205,7 @@ def _log_run(kind, status, row_count=None, note=None, started_at=None):
 
 def sync_once(kinds=KINDS, fetcher=None):
     started = js.now()
+    started_utc = utc_now()
     if not js.SB_URL or not js.SB_KEY:
         js.log("reports error: SUPABASE_URL / SUPABASE_SERVICE_KEY not set")
         return {}
@@ -161,14 +222,46 @@ def sync_once(kinds=KINDS, fetcher=None):
     for kind, (status, n, note) in result.items():
         js.log("reports %s %s: %s rows (%s)" % (kind, status, n, note))
         _log_run(kind, status, row_count=n, note=note, started_at=started)
+    if set(kinds) == set(KINDS):
+        finish_requests(started_utc, result)
     return result
+
+
+def run_pending(fetcher=None):
+    """Cron every minute: sync now if the page asked for it, else do nothing (one cheap query)."""
+    if not js.SB_URL or not js.SB_KEY:
+        return None
+    try:
+        reqs = queued_requests()
+    except Exception as e:
+        js.log("pending: could not read pact_sync_requests:", e)
+        return None
+    if not reqs:
+        return None
+    js.log("pending: %d sync request(s) from the page; reading PACT now" % len(reqs))
+    try:
+        js.sb("PATCH", "pact_sync_requests?status=eq.queued&id=lte.%d" % reqs[-1]["id"],
+              body={"status": "running", "started_at": utc_now()}, headers={"Prefer": "return=minimal"})
+    except Exception as e:
+        js.log("warn: could not mark requests running:", e)
+    return sync_once(KINDS, fetcher)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--only", default="", help="comma list of: " + ",".join(KINDS))
+    ap.add_argument("--pending", action="store_true", help="sync only if the page queued a request")
+    ap.add_argument("--check-pending", action="store_true", help="exit 0 if a page request is queued (no PACT, no lock)")
     a = ap.parse_args()
+    if a.check_pending:
+        try:
+            sys.exit(0 if (js.SB_URL and js.SB_KEY and queued_requests()) else 1)
+        except Exception:
+            sys.exit(1)
+    if a.pending:
+        res = run_pending()
+        sys.exit(0 if res is None or all(s == "ok" for s, _, _ in res.values()) else 1)
     kinds = tuple(k for k in a.only.split(",") if k in KINDS) or KINDS
     res = sync_once(kinds)
     sys.exit(0 if res and all(s == "ok" for s, _, _ in res.values()) else 1)

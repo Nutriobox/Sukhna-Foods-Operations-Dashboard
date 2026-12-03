@@ -19,6 +19,7 @@
 // Env (optional): PFR_DAYS (default 5), RCPT_DAYS (default 9), REPORT_WAIT_MS (default 240000), HEADED=1.
 
 const path = require('path');
+const fs = require('fs');
 const J = require('./lib/job-pmr');
 const PF = require('./lib/process-flow');
 const R = require('./lib/pact-reports');
@@ -166,8 +167,23 @@ async function readOne(kind, from, to, outDir) {
       const payload = await readReport(sess, kind, from, to);
       const res = R.parseReport(kind, payload, { fromIso: from, toIso: to });
       log(`  ${kind}: ok ${res.rows.length} rows from ${res.lines} lines (${((Date.now() - t) / 1000).toFixed(0)}s)`);
+      const rep = { ok: true, id: R.REPORTS[kind].id, from, to, lines: res.lines, skipped: res.skipped, rows: res.rows };
+      // Process Flow: also keep the full report, one CSV per production date (owner 2026-12-04:
+      // "create a date folder and save it"); reports_sync.py uploads them to the date folders.
+      if (kind === 'process_flow') {
+        try {
+          rep.files = {};
+          for (const [d, text] of Object.entries(R.dateCsvs(PF.findRows(payload), from, to))) {
+            const f = path.join(outDir, `process-flow-${d}.csv`);
+            fs.writeFileSync(f, text, 'utf8');
+            rep.files[d] = f;
+          }
+          log(`  ${kind}: saved ${Object.keys(rep.files).length} date file(s)`);
+        }
+        catch (e) { log(`  ${kind}: could not save date files: ` + String(e.message).split('\n')[0]); }
+      }
       failed = false;
-      return { rep: { ok: true, id: R.REPORTS[kind].id, from, to, lines: res.lines, skipped: res.skipped, rows: res.rows }, sess };
+      return { rep, sess };
     } catch (e) {
       const error = String(e && e.message ? e.message : e).split('\n')[0];
       log(`  ${kind}: FAIL ${error}`);

@@ -116,3 +116,16 @@ test('guard: report filter lookups (document types 300, locations 50002, views 1
   assert.strictEqual(classify(req('GET', 'Common/GetCostCenterGridViewList?CostCenterID=3000'), HOST), 'block');
   assert.strictEqual(classify(req('GET', 'Common/setAuditPrint?param=[4,50,10208]'), HOST), 'block');
 });
+
+test('process flow: one CSV per production date, in the window, Excel-safe', () => {
+  const lines = [
+    { JOB: 'A, "x"', 'Production Date': '2026-12-03T00:00:00', 'Batch Allocation': 'Batch 1', 'Issue No': 'SIP-1' },
+    { JOB: 'B', 'Production Date': '2026-12-02T00:00:00', 'Batch Allocation': 'Batch 2', 'Issue No': '' },
+    { JOB: 'C', 'Production Date': '2026-11-01T00:00:00', 'Batch Allocation': 'Batch 1', 'Issue No': '' },
+  ];
+  const out = R.dateCsvs(lines, '2026-11-28', '2026-12-03');
+  assert.deepStrictEqual(Object.keys(out).sort(), ['2026-12-02', '2026-12-03']);
+  const rows = out['2026-12-03'].replace(/^\ufeff/, '').trim().split('\r\n');
+  assert.strictEqual(rows[0], 'JOB,Production Date,Batch Allocation,Issue No');
+  assert.strictEqual(rows[1], '"A, ""x""",03/12/2026,Batch 1,SIP-1');
+});
