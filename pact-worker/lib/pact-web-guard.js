@@ -6,8 +6,9 @@
 // request the browser makes goes through this guard and is BLOCKED unless it is on an EXACT
 // list (method + path, plus parameter checks where the call can carry other inputs).
 // No name patterns: a call is allowed only because it was captured on the real screens
-// (2026-11-30 10:58-11:03 IST: login, Home, Jobs list, new PMR form) and its request and
-// response were inspected. Anything new or unknown is blocked and logged, never guessed.
+// (2026-11-30 10:58-11:03 IST: login, Home, Jobs list, new PMR form; 2026-12-03: BI > List of
+// Reports and reports 10207 / 10208) and its request and response were inspected. Anything new
+// or unknown is blocked and logged, never guessed.
 //
 // Other routes out of the browser are closed too: requests to any host other than the PACT
 // server are blocked, service workers are blocked when the context is created
@@ -16,6 +17,14 @@
 // those API clients do not pass through context.route.
 
 const WRITE_SQL = /\b(insert|update|delete|merge|exec|execute|drop|alter|create|truncate|grant|sp_executesql|into)\b/i;
+
+// BI reports the read-only sync may open (owner approvals):
+//   10247 Process Flow Report                     (2026-12-02)
+//   10207 List of Receipt From Production - WIP   (2026-12-03)
+//   10208 List of FG Receipt From Productions     (2026-12-03)
+const REPORT_IDS = ['10247', '10207', '10208'];
+const isReportId = (v) => REPORT_IDS.includes(String(v));
+const REPORT_DEF_RE = new RegExp('^\\[0,(' + REPORT_IDS.join('|') + '),');
 
 function decodeB64(s) {
   try { return Buffer.from(String(s).replace(/^"|"$/g, ''), 'base64').toString('utf8'); } catch { return ''; }
@@ -43,15 +52,20 @@ const READ = {
   'GET Admin/GetFavorite': (r) => /^\["VIEW",/.test(decodeURIComponent(q(r.url(), 'objParams') || '')),
   'GET Admin/GetConfig': (r) => /^\[1,"LandingDocs",/.test(decodeURIComponent(q(r.url(), 'al') || '')),
   'GET Admin/GetAllListViewsDef': () => true,                                    // list-view definitions
-  // Jobs list (cost centre 50011)
-  'GET Common/GetCostCenterGridViewList': (r) => q(r.url(), 'CostCenterID') === '50011',
+  // Jobs list (cost centre 50011), BI > List of Reports (cost centre 200), and the report filter
+  // panel's lookup lists: document types (300) and locations (50002). Approved 2026-12-03.
+  'GET Common/GetCostCenterGridViewList': (r) => ['50011', '200', '300', '50002'].includes(q(r.url(), 'CostCenterID')),
   'POST Common/GetCostCenterSummary': (r) => {                                   // 'al' is base64 WHERE clause
     const b = bodyJson(r); if (!b || typeof b.al !== 'string') return false;
     const sql = decodeB64(b.al);
-    // starts with grid view 67 = "Production Order" view of cost centre 50011 (the Jobs list);
-    // the rest is paging numbers, dates and an optional WHERE filter.
-    return /^"67[^0-9]/.test(sql) && !WRITE_SQL.test(sql);
+    // Grid view 67 = "Production Order" view of cost centre 50011 (the Jobs list);
+    // grid view 267 = BI "List of Reports" (report names only, seen 2026-12-03).
+    // Views 198 (document types) and 60 (locations) = report filter-panel lookups (approved 2026-12-03).
+    // The rest is paging numbers, dates and an optional WHERE filter.
+    return /^"(67|267|198|60)[^0-9]/.test(sql) && !WRITE_SQL.test(sql);
   },
+  // Details panel of the row clicked in BI > List of Reports (definition only, cost centre 200).
+  'GET Common/GetCostCenterQuickViewDefn': (r) => q(r.url(), 'CostCenterID') === '200',
   // New PMR form (document 41051) and its pending-link list
   'GET Document/GetDocumentDefinition': (r) => q(r.url(), 'CostCenterID') === '41051',
   'GET Document/GetDocDueDate': () => true,
@@ -60,19 +74,31 @@ const READ = {
     return !!x && x.startsWith('<XML><Row ') && !WRITE_SQL.test(x);
   },
   'GET Document/GetLinkDetails': () => true,                                     // pending Jobs for the PMR
-  // Process Flow Report (id 10247): row data query only. Approved by owner 2026-12-02.
-  // Narrow on purpose: query code and report id must both match; p1 is an opaque encoded
-  // filter that cannot be checked here. Any other ReportDataSet stays blocked.
+  // Report definition, approved reports only (see REPORT_IDS).
+  'GET Report/GetReport': (r) => REPORT_DEF_RE.test(decodeURIComponent(q(r.url(), 'param') || '')),
+  // Report filter fields (exact call seen 2026-12-02; no report id in it).
+  'GET Report/GetCategoryandField': (r) => decodeURIComponent(q(r.url(), 'param') || '') === '[-1,0,1,0,"10080",1]',
+  // Field definitions of the report's linked documents; ids only (approved by owner 2026-12-02).
+  'GET Report/GetReportFields': (r) => /^\[\d+,0,"10080",1\]$/.test(decodeURIComponent(q(r.url(), 'param') || '')),
+  // Report data. Narrow on purpose: query code and report id must both match; p1 is an opaque
+  // encoded filter that cannot be checked here. Any other ReportDataSet stays blocked.
   'POST Report/ReportDataSet': (r) => {
     const b = bodyJson(r);
-    return !!b && b.QueryCode === 'RPT022' && b.p2 === '10247';
+    if (!b) return false;
+    // Row data of an approved report, or the tiny lookup PACT polls every minute (p2 empty).
+    if (b.QueryCode === 'RPT022') return isReportId(b.p2) || b.p2 === '';
+    // Report header/layout, approved reports only.
+    if (b.QueryCode === 'RPT010') return isReportId(b.p1);
+    // Fixed lookup the report screen runs with NO inputs (approved by owner 2026-12-02).
+    if (b.QueryCode === 'RPT017_2') return !b.p1 && !b.p2 && !b.p3;
+    return false;
   },
 };
 // Deliberately NOT allowed (seen on these screens but not needed, or not verifiable):
 //   Document/GetDocumentPrefix, Document/GetCurrentCodeNumber - PMR numbering; cannot confirm
 //     that opening the form does not reserve a number.
-//   ESS/GetQueryData, ESS/EmpDimDataPOST, Common/GetDataSet_SP, Report/ReportDataSet - Home
-//     dashboard widgets; not needed for this run.
+//   ESS/GetQueryData, ESS/EmpDimDataPOST, Common/GetDataSet_SP - Home dashboard widgets; not
+//     needed. Common/GetDataSet_SP sends raw SQL from the client: never allow it.
 //   Common/GetScreenInfo, GetColumnDefination, GetCodeData, GetCostCenterListViewData and
 //     GetDataSet QASG001/COM001 - Add Jobs form only; not used by list-pending / find-job.
 
@@ -123,4 +149,4 @@ async function installGuard(context, { log = console.log, host, allowWrites = fa
   return state;
 }
 
-module.exports = { installGuard, classify, apiPath, LOGIN, READ };
+module.exports = { installGuard, classify, apiPath, LOGIN, READ, REPORT_IDS };

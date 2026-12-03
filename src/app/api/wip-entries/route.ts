@@ -1,105 +1,110 @@
-import { requireAdmin, authEnforced } from "@/lib/dashboard-auth";
-
 /**
- * Submit target for the daily WIP entry screen. Records the user's Challan WIP
- * entries into a new `wip_entries` table. It NEVER writes to PACT.
+ * Challan WIP entries for the WIP page, stored in Supabase `wip_challan_entries`
+ * (sql/wip_challan_entries.sql). It NEVER writes to PACT.
  *
- * SAFE BY DEFAULT — it writes ONLY when
- *   (a) dashboard auth is enforced (DASHBOARD_AUTH_ENFORCED=true), AND
- *   (b) the caller is a signed-in admin, AND
- *   (c) Supabase + the wip_entries table are reachable.
- * In every other case it writes nothing and returns
- *   { ok:true, saved:false, source:"not_connected" }
- * so this endpoint is inert until the store is live and auth is on. There is no
- * path from here into PACT; posting to PACT (if ever wanted) is a separate,
- * explicitly-armed worker step, not this route.
+ * Owner decision 2026-12-03: anyone who can open the WIP page may add entries
+ * (no login), so the page works on factory computers/phones.
+ *   GET  ?date=YYYY-MM-DD[&kind=fg]  -> { ok, source:"server", entries: { "jobKey|batch": [{qty, at}] } }
+ *   POST { date, kind?, entries:[{ item_code, item_name, batch, challan_wip, at? }] }
+ * kind = "wip" (default, WIP receipts page) or "fg" (FG receipts page).
+ *        -> { ok, saved:true, count }  |  { ok:true, saved:false, source:"not_connected" }
+ * POST only INSERTS validated rows (append-only); there is no edit or delete path.
  */
 
 export const dynamic = "force-dynamic";
 
-const SUPABASE_URL = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "";
+const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, "");
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || "";
+const TABLE = "wip_challan_entries";
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_ENTRIES = 50;
+const kindOf = (v: unknown) => (v === "fg" ? "fg" : "wip");
 
-type InEntry = { item_code?: unknown; item_name?: unknown; batch?: unknown; challan_wip?: unknown };
+// Production dates the page can enter: the last 10 days up to tomorrow (IST-safe margin).
+function dateAllowed(d: string): boolean {
+  if (!DATE_RE.test(d)) return false;
+  const t = Date.parse(d + "T00:00:00Z");
+  if (!Number.isFinite(t)) return false;
+  const now = Date.now();
+  return t >= now - 11 * 86400000 && t <= now + 2 * 86400000;
+}
+
+function sbHeaders(extra: Record<string, string> = {}) {
+  return { apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra };
+}
+
+type Row = { job_key: string; batch: number; qty: number; client_at: string | null; created_at: string };
+
+export async function GET(req: Request) {
+  const sp = new URL(req.url).searchParams;
+  const date = sp.get("date") || "";
+  const kind = kindOf(sp.get("kind"));
+  if (!DATE_RE.test(date)) return json({ ok: false, error: "bad_date" }, 400);
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: true, source: "not_connected", entries: {} });
+  try {
+    const res = await fetch(
+      `${SUPABASE_URL}/rest/v1/${TABLE}?select=job_key,batch,qty,client_at,created_at` +
+        `&production_date=eq.${date}&kind=eq.${kind}&order=created_at.asc,id.asc`,
+      { headers: sbHeaders(), cache: "no-store" },
+    );
+    if (!res.ok) return json({ ok: true, source: "not_connected", entries: {} });
+    const entries: Record<string, { qty: number; at: string }[]> = {};
+    for (const r of (await res.json()) as Row[]) {
+      const k = `${r.job_key}|${r.batch}`;
+      (entries[k] = entries[k] || []).push({ qty: Number(r.qty), at: r.client_at || r.created_at });
+    }
+    return json({ ok: true, source: "server", entries });
+  } catch {
+    return json({ ok: true, source: "not_connected", entries: {} });
+  }
+}
+
+type InEntry = { item_code?: unknown; item_name?: unknown; batch?: unknown; challan_wip?: unknown; at?: unknown };
 
 export async function POST(req: Request) {
-  // Only an authed admin may ever write; otherwise inert (no write).
-  const gate = await requireAdmin(req);
-  if (!authEnforced() || !gate.ok || !gate.authed) {
-    return json({ ok: true, saved: false, source: "not_connected" });
-  }
-  if (!SUPABASE_URL || !SERVICE_KEY) {
-    return json({ ok: true, saved: false, source: "not_connected" });
-  }
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: true, saved: false, source: "not_connected" });
 
-  let body: { date?: unknown; entries?: unknown };
+  let body: { date?: unknown; entries?: unknown; kind?: unknown };
   try {
     body = await req.json();
   } catch {
     return json({ ok: false, error: "bad_json" }, 400);
   }
-
   const date = typeof body?.date === "string" ? body.date : "";
-  const rawEntries = Array.isArray(body?.entries) ? (body!.entries as InEntry[]) : [];
-  if (!DATE_RE.test(date) || rawEntries.length === 0) {
-    return json({ ok: false, error: "bad_input" }, 400);
-  }
+  const kind = kindOf(body?.kind);
+  const raw = Array.isArray(body?.entries) ? (body.entries as InEntry[]) : [];
+  if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
+  if (raw.length === 0 || raw.length > MAX_ENTRIES) return json({ ok: false, error: "bad_input" }, 400);
 
-  // Validate / normalise. Batch 1..3, challan a finite non-negative number.
-  const rows: {
-    production_date: string;
-    item_code: string;
-    item_name: string | null;
-    batch: number;
-    challan_wip: number;
-    entered_by: string | null;
-  }[] = [];
-  for (const e of rawEntries) {
-    const item_code = typeof e.item_code === "string" ? e.item_code.trim() : "";
+  const rows = [];
+  for (const e of raw) {
+    const key = typeof e.item_code === "string" ? e.item_code.trim() : "";
+    const name = typeof e.item_name === "string" ? e.item_name.trim().slice(0, 300) : null;
     const batch = Number(e.batch);
-    const challan = Number(e.challan_wip);
-    if (!item_code || !(batch >= 1 && batch <= 3) || !Number.isFinite(challan) || challan < 0) {
+    const qty = Number(e.challan_wip);
+    const at = typeof e.at === "string" && Number.isFinite(Date.parse(e.at)) ? new Date(e.at).toISOString() : null;
+    if (!key || key.length > 300 || !Number.isInteger(batch) || batch < 1 || batch > 50 || !Number.isFinite(qty) || qty <= 0 || qty >= 1e8) {
       return json({ ok: false, error: "bad_entry" }, 400);
     }
-    rows.push({
-      production_date: date,
-      item_code,
-      item_name: typeof e.item_name === "string" ? e.item_name : null,
-      batch,
-      challan_wip: challan,
-      entered_by: gate.email || null,
-    });
+    rows.push({ production_date: date, kind, job_key: key, job_name: name, batch, qty, client_at: at });
   }
 
   try {
-    // Upsert on (production_date, item_code, batch) so a re-submit updates in place.
-    const res = await fetch(
-      `${SUPABASE_URL.replace(/\/$/, "")}/rest/v1/wip_entries?on_conflict=production_date,item_code,batch`,
-      {
-        method: "POST",
-        headers: {
-          apikey: SERVICE_KEY,
-          authorization: `Bearer ${SERVICE_KEY}`,
-          "content-type": "application/json",
-          Prefer: "resolution=merge-duplicates,return=minimal",
-        },
-        body: JSON.stringify(rows),
-        cache: "no-store",
-      },
-    );
-    if (!res.ok) {
-      // Table missing / not migrated yet => treat as not connected, write nothing.
-      return json({ ok: true, saved: false, source: "not_connected" });
-    }
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${TABLE}`, {
+      method: "POST",
+      headers: sbHeaders({ "content-type": "application/json", Prefer: "return=minimal" }),
+      body: JSON.stringify(rows),
+      cache: "no-store",
+    });
+    if (!res.ok) return json({ ok: true, saved: false, source: "not_connected" });
     return json({ ok: true, saved: true, count: rows.length });
   } catch {
     return json({ ok: true, saved: false, source: "not_connected" });

@@ -33,12 +33,12 @@ create table if not exists public.wip_entries (
   production_date date    not null,
   item_code       text    not null,
   item_name       text,
-  batch           smallint not null,           -- 1..3
+  batch           smallint not null,           -- 1..20 (Process Flow jobs can have 6-7 batches)
   challan_wip     numeric not null,
   entered_by      text,                         -- admin email (from the dashboard gate)
   entered_at      timestamptz not null default now(),
   primary key (production_date, item_code, batch),   -- re-submit updates in place (upsert target)
-  constraint wip_entries_batch_ck check (batch between 1 and 3),
+  constraint wip_entries_batch_ck check (batch between 1 and 20),
   constraint wip_entries_challan_ck check (challan_wip >= 0)
 );
 

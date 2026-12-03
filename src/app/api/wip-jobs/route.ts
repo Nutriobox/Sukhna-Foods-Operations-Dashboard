@@ -56,6 +56,191 @@ type CacheRow = {
   synced_at: string | null;
 };
 
+type FlowRow = {
+  job_name: string;
+  batch: string;
+  production_date: string;
+  issued: boolean;
+  synced_at: string | null;
+};
+
+type JobOut = {
+  code: string;
+  name: string;
+  batch?: string;
+  issue_to_production?: boolean;
+  ideal_wip?: number | null; // per batch, from the BOM's Stage-1 output (pact_bom_ideal)
+  ideal_unit?: string | null;
+  bom_code?: string | null;
+  punched_wip?: number | null; // PACT "Receipt From Production - WIP" total for this job + batch
+  punched_docs?: number | null; // number of RFP vouchers summed
+  challans?: RfpEntry[] | null; // each PACT RFP voucher for this batch (= a challan), oldest first
+  // FG side (FG receipts page): BOM last-stage output, PACT FG receipts, dashboard entries.
+  ideal_fg?: number | null;
+  ideal_fg_unit?: string | null;
+  punched_fg?: number | null;
+  punched_fg_docs?: number | null;
+  fg_challans?: RfpEntry[] | null;
+  wip_entered?: number | null; // total WIP challans entered on the dashboard for this batch
+};
+type RfpEntry = { doc: string; date: string; qty: number };
+
+// Punched WIP from PACT (pact_wip_receipts, filled from the BI report "List of Receipt From
+// Production - WIP"). Keyed by exact job name + batch number; several RFP vouchers add up.
+const batchNo = (b: string) => parseInt(String(b || "").replace(/\D+/g, ""), 10) || 1;
+type Punched = { qty: number; docs: number; entries: RfpEntry[] };
+// WIP: pact_wip_receipts (Stage 1). FG: pact_fg_receipts ("List of FG Receipt From Productions").
+async function punchedByJobBatch(table = "pact_wip_receipts?select=job_name,batch_no,qty,docs,entries&stage=eq.Stage%201"): Promise<Map<string, Punched>> {
+  const out = new Map<string, Punched>();
+  try {
+    const r = await sb(table);
+    if (r.ok) {
+      type Row = { job_name: string; batch_no: number; qty: number; docs: number; entries: RfpEntry[] | null };
+      for (const p of (await r.json()) as Row[]) {
+        const k = `${p.job_name.trim().toUpperCase()}|${p.batch_no}`;
+        const e = out.get(k) || { qty: 0, docs: 0, entries: [] };
+        e.qty += Number(p.qty) || 0;
+        e.docs += Number(p.docs) || 0;
+        if (Array.isArray(p.entries)) e.entries.push(...p.entries);
+        out.set(k, e);
+      }
+      for (const e of out.values()) {
+        e.entries.sort((a, b) => (a.date + a.doc).localeCompare(b.date + b.doc, undefined, { numeric: true }));
+      }
+    }
+  } catch {
+    /* Punched from PACT is optional; the page falls back to Challan entries */
+  }
+  return out;
+}
+
+// Job name -> product/BOM name. PACT job names are typed by hand, e.g.
+//   "PIZZA BASE (150 GMS/4 PCS) 03-12-2026 2-batch"
+//   "Created by AI - 65 MASALA (1 KG) 01-12-2026 1BATCH"
+//   "PANEER G+(2 KG) 5 Batch 02-12-2026" / "ALFREDO SAUCE ... Batch-1"
+//   "PERI PERI YOGURT DIP (500 GMS 29-11-2026 1-batch"   (missing ")")
+// Drop the "Created by AI -" prefix, cut at the first date / batch / carton token,
+// close any unbalanced "(", then compare case- and space-insensitively.
+function productKey(name: string): string {
+  let s = String(name || "").replace(/^\s*created by ai\s*-\s*/i, "");
+  s = s.replace(
+    /\s+(?:\d{1,2}-[\d`-]*\d{2}\b|\d+(?:\.\d+)?\s*-?\s*batch|batch|\d+\s*-?\s*carton|carton\s+second|secondary\s+carton).*$/i,
+    "",
+  );
+  const open = (s.match(/\(/g) || []).length - (s.match(/\)/g) || []).length;
+  if (open > 0) s += ")".repeat(open);
+  return s
+    .toUpperCase()
+    .replace(/\s+/g, " ")
+    .replace(/\s*([()\/-])\s*/g, "$1")
+    .replace(/[.\s]+$/, "")
+    .trim();
+}
+
+type BomIdeal = {
+  bom_code: string; bom_name: string; ideal_qty: number; unit: string | null;
+  fg_qty: number | null; fg_unit: string | null;
+};
+async function bomIdealByProduct(): Promise<Map<string, BomIdeal>> {
+  const out = new Map<string, BomIdeal>();
+  try {
+    let r = await sb("pact_bom_ideal?select=bom_code,bom_name,ideal_qty,unit,fg_qty,fg_unit");
+    if (!r.ok) r = await sb("pact_bom_ideal?select=bom_code,bom_name,ideal_qty,unit"); // before the FG columns exist
+    if (r.ok) for (const b of (await r.json()) as BomIdeal[]) out.set(productKey(b.bom_name), b);
+  } catch {
+    /* Ideal is optional; the list still works without it */
+  }
+  return out;
+}
+
+// WIP challans entered on the dashboard (wip_challan_entries, kind wip), summed per
+// "date|jobKey|batch". The FG page uses it to open a batch once its WIP is done.
+async function wipEnteredByDateJobBatch(dates: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!dates.length) return out;
+  try {
+    const r = await sb(
+      `wip_challan_entries?select=production_date,job_key,batch,qty&kind=eq.wip&production_date=in.(${dates.join(",")})`,
+    );
+    if (r.ok) {
+      for (const e of (await r.json()) as { production_date: string; job_key: string; batch: number; qty: number }[]) {
+        const k = `${e.production_date}|${e.job_key}|${e.batch}`;
+        out.set(k, (out.get(k) || 0) + (Number(e.qty) || 0));
+      }
+    }
+  } catch {
+    /* optional */
+  }
+  return out;
+}
+
+// Preferred source: the Process Flow Report cache (one row per Job + Batch +
+// Production Date, with Issue To Production). Returns null when that table is
+// missing or empty, so the route falls back to the plain Jobs cache.
+async function fromProcessFlow() {
+  const res = await sb(
+    "pact_process_flow_cache?select=job_name,batch,production_date,issued,synced_at&order=production_date.desc,job_name.asc,batch.asc",
+  );
+  if (!res.ok) return null;
+  const rows = (await res.json()) as FlowRow[];
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+
+  // Job code by name, from the Jobs cache (same PACT job names), for the Code column.
+  const dates = [...new Set(rows.map((r) => r.production_date))];
+  const codeByName = new Map<string, string>();
+  try {
+    const jr = await sb(
+      `pact_jobs_cache?select=job_code,name&production_date=in.(${dates.join(",")})`,
+    );
+    if (jr.ok) {
+      for (const j of (await jr.json()) as { job_code: string; name: string | null }[]) {
+        if (j.name) codeByName.set(j.name.trim().toUpperCase(), j.job_code);
+      }
+    }
+  } catch {
+    /* codes are cosmetic; names still show */
+  }
+
+  const [ideal, punched, punchedFg, entered] = await Promise.all([
+    bomIdealByProduct(),
+    punchedByJobBatch(),
+    punchedByJobBatch("pact_fg_receipts?select=job_name,batch_no,qty,docs,entries"),
+    wipEnteredByDateJobBatch(dates),
+  ]);
+  const byDate = new Map<string, { date: string; code: string; jobs: JobOut[] }>();
+  let lastSynced = "";
+  for (const r of rows) {
+    if (r.synced_at && r.synced_at > lastSynced) lastSynced = r.synced_at;
+    if (!byDate.has(r.production_date)) byDate.set(r.production_date, { date: r.production_date, code: "", jobs: [] });
+    const bom = ideal.get(productKey(r.job_name));
+    const jk = `${r.job_name.trim().toUpperCase()}|${batchNo(r.batch)}`;
+    const pun = punched.get(jk);
+    const fg = punchedFg.get(jk);
+    const code = codeByName.get(r.job_name.trim().toUpperCase()) || "";
+    const ent = entered.get(`${r.production_date}|${code || r.job_name}|${batchNo(r.batch)}`);
+    byDate.get(r.production_date)!.jobs.push({
+      code,
+      name: r.job_name,
+      batch: r.batch,
+      issue_to_production: !!r.issued,
+      ideal_wip: bom ? Number(bom.ideal_qty) : null,
+      ideal_unit: bom ? bom.unit : null,
+      bom_code: bom ? bom.bom_code : null,
+      punched_wip: pun ? Math.round(pun.qty * 1000) / 1000 : null,
+      punched_docs: pun ? pun.docs : null,
+      challans: pun && pun.entries.length ? pun.entries : null,
+      ideal_fg: bom && bom.fg_qty !== null && bom.fg_qty !== undefined ? Number(bom.fg_qty) : null,
+      ideal_fg_unit: bom ? bom.fg_unit || null : null,
+      punched_fg: fg ? Math.round(fg.qty * 1000) / 1000 : null,
+      punched_fg_docs: fg ? fg.docs : null,
+      fg_challans: fg && fg.entries.length ? fg.entries : null,
+      wip_entered: ent || null,
+    });
+  }
+  const jobs = [...byDate.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
+  return { ok: true, source: "pact", report: "process_flow", last_synced: lastSynced || null, jobs };
+}
+
 export async function GET() {
   // Public read-only: the Jobs list (codes/names/dates, no PII) is served to
   // everyone so the live page shows cached PACT jobs without a login.
@@ -64,6 +249,9 @@ export async function GET() {
   }
 
   try {
+    const flow = await fromProcessFlow().catch(() => null);
+    if (flow) return json(flow);
+
     const res = await sb(
       "pact_jobs_cache?select=job_code,order_code,name,production_date,synced_at&order=production_date.desc,job_code.desc",
     );
