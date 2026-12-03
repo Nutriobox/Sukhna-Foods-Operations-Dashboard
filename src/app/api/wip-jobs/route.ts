@@ -75,6 +75,13 @@ type JobOut = {
   punched_wip?: number | null; // PACT "Receipt From Production - WIP" total for this job + batch
   punched_docs?: number | null; // number of RFP vouchers summed
   challans?: RfpEntry[] | null; // each PACT RFP voucher for this batch (= a challan), oldest first
+  // FG side (FG receipts page): BOM last-stage output, PACT FG receipts, dashboard entries.
+  ideal_fg?: number | null;
+  ideal_fg_unit?: string | null;
+  punched_fg?: number | null;
+  punched_fg_docs?: number | null;
+  fg_challans?: RfpEntry[] | null;
+  wip_entered?: number | null; // total WIP challans entered on the dashboard for this batch
 };
 type RfpEntry = { doc: string; date: string; qty: number };
 
@@ -82,10 +89,11 @@ type RfpEntry = { doc: string; date: string; qty: number };
 // Production - WIP"). Keyed by exact job name + batch number; several RFP vouchers add up.
 const batchNo = (b: string) => parseInt(String(b || "").replace(/\D+/g, ""), 10) || 1;
 type Punched = { qty: number; docs: number; entries: RfpEntry[] };
-async function punchedByJobBatch(): Promise<Map<string, Punched>> {
+// WIP: pact_wip_receipts (Stage 1). FG: pact_fg_receipts ("List of FG Receipt From Productions").
+async function punchedByJobBatch(table = "pact_wip_receipts?select=job_name,batch_no,qty,docs,entries&stage=eq.Stage%201"): Promise<Map<string, Punched>> {
   const out = new Map<string, Punched>();
   try {
-    const r = await sb("pact_wip_receipts?select=job_name,batch_no,qty,docs,entries&stage=eq.Stage%201");
+    const r = await sb(table);
     if (r.ok) {
       type Row = { job_name: string; batch_no: number; qty: number; docs: number; entries: RfpEntry[] | null };
       for (const p of (await r.json()) as Row[]) {
@@ -129,14 +137,39 @@ function productKey(name: string): string {
     .trim();
 }
 
-type BomIdeal = { bom_code: string; bom_name: string; ideal_qty: number; unit: string | null };
+type BomIdeal = {
+  bom_code: string; bom_name: string; ideal_qty: number; unit: string | null;
+  fg_qty: number | null; fg_unit: string | null;
+};
 async function bomIdealByProduct(): Promise<Map<string, BomIdeal>> {
   const out = new Map<string, BomIdeal>();
   try {
-    const r = await sb("pact_bom_ideal?select=bom_code,bom_name,ideal_qty,unit");
+    let r = await sb("pact_bom_ideal?select=bom_code,bom_name,ideal_qty,unit,fg_qty,fg_unit");
+    if (!r.ok) r = await sb("pact_bom_ideal?select=bom_code,bom_name,ideal_qty,unit"); // before the FG columns exist
     if (r.ok) for (const b of (await r.json()) as BomIdeal[]) out.set(productKey(b.bom_name), b);
   } catch {
     /* Ideal is optional; the list still works without it */
+  }
+  return out;
+}
+
+// WIP challans entered on the dashboard (wip_challan_entries, kind wip), summed per
+// "date|jobKey|batch". The FG page uses it to open a batch once its WIP is done.
+async function wipEnteredByDateJobBatch(dates: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!dates.length) return out;
+  try {
+    const r = await sb(
+      `wip_challan_entries?select=production_date,job_key,batch,qty&kind=eq.wip&production_date=in.(${dates.join(",")})`,
+    );
+    if (r.ok) {
+      for (const e of (await r.json()) as { production_date: string; job_key: string; batch: number; qty: number }[]) {
+        const k = `${e.production_date}|${e.job_key}|${e.batch}`;
+        out.set(k, (out.get(k) || 0) + (Number(e.qty) || 0));
+      }
+    }
+  } catch {
+    /* optional */
   }
   return out;
 }
@@ -168,16 +201,25 @@ async function fromProcessFlow() {
     /* codes are cosmetic; names still show */
   }
 
-  const [ideal, punched] = await Promise.all([bomIdealByProduct(), punchedByJobBatch()]);
+  const [ideal, punched, punchedFg, entered] = await Promise.all([
+    bomIdealByProduct(),
+    punchedByJobBatch(),
+    punchedByJobBatch("pact_fg_receipts?select=job_name,batch_no,qty,docs,entries"),
+    wipEnteredByDateJobBatch(dates),
+  ]);
   const byDate = new Map<string, { date: string; code: string; jobs: JobOut[] }>();
   let lastSynced = "";
   for (const r of rows) {
     if (r.synced_at && r.synced_at > lastSynced) lastSynced = r.synced_at;
     if (!byDate.has(r.production_date)) byDate.set(r.production_date, { date: r.production_date, code: "", jobs: [] });
     const bom = ideal.get(productKey(r.job_name));
-    const pun = punched.get(`${r.job_name.trim().toUpperCase()}|${batchNo(r.batch)}`);
+    const jk = `${r.job_name.trim().toUpperCase()}|${batchNo(r.batch)}`;
+    const pun = punched.get(jk);
+    const fg = punchedFg.get(jk);
+    const code = codeByName.get(r.job_name.trim().toUpperCase()) || "";
+    const ent = entered.get(`${r.production_date}|${code || r.job_name}|${batchNo(r.batch)}`);
     byDate.get(r.production_date)!.jobs.push({
-      code: codeByName.get(r.job_name.trim().toUpperCase()) || "",
+      code,
       name: r.job_name,
       batch: r.batch,
       issue_to_production: !!r.issued,
@@ -187,6 +229,12 @@ async function fromProcessFlow() {
       punched_wip: pun ? Math.round(pun.qty * 1000) / 1000 : null,
       punched_docs: pun ? pun.docs : null,
       challans: pun && pun.entries.length ? pun.entries : null,
+      ideal_fg: bom && bom.fg_qty !== null && bom.fg_qty !== undefined ? Number(bom.fg_qty) : null,
+      ideal_fg_unit: bom ? bom.fg_unit || null : null,
+      punched_fg: fg ? Math.round(fg.qty * 1000) / 1000 : null,
+      punched_fg_docs: fg ? fg.docs : null,
+      fg_challans: fg && fg.entries.length ? fg.entries : null,
+      wip_entered: ent || null,
     });
   }
   const jobs = [...byDate.values()].sort((a, b) => (a.date < b.date ? 1 : -1));

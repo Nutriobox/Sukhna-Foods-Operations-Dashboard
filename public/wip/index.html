@@ -241,7 +241,7 @@
       <div class="sec">Production</div>
       <button class="nav" data-view="overview" onclick="showView('overview')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span><span class="lbl">Overview</span></button>
       <button class="nav on" data-view="wip" onclick="wipHome()"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/></svg></span><span class="lbl">WIP receipts</span><span class="cnt">&ndash;</span></button>
-      <button class="nav" data-view="fg" onclick="showView('fg')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><span class="lbl">FG receipts</span><span class="cnt">&ndash;</span></button>
+      <button class="nav" data-view="fg" onclick="fgHome()"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><span class="lbl">FG receipts</span><span class="cnt">&ndash;</span></button>
       <button class="nav" data-view="pending" onclick="showView('pending')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span class="lbl">Pending jobs</span><span class="cnt">&ndash;</span></button>
       <button class="nav" data-view="posted" onclick="showView('posted')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg></span><span class="lbl">Posted</span><span class="cnt">&ndash;</span></button>
       <div class="spacer"></div>
@@ -273,7 +273,7 @@
 
       <!-- ===== PAGE 1: Jobs list (date list, Jobs-screen style) ===== -->
       <div id="wipList">
-        <div class="crumbs">Production / WIP receipts</div>
+        <div class="crumbs">Production / <span class="wkName">WIP receipts</span></div>
         <div class="h2">Jobs <span class="chip" id="wipSourceChip">sample data</span></div>
         <div id="wipSource" class="foot" style="margin:4px 0 0"></div>
         <div class="jtoolbar">
@@ -283,7 +283,7 @@
         </div>
         <div id="wipUnavailable" class="empty" style="display:none"></div>
         <table class="jtab" id="wipTable">
-          <thead><tr><th>Code</th><th>Name</th><th>Batch No.</th><th>Issue To Production</th><th>Production Date</th></tr></thead>
+          <thead><tr><th>Code</th><th>Name</th><th>Batch No.</th><th id="wipIssueTh">Issue To Production</th><th>Production Date</th></tr></thead>
           <tbody id="wipListBody"></tbody>
         </table>
         <p class="foot" id="wipListFoot" style="margin-top:10px"></p>
@@ -295,9 +295,9 @@
           <h2 id="wipPrintTitle" style="margin:0 0 2px;font-size:18px">Sukhna &mdash; WIP sheet (sample draft)</h2>
           <div id="wipPrintDate" style="font-size:13px;color:#555"></div>
         </div>
-        <button class="btn" style="margin-bottom:12px" onclick="location.hash=''"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg> Back to jobs</button>
-        <div class="crumbs">Production / WIP receipts / <span id="wipEntryDate"></span></div>
-        <div class="h2">Receipt From Production &mdash; WIP <span class="chip" id="wipEntryChip">sample data &middot; local draft</span></div>
+        <button class="btn" style="margin-bottom:12px" onclick="location.hash=wkHash('')"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg> Back to jobs</button>
+        <div class="crumbs">Production / <span class="wkName">WIP receipts</span> / <span id="wipEntryDate"></span></div>
+        <div class="h2"><span id="wipEntryTitle">Receipt From Production &mdash; WIP</span> <span class="chip" id="wipEntryChip">sample data &middot; local draft</span></div>
 
         <div id="wipDayNote" class="foot" style="margin:2px 0 8px"></div>
 
@@ -639,23 +639,23 @@
       job.batches.sort(function(a,b){ return String(a.batch||'').localeCompare(String(b.batch||''), undefined, { numeric:true }); });
       // Editable on ANY date (owner, 2026-12-03): a batch that is issued but has no PACT challan yet.
       var anyEditable = job.batches.some(function(b){
-        return (b.issue_to_production === true || b.issue_to_production === 'Yes') && !(Array.isArray(b.challans) && b.challans.length);
+        var c = wkB(b).challans; return wkOpen(b) && !(Array.isArray(c) && c.length);
       });
       job.batches.forEach(function(b, k){
-        var issued = (b.issue_to_production === true || b.issue_to_production === 'Yes');
+        var issued = wkOpen(b), F = wkB(b);
         var bn = parseInt(String(b.batch || '').replace(/\D+/g, ''), 10) || 1;
         var idx = wipJobRows.length;
         var entries = wipJobEntries(drafts[key + '|' + bn]);
-        var ideal = (b.ideal_wip === null || b.ideal_wip === undefined || b.ideal_wip === '') ? null : Number(b.ideal_wip);
-        var unit = b.ideal_unit || '';
-        var pact = (b.punched_wip === null || b.punched_wip === undefined || b.punched_wip === '') ? null : Number(b.punched_wip);
+        var ideal = (F.ideal === null || F.ideal === undefined || F.ideal === '') ? null : Number(F.ideal);
+        var unit = F.unit || '';
+        var pact = (F.punched === null || F.punched === undefined || F.punched === '') ? null : Number(F.punched);
         wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
-                          pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: b.punched_docs || 0 });
+                          pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0 });
         // Challan WIP cell (owner, 2026-12-03: "fetch from PACT and apply to all dates"):
         //  - batch punched in PACT -> list each RFP voucher (= challan) from PACT, any date, read-only
         //  - issued, not in PACT   -> input for the next challan (+ challans already entered here), any date
         //  - not issued            -> challans entered here (if any), locked
-        var chal = Array.isArray(b.challans) && b.challans.length ? b.challans : null;
+        var chal = Array.isArray(F.challans) && F.challans.length ? F.challans : null;
         var chalCell;
         if (chal) {
           chalCell = wipChallanList(chal.map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') }; }), unit);
@@ -670,7 +670,7 @@
             + ' value="" oninput="wipJobInput(this)" placeholder="0">'
             + '<div id="jlist-' + idx + '">' + wipJobListHtml(entries, unit) + '</div>';
         }
-        var state = chal ? ['pact', 'In PACT'] : (!issued ? ['lock', 'Not issued'] : ['open', 'Open']);
+        var state = chal ? ['pact', 'In PACT'] : (!issued ? ['lock', (WK === 'fg' && wkIssued(b)) ? 'WIP not done' : 'Not issued'] : ['open', 'Open']);
         body += '<tr class="brow b-' + state[0] + '">'
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
           + '<span class="bst ' + state[0] + '">' + state[1] + '</span></div></div></td>'
@@ -696,7 +696,7 @@
         +   '<div class="jsaved" id="jsaved-' + jIdx + '"></div>'
         + '</div></div>'
         + '<div class="jprog"><div class="jbar"><i id="jbar-' + jIdx + '"></i></div><span id="jpct-' + jIdx + '"></span></div>'
-        + '<div class="jscroll"><table class="wtab itab"><thead><tr><th>Batch</th><th class="num">Ideal WIP</th><th>Challan WIP</th><th class="num">Punched WIP</th><th class="num">Pending</th></tr></thead>'
+        + '<div class="jscroll"><table class="wtab itab"><thead><tr><th>Batch</th><th class="num">Ideal ' + wkL() + '</th><th>Challan ' + wkL() + '</th><th class="num">Punched ' + wkL() + '</th><th class="num">Pending</th></tr></thead>'
         + '<tbody>' + body + '</tbody></table></div></section>';
     });
     document.getElementById('wipItems').innerHTML = cards;
@@ -704,8 +704,10 @@
     document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
       + 'Batches are from PACT Process Flow (read-only). '
       + (ro ? 'Past date &mdash; batches already punched in PACT are read-only; the others can still be entered. ' : '')
-      + 'Enter each new <b>Challan WIP</b> as it is ready, then <b>Submit &amp; Print</b>. '
-      + '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = PACT &ldquo;Receipt From Production &ndash; WIP&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.';
+      + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready, then <b>Submit &amp; Print</b>. '
+      + (WK === 'fg'
+        ? '<b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.'
+        : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = PACT &ldquo;Receipt From Production &ndash; WIP&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.');
     wipJobMode = true;
     wipJobGate();
     wipJobPending();
@@ -721,13 +723,41 @@
   //   Punched WIP = running total of all Challan entries for that batch
   //   Pending     = Ideal − Punched
   // e.g. Ideal 2500: Challan 300 → Punched 300, Pending 2200; then Challan 400 → Punched 700, Pending 1800.
-  var LS_JOBS = 'sukhna_wip_jobs_v2';   // { date: { "key|batch": [ {qty, at}, ... ] } }
+  var LS_JOBS = 'sukhna_wip_jobs_v2';   // { date: { "key|batch": [ {qty, at}, ... ] } }  (FG page: sukhna_fg_jobs_v1)
+
+  /* ---- WIP / FG mode (owner 2026-12-03: FG receipts work the same as WIP) ----
+     WK = 'wip' (WIP receipts) or 'fg' (FG receipts). FG uses the BOM's last-stage output as
+     Ideal, PACT "FG Receipt from Production" as Punched, and opens a batch only once its WIP
+     is done (WIP punched in PACT or WIP challans entered here). */
+  var WK = 'wip';
+  function wkL(){ return WK === 'fg' ? 'FG' : 'WIP'; }
+  function wkB(b){
+    return WK === 'fg'
+      ? { ideal: b.ideal_fg, unit: b.ideal_fg_unit, punched: b.punched_fg, docs: b.punched_fg_docs, challans: b.fg_challans }
+      : { ideal: b.ideal_wip, unit: b.ideal_unit, punched: b.punched_wip, docs: b.punched_docs, challans: b.challans };
+  }
+  function wkIssued(b){ return b.issue_to_production === true || b.issue_to_production === 'Yes'; }
+  function wkWipDone(b){ return (Number(b.punched_wip) || 0) > 0 || (Number(b.wip_entered) || 0) > 0; }
+  function wkOpen(b){ return wkIssued(b) && (WK !== 'fg' || wkWipDone(b)); }
+  function wkHash(rest){ return '#' + (WK === 'fg' ? 'fg' + (rest ? '&' : '') : '') + (rest || ''); }
+  function wipSetKind(k){
+    WK = (k === 'fg') ? 'fg' : 'wip';
+    wipServer = wipServerAll[WK];
+    LS_JOBS = WK === 'fg' ? 'sukhna_fg_jobs_v1' : 'sukhna_wip_jobs_v2';
+    document.querySelectorAll('.wkName').forEach(function(e){ e.textContent = WK === 'fg' ? 'FG receipts' : 'WIP receipts'; });
+    var t = document.getElementById('wipEntryTitle'); if (t) t.innerHTML = WK === 'fg' ? 'FG Receipt from Production' : 'Receipt From Production &mdash; WIP';
+    var th = document.getElementById('wipIssueTh'); if (th) th.textContent = WK === 'fg' ? 'Ready for FG' : 'Issue To Production';
+    document.querySelectorAll('.nav').forEach(function(b){
+      var v = b.getAttribute('data-view');
+      if (v === 'wip' || v === 'fg') b.classList.toggle('on', v === WK && document.getElementById('view-wip').classList.contains('on'));
+    });
+  }
   function wipJobDraftsAll(){
     var all = {};
     try { all = JSON.parse(localStorage.getItem(LS_JOBS) || '{}') || {}; } catch(e){ all = {}; }
     // One-time carry-over of v1 (single value per batch) as a first entry.
     try {
-      var v1 = JSON.parse(localStorage.getItem('sukhna_wip_jobs_v1') || 'null');
+      var v1 = WK === 'wip' ? JSON.parse(localStorage.getItem('sukhna_wip_jobs_v1') || 'null') : null;
       if (v1){
         Object.keys(v1).forEach(function(d){ all[d] = all[d] || {};
           Object.keys(v1[d]).forEach(function(k){ if (!all[d][k] && v1[d][k] !== null && v1[d][k] !== '') all[d][k] = [{ qty: Number(v1[d][k]), at: null }]; }); });
@@ -739,7 +769,8 @@
   // Server store (owner 2026-12-03: entries shared by every computer). /api/wip-entries keeps
   // each challan in Supabase wip_challan_entries. This browser also keeps a copy; an entry not yet
   // on the server (synced !== true) is uploaded the next time the server is reachable.
-  var wipServer = {};          // date -> { "key|batch": [{qty, at}] } once loaded; 'loading' while fetching
+  var wipServerAll = { wip: {}, fg: {} };   // per kind: date -> { "key|batch": [{qty, at}] }; 'loading' while fetching
+  var wipServer = wipServerAll.wip;
   function wipJobDraftsFor(date){
     var local = wipJobDraftsAll()[date] || {};
     var srv = (wipServer[date] && wipServer[date] !== 'loading') ? wipServer[date] : null;
@@ -754,31 +785,33 @@
     return out;
   }
   // Mark local entries as on the server (matched by key + time + qty).
-  function wipMarkSynced(date, list){
-    var all = wipJobDraftsAll(), day = all[date] || {};
+  function wipMarkSynced(date, list, kind){
+    var lsKey = kind === 'fg' ? 'sukhna_fg_jobs_v1' : 'sukhna_wip_jobs_v2', srv = wipServerAll[kind] || {};
+    var all = {}; try { all = JSON.parse(localStorage.getItem(lsKey) || '{}') || {}; } catch(e){ all = {}; }
+    var day = all[date] || {};
     list.forEach(function(x){
       (day[x.k] || []).forEach(function(e){ if (e.synced !== true && e.at === x.at && Number(e.qty) === Number(x.qty)) e.synced = true; });
-      if (wipServer[date] && wipServer[date] !== 'loading') (wipServer[date][x.k] = wipServer[date][x.k] || []).push({ qty: x.qty, at: x.at });
+      if (srv[date] && srv[date] !== 'loading') (srv[date][x.k] = srv[date][x.k] || []).push({ qty: x.qty, at: x.at });
     });
-    all[date] = day; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){}
+    all[date] = day; try { localStorage.setItem(lsKey, JSON.stringify(all)); } catch(e){}
   }
   // POST entries [{k, name, qty, at}] to the server; cb(true) when saved.
   function wipPostEntries(date, list, cb){
     if (!list.length){ cb(true); return; }
     var chunks = []; for (var i = 0; i < list.length; i += 50) chunks.push(list.slice(i, i + 50));
-    var ok = true;
+    var ok = true, kind = WK;
     (function next(n){
       if (n >= chunks.length){ cb(ok); return; }
       var c = chunks[n];
       fetch('/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ date: date, entries: c.map(function(x){
+        body: JSON.stringify({ date: date, kind: kind, entries: c.map(function(x){
           var p = x.k.lastIndexOf('|');
           return { item_code: x.k.slice(0, p), item_name: x.name || null, batch: Number(x.k.slice(p + 1)), challan_wip: Number(x.qty), at: x.at };
         }) }) })
         .then(function(r){ return r.json().catch(function(){ return null; }); })
         .catch(function(){ return null; })
         .then(function(d){
-          if (d && d.ok && d.saved) wipMarkSynced(date, c); else ok = false;
+          if (d && d.ok && d.saved) wipMarkSynced(date, c, kind); else ok = false;
           next(n + 1);
         });
     })(0);
@@ -787,12 +820,15 @@
   function wipServerLoad(date, cb){
     if (wipServer[date] === 'loading') return;
     wipServer[date] = 'loading';
-    fetch('/api/wip-entries?date=' + encodeURIComponent(date), { cache: 'no-store' })
+    var kind = WK;
+    fetch('/api/wip-entries?date=' + encodeURIComponent(date) + '&kind=' + kind, { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); })
       .catch(function(){ return null; })
       .then(function(d){
-        if (!(d && d.ok && d.source === 'server')){ delete wipServer[date]; if (cb) cb(false); return; }
-        wipServer[date] = d.entries || {};
+        var srvK = wipServerAll[kind];
+        if (!(d && d.ok && d.source === 'server')){ delete srvK[date]; if (cb) cb(false); return; }
+        srvK[date] = d.entries || {};
+        if (kind !== WK){ if (cb) cb(false); return; }   // user switched WIP/FG meanwhile
         var all = wipJobDraftsAll(), local = all[date] || {}, pend = [], stamp = new Date().toISOString();
         Object.keys(local).forEach(function(k){
           (local[k] || []).forEach(function(e){
@@ -806,7 +842,11 @@
       });
   }
   // "RFP-26-27/9714" -> "RFP 9714"
-  function wipRfpShort(doc){ var m = String(doc || '').match(/\/(\d+)\s*$/); return m ? 'RFP ' + m[1] : String(doc || 'RFP'); }
+  // "RFP-26-27/9714" -> "RFP 9714"; "FGRN-26-27/501" -> "FGRN 501"
+  function wipRfpShort(doc){
+    var d = String(doc || ''), m = d.match(/\/(\d+)\s*$/), p = d.match(/^([A-Za-z]+)/);
+    return m ? (p ? p[1].toUpperCase() : 'RFP') + ' ' + m[1] : (d || 'RFP');
+  }
   function wipChallanList(list, unit){
     return '<div class="chl">' + list.map(function(c){
       return '<div><b>' + Number(c.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + '</b>'
@@ -857,7 +897,7 @@
       t.punched += punched || 0;
       if (pc){
         var note = '';
-        if (r.pact !== null) note = 'PACT &middot; ' + r.pactDocs + ' RFP';
+        if (r.pact !== null) note = 'PACT &middot; ' + r.pactDocs + (WK === 'fg' ? ' FGRN' : ' RFP');
         else if (r.entries.length || (r.dirty && wipJobVal(i) !== null))
           note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's') + (r.dirty && wipJobVal(i) !== null ? ' + new' : '');
         var pct = r.ideal !== null ? wipPct(punched, r.ideal) : null;
@@ -911,8 +951,8 @@
       touched.push({ r: r, v: v });
     });
     var saved = document.getElementById('jsaved-' + jIdx) || document.getElementById('wipSaved');
-    if (bad){ saved.textContent = 'Challan WIP must be more than 0.'; return; }
-    if (!touched.length){ saved.textContent = 'Enter a new Challan WIP value first.'; return; }
+    if (bad){ saved.textContent = 'Challan ' + wkL() + ' must be more than 0.'; return; }
+    if (!touched.length){ saved.textContent = 'Enter a new Challan ' + wkL() + ' value first.'; return; }
     touched.forEach(function(t){
       t.r.entries.push({ qty: t.v, at: now }); t.r.dirty = false;
       entries.push({ item_code: t.r.key, item_name: t.r.name, batch: t.r.batch, challan_wip: t.v, punched_wip: wipJobSum(t.r) });
@@ -963,7 +1003,7 @@
       if (sr) sr.style.display = 'none';     // wipLoadSheet re-shows it when real items load
       if (oq) oq.style.display = 'none';
       if (chip) chip.style.display = 'none';
-      if (ptitle) ptitle.textContent = 'Sukhna — WIP sheet';
+      if (ptitle) ptitle.textContent = 'Sukhna — ' + wkL() + ' sheet';
       var ror = wipIsReadOnly();
       document.getElementById('wipEntryDate').innerHTML = fmtDate(date) + (ror ? ' <span class="smpl">(past date)</span>' : ' <span class="todaytag">today</span>');
       document.getElementById('wipPrintDate').textContent = 'Date: ' + fmtDate(date) + (ror ? '' : ' (today)');
@@ -1007,11 +1047,13 @@
 
   /* ===== Router: the selected date lives in the URL hash (#date=YYYY-MM-DD) ===== */
   function wipRoute(){
-    var m = location.hash.match(/^#date=(\d{4}-\d{2}-\d{2})(?:&job=(.*))?$/);
-    if (m){
-      var job = null; try { job = m[2] ? decodeURIComponent(m[2]) : null; } catch(e){ job = null; }
+    // #date=…&job=…  (WIP)   |   #fg  /  #fg&date=…&job=…  (FG)
+    var m = location.hash.match(/^#(fg)?&?(?:date=(\d{4}-\d{2}-\d{2})(?:&job=(.*))?)?$/);
+    wipSetKind(m && m[1] ? 'fg' : 'wip');
+    if (m && m[2]){
+      var job = null; try { job = m[3] ? decodeURIComponent(m[3]) : null; } catch(e){ job = null; }
       wipCurrentJob = job;
-      wipShowEntry(m[1]);
+      wipShowEntry(m[2]);
     } else { wipCurrentJob = null; wipShowList(); }
   }
   function wipShowList(){
@@ -1029,7 +1071,12 @@
     document.querySelector('.main').scrollTop = 0;
   }
   function wipHome(){
-    if (location.hash){ location.hash = ''; }     // clears any #date=...; hashchange re-renders if WIP is on
+    if (location.hash){ history.replaceState(null, '', location.pathname + location.search); }
+    showView('wip');
+    wipRoute();
+  }
+  function fgHome(){
+    if (location.hash !== '#fg'){ history.replaceState(null, '', location.pathname + location.search + '#fg'); }
     showView('wip');
     wipRoute();
   }
@@ -1097,16 +1144,16 @@
         + '<td>'+fmtDate(g.date)+(ro?'':'<span class="todaytag">today</span>')+'</td>';
       body.appendChild(tr);
       tr.querySelector('.tri').addEventListener('click', function(ev){ ev.stopPropagation(); wipToggle(g.date); });
-      tr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = '#date=' + g.date; });
+      tr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date); });
 
       if (expanded){
         // One row per job + status (owner, 2026-12-03): batches of the same job with the same
         // colour collapse into one row, e.g. "Batch 1 to 5" green, "Batch 1, 6" red.
         var merged = [], byKey = {};
         (q ? jobMatches : g.jobs).forEach(function(j){
-          var iss = (j.issue_to_production === true || j.issue_to_production === 'Yes');
-          var k = (j.name || '') + '|' + (iss ? 1 : 0);
-          if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, batches: [] }; merged.push(byKey[k]); }
+          var iss = wkOpen(j), why = iss ? '' : ((WK === 'fg' && wkIssued(j)) ? 'wip' : 'issue');
+          var k = (j.name || '') + '|' + (iss ? 1 : 0) + why;
+          if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, why: why, batches: [] }; merged.push(byKey[k]); }
           if (j.batch) byKey[k].batches.push(j.batch);
         });
         merged.forEach(function(j){
@@ -1121,10 +1168,10 @@
             + '<td class="batchno">'+wipBatchLabel(j.batches)+'</td>'
             + '<td>' + (issued
                 ? '<span class="issue-yes">Yes <button type="button" class="editpost">Edit Post</button></span>'
-                : '<span class="issue-no">No (locked)</span>') + '</td>'
+                : '<span class="issue-no">' + (j.why === 'wip' ? 'WIP not done (locked)' : 'No (locked)') + '</span>') + '</td>'
             + '<td>'+fmtDate(g.date)+'</td>';
           if (issued){
-            jr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = '#date=' + g.date + '&job=' + encodeURIComponent(j.name); });
+            jr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date + '&job=' + encodeURIComponent(j.name)); });
           }
           body.appendChild(jr);
         });

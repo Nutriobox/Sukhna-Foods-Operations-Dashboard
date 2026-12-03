@@ -4,8 +4,9 @@
  *
  * Owner decision 2026-12-03: anyone who can open the WIP page may add entries
  * (no login), so the page works on factory computers/phones.
- *   GET  ?date=YYYY-MM-DD  -> { ok, source:"server", entries: { "jobKey|batch": [{qty, at}] } }
- *   POST { date, entries:[{ item_code, item_name, batch, challan_wip, at? }] }
+ *   GET  ?date=YYYY-MM-DD[&kind=fg]  -> { ok, source:"server", entries: { "jobKey|batch": [{qty, at}] } }
+ *   POST { date, kind?, entries:[{ item_code, item_name, batch, challan_wip, at? }] }
+ * kind = "wip" (default, WIP receipts page) or "fg" (FG receipts page).
  *        -> { ok, saved:true, count }  |  { ok:true, saved:false, source:"not_connected" }
  * POST only INSERTS validated rows (append-only); there is no edit or delete path.
  */
@@ -25,6 +26,7 @@ function json(body: unknown, status = 200) {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_ENTRIES = 50;
+const kindOf = (v: unknown) => (v === "fg" ? "fg" : "wip");
 
 // Production dates the page can enter: the last 10 days up to tomorrow (IST-safe margin).
 function dateAllowed(d: string): boolean {
@@ -42,13 +44,15 @@ function sbHeaders(extra: Record<string, string> = {}) {
 type Row = { job_key: string; batch: number; qty: number; client_at: string | null; created_at: string };
 
 export async function GET(req: Request) {
-  const date = new URL(req.url).searchParams.get("date") || "";
+  const sp = new URL(req.url).searchParams;
+  const date = sp.get("date") || "";
+  const kind = kindOf(sp.get("kind"));
   if (!DATE_RE.test(date)) return json({ ok: false, error: "bad_date" }, 400);
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: true, source: "not_connected", entries: {} });
   try {
     const res = await fetch(
       `${SUPABASE_URL}/rest/v1/${TABLE}?select=job_key,batch,qty,client_at,created_at` +
-        `&production_date=eq.${date}&order=created_at.asc,id.asc`,
+        `&production_date=eq.${date}&kind=eq.${kind}&order=created_at.asc,id.asc`,
       { headers: sbHeaders(), cache: "no-store" },
     );
     if (!res.ok) return json({ ok: true, source: "not_connected", entries: {} });
@@ -68,13 +72,14 @@ type InEntry = { item_code?: unknown; item_name?: unknown; batch?: unknown; chal
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: true, saved: false, source: "not_connected" });
 
-  let body: { date?: unknown; entries?: unknown };
+  let body: { date?: unknown; entries?: unknown; kind?: unknown };
   try {
     body = await req.json();
   } catch {
     return json({ ok: false, error: "bad_json" }, 400);
   }
   const date = typeof body?.date === "string" ? body.date : "";
+  const kind = kindOf(body?.kind);
   const raw = Array.isArray(body?.entries) ? (body.entries as InEntry[]) : [];
   if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
   if (raw.length === 0 || raw.length > MAX_ENTRIES) return json({ ok: false, error: "bad_input" }, 400);
@@ -89,7 +94,7 @@ export async function POST(req: Request) {
     if (!key || key.length > 300 || !Number.isInteger(batch) || batch < 1 || batch > 50 || !Number.isFinite(qty) || qty <= 0 || qty >= 1e8) {
       return json({ ok: false, error: "bad_entry" }, 400);
     }
-    rows.push({ production_date: date, job_key: key, job_name: name, batch, qty, client_at: at });
+    rows.push({ production_date: date, kind, job_key: key, job_name: name, batch, qty, client_at: at });
   }
 
   try {
