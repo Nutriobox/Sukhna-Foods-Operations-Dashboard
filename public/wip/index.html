@@ -111,7 +111,65 @@
   .itab .chl{display:flex;flex-direction:column;gap:2px;font-size:13px;line-height:1.35}
   .itab .chl .chn{font-size:11px}
   .itab .chal + .chl, .itab .chal + div > .chl{margin-top:5px}
-  @media print{ .itab tr.noprint{display:none!important} .itab .jsub,.itab .jsaved{display:none!important} }
+  /* ---- Job card (entry page redesign, 2026-12-03) ---- */
+  .jcard{background:#fff;border:1px solid var(--line);border-radius:16px;margin-bottom:16px;overflow:hidden;box-shadow:0 1px 2px rgba(16,24,18,.04),0 6px 18px -10px rgba(16,24,18,.12)}
+  .jhead{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:16px 18px 12px;background:linear-gradient(135deg,#eaf5ee 0%,#f7fbf8 55%,#fff 100%);border-bottom:1px solid var(--line);position:relative}
+  .jhead:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--brand)}
+  .jtitle{flex:1 1 260px;min-width:0}
+  .jname{font-family:"Plus Jakarta Sans",Inter,sans-serif;font-weight:800;font-size:16.5px;line-height:1.3;color:var(--ink)}
+  .jmeta{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+  .jmeta .tag{font-size:11.5px;font-weight:600;color:var(--brand-d);background:#fff;border:1px solid #cfe5d7;border-radius:999px;padding:2px 9px}
+  .jkpis{display:flex;gap:8px;flex-wrap:wrap}
+  .kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:7px 12px;min-width:92px}
+  .kpi > span{display:block;font-size:10.5px;letter-spacing:.5px;text-transform:uppercase;font-weight:800;color:#9aa29b}
+  .kpi b{font-size:17px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--ink)}
+  .kpi b .mut{font-size:11.5px;font-weight:600}
+  .kpi.pend{background:var(--warnbg);border-color:#fcd9b0}
+  .kpi.pend b{color:var(--warn)}
+  .jact{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+  .jact .jsub{padding:9px 16px;font-size:13.5px;border-radius:10px;box-shadow:0 4px 12px -4px rgba(11,122,59,.5)}
+  .jdone{font-size:12px;font-weight:700;color:var(--mut);background:#f3f5f3;border-radius:999px;padding:5px 11px}
+  .jsaved{font-size:11.5px;color:var(--brand-d);font-weight:700;max-width:260px;text-align:right}
+  .jprog{display:flex;align-items:center;gap:10px;padding:10px 18px;border-bottom:1px solid var(--line);font-size:12px;font-weight:700;color:var(--mut)}
+  .jbar{flex:1;height:8px;background:#edf0ed;border-radius:999px;overflow:hidden}
+  .jbar i,.mbar i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#34a46a,var(--brand));transition:width .35s ease}
+  .jbar i.full,.mbar.full i{background:linear-gradient(90deg,#16a34a,#15803d)}
+  .jbar i.over,.mbar.over i{background:linear-gradient(90deg,#f59e0b,#dc2626)}
+  .jscroll{overflow-x:auto}
+  .jcard .itab th{background:#fafbfa;padding:9px 14px}
+  .jcard .itab td{padding:11px 14px;border-bottom:1px solid #f0f2f0}
+  .jcard .itab th.num,.jcard .itab td.num{text-align:right}
+  .jcard .itab tbody tr:hover td{background:#fbfdfb}
+  .brow.b-lock td{background:#fdf7f7}
+  .bcell{display:flex;align-items:center;gap:10px}
+  .bnum{width:30px;height:30px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;background:var(--brand-tint);color:var(--brand-d);flex:none}
+  .b-pact .bnum{background:#e0f2fe;color:#0369a1}
+  .b-lock .bnum{background:#fde8e8;color:#a3262b}
+  .bname{font-weight:700;font-size:13px}
+  .bst{display:inline-block;white-space:nowrap;font-size:10.5px;font-weight:800;letter-spacing:.3px;text-transform:uppercase;border-radius:999px;padding:1px 7px;margin-top:2px}
+  .bst.open{background:#dcfce7;color:#15803d}
+  .bst.pact{background:#e0f2fe;color:#0369a1}
+  .bst.lock{background:#fde8e8;color:#a3262b}
+  .jcard .wtab input.chal{width:110px;font-size:14px;font-weight:700;padding:8px 10px;border-radius:10px;border:1.5px solid #cfd8d1}
+  .jcard .wtab input.chal:not(:disabled){background:#fff}
+  .pq{font-weight:800}
+  .mbar{width:120px;max-width:100%;height:5px;background:#edf0ed;border-radius:999px;overflow:hidden;margin:5px 0 3px auto}
+  .pnote{font-size:11px;color:#9aa29b;font-weight:600}
+  .pnote.neg{color:#b91c1c}
+  .pill{display:inline-block;font-weight:800;font-size:12.5px;border-radius:999px;padding:4px 11px;font-variant-numeric:tabular-nums}
+  .pill .mut{color:inherit;opacity:.7;font-weight:600}
+  .pill.todo{background:var(--warnbg);color:var(--warn);border:1px solid #fcd9b0}
+  .pill.done{background:#dcfce7;color:#15803d;border:1px solid #bbf7d0}
+  .pill.over{background:#fee2e2;color:#b91c1c;border:1px solid #fecaca}
+  @media (max-width:720px){
+    .jhead{padding:14px 14px 12px}
+    .jact{align-items:stretch;width:100%}
+    .jact .jsub{width:100%;justify-content:center}
+    .jsaved{text-align:left;max-width:none}
+    .kpi{flex:1;min-width:0}
+    .jprog{padding:10px 14px}
+  }
+  @media print{ .itab tr.noprint,.jcard.noprint{display:none!important} .itab .jsub,.itab .jsaved,.jact .jsub,.jsaved{display:none!important} .jcard{box-shadow:none;border-color:#ccc} .jhead{background:none} }
   .wtab input.chal:focus{outline:2px solid var(--brand-tint);border-color:var(--brand)}
   .pend.neg{color:#b91c1c;font-weight:800}
   .flag{display:inline-block;font-size:10.5px;font-weight:800;color:var(--warn);background:var(--warnbg);border:1px solid #fed7aa;border-radius:999px;padding:1px 7px;margin-left:6px;white-space:nowrap}
@@ -325,8 +383,6 @@
         <div class="empty">Nothing to configure yet &mdash; this view is part of the layout scaffold.</div>
       </section>
 
-      <p class="foot" style="margin-top:6px">When the walkthrough is captured, each section becomes a real planner (pick Job &rarr; quantity &rarr; submit), posting to
-      <code>/api/wip-inbox</code> &rarr; queue &rarr; the WIP/FG robot &mdash; the same pattern as Sukhna PMR, with strict document numbers, crash-safe ledger markers, holds on unclear results, and duplicate protection.</p>
     </main>
   </div>
 </div>
@@ -571,10 +627,13 @@
       });
     }
     wipJobRows = [];
-    // One table, laid out like the owner's sketch (2026-12-03):
-    //   Item Name (spans its batches) | Batch | Ideal WIP | Challan WIP (input) | Punched WIP | Pending
-    var body = '';
+    // One card per job (owner 2026-12-03: "more attractive"): header with the job's totals and
+    // progress + Submit & Print, then a batch table:
+    //   Batch | Ideal WIP | Challan WIP (input) | Punched WIP (with bar) | Pending
+    var cards = '';
+    var ICO_PRINT = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z"/></svg>';
     order.forEach(function(name, jIdx){
+      var body = '';
       var job = byName[name];
       var key = job.code || job.name;
       job.batches.sort(function(a,b){ return String(a.batch||'').localeCompare(String(b.batch||''), undefined, { numeric:true }); });
@@ -611,27 +670,36 @@
             + ' value="" oninput="wipJobInput(this)" placeholder="0">'
             + '<div id="jlist-' + idx + '">' + wipJobListHtml(entries, unit) + '</div>';
         }
-        if (!issued) chalCell += '<span class="bt-no lk">Not issued &middot; locked</span>';
-        body += '<tr class="jr-' + jIdx + (k === 0 ? ' itfirst' : '') + '">'
-          + (k === 0 ? '<td class="itname" rowspan="' + job.batches.length + '"><div class="nm">' + job.name + '</div>'
-              + (job.code ? '<div class="id">' + job.code + '</div>' : '')
-              + (anyEditable
-                  ? '<button type="button" class="btn prim jsub" onclick="wipJobSubmit(' + jIdx + ')">'
-                    + '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z"/></svg>'
-                    + ' Submit &amp; Print</button>'
-                  : '')
-              + '<div class="jsaved" id="jsaved-' + jIdx + '"></div></td>' : '')
-          + '<td>' + (b.batch || '&mdash;') + '</td>'
+        var state = chal ? ['pact', 'In PACT'] : (!issued ? ['lock', 'Not issued'] : ['open', 'Open']);
+        body += '<tr class="brow b-' + state[0] + '">'
+          + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
+          + '<span class="bst ' + state[0] + '">' + state[1] + '</span></div></div></td>'
           + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + '</td>'
           + '<td>' + chalCell + '</td>'
           + '<td class="num" id="jpunch-' + idx + '">' + dash + '</td>'
           + '<td class="num" id="jpend-' + idx + '">' + dash + '</td>'
           + '</tr>';
       });
+      var nB = job.batches.length;
+      cards += '<section class="jcard jr-' + jIdx + '">'
+        + '<div class="jhead"><div class="jtitle">'
+        +   '<div class="jname">' + job.name + '</div>'
+        +   '<div class="jmeta">' + (job.code ? '<span class="tag">' + job.code + '</span>' : '')
+        +     '<span class="tag">' + fmtDate(date) + '</span><span class="tag">' + nB + ' batch' + (nB === 1 ? '' : 'es') + '</span></div>'
+        + '</div><div class="jkpis">'
+        +   '<div class="kpi"><span>Ideal</span><b id="jkI-' + jIdx + '">&mdash;</b></div>'
+        +   '<div class="kpi"><span>Punched</span><b id="jkP-' + jIdx + '">&mdash;</b></div>'
+        +   '<div class="kpi pend"><span>Pending</span><b id="jkR-' + jIdx + '">&mdash;</b></div>'
+        + '</div>'
+        + '<div class="jact">'
+        +   (anyEditable ? '<button type="button" class="btn prim jsub" onclick="wipJobSubmit(' + jIdx + ')">' + ICO_PRINT + ' Submit &amp; Print</button>' : '<span class="jdone">Read-only &middot; in PACT</span>')
+        +   '<div class="jsaved" id="jsaved-' + jIdx + '"></div>'
+        + '</div></div>'
+        + '<div class="jprog"><div class="jbar"><i id="jbar-' + jIdx + '"></i></div><span id="jpct-' + jIdx + '"></span></div>'
+        + '<div class="jscroll"><table class="wtab itab"><thead><tr><th>Batch</th><th class="num">Ideal WIP</th><th>Challan WIP</th><th class="num">Punched WIP</th><th class="num">Pending</th></tr></thead>'
+        + '<tbody>' + body + '</tbody></table></div></section>';
     });
-    document.getElementById('wipItems').innerHTML = '<div class="witem">'
-      + '<table class="wtab itab"><thead><tr><th>Item Name</th><th>Batch</th><th>Ideal WIP</th><th>Challan WIP</th><th>Punched WIP</th><th>Pending</th></tr></thead>'
-      + '<tbody>' + body + '</tbody></table></div>';
+    document.getElementById('wipItems').innerHTML = cards;
     var gs = document.getElementById('wipGroupSummary'); if (gs) gs.innerHTML = '';
     document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
       + 'Batches are from PACT Process Flow (read-only). '
@@ -778,23 +846,45 @@
     });
   }
   function wipQty(n, unit){ return Number(n).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + (unit ? ' <span class="mut">' + unit + '</span>' : ''); }
+  function wipPct(p, ideal){ return ideal > 0 ? Math.max(0, Math.round(p / ideal * 100)) : 0; }
   function wipJobPending(){
+    var tot = {};   // per job: ideal, punched, unit
     wipJobRows.forEach(function(r, i){
       var pc = document.getElementById('jpunch-' + i), cell = document.getElementById('jpend-' + i);
       var punched = wipJobPunched(i);
+      var t = tot[r.j] = tot[r.j] || { ideal: 0, punched: 0, unit: r.unit, hasIdeal: false };
+      if (r.ideal !== null){ t.ideal += r.ideal; t.hasIdeal = true; }
+      t.punched += punched || 0;
       if (pc){
         var note = '';
         if (r.pact !== null) note = 'PACT &middot; ' + r.pactDocs + ' RFP';
         else if (r.entries.length || (r.dirty && wipJobVal(i) !== null))
-          note = 'Challan &middot; ' + r.entries.length + ' entr' + (r.entries.length === 1 ? 'y' : 'ies') + (r.dirty && wipJobVal(i) !== null ? ' + new' : '');
-        pc.innerHTML = (punched || r.entries.length || r.pact !== null) ? wipQty(punched, r.unit)
-            + (note ? '<div class="mut" style="font-size:11px">' + note + '</div>' : '')
+          note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's') + (r.dirty && wipJobVal(i) !== null ? ' + new' : '');
+        var pct = r.ideal !== null ? wipPct(punched, r.ideal) : null;
+        pc.innerHTML = (punched || r.entries.length || r.pact !== null)
+          ? '<div class="pq">' + wipQty(punched, r.unit) + '</div>'
+            + (pct !== null ? '<div class="mbar' + (pct > 100 ? ' over' : pct >= 100 ? ' full' : '') + '"><i style="width:' + Math.min(pct, 100) + '%"></i></div>' : '')
+            + (note ? '<div class="pnote">' + note + (pct !== null ? ' &middot; ' + pct + '%' : '') + '</div>' : '')
           : '<span class="mut">&mdash;</span>';
       }
       if (!cell) return;
       if (r.ideal === null){ cell.innerHTML = '<span class="mut">&mdash;</span>'; return; }
       var pend = r.ideal - punched;
-      cell.innerHTML = '<span class="pend' + (pend < 0 ? ' neg' : '') + '">' + wipQty(pend, r.unit) + '</span>' + (pend < 0 ? '<span class="flag">over Ideal?</span>' : '');
+      cell.innerHTML = pend === 0
+        ? '<span class="pill done">&#10003; Done</span>'
+        : pend < 0
+          ? '<span class="pill over">' + wipQty(pend, r.unit) + '</span><div class="pnote neg">over Ideal?</div>'
+          : '<span class="pill todo">' + wipQty(pend, r.unit) + '</span>';
+    });
+    Object.keys(tot).forEach(function(j){
+      var t = tot[j], u = t.unit, set = function(id, h){ var e = document.getElementById(id); if (e) e.innerHTML = h; };
+      set('jkI-' + j, t.hasIdeal ? wipQty(t.ideal, u) : '&mdash;');
+      set('jkP-' + j, wipQty(t.punched, u));
+      set('jkR-' + j, t.hasIdeal ? wipQty(t.ideal - t.punched, u) : '&mdash;');
+      var pct = t.hasIdeal ? wipPct(t.punched, t.ideal) : 0;
+      var bar = document.getElementById('jbar-' + j);
+      if (bar){ bar.style.width = Math.min(pct, 100) + '%'; bar.className = pct > 100 ? 'over' : pct >= 100 ? 'full' : ''; }
+      set('jpct-' + j, t.hasIdeal ? pct + '% punched' : 'No Ideal in BOM');
     });
   }
   function wipJobInput(el){
@@ -803,7 +893,7 @@
   }
   // Print just one job: hide every other job's rows while the print dialog is open.
   function wipPrintJob(jIdx){
-    var rows = document.querySelectorAll('#wipItems tbody tr');
+    var rows = document.querySelectorAll('#wipItems .jcard');
     rows.forEach(function(tr){ if (!tr.classList.contains('jr-' + jIdx)) tr.classList.add('noprint'); });
     var done = function(){ rows.forEach(function(tr){ tr.classList.remove('noprint'); }); window.removeEventListener('afterprint', done); };
     window.addEventListener('afterprint', done);
