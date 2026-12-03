@@ -72,7 +72,31 @@ type JobOut = {
   ideal_wip?: number | null; // per batch, from the BOM's Stage-1 output (pact_bom_ideal)
   ideal_unit?: string | null;
   bom_code?: string | null;
+  punched_wip?: number | null; // PACT "Receipt From Production - WIP" total for this job + batch
+  punched_docs?: number | null; // number of RFP vouchers summed
 };
+
+// Punched WIP from PACT (pact_wip_receipts, filled from the BI report "List of Receipt From
+// Production - WIP"). Keyed by exact job name + batch number; several RFP vouchers add up.
+const batchNo = (b: string) => parseInt(String(b || "").replace(/\D+/g, ""), 10) || 1;
+async function punchedByJobBatch(): Promise<Map<string, { qty: number; docs: number }>> {
+  const out = new Map<string, { qty: number; docs: number }>();
+  try {
+    const r = await sb("pact_wip_receipts?select=job_name,batch_no,qty,docs&stage=eq.Stage%201");
+    if (r.ok) {
+      for (const p of (await r.json()) as { job_name: string; batch_no: number; qty: number; docs: number }[]) {
+        const k = `${p.job_name.trim().toUpperCase()}|${p.batch_no}`;
+        const e = out.get(k) || { qty: 0, docs: 0 };
+        e.qty += Number(p.qty) || 0;
+        e.docs += Number(p.docs) || 0;
+        out.set(k, e);
+      }
+    }
+  } catch {
+    /* Punched from PACT is optional; the page falls back to Challan entries */
+  }
+  return out;
+}
 
 // Job name -> product/BOM name. PACT job names are typed by hand, e.g.
 //   "PIZZA BASE (150 GMS/4 PCS) 03-12-2026 2-batch"
@@ -136,13 +160,14 @@ async function fromProcessFlow() {
     /* codes are cosmetic; names still show */
   }
 
-  const ideal = await bomIdealByProduct();
+  const [ideal, punched] = await Promise.all([bomIdealByProduct(), punchedByJobBatch()]);
   const byDate = new Map<string, { date: string; code: string; jobs: JobOut[] }>();
   let lastSynced = "";
   for (const r of rows) {
     if (r.synced_at && r.synced_at > lastSynced) lastSynced = r.synced_at;
     if (!byDate.has(r.production_date)) byDate.set(r.production_date, { date: r.production_date, code: "", jobs: [] });
     const bom = ideal.get(productKey(r.job_name));
+    const pun = punched.get(`${r.job_name.trim().toUpperCase()}|${batchNo(r.batch)}`);
     byDate.get(r.production_date)!.jobs.push({
       code: codeByName.get(r.job_name.trim().toUpperCase()) || "",
       name: r.job_name,
@@ -151,6 +176,8 @@ async function fromProcessFlow() {
       ideal_wip: bom ? Number(bom.ideal_qty) : null,
       ideal_unit: bom ? bom.unit : null,
       bom_code: bom ? bom.bom_code : null,
+      punched_wip: pun ? Math.round(pun.qty * 1000) / 1000 : null,
+      punched_docs: pun ? pun.docs : null,
     });
   }
   const jobs = [...byDate.values()].sort((a, b) => (a.date < b.date ? 1 : -1));

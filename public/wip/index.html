@@ -576,7 +576,9 @@
         var saved = entries.length ? entries[entries.length - 1].qty : null;   // Challan box shows the latest entry
         var ideal = (b.ideal_wip === null || b.ideal_wip === undefined || b.ideal_wip === '') ? null : Number(b.ideal_wip);
         var unit = b.ideal_unit || '';
-        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false });
+        var pact = (b.punched_wip === null || b.punched_wip === undefined || b.punched_wip === '') ? null : Number(b.punched_wip);
+        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
+                          pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: b.punched_docs || 0 });
         body += '<tr class="jr-' + jIdx + (k === 0 ? ' itfirst' : '') + '">'
           + (k === 0 ? '<td class="itname" rowspan="' + job.batches.length + '"><div class="nm">' + job.name + '</div>'
               + (job.code ? '<div class="id">' + job.code + '</div>' : '')
@@ -604,7 +606,7 @@
     document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
       + 'Batches are from PACT Process Flow (read-only). '
       + (ro ? 'Past date &mdash; <b>read-only</b> (closed). ' : 'Enter each new <b>Challan WIP</b> as it is ready, then <b>Submit &amp; Print</b>. ')
-      + '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = total of all Challan entries; <b>Pending</b> = Ideal &minus; Punched.';
+      + '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = PACT &ldquo;Receipt From Production &ndash; WIP&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.';
     wipJobMode = true;
     wipJobGate();
     wipJobPending();
@@ -639,9 +641,12 @@
   function wipJobEntries(v){ return Array.isArray(v) ? v.filter(function(e){ return e && isFinite(Number(e.qty)); }) : []; }
   function wipJobVal(i){ var el = document.getElementById('jchal-' + i); return (!el || el.value === '') ? null : Number(el.value); }
   function wipJobSum(r){ return r.entries.reduce(function(s, e){ return s + Number(e.qty); }, 0); }
-  // Punched shown = saved total + the new Challan being typed (not yet submitted).
+  // Punched WIP (owner, 2026-12-03): taken from PACT when PACT has "Receipt From Production - WIP"
+  // vouchers for this job + batch (sum of RFP Qty). Otherwise = saved Challan total + the new
+  // Challan being typed (not yet submitted).
   function wipJobPunched(i){
     var r = wipJobRows[i]; var v = wipJobVal(i);
+    if (r.pact !== null) return r.pact;
     return wipJobSum(r) + ((r.dirty && v !== null && isFinite(v)) ? v : 0);
   }
   // A batch opens only after the previous issued batch of the same job has a Challan entry.
@@ -664,8 +669,12 @@
       var pc = document.getElementById('jpunch-' + i), cell = document.getElementById('jpend-' + i);
       var punched = wipJobPunched(i);
       if (pc){
-        pc.innerHTML = (punched || r.entries.length) ? wipQty(punched, r.unit)
-            + (r.entries.length ? '<div class="mut" style="font-size:11px">' + r.entries.length + ' entr' + (r.entries.length === 1 ? 'y' : 'ies') + (r.dirty && wipJobVal(i) !== null ? ' + new' : '') + '</div>' : '')
+        var note = '';
+        if (r.pact !== null) note = 'PACT &middot; ' + r.pactDocs + ' RFP';
+        else if (r.entries.length || (r.dirty && wipJobVal(i) !== null))
+          note = 'Challan &middot; ' + r.entries.length + ' entr' + (r.entries.length === 1 ? 'y' : 'ies') + (r.dirty && wipJobVal(i) !== null ? ' + new' : '');
+        pc.innerHTML = (punched || r.entries.length || r.pact !== null) ? wipQty(punched, r.unit)
+            + (note ? '<div class="mut" style="font-size:11px">' + note + '</div>' : '')
           : '<span class="mut">&mdash;</span>';
       }
       if (!cell) return;
