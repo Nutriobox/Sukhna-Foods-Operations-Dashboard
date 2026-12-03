@@ -655,7 +655,9 @@
       var openByDefault = (g.date === TODAY);
       var isOpen = (wipExpanded[g.date] === undefined) ? openByDefault : wipExpanded[g.date];
       var expanded = q ? (jobMatches.length > 0 || isOpen) : isOpen;
-      var sel = (g.date === wipSelectedDate);
+      // No yellow "selected" highlight: after Back to jobs the list must look exactly
+      // like the first load (green Yes / red No rows), per owner 2026-12-03.
+      var sel = false;
       var ro = g.date !== TODAY;
 
       var tr = document.createElement('tr'); tr.className = 'drow' + (sel ? ' sel' : '');
