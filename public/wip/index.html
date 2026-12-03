@@ -347,7 +347,8 @@
      mode it is filled from /api/wip-sheet (empty => "Not connected"/"No items"). */
   var wipItemsData = [];
 
-  function isoDaysAgo(n){ var d=new Date(); d.setDate(d.getDate()-n); return d.toISOString().slice(0,10); }
+  // Local calendar day (IST on plant PCs), not UTC: toISOString() would roll back a day before 05:30 IST.
+  function isoDaysAgo(n){ var d=new Date(); d.setDate(d.getDate()-n); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
   var TODAY = isoDaysAgo(0);
   var DATES = [ { d:TODAY, ro:false }, { d:isoDaysAgo(1), ro:true }, { d:isoDaysAgo(2), ro:true } ];
 
@@ -612,7 +613,10 @@
   var ICO_FOLDER = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
   var ICO_FILE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>';
 
-  function wipToggle(date){ wipExpanded[date] = (wipExpanded[date] === false); wipRenderList(); }
+  function wipToggle(date){
+    var cur = (wipExpanded[date] === undefined) ? (date === TODAY) : wipExpanded[date];
+    wipExpanded[date] = !cur; wipRenderList();
+  }
 
   function wipRenderList(){
     var tbl = document.getElementById('wipTable');
@@ -638,14 +642,19 @@
     if (foot) foot.style.display = '';
     var q = (document.getElementById('wipSearch').value || '').trim().toLowerCase();
     var body = document.getElementById('wipListBody'); body.innerHTML = '';
-    // Current production date only (owner, 2026-12-02); today's folder opens expanded.
-    var groups = wipGroups.filter(function(g){ return g.date === TODAY; });
+    // Last 6 production days (today + 5), newest first (owner, 2026-12-03).
+    // Today's folder opens expanded; past dates start closed and are read-only.
+    var oldest = isoDaysAgo(5);
+    var groups = wipGroups.filter(function(g){ return g.date <= TODAY && g.date >= oldest; })
+      .sort(function(a,b){ return a.date < b.date ? 1 : -1; });
     groups.forEach(function(g){
       var dstr = ddmmyyyy(g.date), nice = fmtDate(g.date).toLowerCase();
       var groupMatch = !q || (g.code||'').toLowerCase().indexOf(q) > -1 || dstr.indexOf(q) > -1 || g.date.indexOf(q) > -1 || nice.indexOf(q) > -1;
       var jobMatches = g.jobs.filter(function(j){ return !q || (j.code||'').toLowerCase().indexOf(q) > -1 || (j.name||'').toLowerCase().indexOf(q) > -1; });
       if (q && !groupMatch && jobMatches.length === 0) return;
-      var expanded = q ? (jobMatches.length > 0 || wipExpanded[g.date] !== false) : (wipExpanded[g.date] !== false);
+      var openByDefault = (g.date === TODAY);
+      var isOpen = (wipExpanded[g.date] === undefined) ? openByDefault : wipExpanded[g.date];
+      var expanded = q ? (jobMatches.length > 0 || isOpen) : isOpen;
       var sel = (g.date === wipSelectedDate);
       var ro = g.date !== TODAY;
 
@@ -682,7 +691,7 @@
       }
     });
     if (!body.children.length){
-      var tr = document.createElement('tr'); tr.innerHTML = '<td colspan="5" class="nores">' + (q ? 'No rows match your search.' : 'No Process Flow jobs for today (' + fmtDate(TODAY) + ') yet.') + '</td>'; body.appendChild(tr);
+      var tr = document.createElement('tr'); tr.innerHTML = '<td colspan="5" class="nores">' + (q ? 'No rows match your search.' : 'No Process Flow jobs in the last 6 days yet.') + '</td>'; body.appendChild(tr);
     }
   }
 
