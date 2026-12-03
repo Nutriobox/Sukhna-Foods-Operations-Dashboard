@@ -110,7 +110,7 @@
   .itab .jsaved{font-size:11.5px;color:var(--brand-d);font-weight:700;margin-top:6px}
   .itab .chl{display:flex;flex-direction:column;gap:2px;font-size:13px;line-height:1.35}
   .itab .chl .chn{font-size:11px}
-  .itab .chal + .chl{margin-top:5px}
+  .itab .chal + .chl, .itab .chal + div > .chl{margin-top:5px}
   @media print{ .itab tr.noprint{display:none!important} .itab .jsub,.itab .jsaved{display:none!important} }
   .wtab input.chal:focus{outline:2px solid var(--brand-tint);border-color:var(--brand)}
   .pend.neg{color:#b91c1c;font-weight:800}
@@ -579,7 +579,6 @@
         var bn = parseInt(String(b.batch || '').replace(/\D+/g, ''), 10) || 1;
         var idx = wipJobRows.length;
         var entries = wipJobEntries(drafts[key + '|' + bn]);
-        var saved = entries.length ? entries[entries.length - 1].qty : null;   // Challan box shows the latest entry
         var ideal = (b.ideal_wip === null || b.ideal_wip === undefined || b.ideal_wip === '') ? null : Number(b.ideal_wip);
         var unit = b.ideal_unit || '';
         var pact = (b.punched_wip === null || b.punched_wip === undefined || b.punched_wip === '') ? null : Number(b.punched_wip);
@@ -598,9 +597,11 @@
             ? wipChallanList(entries.map(function(e){ return { qty: e.qty, note: 'entered here' }; }), unit)
             : '<span class="mut">&mdash;</span>';
         } else {
+          // Box always starts empty (owner, 2026-12-03): it is for the NEXT challan only.
+          // Every challan already submitted is listed under it.
           chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
-            + ' value="' + (saved === undefined || saved === null ? '' : saved) + '" oninput="wipJobInput(this)" placeholder="0">'
-            + (entries.length > 1 ? wipChallanList(entries.slice(0, -1).map(function(e){ return { qty: e.qty, note: 'earlier' }; }), unit) : '');
+            + ' value="" oninput="wipJobInput(this)" placeholder="0">'
+            + '<div id="jlist-' + idx + '">' + wipJobListHtml(entries, unit) + '</div>';
         }
         if (!issued) chalCell += '<span class="bt-no lk">Not issued &middot; locked</span>';
         body += '<tr class="jr-' + jIdx + (k === 0 ? ' itfirst' : '') + '">'
@@ -640,7 +641,7 @@
   var wipJobMode = false;     // true while the batch table (not the sheet-cache items) is shown
   var wipJobRows = [];        // [{key,name,batch,issued}] in table order
   // Per batch we keep every Challan entry submitted (owner, 2026-12-03):
-  //   Challan WIP = the latest entry (each new lot as it is ready)
+  //   Challan WIP = box for the NEXT lot (starts empty); submitted lots are listed under it
   //   Punched WIP = running total of all Challan entries for that batch
   //   Pending     = Ideal − Punched
   // e.g. Ideal 2500: Challan 300 → Punched 300, Pending 2200; then Challan 400 → Punched 700, Pending 1800.
@@ -667,6 +668,14 @@
       return '<div><b>' + Number(c.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + '</b>'
         + (unit ? ' <span class="mut">' + unit + '</span>' : '') + (c.note ? ' <span class="mut chn">' + c.note + '</span>' : '') + '</div>';
     }).join('') + '</div>';
+  }
+  // Challans already submitted for a batch, oldest first, with the time each was entered.
+  function wipJobListHtml(entries, unit){
+    if (!entries || !entries.length) return '';
+    return wipChallanList(entries.map(function(e, n){
+      var t = e.at ? new Date(e.at) : null;
+      return { qty: e.qty, note: 'Challan ' + (n + 1) + (t && !isNaN(t) ? ' &middot; ' + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '') };
+    }), unit);
   }
   function wipJobEntries(v){ return Array.isArray(v) ? v.filter(function(e){ return e && isFinite(Number(e.qty)); }) : []; }
   function wipJobVal(i){ var el = document.getElementById('jchal-' + i); return (!el || el.value === '') ? null : Number(el.value); }
@@ -746,6 +755,13 @@
     var all = wipJobDraftsAll(); var day = all[wipCurrentDate] || {};
     touched.forEach(function(t){ day[t.r.key + '|' + t.r.batch] = t.r.entries; });
     all[wipCurrentDate] = day; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){}
+    // Empty the box again and add the new challan to the list under it (owner, 2026-12-03).
+    wipJobRows.forEach(function(r, i){
+      if (touched.some(function(t){ return t.r === r; })){
+        var el = document.getElementById('jchal-' + i); if (el) el.value = '';
+        var li = document.getElementById('jlist-' + i); if (li) li.innerHTML = wipJobListHtml(r.entries, r.unit);
+      }
+    });
     wipJobGate(); wipJobPending();
     var btn = document.querySelector('tr.jr-' + jIdx + ' .jsub'); if (btn) btn.disabled = true;
     saved.textContent = 'Saving…';
