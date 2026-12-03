@@ -97,6 +97,9 @@
   .wtab .num{font-variant-numeric:tabular-nums}
   .wtab input.chal{width:88px;font:inherit;font-size:13px;padding:6px 9px;border:1px solid var(--line);border-radius:8px;text-align:right}
   .wtab input.chal:disabled{background:#f3f5f3;color:#9aa29b;cursor:not-allowed}
+  .wtab .bt-yes{font-weight:700;color:#14653a}
+  .wtab .bt-no{font-weight:700;color:#a3262b}
+  .wtab .mut{color:#9aa29b}
   .wtab input.chal:focus{outline:2px solid var(--brand-tint);border-color:var(--brand)}
   .pend.neg{color:#b91c1c;font-weight:800}
   .flag{display:inline-block;font-size:10.5px;font-weight:800;color:var(--warn);background:var(--warnbg);border:1px solid #fed7aa;border-radius:999px;padding:1px 7px;margin-left:6px;white-space:nowrap}
@@ -509,19 +512,71 @@
         } else {
           wipItemsData = [];
           if (sr) sr.style.display = 'none';
-          wipRenderItems();
           document.getElementById('wipWarnings').innerHTML = '';
-          document.getElementById('wipDayNote').innerHTML = (d && d.source === 'empty')
-            ? '<b>No WIP items for this date.</b> Nothing in the PACT sheet cache for ' + fmtDate(date) + '.'
-            : '<b>Not connected to PACT yet.</b> Real Ideal / Punched / Pending values appear here once the PACT sheet cache is connected.';
+          wipRenderJobBatches(date);   // batch table per job from Process Flow; values "—" until the sheet cache exists
         }
       })
       .catch(function(){
         wipItemsData = [];
         if (sr) sr.style.display = 'none';
-        wipRenderItems();
-        document.getElementById('wipDayNote').innerHTML = '<b>WIP sheet unavailable.</b> Could not reach the sheet API.';
+        wipRenderJobBatches(date);
       });
+  }
+
+  /* Real mode, before the PACT sheet cache exists: show each job's batches (Batch 1, 2, 3 …)
+     from the Process Flow list as a table. Ideal / Challan / Punched / Pending stay "—"
+     (no made-up numbers). If opened from one job's row, only that job is shown. */
+  var wipCurrentJob = null;
+  function wipRenderJobBatches(date){
+    if (!wipGroups.length){
+      // Opened directly by URL: load the jobs list first, then render.
+      fetch('/api/wip-jobs', { headers:{ accept:'application/json' } })
+        .then(function(r){ return r.ok ? r.json() : null; })
+        .then(function(d){
+          if (d && d.source === 'pact' && Array.isArray(d.jobs) && d.jobs.length && !wipStale(d.last_synced)){ wipGroups = d.jobs; wipMode = 'pact'; }
+          if (wipGroups.length) wipRenderJobBatches(date); else wipRenderJobBatchesEmpty(date);
+        })
+        .catch(function(){ wipRenderJobBatchesEmpty(date); });
+      return;
+    }
+    var g = wipGroups.filter(function(x){ return x.date === date; })[0];
+    var byName = {}, order = [];
+    (g ? g.jobs : []).forEach(function(j){
+      if (wipCurrentJob && j.name !== wipCurrentJob) return;
+      if (!byName[j.name]){ byName[j.name] = { code: j.code, name: j.name, batches: [] }; order.push(j.name); }
+      byName[j.name].batches.push(j);
+    });
+    if (!order.length){ wipRenderJobBatchesEmpty(date); return; }
+    var dash = '<span class="mut">&mdash;</span>';
+    var html = '';
+    order.forEach(function(name){
+      var job = byName[name];
+      job.batches.sort(function(a,b){ return String(a.batch||'').localeCompare(String(b.batch||''), undefined, { numeric:true }); });
+      var rows = job.batches.map(function(b){
+        var issued = (b.issue_to_production === true || b.issue_to_production === 'Yes');
+        return '<tr>'
+          + '<td>' + (b.batch || '&mdash;') + '</td>'
+          + '<td>' + (issued ? '<span class="bt-yes">Yes</span>' : '<span class="bt-no">No (locked)</span>') + '</td>'
+          + '<td class="num">' + dash + '</td>'
+          + '<td><input class="chal" type="number" disabled placeholder="&mdash;"></td>'
+          + '<td class="num">' + dash + '</td>'
+          + '<td class="num">' + dash + '</td>'
+          + '</tr>';
+      }).join('');
+      html += '<div class="witem"><div class="hd"><span class="nm">' + job.name + '</span>'
+        + '<span class="id">' + (job.code ? job.code + ' · ' : '') + job.batches.length + ' batch' + (job.batches.length === 1 ? '' : 'es') + '</span></div>'
+        + '<table class="wtab"><thead><tr><th>Batch</th><th>Issue to production</th><th>Ideal WIP</th><th>Challan WIP</th><th>Punched WIP</th><th>Pending</th></tr></thead>'
+        + '<tbody>' + rows + '</tbody></table></div>';
+    });
+    document.getElementById('wipItems').innerHTML = html;
+    var gs = document.getElementById('wipGroupSummary'); if (gs) gs.innerHTML = '';
+    document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
+      + 'Batches are from PACT Process Flow (read-only). <b>Ideal / Challan / Punched / Pending</b> fill in once the PACT sheet cache is connected.';
+  }
+  function wipRenderJobBatchesEmpty(date){
+    wipItemsData = [];
+    wipRenderItems();
+    document.getElementById('wipDayNote').innerHTML = '<b>No Process Flow batches found for ' + fmtDate(date) + '.</b>';
   }
 
   function wipSelectDate(date){
@@ -582,8 +637,12 @@
 
   /* ===== Router: the selected date lives in the URL hash (#date=YYYY-MM-DD) ===== */
   function wipRoute(){
-    var m = location.hash.match(/^#date=(\d{4}-\d{2}-\d{2})$/);
-    if (m){ wipShowEntry(m[1]); } else { wipShowList(); }
+    var m = location.hash.match(/^#date=(\d{4}-\d{2}-\d{2})(?:&job=(.*))?$/);
+    if (m){
+      var job = null; try { job = m[2] ? decodeURIComponent(m[2]) : null; } catch(e){ job = null; }
+      wipCurrentJob = job;
+      wipShowEntry(m[1]);
+    } else { wipCurrentJob = null; wipShowList(); }
   }
   function wipShowList(){
     document.getElementById('wipEntry').style.display = 'none';
@@ -686,7 +745,7 @@
                 : '<span class="issue-no">No (locked)</span>') + '</td>'
             + '<td>'+fmtDate(g.date)+'</td>';
           if (issued){
-            jr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = '#date=' + g.date; });
+            jr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = '#date=' + g.date + '&job=' + encodeURIComponent(j.name); });
           }
           body.appendChild(jr);
         });
