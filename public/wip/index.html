@@ -562,6 +562,14 @@
     var dash = '<span class="mut">&mdash;</span>';
     var ro = wipIsReadOnly();
     var drafts = wipJobDraftsFor(date);
+    if (wipServer[date] === undefined){
+      // First view of this date: fetch shared entries, then redraw (unless someone is mid-typing).
+      wipServerLoad(date, function(ok){
+        if (!ok || wipCurrentDate !== date || !wipJobMode) return;
+        if (wipJobRows.some(function(r){ return r.dirty; })) return;
+        wipRenderJobBatches(date);
+      });
+    }
     wipJobRows = [];
     // One table, laid out like the owner's sketch (2026-12-03):
     //   Item Name (spans its batches) | Batch | Ideal WIP | Challan WIP (input) | Punched WIP | Pending
@@ -660,7 +668,75 @@
     } catch(e){}
     return all;
   }
-  function wipJobDraftsFor(date){ return wipJobDraftsAll()[date] || {}; }
+  // Server store (owner 2026-12-03: entries shared by every computer). /api/wip-entries keeps
+  // each challan in Supabase wip_challan_entries. This browser also keeps a copy; an entry not yet
+  // on the server (synced !== true) is uploaded the next time the server is reachable.
+  var wipServer = {};          // date -> { "key|batch": [{qty, at}] } once loaded; 'loading' while fetching
+  function wipJobDraftsFor(date){
+    var local = wipJobDraftsAll()[date] || {};
+    var srv = (wipServer[date] && wipServer[date] !== 'loading') ? wipServer[date] : null;
+    if (!srv) return local;
+    var out = {};
+    Object.keys(srv).forEach(function(k){ out[k] = srv[k].map(function(e){ return { qty: e.qty, at: e.at, synced: true }; }); });
+    Object.keys(local).forEach(function(k){
+      var pend = (local[k] || []).filter(function(e){ return e && e.synced !== true; });
+      if (pend.length) out[k] = (out[k] || []).concat(pend);
+    });
+    Object.keys(out).forEach(function(k){ out[k].sort(function(a, b){ return String(a.at || '').localeCompare(String(b.at || '')); }); });
+    return out;
+  }
+  // Mark local entries as on the server (matched by key + time + qty).
+  function wipMarkSynced(date, list){
+    var all = wipJobDraftsAll(), day = all[date] || {};
+    list.forEach(function(x){
+      (day[x.k] || []).forEach(function(e){ if (e.synced !== true && e.at === x.at && Number(e.qty) === Number(x.qty)) e.synced = true; });
+      if (wipServer[date] && wipServer[date] !== 'loading') (wipServer[date][x.k] = wipServer[date][x.k] || []).push({ qty: x.qty, at: x.at });
+    });
+    all[date] = day; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){}
+  }
+  // POST entries [{k, name, qty, at}] to the server; cb(true) when saved.
+  function wipPostEntries(date, list, cb){
+    if (!list.length){ cb(true); return; }
+    var chunks = []; for (var i = 0; i < list.length; i += 50) chunks.push(list.slice(i, i + 50));
+    var ok = true;
+    (function next(n){
+      if (n >= chunks.length){ cb(ok); return; }
+      var c = chunks[n];
+      fetch('/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ date: date, entries: c.map(function(x){
+          var p = x.k.lastIndexOf('|');
+          return { item_code: x.k.slice(0, p), item_name: x.name || null, batch: Number(x.k.slice(p + 1)), challan_wip: Number(x.qty), at: x.at };
+        }) }) })
+        .then(function(r){ return r.json().catch(function(){ return null; }); })
+        .catch(function(){ return null; })
+        .then(function(d){
+          if (d && d.ok && d.saved) wipMarkSynced(date, c); else ok = false;
+          next(n + 1);
+        });
+    })(0);
+  }
+  // Load the date's entries from the server, upload anything this computer still holds, then cb().
+  function wipServerLoad(date, cb){
+    if (wipServer[date] === 'loading') return;
+    wipServer[date] = 'loading';
+    fetch('/api/wip-entries?date=' + encodeURIComponent(date), { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); })
+      .catch(function(){ return null; })
+      .then(function(d){
+        if (!(d && d.ok && d.source === 'server')){ delete wipServer[date]; if (cb) cb(false); return; }
+        wipServer[date] = d.entries || {};
+        var all = wipJobDraftsAll(), local = all[date] || {}, pend = [], stamp = new Date().toISOString();
+        Object.keys(local).forEach(function(k){
+          (local[k] || []).forEach(function(e){
+            if (!e || e.synced === true || !(isFinite(Number(e.qty)) && Number(e.qty) > 0)) return;
+            if (!e.at) e.at = stamp;                 // old entries without a time: stamp once so they match after upload
+            pend.push({ k: k, qty: Number(e.qty), at: e.at });
+          });
+        });
+        if (pend.length){ all[date] = local; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){} }
+        wipPostEntries(date, pend, function(){ if (cb) cb(true); });
+      });
+  }
   // "RFP-26-27/9714" -> "RFP 9714"
   function wipRfpShort(doc){ var m = String(doc || '').match(/\/(\d+)\s*$/); return m ? 'RFP ' + m[1] : String(doc || 'RFP'); }
   function wipChallanList(list, unit){
@@ -766,17 +842,15 @@
     var btn = document.querySelector('tr.jr-' + jIdx + ' .jsub'); if (btn) btn.disabled = true;
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
-    fetch('/api/wip-entries', { method:'POST', headers:{ 'content-type':'application/json' },
-                                body: JSON.stringify({ date: wipCurrentDate, entries: entries }) })
-      .then(function(r){ return r.json().catch(function(){ return null; }); })
-      .catch(function(){ return null; })
-      .then(function(d){
-        saved.textContent = (d && d.ok && d.saved)
-          ? 'Saved ' + n + ' at ' + new Date().toLocaleTimeString() + '.'
-          : 'Saved ' + n + ' on this computer at ' + new Date().toLocaleTimeString() + ' (server not connected yet).';
-        if (btn) btn.disabled = false;
-        wipPrintJob(jIdx);
-      });
+    var date = wipCurrentDate;
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now }; }), function(ok){
+      if (ok) touched.forEach(function(t){ t.r.entries.forEach(function(e){ if (e.at === now) e.synced = true; }); });
+      saved.textContent = ok
+        ? 'Saved ' + n + ' at ' + new Date().toLocaleTimeString() + '.'
+        : 'Saved ' + n + ' on this computer at ' + new Date().toLocaleTimeString() + ' (server not reachable; it will upload next time the page opens).';
+      if (btn) btn.disabled = false;
+      wipPrintJob(jIdx);
+    });
   }
   function wipRenderJobBatchesEmpty(date){
     wipItemsData = [];
