@@ -64,7 +64,38 @@ type FlowRow = {
   synced_at: string | null;
 };
 
-type JobOut = { code: string; name: string; batch?: string; issue_to_production?: boolean };
+type JobOut = {
+  code: string;
+  name: string;
+  batch?: string;
+  issue_to_production?: boolean;
+  ideal_wip?: number | null; // per batch, from the BOM's Stage-1 output (pact_bom_ideal)
+  ideal_unit?: string | null;
+  bom_code?: string | null;
+};
+
+// Job name -> product/BOM name: drop the " dd-mm-yyyy N-batch" / " Batch - N" suffix,
+// then compare case- and space-insensitively.
+function productKey(name: string): string {
+  return String(name || "")
+    .replace(/\s+\d{1,2}-\d{1,2}-[\d-]*\d{4}.*$/, "")
+    .toUpperCase()
+    .replace(/\s+/g, " ")
+    .replace(/\s*([()\/-])\s*/g, "$1")
+    .trim();
+}
+
+type BomIdeal = { bom_code: string; bom_name: string; ideal_qty: number; unit: string | null };
+async function bomIdealByProduct(): Promise<Map<string, BomIdeal>> {
+  const out = new Map<string, BomIdeal>();
+  try {
+    const r = await sb("pact_bom_ideal?select=bom_code,bom_name,ideal_qty,unit");
+    if (r.ok) for (const b of (await r.json()) as BomIdeal[]) out.set(productKey(b.bom_name), b);
+  } catch {
+    /* Ideal is optional; the list still works without it */
+  }
+  return out;
+}
 
 // Preferred source: the Process Flow Report cache (one row per Job + Batch +
 // Production Date, with Issue To Production). Returns null when that table is
@@ -93,16 +124,21 @@ async function fromProcessFlow() {
     /* codes are cosmetic; names still show */
   }
 
+  const ideal = await bomIdealByProduct();
   const byDate = new Map<string, { date: string; code: string; jobs: JobOut[] }>();
   let lastSynced = "";
   for (const r of rows) {
     if (r.synced_at && r.synced_at > lastSynced) lastSynced = r.synced_at;
     if (!byDate.has(r.production_date)) byDate.set(r.production_date, { date: r.production_date, code: "", jobs: [] });
+    const bom = ideal.get(productKey(r.job_name));
     byDate.get(r.production_date)!.jobs.push({
       code: codeByName.get(r.job_name.trim().toUpperCase()) || "",
       name: r.job_name,
       batch: r.batch,
       issue_to_production: !!r.issued,
+      ideal_wip: bom ? Number(bom.ideal_qty) : null,
+      ideal_unit: bom ? bom.unit : null,
+      bom_code: bom ? bom.bom_code : null,
     });
   }
   const jobs = [...byDate.values()].sort((a, b) => (a.date < b.date ? 1 : -1));

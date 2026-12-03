@@ -573,7 +573,9 @@
         var bn = parseInt(String(b.batch || '').replace(/\D+/g, ''), 10) || 1;
         var idx = wipJobRows.length;
         var saved = drafts[key + '|' + bn];
-        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx });
+        var ideal = (b.ideal_wip === null || b.ideal_wip === undefined || b.ideal_wip === '') ? null : Number(b.ideal_wip);
+        var unit = b.ideal_unit || '';
+        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit });
         body += '<tr class="jr-' + jIdx + (k === 0 ? ' itfirst' : '') + '">'
           + (k === 0 ? '<td class="itname" rowspan="' + job.batches.length + '"><div class="nm">' + job.name + '</div>'
               + (job.code ? '<div class="id">' + job.code + '</div>' : '')
@@ -584,13 +586,13 @@
                   : '')
               + '<div class="jsaved" id="jsaved-' + jIdx + '"></div></td>' : '')
           + '<td>' + (b.batch || '&mdash;') + '</td>'
-          + '<td class="num">' + dash + '</td>'
+          + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + '</td>'
           + '<td><input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
           + ' value="' + (saved === undefined || saved === null ? '' : saved) + '" oninput="wipJobInput()"'
           + ((ro || !issued) ? ' disabled placeholder="&mdash;"' : ' placeholder="0"') + '>'
           + (issued ? '' : '<span class="bt-no lk">Not issued &middot; locked</span>') + '</td>'
           + '<td class="num">' + dash + '</td>'
-          + '<td class="num">' + dash + '</td>'
+          + '<td class="num" id="jpend-' + idx + '">' + dash + '</td>'
           + '</tr>';
       });
     });
@@ -601,9 +603,10 @@
     document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
       + 'Batches are from PACT Process Flow (read-only). '
       + (ro ? 'Past date &mdash; <b>read-only</b> (closed).' : 'Enter <b>Challan WIP</b> for batches issued to production, then <b>Submit &amp; Print</b>. ')
-      + '<b>Ideal / Punched / Pending</b> fill in once the PACT sheet cache is connected.';
+      + '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> is not connected yet, so Pending = Ideal &minus; Challan for now.';
     wipJobMode = true;
     wipJobGate();
+    wipJobPending();
     var sr = document.getElementById('wipSubmitRow');
     if (sr) sr.style.display = 'none';      // each job has its own Submit & Print
   }
@@ -629,7 +632,18 @@
       lastByKey[r.key] = i;
     });
   }
-  function wipJobInput(){ wipJobGate(); }
+  function wipQty(n, unit){ return Number(n).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + (unit ? ' <span class="mut">' + unit + '</span>' : ''); }
+  // Pending = Ideal − Punched − Challan (FORMULA). Punched is not connected yet, so it counts as 0.
+  function wipJobPending(){
+    wipJobRows.forEach(function(r, i){
+      var cell = document.getElementById('jpend-' + i); if (!cell) return;
+      if (r.ideal === null){ cell.innerHTML = '<span class="mut">&mdash;</span>'; return; }
+      var c = wipJobVal(i);
+      var pend = pendingOf({ ideal: r.ideal, punched: 0, challan: c === null ? 0 : c });
+      cell.innerHTML = '<span class="pend' + (pend < 0 ? ' neg' : '') + '">' + wipQty(pend, r.unit) + '</span>' + (pend < 0 ? '<span class="flag">neg?</span>' : '');
+    });
+  }
+  function wipJobInput(){ wipJobGate(); wipJobPending(); }
   // Print just one job: hide every other job's rows while the print dialog is open.
   function wipPrintJob(jIdx){
     var rows = document.querySelectorAll('#wipItems tbody tr');
