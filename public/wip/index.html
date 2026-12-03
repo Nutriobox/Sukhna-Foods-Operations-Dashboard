@@ -100,6 +100,15 @@
   .wtab .bt-yes{font-weight:700;color:#14653a}
   .wtab .bt-no{font-weight:700;color:#a3262b}
   .wtab .mut{color:#9aa29b}
+  .wtab .lk{font-size:11px;margin-left:8px}
+  .itab td.itname{vertical-align:top;border-right:1px solid var(--line);max-width:340px;padding-top:10px}
+  .itab td.itname .nm{font-weight:800}
+  .itab td.itname .id{font-size:12px;color:var(--mut);margin-top:2px}
+  .itab tr.itfirst td{border-top:2px solid var(--line)}
+  .itab tbody tr:first-child td{border-top:0}
+  .itab .jsub{margin-top:10px;padding:6px 12px;font-size:12.5px}
+  .itab .jsaved{font-size:11.5px;color:var(--brand-d);font-weight:700;margin-top:6px}
+  @media print{ .itab tr.noprint{display:none!important} .itab .jsub,.itab .jsaved{display:none!important} }
   .wtab input.chal:focus{outline:2px solid var(--brand-tint);border-color:var(--brand)}
   .pend.neg{color:#b91c1c;font-weight:800}
   .flag{display:inline-block;font-size:10.5px;font-weight:800;color:var(--warn);background:var(--warnbg);border:1px solid #fed7aa;border-radius:999px;padding:1px 7px;margin-left:6px;white-space:nowrap}
@@ -548,30 +557,120 @@
     });
     if (!order.length){ wipRenderJobBatchesEmpty(date); return; }
     var dash = '<span class="mut">&mdash;</span>';
-    var html = '';
-    order.forEach(function(name){
+    var ro = wipIsReadOnly();
+    var drafts = wipJobDraftsFor(date);
+    wipJobRows = [];
+    // One table, laid out like the owner's sketch (2026-12-03):
+    //   Item Name (spans its batches) | Batch | Ideal WIP | Challan WIP (input) | Punched WIP | Pending
+    var body = '';
+    order.forEach(function(name, jIdx){
       var job = byName[name];
+      var key = job.code || job.name;
       job.batches.sort(function(a,b){ return String(a.batch||'').localeCompare(String(b.batch||''), undefined, { numeric:true }); });
-      var rows = job.batches.map(function(b){
+      var anyIssued = job.batches.some(function(b){ return b.issue_to_production === true || b.issue_to_production === 'Yes'; });
+      job.batches.forEach(function(b, k){
         var issued = (b.issue_to_production === true || b.issue_to_production === 'Yes');
-        return '<tr>'
+        var bn = parseInt(String(b.batch || '').replace(/\D+/g, ''), 10) || 1;
+        var idx = wipJobRows.length;
+        var saved = drafts[key + '|' + bn];
+        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx });
+        body += '<tr class="jr-' + jIdx + (k === 0 ? ' itfirst' : '') + '">'
+          + (k === 0 ? '<td class="itname" rowspan="' + job.batches.length + '"><div class="nm">' + job.name + '</div>'
+              + (job.code ? '<div class="id">' + job.code + '</div>' : '')
+              + ((!ro && anyIssued)
+                  ? '<button type="button" class="btn prim jsub" onclick="wipJobSubmit(' + jIdx + ')">'
+                    + '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z"/></svg>'
+                    + ' Submit &amp; Print</button>'
+                  : '')
+              + '<div class="jsaved" id="jsaved-' + jIdx + '"></div></td>' : '')
           + '<td>' + (b.batch || '&mdash;') + '</td>'
-          + '<td>' + (issued ? '<span class="bt-yes">Yes</span>' : '<span class="bt-no">No (locked)</span>') + '</td>'
           + '<td class="num">' + dash + '</td>'
-          + '<td><input class="chal" type="number" disabled placeholder="&mdash;"></td>'
+          + '<td><input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
+          + ' value="' + (saved === undefined || saved === null ? '' : saved) + '" oninput="wipJobInput()"'
+          + ((ro || !issued) ? ' disabled placeholder="&mdash;"' : ' placeholder="0"') + '>'
+          + (issued ? '' : '<span class="bt-no lk">Not issued &middot; locked</span>') + '</td>'
           + '<td class="num">' + dash + '</td>'
           + '<td class="num">' + dash + '</td>'
           + '</tr>';
-      }).join('');
-      html += '<div class="witem"><div class="hd"><span class="nm">' + job.name + '</span>'
-        + '<span class="id">' + (job.code ? job.code + ' · ' : '') + job.batches.length + ' batch' + (job.batches.length === 1 ? '' : 'es') + '</span></div>'
-        + '<table class="wtab"><thead><tr><th>Batch</th><th>Issue to production</th><th>Ideal WIP</th><th>Challan WIP</th><th>Punched WIP</th><th>Pending</th></tr></thead>'
-        + '<tbody>' + rows + '</tbody></table></div>';
+      });
     });
-    document.getElementById('wipItems').innerHTML = html;
+    document.getElementById('wipItems').innerHTML = '<div class="witem">'
+      + '<table class="wtab itab"><thead><tr><th>Item Name</th><th>Batch</th><th>Ideal WIP</th><th>Challan WIP</th><th>Punched WIP</th><th>Pending</th></tr></thead>'
+      + '<tbody>' + body + '</tbody></table></div>';
     var gs = document.getElementById('wipGroupSummary'); if (gs) gs.innerHTML = '';
     document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
-      + 'Batches are from PACT Process Flow (read-only). <b>Ideal / Challan / Punched / Pending</b> fill in once the PACT sheet cache is connected.';
+      + 'Batches are from PACT Process Flow (read-only). '
+      + (ro ? 'Past date &mdash; <b>read-only</b> (closed).' : 'Enter <b>Challan WIP</b> for batches issued to production, then <b>Submit &amp; Print</b>. ')
+      + '<b>Ideal / Punched / Pending</b> fill in once the PACT sheet cache is connected.';
+    wipJobMode = true;
+    wipJobGate();
+    var sr = document.getElementById('wipSubmitRow');
+    if (sr) sr.style.display = 'none';      // each job has its own Submit & Print
+  }
+
+  /* ---- Challan WIP entry on the per-job batch table ---- */
+  var wipJobMode = false;     // true while the batch table (not the sheet-cache items) is shown
+  var wipJobRows = [];        // [{key,name,batch,issued}] in table order
+  var LS_JOBS = 'sukhna_wip_jobs_v1';   // { date: { "key|batch": challan } }
+  function wipJobDraftsAll(){ try { return JSON.parse(localStorage.getItem(LS_JOBS) || '{}') || {}; } catch(e){ return {}; } }
+  function wipJobDraftsFor(date){ return wipJobDraftsAll()[date] || {}; }
+  function wipJobVal(i){ var el = document.getElementById('jchal-' + i); return (!el || el.value === '') ? null : Number(el.value); }
+  // A batch opens only after the previous issued batch of the same job has an entry.
+  function wipJobGate(){
+    if (wipIsReadOnly()) return;
+    var lastByKey = {};
+    wipJobRows.forEach(function(r, i){
+      var el = document.getElementById('jchal-' + i); if (!el) return;
+      if (!r.issued){ el.disabled = true; return; }
+      var prev = lastByKey[r.key];
+      var open = (prev === undefined) || wipJobVal(prev) !== null;
+      el.disabled = !open; el.placeholder = open ? '0' : '—';
+      if (!open && el.value !== '') el.value = '';
+      lastByKey[r.key] = i;
+    });
+  }
+  function wipJobInput(){ wipJobGate(); }
+  // Print just one job: hide every other job's rows while the print dialog is open.
+  function wipPrintJob(jIdx){
+    var rows = document.querySelectorAll('#wipItems tbody tr');
+    rows.forEach(function(tr){ if (!tr.classList.contains('jr-' + jIdx)) tr.classList.add('noprint'); });
+    var done = function(){ rows.forEach(function(tr){ tr.classList.remove('noprint'); }); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    window.print();
+    setTimeout(done, 1500);   // fallback for browsers without afterprint
+  }
+  function wipJobSubmit(jIdx){
+    if (wipIsReadOnly()) return;
+    var entries = [], bad = false, draft = {};
+    wipJobRows.forEach(function(r, i){
+      if (r.j !== jIdx) return;
+      var v = wipJobVal(i);
+      if (v === null) return;
+      if (!isFinite(v) || v < 0){ bad = true; return; }
+      entries.push({ item_code: r.key, item_name: r.name, batch: r.batch, challan_wip: v });
+      draft[r.key + '|' + r.batch] = v;
+    });
+    var saved = document.getElementById('jsaved-' + jIdx) || document.getElementById('wipSaved');
+    if (bad){ saved.textContent = 'Challan WIP must be 0 or more.'; return; }
+    if (!entries.length){ saved.textContent = 'Enter at least one Challan WIP value first.'; return; }
+    // Keep a copy on this computer (merged with other jobs entered for the same date).
+    var all = wipJobDraftsAll(); var day = all[wipCurrentDate] || {};
+    Object.keys(draft).forEach(function(k){ day[k] = draft[k]; });
+    all[wipCurrentDate] = day; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){}
+    var btn = document.querySelector('tr.jr-' + jIdx + ' .jsub'); if (btn) btn.disabled = true;
+    saved.textContent = 'Saving…';
+    var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
+    fetch('/api/wip-entries', { method:'POST', headers:{ 'content-type':'application/json' },
+                                body: JSON.stringify({ date: wipCurrentDate, entries: entries }) })
+      .then(function(r){ return r.json().catch(function(){ return null; }); })
+      .catch(function(){ return null; })
+      .then(function(d){
+        saved.textContent = (d && d.ok && d.saved)
+          ? 'Saved ' + n + ' at ' + new Date().toLocaleTimeString() + '.'
+          : 'Saved ' + n + ' on this computer at ' + new Date().toLocaleTimeString() + ' (server not connected yet).';
+        if (btn) btn.disabled = false;
+        wipPrintJob(jIdx);
+      });
   }
   function wipRenderJobBatchesEmpty(date){
     wipItemsData = [];
@@ -581,6 +680,7 @@
 
   function wipSelectDate(date){
     wipCurrentDate = date;
+    wipJobMode = false; wipJobRows = [];
     document.getElementById('wipSaved').textContent = '';
     var fn = document.getElementById('wipFnote');
     var sr = document.getElementById('wipSubmitRow');
@@ -892,6 +992,7 @@
   }
 
   function wipSubmitPrint(){
+    if (wipJobMode) return wipJobSubmit();
     if (wipIsReadOnly()) return;
     if (!wipItemsData.length) return;
     // Collect the Challan WIP entries actually made (per item, per batch).
