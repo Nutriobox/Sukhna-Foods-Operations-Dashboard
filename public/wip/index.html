@@ -150,6 +150,12 @@
   .bst.open{background:#dcfce7;color:#15803d}
   .bst.pact{background:#e0f2fe;color:#0369a1}
   .bst.lock{background:#fde8e8;color:#a3262b}
+  .lockb{margin-top:6px;border:1px solid #f1c4c6;background:#fff;color:#a3262b;border-radius:8px;padding:3px 9px;font-size:11.5px;font-weight:800;cursor:pointer;font-family:inherit}
+  .lockb:hover{background:#fdf2f2}
+  .pfrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px}
+  .pfrow .btn{padding:6px 11px;font-size:12.5px}
+  .pflink{font-weight:800;font-size:12.5px;color:var(--brand-d);text-decoration:none}
+  .pflink:hover{text-decoration:underline}
   .jcard .wtab input.chal{width:110px;font-size:14px;font-weight:700;padding:8px 10px;border-radius:10px;border:1.5px solid #cfd8d1}
   .jcard .wtab input.chal:not(:disabled){background:#fff}
   .pq{font-weight:800}
@@ -169,7 +175,7 @@
     .kpi{flex:1;min-width:0}
     .jprog{padding:10px 14px}
   }
-  @media print{ .itab tr.noprint,.jcard.noprint{display:none!important} .itab .jsub,.itab .jsaved,.jact .jsub,.jsaved{display:none!important} .jcard{box-shadow:none;border-color:#ccc} .jhead{background:none} }
+  @media print{ .pfrow,.lockb{display:none!important} .itab tr.noprint,.jcard.noprint{display:none!important} .itab .jsub,.itab .jsaved,.jact .jsub,.jsaved{display:none!important} .jcard{box-shadow:none;border-color:#ccc} .jhead{background:none} }
   .wtab input.chal:focus{outline:2px solid var(--brand-tint);border-color:var(--brand)}
   .pend.neg{color:#b91c1c;font-weight:800}
   .flag{display:inline-block;font-size:10.5px;font-weight:800;color:var(--warn);background:var(--warnbg);border:1px solid #fed7aa;border-radius:999px;padding:1px 7px;margin-left:6px;white-space:nowrap}
@@ -279,6 +285,8 @@
         <div class="jtoolbar">
           <div class="search" style="max-width:340px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg><input id="wipSearch" oninput="wipRenderList()" placeholder="Search code, name or date"></div>
           <button class="btn" onclick="wipRefresh()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Refresh</button>
+          <button class="btn prim wipSyncBtn" onclick="wipSyncPact()" title="Read PACT now (read-only)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Sync from PACT</button>
+          <span class="refreshnote wipSyncNote"></span>
           <span class="refreshnote" id="wipRefreshNote"></span>
         </div>
         <div id="wipUnavailable" class="empty" style="display:none"></div>
@@ -300,6 +308,7 @@
         <div class="h2"><span id="wipEntryTitle">Receipt From Production &mdash; WIP</span> <span class="chip" id="wipEntryChip">sample data &middot; local draft</span></div>
 
         <div id="wipDayNote" class="foot" style="margin:2px 0 8px"></div>
+        <div class="pfrow noprint"><button class="btn wipSyncBtn" onclick="wipSyncPact()" title="Read PACT now (read-only)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Sync from PACT</button><span class="refreshnote wipSyncNote"></span><span id="wipPfLink"></span></div>
 
         <div class="fnote" id="wipFnote">
           <b>Pending</b> = <code id="wipFormulaLabel">&ndash;</code>
@@ -637,10 +646,17 @@
       var job = byName[name];
       var key = job.code || job.name;
       job.batches.sort(function(a,b){ return String(a.batch||'').localeCompare(String(b.batch||''), undefined, { numeric:true }); });
-      // Editable on ANY date (owner, 2026-12-03): a batch that is issued but has no PACT challan yet.
-      var anyEditable = job.batches.some(function(b){
-        var c = wkB(b).challans; return wkOpen(b) && !(Array.isArray(c) && c.length);
+      // Batch locks (owner, 2026-12-04; final, no unlock): a batch locks once a LATER batch of the
+      // same job has an entry (here or in PACT), or when someone presses "Lock batch".
+      var manualLocks = wipLocksFor(date), maxWithEntry = 0;
+      job.batches.forEach(function(b){
+        var F0 = wkB(b), bn0 = parseInt(String(b.batch || '').replace(/\D+/g, ''), 10) || 1;
+        var has = wipJobEntries(drafts[key + '|' + bn0]).length > 0 || (Number(F0.punched) || 0) > 0
+          || (Array.isArray(F0.challans) && F0.challans.length > 0);
+        if (has) maxWithEntry = Math.max(maxWithEntry, bn0);
       });
+      // Editable on ANY date (owner, 2026-12-03): a batch that is issued, has no PACT challan yet and is not locked.
+      var anyEditable = false;
       job.batches.forEach(function(b, k){
         var issued = wkOpen(b), F = wkB(b);
         var bn = parseInt(String(b.batch || '').replace(/\D+/g, ''), 10) || 1;
@@ -649,8 +665,9 @@
         var ideal = (F.ideal === null || F.ideal === undefined || F.ideal === '') ? null : Number(F.ideal);
         var unit = F.unit || '';
         var pact = (F.punched === null || F.punched === undefined || F.punched === '') ? null : Number(F.punched);
+        var lockWhy = manualLocks[key + '|' + bn] ? 'manual' : (maxWithEntry > bn ? 'next' : null);
         wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
-                          pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0 });
+                          pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: !!lockWhy });
         // Challan WIP cell (owner, 2026-12-03: "fetch from PACT and apply to all dates"):
         //  - batch punched in PACT -> list each RFP voucher (= challan) from PACT, any date, read-only
         //  - issued, not in PACT   -> input for the next challan (+ challans already entered here), any date
@@ -659,18 +676,25 @@
         var chalCell;
         if (chal) {
           chalCell = wipChallanList(chal.map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') }; }), unit);
-        } else if (!issued) {
+        } else if (!issued || lockWhy) {
           chalCell = entries.length
             ? wipChallanList(entries.map(function(e){ return { qty: e.qty, note: 'entered here' }; }), unit)
             : '<span class="mut">&mdash;</span>';
         } else {
+          anyEditable = true;
           // Box always starts empty (owner, 2026-12-03): it is for the NEXT challan only.
           // Every challan already submitted is listed under it.
           chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
             + ' value="" oninput="wipJobInput(this)" placeholder="0">'
-            + '<div id="jlist-' + idx + '">' + wipJobListHtml(entries, unit) + '</div>';
+            + '<div id="jlist-' + idx + '">' + wipJobListHtml(entries, unit) + '</div>'
+            + (entries.some(function(e){ return e.synced === true; })
+              ? '<button type="button" class="lockb" onclick="wipLockBatch(' + idx + ')" title="No more challans for this batch (final)">&#128274; Lock batch</button>' : '');
         }
-        var state = chal ? ['pact', 'In PACT'] : (!issued ? ['lock', (WK === 'fg' && wkIssued(b)) ? 'WIP not done' : 'Not issued'] : ['open', 'Open']);
+        var state = chal ? ['pact', 'In PACT']
+          : !issued ? ['lock', (WK === 'fg' && wkIssued(b)) ? 'WIP not done' : 'Not issued']
+          : lockWhy === 'manual' ? ['lock', '&#128274; Locked']
+          : lockWhy ? ['lock', '&#128274; Locked &middot; next batch started']
+          : ['open', 'Open'];
         body += '<tr class="brow b-' + state[0] + '">'
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
           + '<span class="bst ' + state[0] + '">' + state[1] + '</span></div></div></td>'
@@ -704,7 +728,8 @@
     document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
       + 'Batches are from PACT Process Flow (read-only). '
       + (ro ? 'Past date &mdash; batches already punched in PACT are read-only; the others can still be entered. ' : '')
-      + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready, then <b>Submit &amp; Print</b>. '
+      + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready (more than Ideal is allowed as excess), then <b>Submit &amp; Print</b>. '
+      + '<b>Locks:</b> the first entry in the next batch locks the previous batch, and <b>Lock batch</b> locks one yourself &mdash; locks are final. '
       + (WK === 'fg'
         ? '<b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.'
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = PACT &ldquo;Receipt From Production &ndash; WIP&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.');
@@ -771,6 +796,8 @@
   // on the server (synced !== true) is uploaded the next time the server is reachable.
   var wipServerAll = { wip: {}, fg: {} };   // per kind: date -> { "key|batch": [{qty, at}] }; 'loading' while fetching
   var wipServer = wipServerAll.wip;
+  var wipLocksAll = { wip: {}, fg: {} };    // per kind: date -> { "key|batch": true } (manual locks from the server)
+  function wipLocksFor(date){ return wipLocksAll[WK][date] || {}; }
   function wipJobDraftsFor(date){
     var local = wipJobDraftsAll()[date] || {};
     var srv = (wipServer[date] && wipServer[date] !== 'loading') ? wipServer[date] : null;
@@ -795,13 +822,24 @@
     });
     all[date] = day; try { localStorage.setItem(lsKey, JSON.stringify(all)); } catch(e){}
   }
-  // POST entries [{k, name, qty, at}] to the server; cb(true) when saved.
+  // Drop entries the server refused because their batch is locked (they can never be saved).
+  function wipDropLocal(date, list, kind){
+    var lsKey = kind === 'fg' ? 'sukhna_fg_jobs_v1' : 'sukhna_wip_jobs_v2';
+    var all = {}; try { all = JSON.parse(localStorage.getItem(lsKey) || '{}') || {}; } catch(e){ all = {}; }
+    var day = all[date] || {};
+    list.forEach(function(x){
+      day[x.k] = (day[x.k] || []).filter(function(e){ return !(e.synced !== true && e.at === x.at && Number(e.qty) === Number(x.qty)); });
+    });
+    all[date] = day; try { localStorage.setItem(lsKey, JSON.stringify(all)); } catch(e){}
+  }
+  // POST entries [{k, name, qty, at}] to the server; cb(true) when saved, cb(false, refused) where
+  // refused = entries for a locked batch (removed from this computer).
   function wipPostEntries(date, list, cb){
-    if (!list.length){ cb(true); return; }
+    if (!list.length){ cb(true, []); return; }
     var chunks = []; for (var i = 0; i < list.length; i += 50) chunks.push(list.slice(i, i + 50));
-    var ok = true, kind = WK;
+    var ok = true, kind = WK, refused = [];
     (function next(n){
-      if (n >= chunks.length){ cb(ok); return; }
+      if (n >= chunks.length){ cb(ok, refused); return; }
       var c = chunks[n];
       fetch('/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ date: date, kind: kind, entries: c.map(function(x){
@@ -811,7 +849,13 @@
         .then(function(r){ return r.json().catch(function(){ return null; }); })
         .catch(function(){ return null; })
         .then(function(d){
-          if (d && d.ok && d.saved) wipMarkSynced(date, c, kind); else ok = false;
+          if (d && d.ok && d.saved) wipMarkSynced(date, c, kind);
+          else if (d && d.error === 'locked' && Array.isArray(d.locked)){
+            var bad = c.filter(function(x){ return d.locked.indexOf(x.k) >= 0; });
+            wipDropLocal(date, bad, kind); refused = refused.concat(bad); ok = false;
+            var rest = c.filter(function(x){ return d.locked.indexOf(x.k) < 0; });
+            if (rest.length){ chunks.splice(n + 1, 0, rest); }   // save the other batches of this chunk
+          } else ok = false;
           next(n + 1);
         });
     })(0);
@@ -828,6 +872,7 @@
         var srvK = wipServerAll[kind];
         if (!(d && d.ok && d.source === 'server')){ delete srvK[date]; if (cb) cb(false); return; }
         srvK[date] = d.entries || {};
+        wipLocksAll[kind][date] = d.locks || {};
         if (kind !== WK){ if (cb) cb(false); return; }   // user switched WIP/FG meanwhile
         var all = wipJobDraftsAll(), local = all[date] || {}, pend = [], stamp = new Date().toISOString();
         Object.keys(local).forEach(function(k){
@@ -973,15 +1018,104 @@
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
     var date = wipCurrentDate;
-    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now }; }), function(ok){
-      if (ok) touched.forEach(function(t){ t.r.entries.forEach(function(e){ if (e.at === now) e.synced = true; }); });
-      saved.textContent = ok
-        ? 'Saved ' + n + ' at ' + new Date().toLocaleTimeString() + '.'
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now }; }), function(ok, refused){
+      refused = refused || [];
+      touched.forEach(function(t){
+        var k = t.r.key + '|' + t.r.batch;
+        if (refused.some(function(x){ return x.k === k; })) t.r.entries = t.r.entries.filter(function(e){ return e.at !== now; });
+        else if (ok || !refused.length) t.r.entries.forEach(function(e){ if (e.at === now && ok) e.synced = true; });
+      });
+      var msg = refused.length
+        ? 'Not saved: Batch ' + refused.map(function(x){ return x.k.slice(x.k.lastIndexOf('|') + 1); }).join(', ') + ' is locked (a later batch has entries, or it was locked).'
+        : ok ? 'Saved ' + n + ' at ' + new Date().toLocaleTimeString() + '.'
         : 'Saved ' + n + ' on this computer at ' + new Date().toLocaleTimeString() + ' (server not reachable; it will upload next time the page opens).';
       if (btn) btn.disabled = false;
-      wipPrintJob(jIdx);
+      if (!refused.length) wipPrintJob(jIdx);
+      // Redraw so the previous batch shows as locked (and refused entries disappear).
+      if (wipCurrentDate === date && wipJobMode){
+        if (ok && wipServer[date] && wipServer[date] !== 'loading') { /* server copy already updated by wipMarkSynced */ }
+        wipRenderJobBatches(date);
+        var s2 = document.getElementById('jsaved-' + jIdx); if (s2) s2.textContent = msg;
+      } else saved.textContent = msg;
     });
   }
+  // Manual "Lock batch" (owner, 2026-12-04): final, nobody can unlock.
+  function wipLockBatch(i){
+    var r = wipJobRows[i]; if (!r) return;
+    if (!confirm('Lock Batch ' + r.batch + ' of\n' + r.name + ' ?\n\nNo more ' + wkL() + ' challans can be added to this batch. This cannot be undone.')) return;
+    var date = wipCurrentDate, kind = WK, msg = document.getElementById('jsaved-' + r.j);
+    if (msg) msg.textContent = 'Locking Batch ' + r.batch + '…';
+    fetch('/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'lock', date: date, kind: kind, item_code: r.key, item_name: r.name, batch: r.batch, at: new Date().toISOString() }) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); })
+      .catch(function(){ return null; })
+      .then(function(d){
+        if (d && d.ok && d.locked){
+          (wipLocksAll[kind][date] = wipLocksAll[kind][date] || {})[r.key + '|' + r.batch] = true;
+          if (wipCurrentDate === date && WK === kind) wipRenderJobBatches(date);
+          var m2 = document.getElementById('jsaved-' + r.j); if (m2) m2.textContent = 'Batch ' + r.batch + ' locked.';
+        } else if (msg) msg.textContent = 'Could not lock Batch ' + r.batch + ': '
+          + (d && d.error === 'no_entry' ? 'it has no saved challan yet.' : 'server not reachable, try again.');
+      });
+  }
+
+  // "Sync from PACT" (owner, 2026-12-04): ask the worker to read PACT now (read-only), wait for it,
+  // then reload the jobs. The 30-min automatic refresh keeps running as well.
+  var wipSyncBusy = false;
+  function wipSyncNote(t){ document.querySelectorAll('.wipSyncNote').forEach(function(e){ e.textContent = t; }); }
+  function wipSyncBtns(on){ document.querySelectorAll('.wipSyncBtn').forEach(function(b){ b.disabled = !on; b.style.opacity = on ? 1 : .6; }); }
+  function wipSyncPact(){
+    if (wipSyncBusy) return;
+    wipSyncBusy = true; wipSyncBtns(false); wipSyncNote('Asking PACT…');
+    fetch('/api/pact-sync', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: WK === 'fg' ? 'fg-page' : 'wip-page' }) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); })
+      .catch(function(){ return null; })
+      .then(function(d){
+        if (!d || !d.ok || !d.request){ wipSyncDone('PACT sync is not available right now.', false); return; }
+        wipSyncWatch(d.request, Date.now());
+      });
+  }
+  function wipSyncWatch(req, t0){
+    var st = req.status;
+    if (st === 'done' || st === 'error'){
+      var at = req.finished_at ? new Date(req.finished_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+      wipSyncDone(st === 'done' ? 'Synced from PACT at ' + at + '.' : 'PACT sync failed' + (req.note ? ': ' + req.note.slice(0, 120) : '') + '.', st === 'done');
+      return;
+    }
+    if (Date.now() - t0 > 8 * 60 * 1000){ wipSyncDone('PACT is taking longer than usual; the page will show the data when it arrives.', false); return; }
+    wipSyncNote(st === 'running' ? 'Reading PACT… (about 1–2 min)' : 'Queued — PACT read starts within a minute…');
+    setTimeout(function(){
+      fetch('/api/pact-sync', { cache: 'no-store' })
+        .then(function(x){ return x.json().catch(function(){ return null; }); })
+        .catch(function(){ return null; })
+        .then(function(d){ wipSyncWatch(d && d.ok && d.request && d.request.id >= req.id ? d.request : req, t0); });
+    }, 5000);
+  }
+  function wipSyncDone(text, reload){
+    wipSyncBusy = false; wipSyncBtns(true); wipSyncNote(text);
+    if (!reload) return;
+    var entry = document.getElementById('wipEntry');
+    if (entry && entry.style.display !== 'none' && wipJobMode){
+      if (wipJobRows.some(function(r){ return r.dirty; })){ wipSyncNote(text + ' Submit or clear your typing, then press Refresh to see it.'); return; }
+      wipGroups = []; delete wipServer[wipCurrentDate];
+      wipRenderJobBatches(wipCurrentDate);
+      wipPfLink(wipCurrentDate);
+    } else wipLoadJobs();
+  }
+  // Download link for the saved Process Flow report of a date (Supabase Storage date folder).
+  function wipPfLink(date){
+    var el = document.getElementById('wipPfLink'); if (!el) return;
+    el.innerHTML = '';
+    fetch('/api/pact-reports?date=' + encodeURIComponent(date), { cache: 'no-store' })
+      .then(function(x){ return x.json().catch(function(){ return null; }); })
+      .catch(function(){ return null; })
+      .then(function(d){
+        if (wipCurrentDate !== date || !d || !d.ok) return;
+        el.innerHTML = '<a class="pflink" href="/api/pact-reports?date=' + date + '&download=1">&#11015; PACT Process Flow report &middot; ' + fmtDate(date) + ' (CSV)</a>'
+          + (d.updated_at ? ' <span class="mut">saved ' + new Date(d.updated_at).toLocaleString() + '</span>' : '');
+      });
+  }
+
   function wipRenderJobBatchesEmpty(date){
     wipItemsData = [];
     wipRenderItems();
@@ -1012,6 +1146,7 @@
       wipItemsData = [];
       wipRenderItems();      // "Not connected" panel until the fetch resolves
       wipLoadSheet(date);    // fills items from /api/wip-sheet (or leaves the panel)
+      wipPfLink(date);       // saved PACT Process Flow report for this date, if any
       return;
     }
     if (fn) fn.style.display = '';

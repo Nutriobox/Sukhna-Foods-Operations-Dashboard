@@ -1,0 +1,131 @@
+// Offline tests for lib/pact-reports.js and the report rules in lib/pact-web-guard.js.
+// No PACT, no network. Run:  node --test tests/   (from pact-worker/)
+const test = require('node:test');
+const assert = require('node:assert');
+const R = require('../lib/pact-reports');
+const { classify } = require('../lib/pact-web-guard');
+
+// Build a live-shaped RPT022 response: GUID keys, a "<guid>Ver" column after Doc No.
+function payload(names, rows) {
+  const guids = names.map((_, i) => 'C' + String(i).padStart(32, 'a'));
+  const cols = [guids[0], guids[0] + 'Ver', ...guids.slice(1)];
+  return {
+    Columns: [cols],
+    Tables: [rows.map((vals) => {
+      const o = { [guids[0] + 'Ver']: 0 };
+      vals.forEach((v, i) => { o[guids[i]] = v; });
+      return o;
+    })],
+  };
+}
+
+const FG = R.REPORTS.fg.cols;
+const fgLine = (doc, date, batch, code, qty, job) => [doc, date, batch, code, 'Item ' + code, 'Bottle', qty, 99, 0, 1, 1, 'Stage 2', job];
+
+test('fg: sums per job+batch+product, keeps vouchers oldest first, filters the window', () => {
+  const p = payload(FG, [
+    fgLine('FGRN-26-27/8133', '2026-11-29T00:00:00', 'Batch 2', 'FG0003', 83, 'TBG 29-11-2026 2-batch'),
+    fgLine('FGRN-26-27/8132', '2026-11-29T00:00:00', 'Batch 1', 'FG0003', 80, 'TBG 29-11-2026 2-batch'),
+    fgLine('FGRN-26-27/8140', '2026-11-30T00:00:00', 'Batch 1', 'FG0003', 3, 'TBG 29-11-2026 2-batch'),
+    fgLine('FGRN-26-27/7000', '2026-11-01T00:00:00', 'Batch 1', 'FG0003', 999, 'OLD JOB'),
+  ]);
+  const { rows, lines } = R.parseReport('fg', p, { fromIso: '2026-11-25', toIso: '2026-12-03' });
+  assert.strictEqual(lines, 4);
+  assert.strictEqual(rows.length, 2);
+  const b1 = rows.find((r) => r.batch_no === 1);
+  assert.strictEqual(b1.qty, 83);
+  assert.strictEqual(b1.docs, 2);
+  assert.strictEqual(b1.last_doc_date, '2026-11-30');
+  assert.deepStrictEqual(b1.entries.map((e) => e.doc), ['FGRN-26-27/8132', 'FGRN-26-27/8140']);
+  assert.strictEqual(b1.stage, undefined);
+});
+
+test('fg: wrong column order is an error, not silent bad data', () => {
+  const p = payload(FG, [['2026-11-29T00:00:00', 'FGRN-26-27/1', 'Batch 1', 'FG1', 1, 'x', 'x', 0, 0, 0, 0, 'S', 'J']]);
+  assert.throws(() => R.parseReport('fg', p, {}), /column order changed/);
+});
+
+test('wip: groups by stage too', () => {
+  const W = R.REPORTS.wip.cols;
+  const p = payload(W, [
+    ['RFP-26-27/1', '2026-12-01T00:00:00', 'Loc', 'Batch 1', 'Stage 1', 'JOB A', 'WP0047', 'Base WIP', 'Pcs', 100],
+    ['RFP-26-27/2', '2026-12-01T00:00:00', 'Loc', 'Batch 1', 'Stage 1', 'JOB A', 'WP0047', 'Base WIP', 'Pcs', 50],
+    ['RFP-26-27/3', '2026-12-02T00:00:00', 'Loc', 'Batch 1', 'Stage 2', 'JOB A', 'WP0048', 'Other', 'Pcs', 7],
+  ]);
+  const { rows } = R.parseReport('wip', p, {});
+  assert.strictEqual(rows.length, 2);
+  const s1 = rows.find((r) => r.stage === 'Stage 1');
+  assert.strictEqual(s1.qty, 150);
+  assert.strictEqual(s1.docs, 2);
+});
+
+test('empty report is allowed by the parser (sync decides what 0 rows means)', () => {
+  const p = { Columns: [['Ca', 'CaVer']], Tables: [[]] };
+  assert.deepStrictEqual(R.parseReport('fg', p, {}).rows, []);
+});
+
+test('batchNo', () => {
+  assert.strictEqual(R.batchNo('Batch 12'), 12);
+  assert.strictEqual(R.batchNo('Batch - 3'), 3);
+  assert.strictEqual(R.batchNo(''), null);
+});
+
+// ---- guard: approved reports only ----
+const HOST = '140.245.255.130:8443';
+const API = `http://${HOST}/PACTALLUSUREAPI/api/`;
+const req = (method, path, bodyObj) => ({ method: () => method, url: () => API + path, postData: () => (bodyObj ? JSON.stringify(bodyObj) : null) });
+const rds = (o) => req('POST', 'Report/ReportDataSet', { UserID: '10080', LangID: '1', isReportDB: 0, p1: '', p2: '', p3: '', ...o });
+const b64 = (s) => Buffer.from(s).toString('base64');
+
+test('guard allows the captured report calls for 10247 / 10207 / 10208', () => {
+  for (const id of ['10247', '10207', '10208']) {
+    assert.strictEqual(classify(rds({ QueryCode: 'RPT022', p1: 'opaque', p2: id }), HOST), 'read', 'RPT022 ' + id);
+    assert.strictEqual(classify(rds({ QueryCode: 'RPT010', p1: id }), HOST), 'read', 'RPT010 ' + id);
+    assert.strictEqual(classify(req('GET', `Report/GetReport?param=${encodeURIComponent(`[0,${id},"10080","519",1]`)}`), HOST), 'read', 'GetReport ' + id);
+  }
+  assert.strictEqual(classify(rds({ QueryCode: 'RPT017_2' }), HOST), 'read');
+  assert.strictEqual(classify(req('GET', 'Report/GetReportFields?param=' + encodeURIComponent('[41043,0,"10080",1]')), HOST), 'read');
+});
+
+test('guard blocks other reports and other query codes', () => {
+  assert.strictEqual(classify(rds({ QueryCode: 'RPT022', p2: '10999' }), HOST), 'block');
+  assert.strictEqual(classify(rds({ QueryCode: 'RPT010', p1: '10999' }), HOST), 'block');
+  assert.strictEqual(classify(rds({ QueryCode: 'RPT017_2', p1: 'x' }), HOST), 'block');
+  assert.strictEqual(classify(rds({ QueryCode: 'RPT099', p2: '10208' }), HOST), 'block');
+  assert.strictEqual(classify(req('GET', `Report/GetReport?param=${encodeURIComponent('[0,10999,"10080","519",1]')}`), HOST), 'block');
+  assert.strictEqual(classify(req('POST', 'Common/GetDataSet_SP', { q: 'select 1' }), HOST), 'block');
+});
+
+test('guard: List of Reports (cost centre 200, view 267) yes; other views and writes no', () => {
+  assert.strictEqual(classify(req('GET', 'Common/GetCostCenterGridViewList?UserID=10080&RoleID=519&LanguageID=1&CostCenterID=200&IsReportDB=0'), HOST), 'read');
+  assert.strictEqual(classify(req('GET', 'Common/GetCostCenterQuickViewDefn?UserID=10080&RoleID=519&LanguageID=1&CostCenterID=200&NodeID=1&ShowInCCID=0'), HOST), 'read');
+  const list = '"267ᶷ9u-1ᶷ9u1000ᶷ9ufalse"';
+  assert.strictEqual(classify(req('POST', 'Common/GetCostCenterSummary', { p1: -1, al: b64(list) }), HOST), 'read');
+  assert.strictEqual(classify(req('POST', 'Common/GetCostCenterSummary', { p1: -1, al: b64('"2670 x"') }), HOST), 'block');
+  assert.strictEqual(classify(req('POST', 'Common/GetCostCenterSummary', { p1: -1, al: b64('"267 x; delete from t"') }), HOST), 'block');
+  assert.strictEqual(classify(req('GET', 'Common/GetCostCenterGridViewList?CostCenterID=41043'), HOST), 'block');
+  assert.strictEqual(classify(req('GET', 'Common/GetCostCenterQuickViewDefn?CostCenterID=50011'), HOST), 'block');
+});
+
+test('guard: report filter lookups (document types 300, locations 50002, views 198/60) yes', () => {
+  for (const cc of ['300', '50002']) assert.strictEqual(classify(req('GET', `Common/GetCostCenterGridViewList?UserID=10080&RoleID=519&LanguageID=1&CostCenterID=${cc}&IsReportDB=false`), HOST), 'read', cc);
+  assert.strictEqual(classify(req('POST', 'Common/GetCostCenterSummary', { p1: -1, al: b64('"198ᶷ9u-1ᶷ9u1000"') }), HOST), 'read');
+  assert.strictEqual(classify(req('POST', 'Common/GetCostCenterSummary', { p1: -1, al: b64('"60ᶷ9u A.IsGroup=1 OR A.NodeID IN (12,16,21)"') }), HOST), 'read');
+  assert.strictEqual(classify(req('POST', 'Common/GetCostCenterSummary', { p1: -1, al: b64('"60 x; update t set a=1"') }), HOST), 'block');
+  assert.strictEqual(classify(req('POST', 'Common/GetCostCenterSummary', { p1: -1, al: b64('"601 x"') }), HOST), 'block');
+  assert.strictEqual(classify(req('GET', 'Common/GetCostCenterGridViewList?CostCenterID=3000'), HOST), 'block');
+  assert.strictEqual(classify(req('GET', 'Common/setAuditPrint?param=[4,50,10208]'), HOST), 'block');
+});
+
+test('process flow: one CSV per production date, in the window, Excel-safe', () => {
+  const lines = [
+    { JOB: 'A, "x"', 'Production Date': '2026-12-03T00:00:00', 'Batch Allocation': 'Batch 1', 'Issue No': 'SIP-1' },
+    { JOB: 'B', 'Production Date': '2026-12-02T00:00:00', 'Batch Allocation': 'Batch 2', 'Issue No': '' },
+    { JOB: 'C', 'Production Date': '2026-11-01T00:00:00', 'Batch Allocation': 'Batch 1', 'Issue No': '' },
+  ];
+  const out = R.dateCsvs(lines, '2026-11-28', '2026-12-03');
+  assert.deepStrictEqual(Object.keys(out).sort(), ['2026-12-02', '2026-12-03']);
+  const rows = out['2026-12-03'].replace(/^\ufeff/, '').trim().split('\r\n');
+  assert.strictEqual(rows[0], 'JOB,Production Date,Batch Allocation,Issue No');
+  assert.strictEqual(rows[1], '"A, ""x""",03/12/2026,Batch 1,SIP-1');
+});

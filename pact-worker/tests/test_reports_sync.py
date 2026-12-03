@@ -1,0 +1,144 @@
+# -*- coding: utf-8 -*-
+"""Offline tests for reports_sync.py: mapping and window replace, with Supabase stubbed.
+No PACT, no network.  Run:  python3 -I -m unittest tests.test_reports_sync -v  (from pact-worker/)
+"""
+import os, sys, unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, "no-such.env"))
+os.environ.setdefault("JOBS_SYNC_LOG_DIR", os.path.join(HERE, "_logs"))
+
+import reports_sync as rs
+import jobs_sync as js
+
+FG_ROW = {"job_name": "TBG 29-11-2026 2-batch", "batch_no": 1, "product_code": "FG0003", "product_name": "That Brown Girl",
+          "qty": 83, "docs": 1, "last_doc_date": "2026-11-29", "entries": [{"doc": "FGRN-26-27/8132", "date": "2026-11-29", "qty": 83}]}
+
+
+class Calls:
+    def __init__(self, fail_on=None):
+        self.calls, self.fail_on = [], fail_on
+
+    def __call__(self, method, path, body=None, headers=None):
+        if self.fail_on and self.fail_on in path:
+            raise RuntimeError("boom")
+        self.calls.append((method, path, body))
+        return []
+
+
+class ReportsSyncTest(unittest.TestCase):
+    def setUp(self):
+        self._sb = js.sb
+        js.SB_URL, js.SB_KEY = "http://sb.invalid", "k"
+        self.c = Calls()
+        js.sb = self.c
+
+    def tearDown(self):
+        js.sb = self._sb
+
+    def payload(self, **reports):
+        return {"ok": True, "reports": reports, "blocked": []}
+
+    def test_fg_upsert_then_delete_window(self):
+        res = rs.apply_payload(self.payload(fg={"ok": True, "from": "2026-11-24", "to": "2026-12-03", "lines": 1, "rows": [FG_ROW]}), ("fg",))
+        self.assertEqual(res["fg"][0], "ok")
+        (m1, p1, b1), (m2, p2, _) = self.c.calls
+        self.assertEqual(m1, "POST")
+        self.assertTrue(p1.startswith("pact_fg_receipts?on_conflict=job_name,batch_no,product_code"))
+        self.assertEqual(b1[0]["qty"], 83)
+        self.assertIn("synced_at", b1[0])
+        self.assertEqual(m2, "DELETE")
+        self.assertIn("last_doc_date=gte.2026-11-24", p2)
+        self.assertIn("last_doc_date=lte.2026-12-03", p2)
+        self.assertIn("synced_at=lt.", p2)
+
+    def test_wip_key_includes_stage(self):
+        r = dict(FG_ROW, product_code="WP0047", stage="Stage 1")
+        rows = rs.map_receipts([r, dict(r, stage="Stage 2")], "wip", "t")
+        self.assertEqual(len(rows), 2)
+        rs.apply_payload(self.payload(wip={"ok": True, "from": "a", "to": "b", "rows": [r]}), ("wip",))
+        self.assertIn("on_conflict=job_name,batch_no,stage,product_code", self.c.calls[0][1])
+
+    def test_failed_or_empty_report_leaves_table_alone(self):
+        res = rs.apply_payload(self.payload(
+            fg={"ok": False, "error": "no data"},
+            wip={"ok": True, "from": "a", "to": "b", "rows": []}), ("fg", "wip", "process_flow"))
+        self.assertEqual([res[k][0] for k in ("fg", "wip", "process_flow")], ["error"] * 3)
+        self.assertEqual(self.c.calls, [])
+
+    def test_one_report_failing_does_not_stop_others(self):
+        js.sb = Calls(fail_on="pact_wip_receipts")
+        res = rs.apply_payload(self.payload(
+            wip={"ok": True, "from": "a", "to": "b", "rows": [dict(FG_ROW, stage="Stage 1")]},
+            fg={"ok": True, "from": "a", "to": "b", "rows": [FG_ROW]}), ("wip", "fg"))
+        self.assertEqual(res["wip"][0], "error")
+        self.assertEqual(res["fg"][0], "ok")
+
+    def test_process_flow_mapping(self):
+        rows = rs.map_process_flow([{"job_name": " J ", "batch": "Batch 2", "production_date": "2026-12-03", "issued": 1, "lines": 4},
+                                    {"job_name": "", "production_date": "2026-12-03"}], "t")
+        self.assertEqual(rows, [{"job_name": "J", "batch": "Batch 2", "production_date": "2026-12-03",
+                                 "issued": True, "lines": 4, "synced_at": "t"}])
+
+    def test_sync_once_logs_each_report(self):
+        res = rs.sync_once(("fg",), fetcher=lambda kinds: self.payload(fg={"ok": True, "from": "a", "to": "b", "rows": [FG_ROW]}))
+        self.assertEqual(res["fg"][0], "ok")
+        runs = [c for c in self.c.calls if c[1] == "pact_jobs_sync_runs"]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0][2][0]["status"], "ok")
+        self.assertTrue(runs[0][2][0]["note"].startswith("report fg:"))
+
+    def test_reader_crash_is_logged_not_raised(self):
+        def boom(kinds):
+            raise RuntimeError("login failed")
+        res = rs.sync_once(("fg", "wip"), fetcher=boom)
+        self.assertEqual({k: v[0] for k, v in res.items()}, {"fg": "error", "wip": "error"})
+
+    def test_full_sync_marks_page_requests_done(self):
+        rs.sync_once(rs.KINDS, fetcher=lambda kinds: self.payload(
+            process_flow={"ok": True, "from": "a", "to": "b", "rows": [{"job_name": "J", "batch": "Batch 1", "production_date": "2026-12-03"}]},
+            wip={"ok": True, "from": "a", "to": "b", "rows": [dict(FG_ROW, stage="Stage 1")]},
+            fg={"ok": True, "from": "a", "to": "b", "rows": [FG_ROW]}))
+        req = [c for c in self.c.calls if c[1].startswith("pact_sync_requests")]
+        self.assertEqual(len(req), 1)
+        self.assertEqual(req[0][0], "PATCH")
+        self.assertIn("status=in.(queued,running)", req[0][1])
+        self.assertEqual(req[0][2]["status"], "done")
+
+    def test_partial_sync_does_not_close_requests(self):
+        rs.sync_once(("fg",), fetcher=lambda kinds: self.payload(fg={"ok": True, "from": "a", "to": "b", "rows": [FG_ROW]}))
+        self.assertFalse([c for c in self.c.calls if c[1].startswith("pact_sync_requests")])
+
+    def test_pending_does_nothing_without_request(self):
+        called = []
+        self.assertIsNone(rs.run_pending(fetcher=lambda k: called.append(k)))
+        self.assertEqual(called, [])
+
+    def test_pending_runs_when_queued(self):
+        class Q(Calls):
+            def __call__(s2, method, path, body=None, headers=None):
+                super().__call__(method, path, body, headers)
+                return [{"id": 7, "requested_at": "x"}] if method == "GET" and path.startswith("pact_sync_requests") else []
+        js.sb = q = Q()
+        res = rs.run_pending(fetcher=lambda kinds: self.payload(fg={"ok": False, "error": "x"}))
+        self.assertEqual(set(res), set(rs.KINDS))
+        marks = [c for c in q.calls if c[0] == "PATCH" and c[1].startswith("pact_sync_requests")]
+        self.assertEqual(marks[0][2]["status"], "running")
+        self.assertEqual(marks[-1][2]["status"], "error")
+
+    def test_date_files_uploaded_after_table_write(self):
+        sent = []
+        orig = rs.upload_date_files
+        rs.upload_date_files = lambda files: sent.append(files) or len(files)
+        try:
+            res = rs.apply_payload(self.payload(process_flow={"ok": True, "from": "a", "to": "b", "files": {"2026-12-03": "/x.csv"},
+                "rows": [{"job_name": "J", "batch": "Batch 1", "production_date": "2026-12-03"}]}), ("process_flow",))
+        finally:
+            rs.upload_date_files = orig
+        self.assertEqual(sent, [{"2026-12-03": "/x.csv"}])
+        self.assertIn("1 date file(s) saved", res["process_flow"][2])
+
+
+if __name__ == "__main__":
+    unittest.main()
