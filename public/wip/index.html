@@ -572,10 +572,11 @@
         var issued = (b.issue_to_production === true || b.issue_to_production === 'Yes');
         var bn = parseInt(String(b.batch || '').replace(/\D+/g, ''), 10) || 1;
         var idx = wipJobRows.length;
-        var saved = drafts[key + '|' + bn];
+        var entries = wipJobEntries(drafts[key + '|' + bn]);
+        var saved = entries.length ? entries[entries.length - 1].qty : null;   // Challan box shows the latest entry
         var ideal = (b.ideal_wip === null || b.ideal_wip === undefined || b.ideal_wip === '') ? null : Number(b.ideal_wip);
         var unit = b.ideal_unit || '';
-        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit });
+        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false });
         body += '<tr class="jr-' + jIdx + (k === 0 ? ' itfirst' : '') + '">'
           + (k === 0 ? '<td class="itname" rowspan="' + job.batches.length + '"><div class="nm">' + job.name + '</div>'
               + (job.code ? '<div class="id">' + job.code + '</div>' : '')
@@ -588,10 +589,10 @@
           + '<td>' + (b.batch || '&mdash;') + '</td>'
           + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + '</td>'
           + '<td><input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
-          + ' value="' + (saved === undefined || saved === null ? '' : saved) + '" oninput="wipJobInput()"'
+          + ' value="' + (saved === undefined || saved === null ? '' : saved) + '" oninput="wipJobInput(this)"'
           + ((ro || !issued) ? ' disabled placeholder="&mdash;"' : ' placeholder="0"') + '>'
           + (issued ? '' : '<span class="bt-no lk">Not issued &middot; locked</span>') + '</td>'
-          + '<td class="num">' + dash + '</td>'
+          + '<td class="num" id="jpunch-' + idx + '">' + dash + '</td>'
           + '<td class="num" id="jpend-' + idx + '">' + dash + '</td>'
           + '</tr>';
       });
@@ -602,8 +603,8 @@
     var gs = document.getElementById('wipGroupSummary'); if (gs) gs.innerHTML = '';
     document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
       + 'Batches are from PACT Process Flow (read-only). '
-      + (ro ? 'Past date &mdash; <b>read-only</b> (closed).' : 'Enter <b>Challan WIP</b> for batches issued to production, then <b>Submit &amp; Print</b>. ')
-      + '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> is not connected yet, so Pending = Ideal &minus; Challan for now.';
+      + (ro ? 'Past date &mdash; <b>read-only</b> (closed). ' : 'Enter each new <b>Challan WIP</b> as it is ready, then <b>Submit &amp; Print</b>. ')
+      + '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = total of all Challan entries; <b>Pending</b> = Ideal &minus; Punched.';
     wipJobMode = true;
     wipJobGate();
     wipJobPending();
@@ -614,11 +615,36 @@
   /* ---- Challan WIP entry on the per-job batch table ---- */
   var wipJobMode = false;     // true while the batch table (not the sheet-cache items) is shown
   var wipJobRows = [];        // [{key,name,batch,issued}] in table order
-  var LS_JOBS = 'sukhna_wip_jobs_v1';   // { date: { "key|batch": challan } }
-  function wipJobDraftsAll(){ try { return JSON.parse(localStorage.getItem(LS_JOBS) || '{}') || {}; } catch(e){ return {}; } }
+  // Per batch we keep every Challan entry submitted (owner, 2026-12-03):
+  //   Challan WIP = the latest entry (each new lot as it is ready)
+  //   Punched WIP = running total of all Challan entries for that batch
+  //   Pending     = Ideal − Punched
+  // e.g. Ideal 2500: Challan 300 → Punched 300, Pending 2200; then Challan 400 → Punched 700, Pending 1800.
+  var LS_JOBS = 'sukhna_wip_jobs_v2';   // { date: { "key|batch": [ {qty, at}, ... ] } }
+  function wipJobDraftsAll(){
+    var all = {};
+    try { all = JSON.parse(localStorage.getItem(LS_JOBS) || '{}') || {}; } catch(e){ all = {}; }
+    // One-time carry-over of v1 (single value per batch) as a first entry.
+    try {
+      var v1 = JSON.parse(localStorage.getItem('sukhna_wip_jobs_v1') || 'null');
+      if (v1){
+        Object.keys(v1).forEach(function(d){ all[d] = all[d] || {};
+          Object.keys(v1[d]).forEach(function(k){ if (!all[d][k] && v1[d][k] !== null && v1[d][k] !== '') all[d][k] = [{ qty: Number(v1[d][k]), at: null }]; }); });
+        localStorage.setItem(LS_JOBS, JSON.stringify(all)); localStorage.removeItem('sukhna_wip_jobs_v1');
+      }
+    } catch(e){}
+    return all;
+  }
   function wipJobDraftsFor(date){ return wipJobDraftsAll()[date] || {}; }
+  function wipJobEntries(v){ return Array.isArray(v) ? v.filter(function(e){ return e && isFinite(Number(e.qty)); }) : []; }
   function wipJobVal(i){ var el = document.getElementById('jchal-' + i); return (!el || el.value === '') ? null : Number(el.value); }
-  // A batch opens only after the previous issued batch of the same job has an entry.
+  function wipJobSum(r){ return r.entries.reduce(function(s, e){ return s + Number(e.qty); }, 0); }
+  // Punched shown = saved total + the new Challan being typed (not yet submitted).
+  function wipJobPunched(i){
+    var r = wipJobRows[i]; var v = wipJobVal(i);
+    return wipJobSum(r) + ((r.dirty && v !== null && isFinite(v)) ? v : 0);
+  }
+  // A batch opens only after the previous issued batch of the same job has a Challan entry.
   function wipJobGate(){
     if (wipIsReadOnly()) return;
     var lastByKey = {};
@@ -626,24 +652,32 @@
       var el = document.getElementById('jchal-' + i); if (!el) return;
       if (!r.issued){ el.disabled = true; return; }
       var prev = lastByKey[r.key];
-      var open = (prev === undefined) || wipJobVal(prev) !== null;
+      var open = (prev === undefined) || wipJobPunched(prev) > 0;
       el.disabled = !open; el.placeholder = open ? '0' : '—';
-      if (!open && el.value !== '') el.value = '';
+      if (!open && el.value !== '' && !r.entries.length){ el.value = ''; r.dirty = false; }
       lastByKey[r.key] = i;
     });
   }
   function wipQty(n, unit){ return Number(n).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + (unit ? ' <span class="mut">' + unit + '</span>' : ''); }
-  // Pending = Ideal − Punched − Challan (FORMULA). Punched is not connected yet, so it counts as 0.
   function wipJobPending(){
     wipJobRows.forEach(function(r, i){
-      var cell = document.getElementById('jpend-' + i); if (!cell) return;
+      var pc = document.getElementById('jpunch-' + i), cell = document.getElementById('jpend-' + i);
+      var punched = wipJobPunched(i);
+      if (pc){
+        pc.innerHTML = (punched || r.entries.length) ? wipQty(punched, r.unit)
+            + (r.entries.length ? '<div class="mut" style="font-size:11px">' + r.entries.length + ' entr' + (r.entries.length === 1 ? 'y' : 'ies') + (r.dirty && wipJobVal(i) !== null ? ' + new' : '') + '</div>' : '')
+          : '<span class="mut">&mdash;</span>';
+      }
+      if (!cell) return;
       if (r.ideal === null){ cell.innerHTML = '<span class="mut">&mdash;</span>'; return; }
-      var c = wipJobVal(i);
-      var pend = pendingOf({ ideal: r.ideal, punched: 0, challan: c === null ? 0 : c });
-      cell.innerHTML = '<span class="pend' + (pend < 0 ? ' neg' : '') + '">' + wipQty(pend, r.unit) + '</span>' + (pend < 0 ? '<span class="flag">neg?</span>' : '');
+      var pend = r.ideal - punched;
+      cell.innerHTML = '<span class="pend' + (pend < 0 ? ' neg' : '') + '">' + wipQty(pend, r.unit) + '</span>' + (pend < 0 ? '<span class="flag">over Ideal?</span>' : '');
     });
   }
-  function wipJobInput(){ wipJobGate(); wipJobPending(); }
+  function wipJobInput(el){
+    if (el){ var r = wipJobRows[Number(el.getAttribute('data-i'))]; if (r) r.dirty = true; }
+    wipJobGate(); wipJobPending();
+  }
   // Print just one job: hide every other job's rows while the print dialog is open.
   function wipPrintJob(jIdx){
     var rows = document.querySelectorAll('#wipItems tbody tr');
@@ -655,22 +689,27 @@
   }
   function wipJobSubmit(jIdx){
     if (wipIsReadOnly()) return;
-    var entries = [], bad = false, draft = {};
+    // Only batches with a NEW Challan typed since the last submit are added (no double counting).
+    var entries = [], bad = false, now = new Date().toISOString(), touched = [];
     wipJobRows.forEach(function(r, i){
-      if (r.j !== jIdx) return;
+      if (r.j !== jIdx || !r.dirty) return;
       var v = wipJobVal(i);
       if (v === null) return;
-      if (!isFinite(v) || v < 0){ bad = true; return; }
-      entries.push({ item_code: r.key, item_name: r.name, batch: r.batch, challan_wip: v });
-      draft[r.key + '|' + r.batch] = v;
+      if (!isFinite(v) || v <= 0){ bad = true; return; }
+      touched.push({ r: r, v: v });
     });
     var saved = document.getElementById('jsaved-' + jIdx) || document.getElementById('wipSaved');
-    if (bad){ saved.textContent = 'Challan WIP must be 0 or more.'; return; }
-    if (!entries.length){ saved.textContent = 'Enter at least one Challan WIP value first.'; return; }
-    // Keep a copy on this computer (merged with other jobs entered for the same date).
+    if (bad){ saved.textContent = 'Challan WIP must be more than 0.'; return; }
+    if (!touched.length){ saved.textContent = 'Enter a new Challan WIP value first.'; return; }
+    touched.forEach(function(t){
+      t.r.entries.push({ qty: t.v, at: now }); t.r.dirty = false;
+      entries.push({ item_code: t.r.key, item_name: t.r.name, batch: t.r.batch, challan_wip: t.v, punched_wip: wipJobSum(t.r) });
+    });
+    // Keep the entries on this computer (merged with other jobs for the same date).
     var all = wipJobDraftsAll(); var day = all[wipCurrentDate] || {};
-    Object.keys(draft).forEach(function(k){ day[k] = draft[k]; });
+    touched.forEach(function(t){ day[t.r.key + '|' + t.r.batch] = t.r.entries; });
     all[wipCurrentDate] = day; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){}
+    wipJobGate(); wipJobPending();
     var btn = document.querySelector('tr.jr-' + jIdx + ' .jsub'); if (btn) btn.disabled = true;
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
