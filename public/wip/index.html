@@ -570,7 +570,10 @@
       var job = byName[name];
       var key = job.code || job.name;
       job.batches.sort(function(a,b){ return String(a.batch||'').localeCompare(String(b.batch||''), undefined, { numeric:true }); });
-      var anyIssued = job.batches.some(function(b){ return b.issue_to_production === true || b.issue_to_production === 'Yes'; });
+      // Editable on ANY date (owner, 2026-12-03): a batch that is issued but has no PACT challan yet.
+      var anyEditable = job.batches.some(function(b){
+        return (b.issue_to_production === true || b.issue_to_production === 'Yes') && !(Array.isArray(b.challans) && b.challans.length);
+      });
       job.batches.forEach(function(b, k){
         var issued = (b.issue_to_production === true || b.issue_to_production === 'Yes');
         var bn = parseInt(String(b.batch || '').replace(/\D+/g, ''), 10) || 1;
@@ -584,13 +587,13 @@
                           pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: b.punched_docs || 0 });
         // Challan WIP cell (owner, 2026-12-03: "fetch from PACT and apply to all dates"):
         //  - batch punched in PACT -> list each RFP voucher (= challan) from PACT, any date, read-only
-        //  - today, not in PACT    -> input for the next challan (+ challans already entered here)
-        //  - past date, not in PACT-> challans entered here, read-only
+        //  - issued, not in PACT   -> input for the next challan (+ challans already entered here), any date
+        //  - not issued            -> challans entered here (if any), locked
         var chal = Array.isArray(b.challans) && b.challans.length ? b.challans : null;
         var chalCell;
         if (chal) {
           chalCell = wipChallanList(chal.map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') }; }), unit);
-        } else if (ro || !issued) {
+        } else if (!issued) {
           chalCell = entries.length
             ? wipChallanList(entries.map(function(e){ return { qty: e.qty, note: 'entered here' }; }), unit)
             : '<span class="mut">&mdash;</span>';
@@ -603,7 +606,7 @@
         body += '<tr class="jr-' + jIdx + (k === 0 ? ' itfirst' : '') + '">'
           + (k === 0 ? '<td class="itname" rowspan="' + job.batches.length + '"><div class="nm">' + job.name + '</div>'
               + (job.code ? '<div class="id">' + job.code + '</div>' : '')
-              + ((!ro && anyIssued)
+              + (anyEditable
                   ? '<button type="button" class="btn prim jsub" onclick="wipJobSubmit(' + jIdx + ')">'
                     + '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z"/></svg>'
                     + ' Submit &amp; Print</button>'
@@ -623,7 +626,8 @@
     var gs = document.getElementById('wipGroupSummary'); if (gs) gs.innerHTML = '';
     document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
       + 'Batches are from PACT Process Flow (read-only). '
-      + (ro ? 'Past date &mdash; <b>read-only</b> (closed). ' : 'Enter each new <b>Challan WIP</b> as it is ready, then <b>Submit &amp; Print</b>. ')
+      + (ro ? 'Past date &mdash; batches already punched in PACT are read-only; the others can still be entered. ' : '')
+      + 'Enter each new <b>Challan WIP</b> as it is ready, then <b>Submit &amp; Print</b>. '
       + '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = PACT &ldquo;Receipt From Production &ndash; WIP&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.';
     wipJobMode = true;
     wipJobGate();
@@ -677,7 +681,6 @@
   }
   // A batch opens only after the previous issued batch of the same job has a Challan entry.
   function wipJobGate(){
-    if (wipIsReadOnly()) return;
     var lastByKey = {};
     wipJobRows.forEach(function(r, i){
       var el = document.getElementById('jchal-' + i); if (!el) return;
@@ -723,7 +726,6 @@
     setTimeout(done, 1500);   // fallback for browsers without afterprint
   }
   function wipJobSubmit(jIdx){
-    if (wipIsReadOnly()) return;
     // Only batches with a NEW Challan typed since the last submit are added (no double counting).
     var entries = [], bad = false, now = new Date().toISOString(), touched = [];
     wipJobRows.forEach(function(r, i){
@@ -783,8 +785,8 @@
       if (chip) chip.style.display = 'none';
       if (ptitle) ptitle.textContent = 'Sukhna — WIP sheet';
       var ror = wipIsReadOnly();
-      document.getElementById('wipEntryDate').innerHTML = fmtDate(date) + (ror ? ' <span class="smpl">(read-only)</span>' : ' <span class="todaytag">today</span>');
-      document.getElementById('wipPrintDate').textContent = 'Date: ' + fmtDate(date) + (ror ? ' (read-only)' : ' (today)');
+      document.getElementById('wipEntryDate').innerHTML = fmtDate(date) + (ror ? ' <span class="smpl">(past date)</span>' : ' <span class="todaytag">today</span>');
+      document.getElementById('wipPrintDate').textContent = 'Date: ' + fmtDate(date) + (ror ? '' : ' (today)');
       document.getElementById('wipWarnings').innerHTML = '';
       document.getElementById('wipDayNote').innerHTML = '<b>Loading…</b>';
       wipItemsData = [];
