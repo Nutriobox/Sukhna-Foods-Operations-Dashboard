@@ -157,7 +157,13 @@
   .pflink{font-weight:800;font-size:12.5px;color:var(--brand-d);text-decoration:none}
   .pflink:hover{text-decoration:underline}
   .jcard .wtab input.chal{width:110px;font-size:14px;font-weight:700;padding:8px 10px;border-radius:10px;border:1.5px solid #cfd8d1}
-  .jcard .wtab input.chal:not(:disabled){background:#fff}
+  .jcard .wtab input.chal:not(:disabled){background:#fff;border-color:#7cc196}
+  /* Punched (with the PACT RFP list under it) then Challan box, both centred (owner screenshot 2026-12-03) */
+  .jcard .itab th.pcell,.jcard .itab td.pcell,.jcard .itab th.ccell,.jcard .itab td.ccell{text-align:center}
+  .jcard .itab td.pcell .mbar{margin:5px auto 3px}
+  .jcard .itab td.pcell .chl{margin-top:6px;align-items:center}
+  .jcard .itab td.ccell .chl{align-items:center}
+  .lockn{font-size:11px;font-weight:800;color:#a3262b;margin-top:4px}
   .pq{font-weight:800}
   .mbar{width:120px;max-width:100%;height:5px;background:#edf0ed;border-radius:999px;overflow:hidden;margin:5px 0 3px auto}
   .pnote{font-size:11px;color:#9aa29b;font-weight:600}
@@ -638,7 +644,7 @@
     wipJobRows = [];
     // One card per job (owner 2026-12-03: "more attractive"): header with the job's totals and
     // progress + Submit & Print, then a batch table:
-    //   Batch | Ideal WIP | Challan WIP (input) | Punched WIP (with bar) | Pending
+    //   Batch | Ideal WIP | Punched WIP (with bar + PACT RFPs) | Challan WIP (input) | Pending
     var cards = '';
     var ICO_PRINT = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z"/></svg>';
     order.forEach(function(name, jIdx){
@@ -666,30 +672,26 @@
         var unit = F.unit || '';
         var pact = (F.punched === null || F.punched === undefined || F.punched === '') ? null : Number(F.punched);
         var lockWhy = manualLocks[key + '|' + bn] ? 'manual' : (maxWithEntry > bn ? 'next' : null);
-        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
-                          pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: !!lockWhy });
-        // Challan WIP cell (owner, 2026-12-03: "fetch from PACT and apply to all dates"):
-        //  - batch punched in PACT -> list each RFP voucher (= challan) from PACT, any date, read-only
-        //  - issued, not in PACT   -> input for the next challan (+ challans already entered here), any date
-        //  - not issued            -> challans entered here (if any), locked
+        // Layout (owner 2026-12-03, screenshot): Batch | Ideal | Punched | Challan | Pending.
+        //  - Punched cell: total + bar + note, then the PACT RFP vouchers (= challans) listed under it
+        //  - Challan cell: always the box for the NEXT challan (excess over Ideal allowed), with the
+        //    challans entered here listed under it (for a batch already in PACT, PACT's RFPs are the
+        //    record, so only challans added in this visit are listed). The box is disabled when the batch is not issued,
+        //    locked (manual, or a later batch has an entry), or the previous batch has nothing yet.
         var chal = Array.isArray(F.challans) && F.challans.length ? F.challans : null;
-        var chalCell;
-        if (chal) {
-          chalCell = wipChallanList(chal.map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') }; }), unit);
-        } else if (!issued || lockWhy) {
-          chalCell = entries.length
-            ? wipChallanList(entries.map(function(e){ return { qty: e.qty, note: 'entered here' }; }), unit)
-            : '<span class="mut">&mdash;</span>';
-        } else {
-          anyEditable = true;
-          // Box always starts empty (owner, 2026-12-03): it is for the NEXT challan only.
-          // Every challan already submitted is listed under it.
-          chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
-            + ' value="" oninput="wipJobInput(this)" placeholder="0">'
-            + '<div id="jlist-' + idx + '">' + wipJobListHtml(entries, unit) + '</div>'
-            + (entries.some(function(e){ return e.synced === true; })
-              ? '<button type="button" class="lockb" onclick="wipLockBatch(' + idx + ')" title="No more challans for this batch (final)">&#128274; Lock batch</button>' : '');
-        }
+        var editable = issued && !lockWhy;
+        if (editable) anyEditable = true;
+        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
+                          pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: !!lockWhy, shownFrom: chal ? entries.length : 0,
+                          pactList: chal ? wipChallanList(chal.map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') }; }), unit) : '' });
+        // Box always starts empty (owner, 2026-12-03): it is for the NEXT challan only.
+        var chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
+          + ' value="" oninput="wipJobInput(this)" placeholder="' + (editable ? '0' : '&mdash;') + '"' + (editable ? '' : ' disabled')
+          + (lockWhy ? ' title="Locked' + (lockWhy === 'next' ? ' &middot; next batch started' : '') + '"' : '') + '>'
+          + (lockWhy ? '<div class="lockn">&#128274; Locked</div>' : '')
+          + '<div id="jlist-' + idx + '">' + wipJobListHtml(entries.slice(chal ? entries.length : 0), unit) + '</div>'
+          + (editable && entries.some(function(e){ return e.synced === true; })
+            ? '<button type="button" class="lockb" onclick="wipLockBatch(' + idx + ')" title="No more challans for this batch (final)">&#128274; Lock batch</button>' : '');
         var state = chal ? ['pact', 'In PACT']
           : !issued ? ['lock', (WK === 'fg' && wkIssued(b)) ? 'WIP not done' : 'Not issued']
           : lockWhy === 'manual' ? ['lock', '&#128274; Locked']
@@ -699,8 +701,8 @@
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
           + '<span class="bst ' + state[0] + '">' + state[1] + '</span></div></div></td>'
           + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + '</td>'
-          + '<td>' + chalCell + '</td>'
-          + '<td class="num" id="jpunch-' + idx + '">' + dash + '</td>'
+          + '<td class="pcell" id="jpunch-' + idx + '">' + dash + '</td>'
+          + '<td class="ccell">' + chalCell + '</td>'
           + '<td class="num" id="jpend-' + idx + '">' + dash + '</td>'
           + '</tr>';
       });
@@ -720,7 +722,7 @@
         +   '<div class="jsaved" id="jsaved-' + jIdx + '"></div>'
         + '</div></div>'
         + '<div class="jprog"><div class="jbar"><i id="jbar-' + jIdx + '"></i></div><span id="jpct-' + jIdx + '"></span></div>'
-        + '<div class="jscroll"><table class="wtab itab"><thead><tr><th>Batch</th><th class="num">Ideal ' + wkL() + '</th><th>Challan ' + wkL() + '</th><th class="num">Punched ' + wkL() + '</th><th class="num">Pending</th></tr></thead>'
+        + '<div class="jscroll"><table class="wtab itab"><thead><tr><th>Batch</th><th class="num">Ideal ' + wkL() + '</th><th class="pcell">Punched ' + wkL() + '</th><th class="ccell">Challan ' + wkL() + '</th><th class="num">Pending</th></tr></thead>'
         + '<tbody>' + body + '</tbody></table></div></section>';
     });
     document.getElementById('wipItems').innerHTML = cards;
@@ -922,7 +924,7 @@
     var lastByKey = {};
     wipJobRows.forEach(function(r, i){
       var el = document.getElementById('jchal-' + i); if (!el) return;
-      if (!r.issued){ el.disabled = true; return; }
+      if (!r.issued || r.locked){ el.disabled = true; el.placeholder = '—'; lastByKey[r.key] = i; return; }
       var prev = lastByKey[r.key];
       var open = (prev === undefined) || wipJobPunched(prev) > 0;
       el.disabled = !open; el.placeholder = open ? '0' : '—';
@@ -950,13 +952,14 @@
           ? '<div class="pq">' + wipQty(punched, r.unit) + '</div>'
             + (pct !== null ? '<div class="mbar' + (pct > 100 ? ' over' : pct >= 100 ? ' full' : '') + '"><i style="width:' + Math.min(pct, 100) + '%"></i></div>' : '')
             + (note ? '<div class="pnote">' + note + (pct !== null ? ' &middot; ' + pct + '%' : '') + '</div>' : '')
+            + (r.pactList || '')
           : '<span class="mut">&mdash;</span>';
       }
       if (!cell) return;
       if (r.ideal === null){ cell.innerHTML = '<span class="mut">&mdash;</span>'; return; }
       var pend = r.ideal - punched;
       cell.innerHTML = pend === 0
-        ? '<span class="pill done">&#10003; Done</span>'
+        ? '<span class="pill done">' + wipQty(0, r.unit) + '</span>'
         : pend < 0
           ? '<span class="pill over">' + wipQty(pend, r.unit) + '</span><div class="pnote neg">over Ideal?</div>'
           : '<span class="pill todo">' + wipQty(pend, r.unit) + '</span>';
@@ -1010,7 +1013,7 @@
     wipJobRows.forEach(function(r, i){
       if (touched.some(function(t){ return t.r === r; })){
         var el = document.getElementById('jchal-' + i); if (el) el.value = '';
-        var li = document.getElementById('jlist-' + i); if (li) li.innerHTML = wipJobListHtml(r.entries, r.unit);
+        var li = document.getElementById('jlist-' + i); if (li) li.innerHTML = wipJobListHtml(r.entries.slice(r.shownFrom || 0), r.unit);
       }
     });
     wipJobGate(); wipJobPending();
