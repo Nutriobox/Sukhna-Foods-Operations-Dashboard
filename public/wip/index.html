@@ -108,6 +108,9 @@
   .itab tbody tr:first-child td{border-top:0}
   .itab .jsub{margin-top:10px;padding:6px 12px;font-size:12.5px}
   .itab .jsaved{font-size:11.5px;color:var(--brand-d);font-weight:700;margin-top:6px}
+  .itab .chl{display:flex;flex-direction:column;gap:2px;font-size:13px;line-height:1.35}
+  .itab .chl .chn{font-size:11px}
+  .itab .chal + .chl{margin-top:5px}
   @media print{ .itab tr.noprint{display:none!important} .itab .jsub,.itab .jsaved{display:none!important} }
   .wtab input.chal:focus{outline:2px solid var(--brand-tint);border-color:var(--brand)}
   .pend.neg{color:#b91c1c;font-weight:800}
@@ -579,6 +582,24 @@
         var pact = (b.punched_wip === null || b.punched_wip === undefined || b.punched_wip === '') ? null : Number(b.punched_wip);
         wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
                           pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: b.punched_docs || 0 });
+        // Challan WIP cell (owner, 2026-12-03: "fetch from PACT and apply to all dates"):
+        //  - batch punched in PACT -> list each RFP voucher (= challan) from PACT, any date, read-only
+        //  - today, not in PACT    -> input for the next challan (+ challans already entered here)
+        //  - past date, not in PACT-> challans entered here, read-only
+        var chal = Array.isArray(b.challans) && b.challans.length ? b.challans : null;
+        var chalCell;
+        if (chal) {
+          chalCell = wipChallanList(chal.map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') }; }), unit);
+        } else if (ro || !issued) {
+          chalCell = entries.length
+            ? wipChallanList(entries.map(function(e){ return { qty: e.qty, note: 'entered here' }; }), unit)
+            : '<span class="mut">&mdash;</span>';
+        } else {
+          chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
+            + ' value="' + (saved === undefined || saved === null ? '' : saved) + '" oninput="wipJobInput(this)" placeholder="0">'
+            + (entries.length > 1 ? wipChallanList(entries.slice(0, -1).map(function(e){ return { qty: e.qty, note: 'earlier' }; }), unit) : '');
+        }
+        if (!issued) chalCell += '<span class="bt-no lk">Not issued &middot; locked</span>';
         body += '<tr class="jr-' + jIdx + (k === 0 ? ' itfirst' : '') + '">'
           + (k === 0 ? '<td class="itname" rowspan="' + job.batches.length + '"><div class="nm">' + job.name + '</div>'
               + (job.code ? '<div class="id">' + job.code + '</div>' : '')
@@ -590,10 +611,7 @@
               + '<div class="jsaved" id="jsaved-' + jIdx + '"></div></td>' : '')
           + '<td>' + (b.batch || '&mdash;') + '</td>'
           + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + '</td>'
-          + '<td><input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
-          + ' value="' + (saved === undefined || saved === null ? '' : saved) + '" oninput="wipJobInput(this)"'
-          + ((ro || !issued) ? ' disabled placeholder="&mdash;"' : ' placeholder="0"') + '>'
-          + (issued ? '' : '<span class="bt-no lk">Not issued &middot; locked</span>') + '</td>'
+          + '<td>' + chalCell + '</td>'
           + '<td class="num" id="jpunch-' + idx + '">' + dash + '</td>'
           + '<td class="num" id="jpend-' + idx + '">' + dash + '</td>'
           + '</tr>';
@@ -638,6 +656,14 @@
     return all;
   }
   function wipJobDraftsFor(date){ return wipJobDraftsAll()[date] || {}; }
+  // "RFP-26-27/9714" -> "RFP 9714"
+  function wipRfpShort(doc){ var m = String(doc || '').match(/\/(\d+)\s*$/); return m ? 'RFP ' + m[1] : String(doc || 'RFP'); }
+  function wipChallanList(list, unit){
+    return '<div class="chl">' + list.map(function(c){
+      return '<div><b>' + Number(c.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + '</b>'
+        + (unit ? ' <span class="mut">' + unit + '</span>' : '') + (c.note ? ' <span class="mut chn">' + c.note + '</span>' : '') + '</div>';
+    }).join('') + '</div>';
+  }
   function wipJobEntries(v){ return Array.isArray(v) ? v.filter(function(e){ return e && isFinite(Number(e.qty)); }) : []; }
   function wipJobVal(i){ var el = document.getElementById('jchal-' + i); return (!el || el.value === '') ? null : Number(el.value); }
   function wipJobSum(r){ return r.entries.reduce(function(s, e){ return s + Number(e.qty); }, 0); }

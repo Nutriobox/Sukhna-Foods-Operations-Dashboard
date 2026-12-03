@@ -74,22 +74,30 @@ type JobOut = {
   bom_code?: string | null;
   punched_wip?: number | null; // PACT "Receipt From Production - WIP" total for this job + batch
   punched_docs?: number | null; // number of RFP vouchers summed
+  challans?: RfpEntry[] | null; // each PACT RFP voucher for this batch (= a challan), oldest first
 };
+type RfpEntry = { doc: string; date: string; qty: number };
 
 // Punched WIP from PACT (pact_wip_receipts, filled from the BI report "List of Receipt From
 // Production - WIP"). Keyed by exact job name + batch number; several RFP vouchers add up.
 const batchNo = (b: string) => parseInt(String(b || "").replace(/\D+/g, ""), 10) || 1;
-async function punchedByJobBatch(): Promise<Map<string, { qty: number; docs: number }>> {
-  const out = new Map<string, { qty: number; docs: number }>();
+type Punched = { qty: number; docs: number; entries: RfpEntry[] };
+async function punchedByJobBatch(): Promise<Map<string, Punched>> {
+  const out = new Map<string, Punched>();
   try {
-    const r = await sb("pact_wip_receipts?select=job_name,batch_no,qty,docs&stage=eq.Stage%201");
+    const r = await sb("pact_wip_receipts?select=job_name,batch_no,qty,docs,entries&stage=eq.Stage%201");
     if (r.ok) {
-      for (const p of (await r.json()) as { job_name: string; batch_no: number; qty: number; docs: number }[]) {
+      type Row = { job_name: string; batch_no: number; qty: number; docs: number; entries: RfpEntry[] | null };
+      for (const p of (await r.json()) as Row[]) {
         const k = `${p.job_name.trim().toUpperCase()}|${p.batch_no}`;
-        const e = out.get(k) || { qty: 0, docs: 0 };
+        const e = out.get(k) || { qty: 0, docs: 0, entries: [] };
         e.qty += Number(p.qty) || 0;
         e.docs += Number(p.docs) || 0;
+        if (Array.isArray(p.entries)) e.entries.push(...p.entries);
         out.set(k, e);
+      }
+      for (const e of out.values()) {
+        e.entries.sort((a, b) => (a.date + a.doc).localeCompare(b.date + b.doc, undefined, { numeric: true }));
       }
     }
   } catch {
@@ -178,6 +186,7 @@ async function fromProcessFlow() {
       bom_code: bom ? bom.bom_code : null,
       punched_wip: pun ? Math.round(pun.qty * 1000) / 1000 : null,
       punched_docs: pun ? pun.docs : null,
+      challans: pun && pun.entries.length ? pun.entries : null,
     });
   }
   const jobs = [...byDate.values()].sort((a, b) => (a.date < b.date ? 1 : -1));

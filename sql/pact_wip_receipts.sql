@@ -21,9 +21,11 @@ create table if not exists public.pact_wip_receipts (
   qty            numeric not null,          -- sum of RFP line Qty
   docs           integer not null default 1,-- number of RFP vouchers summed
   last_doc_date  date,
+  entries        jsonb,                     -- each RFP voucher (= challan): [{doc, date, qty}], oldest first
   synced_at      timestamptz not null default now(),
   primary key (job_name, batch_no, stage, product_code)
 );
+alter table public.pact_wip_receipts add column if not exists entries jsonb;
 
 create index if not exists pact_wip_receipts_job_idx on public.pact_wip_receipts (upper(job_name));
 
