@@ -56,6 +56,59 @@ type CacheRow = {
   synced_at: string | null;
 };
 
+type FlowRow = {
+  job_name: string;
+  batch: string;
+  production_date: string;
+  issued: boolean;
+  synced_at: string | null;
+};
+
+type JobOut = { code: string; name: string; batch?: string; issue_to_production?: boolean };
+
+// Preferred source: the Process Flow Report cache (one row per Job + Batch +
+// Production Date, with Issue To Production). Returns null when that table is
+// missing or empty, so the route falls back to the plain Jobs cache.
+async function fromProcessFlow() {
+  const res = await sb(
+    "pact_process_flow_cache?select=job_name,batch,production_date,issued,synced_at&order=production_date.desc,job_name.asc,batch.asc",
+  );
+  if (!res.ok) return null;
+  const rows = (await res.json()) as FlowRow[];
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+
+  // Job code by name, from the Jobs cache (same PACT job names), for the Code column.
+  const dates = [...new Set(rows.map((r) => r.production_date))];
+  const codeByName = new Map<string, string>();
+  try {
+    const jr = await sb(
+      `pact_jobs_cache?select=job_code,name&production_date=in.(${dates.join(",")})`,
+    );
+    if (jr.ok) {
+      for (const j of (await jr.json()) as { job_code: string; name: string | null }[]) {
+        if (j.name) codeByName.set(j.name.trim().toUpperCase(), j.job_code);
+      }
+    }
+  } catch {
+    /* codes are cosmetic; names still show */
+  }
+
+  const byDate = new Map<string, { date: string; code: string; jobs: JobOut[] }>();
+  let lastSynced = "";
+  for (const r of rows) {
+    if (r.synced_at && r.synced_at > lastSynced) lastSynced = r.synced_at;
+    if (!byDate.has(r.production_date)) byDate.set(r.production_date, { date: r.production_date, code: "", jobs: [] });
+    byDate.get(r.production_date)!.jobs.push({
+      code: codeByName.get(r.job_name.trim().toUpperCase()) || "",
+      name: r.job_name,
+      batch: r.batch,
+      issue_to_production: !!r.issued,
+    });
+  }
+  const jobs = [...byDate.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
+  return { ok: true, source: "pact", report: "process_flow", last_synced: lastSynced || null, jobs };
+}
+
 export async function GET() {
   // Public read-only: the Jobs list (codes/names/dates, no PII) is served to
   // everyone so the live page shows cached PACT jobs without a login.
@@ -64,6 +117,9 @@ export async function GET() {
   }
 
   try {
+    const flow = await fromProcessFlow().catch(() => null);
+    if (flow) return json(flow);
+
     const res = await sb(
       "pact_jobs_cache?select=job_code,order_code,name,production_date,synced_at&order=production_date.desc,job_code.desc",
     );

@@ -358,7 +358,7 @@
 
   /* ---- SAMPLE JOBS for the list (page 1). Made-up codes/names, NOT real jobs. ---- */
   var SAMPLE_JOBS = [
-    { date: isoDaysAgo(0), code:'WB-1012', jobs:[ {code:'SJ-5043', name:'Sample Gravy A (sample)'}, {code:'SJ-5042', name:'Sample Kebab B (sample)'}, {code:'SJ-5041', name:'Sample Momo C (sample)'} ] },
+    { date: isoDaysAgo(0), code:'WB-1012', jobs:[ {code:'SJ-5043', name:'Sample Gravy A (sample)', batch:'Batch 1', issue_to_production:true}, {code:'SJ-5043', name:'Sample Gravy A (sample)', batch:'Batch 2', issue_to_production:false}, {code:'SJ-5042', name:'Sample Kebab B (sample)', batch:'Batch 1', issue_to_production:true}, {code:'SJ-5041', name:'Sample Momo C (sample)', batch:'Batch 1', issue_to_production:false} ] },
     { date: isoDaysAgo(1), code:'WB-1011', jobs:[ {code:'SJ-5039', name:'Sample Curry D (sample)'}, {code:'SJ-5038', name:'Sample Dal E (sample)'} ] },
     { date: isoDaysAgo(2), code:'WB-1010', jobs:[ {code:'SJ-5035', name:'Sample Paneer F (sample)'} ] },
     { date: isoDaysAgo(3), code:'WB-1008', jobs:[ {code:'SJ-5031', name:'Sample Rice G (sample)'}, {code:'SJ-5030', name:'Sample Bread H (sample)'} ] },
@@ -612,7 +612,7 @@
   var ICO_FOLDER = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
   var ICO_FILE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>';
 
-  function wipToggle(date){ wipExpanded[date] = !wipExpanded[date]; wipRenderList(); }
+  function wipToggle(date){ wipExpanded[date] = (wipExpanded[date] === false); wipRenderList(); }
 
   function wipRenderList(){
     var tbl = document.getElementById('wipTable');
@@ -638,13 +638,14 @@
     if (foot) foot.style.display = '';
     var q = (document.getElementById('wipSearch').value || '').trim().toLowerCase();
     var body = document.getElementById('wipListBody'); body.innerHTML = '';
-    var groups = wipGroups.slice().sort(function(a,b){ return a.date < b.date ? 1 : -1; }); // newest first
+    // Current production date only (owner, 2026-12-02); today's folder opens expanded.
+    var groups = wipGroups.filter(function(g){ return g.date === TODAY; });
     groups.forEach(function(g){
       var dstr = ddmmyyyy(g.date), nice = fmtDate(g.date).toLowerCase();
-      var groupMatch = !q || g.code.toLowerCase().indexOf(q) > -1 || dstr.indexOf(q) > -1 || g.date.indexOf(q) > -1 || nice.indexOf(q) > -1;
-      var jobMatches = g.jobs.filter(function(j){ return !q || j.code.toLowerCase().indexOf(q) > -1 || j.name.toLowerCase().indexOf(q) > -1; });
+      var groupMatch = !q || (g.code||'').toLowerCase().indexOf(q) > -1 || dstr.indexOf(q) > -1 || g.date.indexOf(q) > -1 || nice.indexOf(q) > -1;
+      var jobMatches = g.jobs.filter(function(j){ return !q || (j.code||'').toLowerCase().indexOf(q) > -1 || (j.name||'').toLowerCase().indexOf(q) > -1; });
       if (q && !groupMatch && jobMatches.length === 0) return;
-      var expanded = q ? (jobMatches.length > 0 || wipExpanded[g.date]) : !!wipExpanded[g.date];
+      var expanded = q ? (jobMatches.length > 0 || wipExpanded[g.date] !== false) : (wipExpanded[g.date] !== false);
       var sel = (g.date === wipSelectedDate);
       var ro = g.date !== TODAY;
 
@@ -666,7 +667,7 @@
           var jr = document.createElement('tr');
           jr.className = 'jrow ' + (issued ? 'ok' : 'no') + (sel ? ' sel' : '');
           jr.innerHTML =
-            '<td><span class="codecell indent"><span class="fic j">'+ICO_FILE+'</span><span class="jcode">'+j.code+'</span></span></td>'
+            '<td><span class="codecell indent"><span class="fic j">'+ICO_FILE+'</span><span class="jcode">'+(j.code || '&mdash;')+'</span></span></td>'
             + '<td>'+j.name+'</td>'
             + '<td class="batchno">'+(j.batch ? j.batch : '&mdash;')+'</td>'
             + '<td>' + (issued
@@ -681,7 +682,7 @@
       }
     });
     if (!body.children.length){
-      var tr = document.createElement('tr'); tr.innerHTML = '<td colspan="5" class="nores">No rows match your search.</td>'; body.appendChild(tr);
+      var tr = document.createElement('tr'); tr.innerHTML = '<td colspan="5" class="nores">' + (q ? 'No rows match your search.' : 'No Process Flow jobs for today (' + fmtDate(TODAY) + ') yet.') + '</td>'; body.appendChild(tr);
     }
   }
 
