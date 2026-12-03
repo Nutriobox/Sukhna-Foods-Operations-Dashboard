@@ -74,14 +74,26 @@ type JobOut = {
   bom_code?: string | null;
 };
 
-// Job name -> product/BOM name: drop the " dd-mm-yyyy N-batch" / " Batch - N" suffix,
-// then compare case- and space-insensitively.
+// Job name -> product/BOM name. PACT job names are typed by hand, e.g.
+//   "PIZZA BASE (150 GMS/4 PCS) 03-12-2026 2-batch"
+//   "Created by AI - 65 MASALA (1 KG) 01-12-2026 1BATCH"
+//   "PANEER G+(2 KG) 5 Batch 02-12-2026" / "ALFREDO SAUCE ... Batch-1"
+//   "PERI PERI YOGURT DIP (500 GMS 29-11-2026 1-batch"   (missing ")")
+// Drop the "Created by AI -" prefix, cut at the first date / batch / carton token,
+// close any unbalanced "(", then compare case- and space-insensitively.
 function productKey(name: string): string {
-  return String(name || "")
-    .replace(/\s+\d{1,2}-\d{1,2}-[\d-]*\d{4}.*$/, "")
+  let s = String(name || "").replace(/^\s*created by ai\s*-\s*/i, "");
+  s = s.replace(
+    /\s+(?:\d{1,2}-[\d`-]*\d{2}\b|\d+(?:\.\d+)?\s*-?\s*batch|batch|\d+\s*-?\s*carton|carton\s+second|secondary\s+carton).*$/i,
+    "",
+  );
+  const open = (s.match(/\(/g) || []).length - (s.match(/\)/g) || []).length;
+  if (open > 0) s += ")".repeat(open);
+  return s
     .toUpperCase()
     .replace(/\s+/g, " ")
     .replace(/\s*([()\/-])\s*/g, "$1")
+    .replace(/[.\s]+$/, "")
     .trim();
 }
 
