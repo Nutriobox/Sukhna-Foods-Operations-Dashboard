@@ -126,6 +126,10 @@ const WIP_RFP = {
   'GET Document/GetDocumentDefinition': (r) => ['41051', '40999'].includes(q(r.url(), 'CostCenterID')),
   'GET Document/GetDocumentPrefix': (r) => /^\[40999,\d{1,6},/.test(decodeURIComponent(q(r.url(), 'param') || '')),
   'GET Document/GetCurrentCodeNumber': (r) => q(r.url(), 'CostCenterID') === '40999',
+  // Lot check for lot-tracked WIP items (owner 2026-12-04 "this is error, update the code"):
+  // GET IsBatchExists?param=["<JOB NAME>","<number>"]. Read only: asks whether a lot exists.
+  'GET Document/IsBatchExists': (r) => { let a; try { a = JSON.parse(decodeURIComponent(q(r.url(), 'param') || '')); } catch { return false; }
+    return Array.isArray(a) && a.length === 2 && typeof a[0] === 'string' && a[0].length < 200 && !WRITE_SQL.test(a[0]) && /^\d{1,9}$/.test(String(a[1])); },
   // Open a saved RFP by Doc No (owner approved 2026-12-04, to fix RFP 10121's narration). GET only.
   // URL seen: GetEditData?UserID=..&CostCenterID=40999&docnumber=10121&IsPrevNext=0&DocID=0&LockWhere=&IsInv=1
   'GET Document/GetEditData': (r) => q(r.url(), 'CostCenterID') === '40999' && /^\d{1,7}$/.test(q(r.url(), 'docnumber') || ''),
@@ -206,17 +210,41 @@ function postWindowAllows(req, host, win) {
   return /(^|[^0-9])40999([^0-9]|$)/.test(raw + ' ' + dec);
 }
 
+// Lot window (owner 2026-12-04 "Only real posts"): for lot-tracked WIP items PACT creates the lot
+// record with GET Inventory/SetQuickBatch?param=[0,0,"<JOB NAME>","04/Dec/2026","04/Dec/2026",...]
+// as soon as the BOM line is added. Allowed ONLY while the robot is armed (win set by wip_post.js),
+// only for this challan's exact PACT job name and date, at most win.max times. Pure, tested.
+function lotWindowAllows(req, host, win) {
+  if (!win || !win.open || (win.allowed || []).length >= (win.max || 0)) return false;
+  if (req.method().toUpperCase() !== 'GET') return false;
+  let u; try { u = new URL(req.url()); } catch { return false; }
+  if (!host || u.host !== host || apiPath(req.url()) !== 'Inventory/SetQuickBatch') return false;
+  let a; try { a = JSON.parse(u.searchParams.get('param') || ''); } catch { return false; }
+  if (!Array.isArray(a) || a[0] !== 0 || a[3] !== win.date) return false;
+  // Two shapes, both from the owner's hand entry recorded 2026-12-04 (RFP 26-27/10129):
+  //  'job'   at Link Info Ok:  [0,0,"<job name>","04/Dec/2026","04/Dec/2026",...]
+  //  'batch' at Save & Add:    [0,true,"59","04/Dec/2026","10/Dec/2026",...]  (lot no. + mfg + expiry)
+  if ((win.kind || 'job') === 'job') return a[1] === 0 && a[2] === win.jobName && a[4] === win.date && !WRITE_SQL.test(String(a[2]));
+  if (win.kind === 'batch') return a[1] === true && typeof a[2] === 'string' && /^\d{1,7}$/.test(a[2]) && a[4] === win.exp;
+  return false;
+}
+
 // Install on a BrowserContext, or on one Page (shared-window mode: only the robot's own tab). Returns state so a run can report what happened.
 // `allowWrites` is reserved for a future, separately approved live test; it is never true by
 // default and this file never turns it on by itself.
 async function installGuard(context, { log = console.log, host, allowWrites = false, profile = null } = {}) {
   if (!host) throw new Error('installGuard: host is required');
-  const state = { blocked: [], login: [], websockets: [], serviceWorkers: [], allowWrites: !!allowWrites, profile, postWindow: null };
+  const state = { blocked: [], login: [], websockets: [], serviceWorkers: [], allowWrites: !!allowWrites, profile, postWindow: null, lotWindow: null };
   await context.route('**/*', async (route) => {
     const req = route.request();
     const c = state.allowWrites ? 'read' : classify(req, host, profile);
     if (c === 'login') state.login.push(`${req.method()} ${apiPath(req.url())}`);
     if (c !== 'block') return route.continue();
+    if (lotWindowAllows(req, host, state.lotWindow)) {
+      state.lotWindow.allowed.push(req.url());
+      log(`  [guard] LOT WINDOW allowed GET Inventory/SetQuickBatch (${state.lotWindow.kind || "job"}) for "${state.lotWindow.jobName || state.lotWindow.exp}"`);
+      return route.continue();
+    }
     if (postWindowAllows(req, host, state.postWindow)) {
       const w = { at: new Date().toISOString(), method: req.method(), path: apiPath(req.url()), body: (req.postData() || '').slice(0, 20000) };
       state.postWindow.allowed.push(w);
@@ -239,4 +267,4 @@ async function installGuard(context, { log = console.log, host, allowWrites = fa
   return state;
 }
 
-module.exports = { installGuard, classify, apiPath, postWindowAllows, LOGIN, READ, REPORT_IDS, PROFILES };
+module.exports = { installGuard, classify, apiPath, postWindowAllows, lotWindowAllows, LOGIN, READ, REPORT_IDS, PROFILES };

@@ -253,7 +253,7 @@ class PactWip:
         if res.get("status") == "not_pending":
             raise NotPending(res.get("note") or "job not in PACT pending list yet")
         if res.get("status") == "dry":
-            raise DryRun("form filled, nothing posted; screenshot %s" % res.get("shot"))
+            raise DryRun("%s; screenshot %s" % (res.get("note") or "form filled, nothing posted", res.get("shot")))
         return res.get("doc")
 
     def edit(self, doc, qty, row=None):

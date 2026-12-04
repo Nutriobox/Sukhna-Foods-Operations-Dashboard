@@ -39,6 +39,36 @@ function makeTimer(log) {
 
 // ---------- session ----------
 // One browser + one logged-in page for the whole run (no per-job login).
+// Un-minimize the shared Chrome window(s) over the raw DevTools socket (no Playwright attach needed).
+// Returns a function that minimizes them again, or null when nothing was minimized.
+async function showChromeWindow(cdp, log = console.log) {
+  try {
+    const base = cdp.replace(/\/+$/, '');
+    const v = await (await fetch(base + '/json/version')).json();
+    const list = await (await fetch(base + '/json/list')).json();
+    const ws = new WebSocket(v.webSocketDebuggerUrl);
+    let id = 0; const pend = {};
+    const send = (method, params = {}) => new Promise((res) => { const i = ++id; pend[i] = res; ws.send(JSON.stringify({ id: i, method, params })); });
+    ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pend[d.id]) pend[d.id](d.result || {}); };
+    await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; setTimeout(() => rej(new Error('socket timeout')), 10000); });
+    const shown = new Set();
+    for (const t of list.filter((x) => x.type === 'page')) {
+      const w = await send('Browser.getWindowForTarget', { targetId: t.id });
+      if (w.windowId && !shown.has(w.windowId) && w.bounds && w.bounds.windowState === 'minimized') {
+        await send('Browser.setWindowBounds', { windowId: w.windowId, bounds: { windowState: 'normal' } });
+        shown.add(w.windowId);
+      }
+    }
+    if (!shown.size) { ws.close(); return null; }
+    log('  Chrome window was minimized: shown for this run');
+    await new Promise((r) => setTimeout(r, 1500));
+    return async () => {
+      for (const windowId of shown) await send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } }).catch(() => {});
+      ws.close();
+    };
+  } catch (e) { log('  could not check the Chrome window state: ' + String(e.message || e).split(String.fromCharCode(10))[0]); return null; }
+}
+
 async function openSession({ outDir, log = console.log, headless = true, trace = true, profile = null }) {
   fs.mkdirSync(outDir, { recursive: true });
   // Local Chrome mode (owner 2026-12-04: "use PACT Chrome, not the AWS server"): a visible Google
@@ -51,25 +81,21 @@ async function openSession({ outDir, log = console.log, headless = true, trace =
   // nothing is re-typed. The guard is installed on the robot's tab only; the owner's tabs are untouched.
   const cdp = process.env.WIP_CHROME_CDP || '';
   if (cdp) {
-    const browser = await chromium.connectOverCDP(cdp);
+    // A minimized window freezes its tabs and connectOverCDP then hangs (2026-12-04), so un-minimize
+    // first over Chrome's raw debugging socket; closeSession minimizes it again afterwards.
+    const restoreMin = await showChromeWindow(cdp, log);
+    const browser = await chromium.connectOverCDP(cdp, { timeout: 60000 });
     const context = browser.contexts()[0];
     if (!context) throw new Error('the shared Chrome window has no profile open: run start-pact-chrome.bat');
     const page = await context.newPage();
     // Same screen size the robot was built and tested with (SlickGrid only draws the columns that
     // fit, so a smaller window shifts the Qty cell). Applies to the robot's tab only.
     await page.setViewportSize({ width: 1440, height: 900 });
-    // A minimized Chrome window stops drawing its tabs, and PACT never finishes loading there
-    // (2026-12-04: login went through but the home page never came). Show the window for the run;
-    // closeSession minimizes it again if it was minimized.
-    let restoreMin = null;
-    try {
-      const cdpS = await context.newCDPSession(page);
-      const w = await cdpS.send('Browser.getWindowForTarget');
-      if (w.bounds && w.bounds.windowState === 'minimized') {
-        await cdpS.send('Browser.setWindowBounds', { windowId: w.windowId, bounds: { windowState: 'normal' } });
-        restoreMin = async () => { await cdpS.send('Browser.setWindowBounds', { windowId: w.windowId, bounds: { windowState: 'minimized' } }).catch(() => {}); };
-      }
-    } catch (e) { log('  could not check the Chrome window state: ' + String(e.message).split(String.fromCharCode(10))[0]); }
+    // The window may sit behind other windows (or was just un-minimized): the page then has no focus
+    // and PACT's grid editor drops typed values (2026-12-04, Qty stayed 0). Make the robot's tab act
+    // focused; this changes nothing for the owner's own tabs.
+    try { const f = await context.newCDPSession(page); await f.send('Emulation.setFocusEmulationEnabled', { enabled: true }); }
+    catch (e) { log('  focus emulation not available: ' + String(e.message).split(String.fromCharCode(10))[0]); }
     await page.bringToFront();
     const host = process.env.PACT_URL ? new URL(process.env.PACT_URL).host : null;
     const guard = await installGuard(page, { log, host, profile });
@@ -248,7 +274,7 @@ const fillJobForm = notYet('Filling the Add Jobs / Details > Output form');
 const fillPmrForm = notYet('Filling the PMR form (Link Info, Batch, sizes)');
 
 module.exports = {
-  makeTimer, openSession, login, closeSession, goHome,
+  makeTimer, openSession, login, closeSession, goHome, closeBlockedCallErrors,
   readJobsList, readPendingPmrJobs, findJobByName, serialToIso, norm,
   fillJobForm, fillPmrForm,
 };
