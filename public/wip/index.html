@@ -243,7 +243,7 @@
     </button>
     <div class="brand"><span class="logo"><img src="/pmr/logo.png" alt="Sukhna Foods"></span><h1>Sukhna Production Tracking</h1></div>
     <div class="right">
-      <span class="op"><span class="av">RS</span>Operator: <b style="color:var(--ink)">R. Singh</b></span>
+      <span class="op" id="wipOp" style="display:none"><span class="av" id="wipOpAv"></span>Operator: <b style="color:var(--ink)" id="wipOpName"></b></span>
       <a href="/">&larr; Dashboard</a>
     </div>
   </div>
@@ -502,6 +502,32 @@
       .catch(function(){ wipGroups = []; wipIsSample = false; wipSetMode('unavailable', null, 'api'); wipRenderList(); });
   }
 
+  // Operator chip (owner 2026-12-04): the signed-in dashboard user's name, read from the
+  // Supabase Auth session this browser holds for the site (sb-<project>-auth-token). Hidden when
+  // nobody is signed in (no more fixed placeholder name).
+  function wipShowOperator(){
+    var el = document.getElementById('wipOp'); if (!el) return;
+    var user = null;
+    try {
+      Object.keys(localStorage).forEach(function(k){
+        if (user || !/^sb-.+-auth-token$/.test(k)) return;
+        var j = JSON.parse(localStorage.getItem(k) || 'null');
+        var u = j && (j.user || (j.currentSession && j.currentSession.user));
+        if (u && (u.email || u.user_metadata)) user = u;
+      });
+    } catch(e){}
+    if (!user){ el.style.display = 'none'; return; }
+    var m = user.user_metadata || {};
+    var name = String(m.full_name || m.name || (user.email || '').split('@')[0] || '').trim();
+    if (!name){ el.style.display = 'none'; return; }
+    var ini = name.split(/[\s._-]+/).filter(Boolean).map(function(w){ return w.charAt(0); }).join('').slice(0, 2).toUpperCase();
+    document.getElementById('wipOpName').textContent = name;
+    document.getElementById('wipOpAv').textContent = ini;
+    el.style.display = '';
+  }
+  wipShowOperator();
+  window.addEventListener('storage', wipShowOperator);
+
   function wipSetMode(kind, lastSynced, reason){
     wipMode = kind;
     wipLastSynced = lastSynced || null;
@@ -517,7 +543,7 @@
     } else if (kind === 'pact'){
       chip.textContent = 'PACT · read-only'; chip.className = 'chip g';
       line.innerHTML = 'Live from PACT (read-only). <b>Last synced at ' + (synced || 'unknown') + '</b>.';
-      banner.innerHTML = '<b>Live PACT jobs (read-only).</b> This list reads a read-only cache of the PACT Jobs screen. Nothing here writes to PACT.';
+      banner.innerHTML = '';   // owner 2026-12-04: no "Live PACT jobs (read-only)" banner
     } else {
       chip.textContent = 'PACT · read-only'; chip.className = 'chip';
       var why = reason === 'stale' ? 'the cached data is stale'
@@ -528,6 +554,7 @@
       line.innerHTML = '<b>PACT data unavailable</b> &mdash; ' + why + '. Last synced: <b>' + (synced || '&mdash;') + '</b>.';
       banner.innerHTML = '<b>PACT jobs unavailable.</b> No sample data is shown on the live site. When the read-only PACT cache is connected and fresh, the Jobs list appears here.';
     }
+    banner.style.display = banner.innerHTML ? '' : 'none';
     if (foot) foot.innerHTML = (kind === 'sample')
       ? 'Click a date row to open its WIP sheet &mdash; <b>today</b> editable, past dates read-only. All codes and names here are made-up samples.'
       : (kind === 'pact')
