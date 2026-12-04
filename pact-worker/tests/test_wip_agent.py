@@ -2,6 +2,7 @@
 """Offline tests for wip_agent.py: queue claim / reconcile / no duplicates, with Supabase
 and PACT stubbed. No PACT, no network.  Run:  python3 tests/test_wip_agent.py  (from pact-worker/)
 """
+import urllib.parse
 import os, sys, unittest, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -15,8 +16,9 @@ import wip_agent as wa
 
 class FakeQueue:
     """Tiny PostgREST stand-in for wip_pact_queue (filters: id=eq, status=eq/lt on started_at)."""
-    def __init__(self, rows):
+    def __init__(self, rows, receipts=None):
         self.rows = {r["id"]: dict(r) for r in rows}
+        self.receipts = receipts or []     # pact_wip_receipts rows (Punched WIP read from PACT)
         self.calls = []
 
     def _match(self, path):
@@ -30,16 +32,24 @@ class FakeQueue:
                 k, v = part.split("=", 1)
                 if k in ("select", "order", "limit"):
                     continue
+                # Like PostgREST: a raw "+" in a query value is a space (the 2026-12-04 HTTP 400).
+                assert "+" not in v, "unencoded '+' in query value: " + v
                 op, val = v.split(".", 1)
+                val = urllib.parse.unquote(val)
                 cur = r.get(k)
                 if op == "eq" and str(cur) != val: ok = False
                 if op == "lt" and not (cur is not None and str(cur) < val): ok = False
+                if op == "not" and val == "is.null" and cur is None: ok = False
             if ok:
                 out.append(r)
         return out
 
     def __call__(self, method, path, body=None, headers=None):
         self.calls.append((method, path, body))
+        if path.startswith("pact_wip_receipts"):
+            assert method == "GET", "robot must never write Punched WIP"
+            b = int(path.split("batch_no=eq.")[1].split("&")[0])
+            return [dict(r) for r in self.receipts if r["batch_no"] == b]
         m = self._match(path)
         if method == "GET":
             return [dict(r) for r in (m[:1] if "limit=1" in path else m)]
@@ -61,12 +71,12 @@ class FakePact:
 
     def create(self, row):
         if self.fail:
-            raise RuntimeError(self.fail)
+            raise self.fail if isinstance(self.fail, Exception) else RuntimeError(self.fail)
         doc = "RFP-%d" % (100 + len(self.created))
         self.created.append((row["ref"], row["qty"]))
         return doc
 
-    def edit(self, doc, qty):
+    def edit(self, doc, qty, row=None):
         self.edited.append((doc, qty))
 
     def close(self):
@@ -86,7 +96,7 @@ class WipAgentTest(unittest.TestCase):
         self._sb, self._arm = js.sb, wa.ARM_FILE
         self.tmp = tempfile.TemporaryDirectory()
         wa.ARM_FILE = os.path.join(self.tmp.name, "ARM_WIP")
-        os.environ["PACT_WIP_USER"], os.environ["PACT_WIP_PASS"] = "robot", "x"
+        os.environ["PACT_USER"], os.environ["PACT_PASS"] = "robot", "x"
 
     def tearDown(self):
         js.sb, wa.ARM_FILE = self._sb, self._arm
@@ -95,13 +105,13 @@ class WipAgentTest(unittest.TestCase):
     def arm(self):
         open(wa.ARM_FILE, "w").close()
 
-    def run1(self, rows, pact, **kw):
-        q = FakeQueue(rows)
+    def run1(self, rows, pact, receipts=None, **kw):
+        q = FakeQueue(rows, receipts)
         js.sb = q
         return q, wa.run_once(pact_factory=lambda: pact, **kw)
 
     def test_refuses_without_robot_login(self):
-        os.environ["PACT_WIP_USER"] = ""
+        os.environ["PACT_USER"] = ""
         with self.assertRaises(SystemExit):
             self.run1([row(1)], FakePact())
 
@@ -169,12 +179,33 @@ class WipAgentTest(unittest.TestCase):
         self.assertEqual(wa.run_once(pact_factory=lambda: p), "lost")
         self.assertEqual(p.created, [])
 
-    def test_stale_processing_goes_back_and_is_reconciled(self):
+    def test_stale_processing_goes_to_failed_never_reposted(self):
+        # The robot may have died after PACT saved the RFP: never post it again on its own.
         self.arm()
-        p = FakePact(existing={"DASH-WIP-11": {"doc": "RFP-9", "qty": 55}})
-        q, _ = self.run1([row(1, status="processing", started_at="2000-01-01T00:00:00+00:00")], p)
-        self.assertEqual(p.created, [])
-        self.assertEqual((q.rows[1]["status"], q.rows[1]["pact_doc"]), ("done", "RFP-9"))
+        p = FakePact()
+        q, res = self.run1([row(1, status="processing", started_at="2000-01-01T00:00:00+00:00")], p)
+        self.assertEqual((res, p.created), ("idle", []))
+        self.assertEqual(q.rows[1]["status"], "failed")
+        self.assertIn("check PACT", q.rows[1]["note"])
+
+    def test_job_not_in_pact_pending_list_waits(self):
+        self.arm()
+        p = FakePact(fail=wa.NotPending("job not in PACT pending list"))
+        q, res = self.run1([row(1), row(2)], p)
+        self.assertEqual(res, "waiting")
+        self.assertEqual(q.rows[1]["status"], "pending")
+        self.assertTrue(q.rows[1]["note"].startswith("waiting:"))
+        # next run skips the waiting row (recently tried) and takes row 2
+        q.rows[1]["updated_at"] = wa.iso()
+        p2 = FakePact()
+        js.sb = q
+        self.assertEqual(wa.run_once(pact_factory=lambda: p2), "done")
+        self.assertEqual(p2.created, [("DASH-WIP-12", 55)])
+
+    def test_dry_run_poster_result_changes_nothing(self):
+        q, res = self.run1([row(1)], FakePact(fail=wa.DryRun("filled")))
+        self.assertEqual(res, "dry")
+        self.assertFalse([c for c in q.calls if c[0] == "PATCH"])
 
     def test_fresh_processing_is_left_alone(self):
         self.arm()
@@ -183,6 +214,37 @@ class WipAgentTest(unittest.TestCase):
         self.assertEqual(res, "idle")
         self.assertEqual(q.rows[1]["status"], "processing")
 
+    # Owner 2026-12-04 (final): post EVERY dashboard challan, even if staff punched the batch by hand.
+    def test_hand_rfp_on_batch_still_posts_challan(self):
+        self.arm()
+        p = FakePact()
+        rec = [{"job_name": "Chole", "batch_no": 1, "entries": [{"doc": "RFP-26-27/10103", "qty": 97000}]}]
+        q, res = self.run1([row(1, qty=800)], p, receipts=rec)
+        self.assertEqual((res, p.created), ("done", [("DASH-WIP-11", 800)]))
+        self.assertEqual(q.rows[1]["pact_doc"], "RFP-100")
+
+    def test_hand_rfp_same_qty_still_posts_challan(self):
+        self.arm()
+        p = FakePact()
+        rec = [{"job_name": "Chole", "batch_no": 1, "entries": [{"doc": "10102", "qty": 55}]}]
+        q, _ = self.run1([row(1)], p, receipts=rec)
+        self.assertEqual(p.created, [("DASH-WIP-11", 55)])
+
+    def test_two_challans_same_batch_both_post(self):
+        self.arm()
+        p = FakePact()
+        q = FakeQueue([row(1, qty=500), row(2, qty=800)], [])
+        js.sb = q
+        wa.run_once(pact_factory=lambda: p)
+        wa.run_once(pact_factory=lambda: p)
+        self.assertEqual(p.created, [("DASH-WIP-11", 500), ("DASH-WIP-12", 800)])
+
+    def test_dry_run_posts_nothing_even_with_hand_rfp(self):
+        p = FakePact(fail=wa.DryRun("form filled, nothing posted"))
+        rec = [{"job_name": "Chole", "batch_no": 1, "entries": [{"doc": "10102", "qty": 55}]}]
+        q, res = self.run1([row(1)], p, receipts=rec)
+        self.assertEqual((res, p.created), ("dry", []))
+        self.assertFalse([c for c in q.calls if c[0] == "PATCH"])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

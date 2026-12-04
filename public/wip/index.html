@@ -200,6 +200,19 @@
   .wmsg{background:var(--warnbg);border:1px solid #fed7aa;color:var(--warn);border-radius:9px;padding:8px 12px;font-size:12.5px;margin-bottom:7px}
   .savedNote{font-size:12.5px;color:var(--brand-d);font-weight:700;margin-left:12px}
   #wipPrintHead{display:none}
+  /* Challan slip (owner 2026-12-04): Print is separate from Submit and only prints the slip. */
+  #wipSlip{display:none}
+  .jact .jbtns{display:flex;gap:8px}
+  .jact .jprint{padding:9px 16px;font-size:13.5px;border-radius:10px}
+  .jact .jprint:disabled{opacity:.5;cursor:not-allowed}
+  @media print{
+    body.slipmode > *:not(#wipSlip){display:none!important}
+    body.slipmode #wipSlip{display:block!important;font:14px/1.45 Arial,sans-serif;color:#000}
+    #wipSlip h3{margin:0 0 8px;font-size:16px}
+    #wipSlip table{border-collapse:collapse;width:100%}
+    #wipSlip th,#wipSlip td{border:1px solid #000;padding:6px 8px;text-align:left}
+    #wipSlip td.n{text-align:right}
+  }
   @media print{
     body{background:#fff}
     .top,.side,.datebar,#wipDayNote,.fnote,.toolbar,.q,.foot,.banner,#wipSubmit,.savedNote{display:none!important}
@@ -752,7 +765,10 @@
         +   '<div class="kpi pend"><span>Pending</span><b id="jkR-' + jIdx + '">&mdash;</b></div>'
         + '</div>'
         + '<div class="jact">'
-        +   (anyEditable ? '<button type="button" class="btn prim jsub" onclick="wipJobSubmit(' + jIdx + ')">' + ICO_PRINT + ' Submit &amp; Print</button>' : '<span class="jdone">Read-only &middot; in PACT</span>')
+        +   '<div class="jbtns">'
+        +   (anyEditable ? '<button type="button" class="btn prim jsub" onclick="wipJobSubmit(' + jIdx + ')">Submit</button>' : '<span class="jdone">Read-only &middot; in PACT</span>')
+        +   '<button type="button" class="btn jprint" id="jprint-' + jIdx + '" onclick="wipJobPrintSlip(' + jIdx + ')" disabled title="Print unlocks when PACT gives the RFP number">' + ICO_PRINT + ' Print</button>'
+        +   '</div>'
         +   '<div class="jsaved" id="jsaved-' + jIdx + '"></div>'
         + '</div></div>'
         + '<div class="jprog"><div class="jbar"><i id="jbar-' + jIdx + '"></i></div><span id="jpct-' + jIdx + '"></span></div>'
@@ -768,7 +784,7 @@
       + 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. '
       + (WK === 'fg'
         ? '<b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.'
-        : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = PACT &ldquo;Receipt From Production &ndash; WIP&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.');
+        : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.');
     wipJobMode = true;
     wipJobGate();
     wipJobPending();
@@ -986,6 +1002,54 @@
     wipJobRows.forEach(function(r, i){ var li = document.getElementById('jlist-' + i); if (li) li.innerHTML = wipJobListHtml(wipShownEntries(r), r.unit); });
     wipJobPending();
   }
+  /* ---- Print slip (owner 2026-12-04) ----
+     Print is its own button. WIP: it unlocks once the challans of the job's latest Submit are
+     posted in PACT and have an RFP number. FG (no PACT queue): once they are saved.
+     Slip = product name, qty, UOM, time, batch only. */
+  function wipProductName(jobName){
+    return String(jobName || '').replace(/\s+\d{2}-\d{2}-\d{4}.*$/, '').trim() || String(jobName || '');
+  }
+  function wipJobSlip(jIdx){
+    var rows = wipJobRows.filter(function(r){ return r.j === jIdx; }), last = '', out = [], waiting = false;
+    rows.forEach(function(r){ r.entries.forEach(function(e){ if (e.at && e.at > last) last = e.at; }); });
+    if (!last) return { ready: false, why: 'Submit a challan first' };
+    rows.forEach(function(r){ r.entries.forEach(function(e){
+      if (e.at !== last) return;
+      if (WK === 'wip'){
+        var q = wipQ(e);
+        if (!q || q.status !== 'done' || !q.pact_doc){ waiting = true; return; }
+      } else if (!e.synced && !e.id){ waiting = true; return; }
+      out.push({ product: wipProductName(r.name), qty: Number(e.qty), unit: r.unit || '', at: e.at, batch: 'Batch ' + r.batch });
+    }); });
+    if (waiting || !out.length) return { ready: false, why: WK === 'wip' ? 'Waiting for the PACT RFP number' : 'Waiting for the save' };
+    return { ready: true, lines: out };
+  }
+  function wipJobPrintButtons(){
+    if (!wipJobMode) return;
+    var seen = {};
+    wipJobRows.forEach(function(r){
+      if (seen[r.j]) return; seen[r.j] = true;
+      var b = document.getElementById('jprint-' + r.j); if (!b) return;
+      var s = wipJobSlip(r.j);
+      b.disabled = !s.ready;
+      b.title = s.ready ? 'Print the challan slip' : s.why;
+    });
+  }
+  function wipJobPrintSlip(jIdx){
+    var s = wipJobSlip(jIdx); if (!s.ready) return;
+    var esc = function(t){ return String(t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    var tm = function(iso){ var d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+    var el = document.getElementById('wipSlip');
+    if (!el){ el = document.createElement('div'); el.id = 'wipSlip'; document.body.appendChild(el); }
+    el.innerHTML = '<h3>' + (WK === 'fg' ? 'FG' : 'WIP') + ' challan</h3><table><thead><tr><th>Product name</th><th>Qty</th><th>UOM</th><th>Time</th><th>Batch</th></tr></thead><tbody>'
+      + s.lines.map(function(l){ return '<tr><td>' + esc(l.product) + '</td><td class="n">' + esc(l.qty.toLocaleString('en-IN', { maximumFractionDigits: 3 })) + '</td><td>' + esc(l.unit) + '</td><td>' + esc(tm(l.at)) + '</td><td>' + esc(l.batch) + '</td></tr>'; }).join('')
+      + '</tbody></table>';
+    document.body.classList.add('slipmode');
+    var done = function(){ document.body.classList.remove('slipmode'); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    window.print();
+    setTimeout(done, 1500);
+  }
   function wipQMsg(r, t){ var m = r ? document.getElementById('jsaved-' + r.j) : null; if (m) m.textContent = t; }
   function wipRowOfEntry(id){
     for (var i = 0; i < wipJobRows.length; i++){
@@ -1047,9 +1111,13 @@
   // vouchers for this job + batch (sum of RFP Qty), plus extra challans entered after that;
   // otherwise = saved Challan total. Only SUBMITTED challans count (owner 2026-12-04: Punched must
   // not change while typing, only after Submit & Print).
+  // Owner 2026-12-04 (replaces the rule above): Punched WIP comes ONLY from PACT (its "Receipt From
+  // Production - WIP" vouchers). A submitted challan stays in the Challan column until its RFP is in PACT.
+  // FG (no PACT robot yet) keeps the earlier rule: PACT total plus submitted challans.
   function wipJobPunched(i){
     var r = wipJobRows[i];
-    return (r.pact !== null ? r.pact : 0) + r.entries.reduce(function(s, e){ return s + (wipEntryCounts(r, e) ? Number(e.qty) : 0); }, 0);
+    if (WK === 'fg') return (r.pact !== null ? r.pact : 0) + r.entries.reduce(function(s, e){ return s + (wipEntryCounts(r, e) ? Number(e.qty) : 0); }, 0);
+    return r.pact !== null ? r.pact : 0;
   }
   function wipJobTyped(i){ var r = wipJobRows[i], v = wipJobVal(i); return (r.dirty && v !== null && isFinite(v) && v > 0) ? v : 0; }
   // A batch opens only after the previous issued batch of the same job has a Challan entry.
@@ -1059,7 +1127,7 @@
       var el = document.getElementById('jchal-' + i); if (!el) return;
       if (!r.issued){ el.disabled = true; el.placeholder = '—'; lastByKey[r.key] = i; return; }
       var prev = lastByKey[r.key];
-      var open = (prev === undefined) || wipJobPunched(prev) > 0 || wipJobTyped(prev) > 0;
+      var open = (prev === undefined) || wipJobPunched(prev) > 0 || wipJobRows[prev].entries.length > 0 || wipJobTyped(prev) > 0;
       el.disabled = !open; el.placeholder = open ? '0' : '—';
       if (!open && el.value !== '' && !r.entries.length){ el.value = ''; r.dirty = false; }
       lastByKey[r.key] = i;
@@ -1068,6 +1136,7 @@
   function wipQty(n, unit){ return Number(n).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + (unit ? ' <span class="mut">' + unit + '</span>' : ''); }
   function wipPct(p, ideal){ return ideal > 0 ? Math.max(0, Math.round(p / ideal * 100)) : 0; }
   function wipJobPending(){
+    setTimeout(wipJobPrintButtons, 0);   // Print follows the saved / PACT state
     var tot = {};   // per job: ideal, punched, unit
     wipJobRows.forEach(function(r, i){
       var pc = document.getElementById('jpunch-' + i), cell = document.getElementById('jpend-' + i);
@@ -1079,19 +1148,16 @@
       t.punched += punched || 0;
       if (pc){
         var note = '';
-        if (r.pact !== null){
-          var nx = r.entries.filter(wipIsExtra).length;
-          note = 'PACT &middot; ' + r.pactDocs + (WK === 'fg' ? ' FGRN' : ' RFP') + (nx ? ' + ' + nx + ' extra' : '');
-        }
-        else if (r.entries.length)
-          note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's');
+        if (r.pact !== null)
+          note = 'PACT &middot; ' + r.pactDocs + (WK === 'fg' ? ' FGRN' : ' RFP');
         var pct = r.ideal !== null ? wipPct(punched, r.ideal) : null;
-        pc.innerHTML = (punched || r.entries.length || r.pact !== null)
+        if (WK === 'fg' && r.pact === null && r.entries.length) note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's');
+        pc.innerHTML = (r.pact !== null || (WK === 'fg' && (punched || r.entries.length)))
           ? '<div class="pq">' + wipQty(punched, r.unit) + '</div>'
             + (pct !== null ? '<div class="mbar' + (pct > 100 ? ' over' : pct >= 100 ? ' full' : '') + '"><i style="width:' + Math.min(pct, 100) + '%"></i></div>' : '')
             + (note ? '<div class="pnote">' + note + (pct !== null ? ' &middot; ' + pct + '%' : '') + '</div>' : '')
             + (r.pactList || '')
-          : '<span class="mut">&mdash;</span>';
+          : '<span class="mut">&mdash;</span>' + (WK !== 'fg' && r.entries.length ? '<div class="pnote">not in PACT yet</div>' : '');
       }
       if (!cell) return;
       if (r.ideal === null){ cell.innerHTML = '<span class="mut">&mdash;</span>'; return; }
@@ -1171,7 +1237,6 @@
       var msg = ok ? 'Saved ' + n + ' at ' + new Date().toLocaleTimeString() + '.'
         : 'Saved ' + n + ' on this computer at ' + new Date().toLocaleTimeString() + ' (server not reachable; it will upload next time the page opens).';
       if (btn) btn.disabled = false;
-      if (!refused.length) wipPrintJob(jIdx);
       // Redraw with the saved entries.
       if (wipCurrentDate === date && wipJobMode){
         if (ok && wipServer[date] && wipServer[date] !== 'loading') { /* server copy already updated by wipMarkSynced */ }
@@ -1179,7 +1244,7 @@
           if (wipCurrentDate !== date || !wipJobMode) return;
           wipRenderJobBatches(date);
           var s2 = document.getElementById('jsaved-' + jIdx);
-          if (s2) s2.textContent = msg + (ok && wipQueueOn() ? ' Sending to PACT…' : '');
+          if (s2) s2.textContent = msg + (ok && wipQueueOn() ? ' Sending to PACT… Print unlocks when the RFP number arrives.' : '');
         });
       } else saved.textContent = msg;
     });

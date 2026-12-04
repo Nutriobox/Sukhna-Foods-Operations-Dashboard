@@ -39,6 +39,12 @@ const LOGIN = {
   'POST PactRequestToken/GetClientUserDetails': () => true,
   'GET PactRequestToken/LDAPUserCheck': () => true,
   'GET PactRequestToken/UserLoginCheck': () => true,
+  // Login with "Remember me" (owner approved 2026-12-04, local Chrome robot): PACT encrypts the
+  // remembered login with this GET before keeping it in the browser. Saves nothing in PACT.
+  'GET PactRequestToken/EncryptString': () => true,
+  // Owner approved 2026-12-04: Remember me fills the saved password in the robot's own tab with this
+  // call (PACT keeps each login per tab). GET only; the robot never reads the field.
+  'GET PactRequestToken/DecryptString': () => true,
   'GET Admin/CheckLicense': () => true,
   'GET Admin/InitLoginSession': () => true,
 };
@@ -54,16 +60,24 @@ const READ = {
   'GET Admin/GetAllListViewsDef': () => true,                                    // list-view definitions
   // Jobs list (cost centre 50011), BI > List of Reports (cost centre 200), and the report filter
   // panel's lookup lists: document types (300) and locations (50002). Approved 2026-12-03.
-  'GET Common/GetCostCenterGridViewList': (r) => ['50011', '200', '300', '50002'].includes(q(r.url(), 'CostCenterID')),
+  // ...and the Bill Of Materials list (cost centre 76), approved 2026-12-04 for the BOM reader.
+  'GET Common/GetCostCenterGridViewList': (r) => ['50011', '200', '300', '50002', '76'].includes(q(r.url(), 'CostCenterID')),
   'POST Common/GetCostCenterSummary': (r) => {                                   // 'al' is base64 WHERE clause
     const b = bodyJson(r); if (!b || typeof b.al !== 'string') return false;
     const sql = decodeB64(b.al);
     // Grid view 67 = "Production Order" view of cost centre 50011 (the Jobs list);
     // grid view 267 = BI "List of Reports" (report names only, seen 2026-12-03).
     // Views 198 (document types) and 60 (locations) = report filter-panel lookups (approved 2026-12-03).
+    // Grid view 243 = Bill Of Materials list (BOM code/name/NodeID; seen and approved 2026-12-04).
     // The rest is paging numbers, dates and an optional WHERE filter.
-    return /^"(67|267|198|60)[^0-9]/.test(sql) && !WRITE_SQL.test(sql);
+    return /^"(67|267|198|60|243)[^0-9]/.test(sql) && !WRITE_SQL.test(sql);
   },
+  // Opening one BOM (Bill Of Materials > double-click), approved 2026-12-04 for the BOM reader:
+  // the screen definition of cost centre 76, and the BOM itself (stages + outputs = Ideal WIP/FG).
+  // GetBOM param seen: [<BOM NodeID>,"<UserID>",1,"<RoleID>"]. The other lookups the Edit BOM screen
+  // loads (GetDataSet, GetCostCenterListViewData) stay blocked; Save / Delete there stay blocked.
+  'GET Common/GetScreenInfo': (r) => q(r.url(), 'CostCenterID') === '76',
+  'GET Inventory/GetBOM': (r) => /^\[\d{1,9},"\d{1,9}",1,"\d{1,9}"\]$/.test(decodeURIComponent(q(r.url(), 'param') || '')),
   // Details panel of the row clicked in BI > List of Reports (definition only, cost centre 200).
   'GET Common/GetCostCenterQuickViewDefn': (r) => q(r.url(), 'CostCenterID') === '200',
   // New PMR form (document 41051) and its pending-link list
@@ -102,6 +116,46 @@ const READ = {
 //   Common/GetScreenInfo, GetColumnDefination, GetCodeData, GetCostCenterListViewData and
 //     GetDataSet QASG001/COM001 - Add Jobs form only; not used by list-pending / find-job.
 
+// PROFILE 'wip-rfp': extra READS for the WIP robot (wip_post.js) on "Receipts From Production -
+// WIP" (document 40999). Owner 2026-12-04: "Yes, N = 0, go" (deploy the robot in dry run).
+// Every call below was captured on the real form on 2026-12-04 (open form, tick job, Link Info
+// Stage 1 + Add Rows + Ok, Qty edit). Saving / posting is NOT here: Post stays blocked until the
+// owner watches the first real Post.
+const strBody = (r) => { const b = bodyJson(r); return typeof b === 'string' ? b : null; };
+const WIP_RFP = {
+  'GET Document/GetDocumentDefinition': (r) => ['41051', '40999'].includes(q(r.url(), 'CostCenterID')),
+  'GET Document/GetDocumentPrefix': (r) => /^\[40999,\d{1,6},/.test(decodeURIComponent(q(r.url(), 'param') || '')),
+  'GET Document/GetCurrentCodeNumber': (r) => q(r.url(), 'CostCenterID') === '40999',
+  // Open a saved RFP by Doc No (owner approved 2026-12-04, to fix RFP 10121's narration). GET only.
+  // URL seen: GetEditData?UserID=..&CostCenterID=40999&docnumber=10121&IsPrevNext=0&DocID=0&LockWhere=&IsInv=1
+  'GET Document/GetEditData': (r) => q(r.url(), 'CostCenterID') === '40999' && /^\d{1,7}$/.test(q(r.url(), 'docnumber') || ''),
+  // tick a job: [jobNode,0," dcCCNID2 = <loc> and ","04 Dec 2026 12:00:00 AM",40999,"<user>",1]
+  // (the worker's headless Chrome sends " dcCCNID2=12 and " and "04/Dec/2026 12:00:00 AM")
+  'GET Document/GetjobDetails': (r) => /^\[\d{1,9},0," dcCCNID2 ?= ?\d{1,6} and ","\d{2}[ \/][A-Za-z]{3}[ \/]\d{4} \d{1,2}:\d{2}:\d{2} [AP]M",40999,"\d{1,9}",1\]$/
+    .test(decodeURIComponent(q(r.url(), 'param') || '')),
+  'POST Document/GetProductTypeDetails': (r) => {
+    const b = bodyJson(r); if (!b || typeof b.al !== 'string') return false;
+    return !WRITE_SQL.test(decodeB64(b.al)) && !WRITE_SQL.test(b.al);
+  },
+  'POST Document/GetReferenceData': (r) => { const s = strBody(r); return !!s && s.length < 4000 && s.startsWith('[') && !WRITE_SQL.test(s); },
+  // spName is in the query; the body is a JSON string of a few numbers, e.g. "[\"12\",\"6171\",\"\",\"10080\",1]"
+  'POST Document/GetData': (r) => ['SpEXT_StageExpense', 'SpExt_ConsumtionCost'].includes(q(r.url(), 'spName'))
+    && /^\[(?:"\d{0,9}"|\d{1,9})(?:,(?:"\d{0,9}"|\d{1,9})){0,9}\]$/.test(strBody(r) || ''),
+  // Batch Allocation type-ahead (dimension 300 = "Batch N"), captured on the worker 2026-12-04:
+  // al = base64 [300,"a.Name,a.Code","","","Name","Batch 1",8,false,"","","","","",0,false,"","","10080","519",1]
+  'POST Common/GetCostCenterListViewData': (r) => {
+    const b = bodyJson(r); if (!b || typeof b.al !== 'string') return false;
+    let a; try { a = JSON.parse(decodeB64(b.al)); } catch { return false; }
+    if (!Array.isArray(a) || a.length !== 20 || a[0] !== 300 || a[1] !== 'a.Name,a.Code' || a[4] !== 'Name') return false;
+    if (typeof a[5] !== 'string' || !/^[A-Za-z0-9 -]{0,20}$/.test(a[5])) return false;
+    return a.every((v, i) => i === 1 || i === 4 || i === 5 || typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && /^\d{0,9}$/.test(v)));
+  },
+  'GET Document/GetTempBatches': (r) => /,40999,/.test(decodeURIComponent(q(r.url(), 'param') || '')),
+  'GET Common/GetDataSet': (r) => q(r.url(), 'QueryCode') === 'LSVM001'
+    || (q(r.url(), 'QueryCode') === 'INV001' && q(r.url(), 'p1') === '40999') || q(r.url(), 'QueryCode') === 'INV002',
+};
+const PROFILES = { 'wip-rfp': WIP_RFP };
+
 function apiPath(url) {
   const m = String(url).split('?')[0].match(/\/api\/(.+)$/i);
   return m ? m[1].replace(/\/+$/, '') : null;
@@ -109,7 +163,7 @@ function apiPath(url) {
 
 // req: a Playwright Request (or a stub with method(), url(), postData()).
 // host: the only host allowed (from PACT_URL), e.g. "140.245.255.130:8443".
-function classify(req, host) {
+function classify(req, host, profile) {
   const url = req.url(); const M = req.method().toUpperCase();
   let u; try { u = new URL(url); } catch { return 'block'; }
   if (u.protocol === 'data:' || u.protocol === 'blob:') return M === 'GET' ? 'static' : 'block';
@@ -118,21 +172,57 @@ function classify(req, host) {
   if (p === null) return (M === 'GET' || M === 'HEAD') ? 'static' : 'block';   // page, scripts, images
   const key = `${M} ${p}`;
   if (LOGIN[key]) return LOGIN[key](req) ? 'login' : 'block';
+  const extra = profile ? PROFILES[profile] : null;
+  if (profile && !extra) return 'block';                                       // unknown profile: allow nothing extra
+  if (extra && extra[key] && extra[key](req)) return 'read';
   if (READ[key]) return READ[key](req) ? 'read' : 'block';
   return 'block';
 }
 
-// Install on a BrowserContext. Returns state so a run can report what happened.
+// POST WINDOW (owner 2026-12-04: "Yes, robot posts"). The RFP save call has never been captured,
+// so it cannot be listed exactly yet. wip_post.js opens this window ONLY when armed, ONLY around
+// its single click on Post, and closes it right after. While open, at most `max` write calls are
+// let through, each must: be POST/PUT to Document/*, name document 40999 in its body (raw or the
+// base64 `al`), and not be a delete / cancel / audit / raw-SQL call. Every call let through is
+// recorded (path + body) so the next change can replace this window with the exact call.
+const POST_DENY = /delete|cancel|setAuditPrint|GetQueryData|GetDataSet_SP|logout|unpost/i;
+function postWindowAllows(req, host, win) {
+  if (!win || !win.open || (win.allowed || []).length >= (win.max || 0)) return false;
+  const M = req.method().toUpperCase();
+  if (M !== 'POST' && M !== 'PUT') return false;
+  let u; try { u = new URL(req.url()); } catch { return false; }
+  if (!host || u.host !== host) return false;
+  const p = apiPath(req.url());
+  if (!p || !/^Document\/[A-Za-z]+$/.test(p) || POST_DENY.test(p)) return false;
+  const raw = req.postData() || '';
+  let dec = '';
+  const b = bodyJson(req);
+  if (b && typeof b.al === 'string') { try { dec = decodeB64(b.al); } catch { dec = ''; } }
+  if (POST_DENY.test(raw) || POST_DENY.test(dec)) return false;
+  // The save itself must be the one the caller expects (owner 2026-12-04, after the 10121 fix):
+  // a new RFP saves as [40999,0,"26-27/","<no>",...], an edit as [40999,<DocID>,"26-27/","10121",...].
+  // win.saveHead (RegExp on the decoded body) is REQUIRED for SetTempInvDocument.
+  if (/SetTempInvDocument/i.test(p) && !(win.saveHead instanceof RegExp && win.saveHead.test(dec))) return false;
+  return /(^|[^0-9])40999([^0-9]|$)/.test(raw + ' ' + dec);
+}
+
+// Install on a BrowserContext, or on one Page (shared-window mode: only the robot's own tab). Returns state so a run can report what happened.
 // `allowWrites` is reserved for a future, separately approved live test; it is never true by
 // default and this file never turns it on by itself.
-async function installGuard(context, { log = console.log, host, allowWrites = false } = {}) {
+async function installGuard(context, { log = console.log, host, allowWrites = false, profile = null } = {}) {
   if (!host) throw new Error('installGuard: host is required');
-  const state = { blocked: [], login: [], websockets: [], serviceWorkers: [], allowWrites: !!allowWrites };
+  const state = { blocked: [], login: [], websockets: [], serviceWorkers: [], allowWrites: !!allowWrites, profile, postWindow: null };
   await context.route('**/*', async (route) => {
     const req = route.request();
-    const c = state.allowWrites ? 'read' : classify(req, host);
+    const c = state.allowWrites ? 'read' : classify(req, host, profile);
     if (c === 'login') state.login.push(`${req.method()} ${apiPath(req.url())}`);
     if (c !== 'block') return route.continue();
+    if (postWindowAllows(req, host, state.postWindow)) {
+      const w = { at: new Date().toISOString(), method: req.method(), path: apiPath(req.url()), body: (req.postData() || '').slice(0, 20000) };
+      state.postWindow.allowed.push(w);
+      log(`  [guard] POST WINDOW allowed ${w.method} ${w.path}`);
+      return route.continue();
+    }
     const entry = { at: new Date().toISOString(), method: req.method(), path: apiPath(req.url()) || req.url().split('?')[0] };
     state.blocked.push(entry);
     log(`  [guard] BLOCKED ${entry.method} ${entry.path}`);
@@ -145,8 +235,8 @@ async function installGuard(context, { log = console.log, host, allowWrites = fa
     ws.close();
   });
   // Service workers are blocked at context creation; record any that still appear.
-  context.on('serviceworker', (w) => { state.serviceWorkers.push(w.url()); log(`  [guard] service worker appeared: ${w.url()}`); });
+  if (typeof context.serviceWorkers === 'function') context.on('serviceworker', (w) => { state.serviceWorkers.push(w.url()); log(`  [guard] service worker appeared: ${w.url()}`); });
   return state;
 }
 
-module.exports = { installGuard, classify, apiPath, LOGIN, READ, REPORT_IDS };
+module.exports = { installGuard, classify, apiPath, postWindowAllows, LOGIN, READ, REPORT_IDS, PROFILES };
