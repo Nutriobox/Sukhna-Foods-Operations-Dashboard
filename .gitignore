@@ -47,3 +47,6 @@ pact-costing-*-steps.js
 pact-recording.js
 pact-*-steps.js
 *-steps.js
+pact-worker/local-chrome/
+pact-worker/ARM_WIP
+pact-worker/run-output/

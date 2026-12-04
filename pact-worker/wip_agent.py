@@ -70,33 +70,58 @@ def armed():
 
 
 def robot_credentials():
-    """The robot's own PACT login. Never falls back to PACT_USER / PACT_PASSWORD."""
-    u = (os.environ.get("PACT_WIP_USER") or "").strip()
-    p = os.environ.get("PACT_WIP_PASS") or ""
+    """PACT login for the robot: the worker's existing PACT_USER (owner's choice 2026-12-04).
+    wip_post.js (lib/job-pmr.js login) reads the same variables from the .env."""
+    if os.environ.get("WIP_CHROME_CDP"):
+        # Local mode (owner 2026-12-04): the robot works in a tab of the owner's own Chrome window
+        # (start-pact-chrome.bat) and uses the PACT login remembered there; no password in any file.
+        return None, None
+    u = (os.environ.get("PACT_USER") or "").strip()
+    p = os.environ.get("PACT_PASSWORD") or os.environ.get("PACT_PASS") or ""
     if not u or not p:
-        raise SystemExit("PACT_WIP_USER / PACT_WIP_PASS are not set in the .env; the WIP robot will not start.")
+        raise SystemExit("PACT_USER / PACT_PASS are not set in the .env; the WIP robot will not start.")
     return u, p
 
 
 # ---------------------------------------------------------------- queue (Supabase)
 
 def reset_stale():
-    """processing rows older than STALE_MIN -> pending (the ref look-up makes this safe)."""
+    """processing rows older than STALE_MIN -> failed, NOT pending: the robot may have died after
+    PACT saved the RFP, and it cannot search PACT by ref, so a person checks PACT before Retry
+    (a retry also skips a batch that has a hand-entered RFP, via hand_entered)."""
     cut = iso(utcnow() - datetime.timedelta(minutes=STALE_MIN))
-    rows = js.sb("PATCH", "%s?status=eq.processing&started_at=lt.%s" % (QUEUE, cut),
-                 body={"status": "pending", "note": "robot stopped mid-way; will check PACT again", "updated_at": iso()},
+    # quote(): the "+00:00" offset must be %2B in a URL, a raw "+" arrives as a space (HTTP 400).
+    from urllib.parse import quote
+    rows = js.sb("PATCH", "%s?status=eq.processing&started_at=lt.%s" % (QUEUE, quote(cut, safe="")),
+                 body={"status": "failed", "finished_at": iso(), "updated_at": iso(),
+                       "note": "robot stopped mid-way: check PACT for this challan before pressing Retry"},
                  headers={"Prefer": "return=representation"})
     if rows:
-        log("stale reset:", [r.get("id") for r in rows])
+        log("stale -> failed:", [r.get("id") for r in rows])
     return rows or []
 
 
+WAIT_MIN = int(os.environ.get("WIP_WAIT_MIN", "15"))   # job not yet in PACT's pending list: try again after this
+WAITING = "waiting:"
+
+
 def next_pending(row_id=None):
-    q = "%s?select=*&status=eq.pending&order=id.asc&limit=1" % QUEUE
     if row_id:
-        q = "%s?select=*&id=eq.%d&status=eq.pending" % (QUEUE, int(row_id))
-    rows = js.sb("GET", q)
-    return rows[0] if rows else None
+        rows = js.sb("GET", "%s?select=*&id=eq.%d&status=eq.pending" % (QUEUE, int(row_id)))
+        return rows[0] if rows else None
+    cut = iso(utcnow() - datetime.timedelta(minutes=WAIT_MIN))
+    rows = js.sb("GET", "%s?select=*&status=eq.pending&order=id.asc" % QUEUE) or []
+    for r in rows:   # rows waiting for PACT (material not issued yet) are skipped until WAIT_MIN passed
+        if str(r.get("note") or "").startswith(WAITING) and str(r.get("updated_at") or "") > cut:
+            continue
+        return r
+    return None
+
+
+def back_to_pending(row, note):
+    js.sb("PATCH", "%s?id=eq.%d&status=eq.processing" % (QUEUE, int(row["id"])),
+          body={"status": "pending", "note": (WAITING + " " + note)[:MAX_NOTE], "updated_at": iso()},
+          headers={"Prefer": "return=minimal"})
 
 
 def claim(row):
@@ -119,6 +144,41 @@ def finish(row, status, note, pact_doc=None, pact_qty=None):
           headers={"Prefer": "return=minimal"})
 
 
+def doc_no(doc):
+    """'RFP-26-27/10102', '26-27/10102', '10102' -> '10102' (compare RFP numbers in any format)."""
+    import re
+    m = re.search(r"(\d+)\s*$", str(doc or ""))
+    return m.group(1) if m else ""
+
+
+BY_HAND = "entered by hand"
+
+
+def hand_entered(row):
+    """Owner 2026-12-04 ("Skip if already entered", then "Skip, don't post"): staff still enter
+    RFPs in PACT by hand, often one RFP for the whole batch while the page gets part challans
+    (Chilli Lime Batch 1: hand RFP-26-27/10103 = 97,000 Gms, page challan 500). So if PACT has ANY
+    RFP for this job + batch that the robot did not save itself, the batch is in PACT by hand:
+    return those RFP numbers and post nothing. Source: public.pact_wip_receipts, read from PACT's
+    "List of Receipt From Production - WIP" every 30 min by reports_sync.py."""
+    name = (row.get("job_name") or "").strip()
+    if not name:
+        return None
+    rows = js.sb("GET", "pact_wip_receipts?select=job_name,entries&stage=eq.Stage%%201&batch_no=eq.%d"
+                 % int(row["batch"])) or []
+    docs = []
+    for r in rows:
+        if (r.get("job_name") or "").strip().upper() == name.upper():
+            docs += [e.get("doc") for e in (r.get("entries") or []) if doc_no(e.get("doc"))]
+    if not docs:
+        return None
+    # RFPs the robot saved itself (rows linked to a hand RFP carry BY_HAND in their note).
+    linked = js.sb("GET", "%s?select=id,pact_doc,note&pact_doc=not.is.null&batch=eq.%d" % (QUEUE, int(row["batch"]))) or []
+    robot = {doc_no(q.get("pact_doc")) for q in linked if BY_HAND not in str(q.get("note") or "")}
+    hand = [d for d in docs if doc_no(d) not in robot]
+    return hand or None
+
+
 def counts():
     out = {}
     for r in js.sb("GET", "%s?select=status" % QUEUE) or []:
@@ -128,69 +188,83 @@ def counts():
 
 # ---------------------------------------------------------------- PACT (Playwright)
 
+class NotPending(Exception):
+    """The job is not in PACT's Pending List yet (material not issued): try again later."""
+
+
+class DryRun(Exception):
+    """Dry run finished: the form was filled and screenshotted, nothing was posted."""
+
+
+NODE_POSTER = os.environ.get("WIP_POSTER", os.path.join(HERE, "wip_post.js"))
+
+
 class PactWip:
-    """One logged-in PACT browser session. Screen steps wait for the owner's screenshots."""
+    """PACT steps run by wip_post.js (Node Playwright; Python Playwright is not on the box).
+    One Node run = one PACT login = one challan, behind the guard profile 'wip-rfp'."""
 
-    def __init__(self, dry, shot_dir=SHOT_DIR):
-        self.dry, self.shot_dir = dry, shot_dir
-        self.pw = self.browser = self.page = None
+    def __init__(self, dry):
+        self.dry, self.page, self.last = dry, None, None
 
-    # -- session ---------------------------------------------------------
     def open(self):
-        from playwright.sync_api import sync_playwright   # imported here so tests need no Playwright
-        url = (os.environ.get("PACT_URL") or "").strip()
-        if not url:
-            raise SystemExit("PACT_URL is not set in the .env")
-        self.host = urlparse(url).hostname
-        self.pw = sync_playwright().start()
-        self.browser = self.pw.chromium.launch(headless=True)
-        ctx = self.browser.new_context(viewport={"width": 1440, "height": 900})
-        ctx.route("**/*", self._guard)
-        self.page = ctx.new_page()
-        self.page.goto(url, wait_until="domcontentloaded")
-        self.login(*robot_credentials())
+        robot_credentials()
         return self
 
-    def _guard(self, route):
-        host = urlparse(route.request.url).hostname
-        if host and host != self.host:
-            log("guard: blocked", route.request.method, host)
-            return route.abort()
-        return route.continue_()
-
     def close(self):
-        for f in (lambda: self.browser and self.browser.close(), lambda: self.pw and self.pw.stop()):
-            try:
-                f()
-            except Exception:
-                pass
+        pass
 
     def shot(self, name):
-        try:
-            os.makedirs(self.shot_dir, exist_ok=True)
-            p = os.path.join(self.shot_dir, "%s-%s.png" % (datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), name))
-            self.page.screenshot(path=p, full_page=True)
-            return p
-        except Exception as e:
-            log("screenshot failed:", e)
-            return None
-
-    # -- PACT screens (need the owner's screenshots; do not guess) ---------
-    def login(self, user, password):
-        raise NotImplementedError("PACT login screen for the robot user: waiting for screenshots")
+        return (self.last or {}).get("shot")
 
     def find_by_ref(self, ref):
-        """Return {"doc": "RFP...", "qty": n} for the voucher whose Remarks has `ref`, else None."""
-        raise NotImplementedError("finding an existing RFP by ref: waiting for screenshots")
+        # PACT has no search by Narration on this form; duplicates are prevented by pact_doc on the
+        # queue row, by hand_entered(), and by stale rows going to "failed" (see reset_stale).
+        return None
 
     def create(self, row):
-        """Fill a new WIP receipt for the row (job, batch, qty, ref in Remarks).
-        Dry: fill + screenshot, never Save, return None. Armed: Save, return the RFP number."""
-        raise NotImplementedError("new WIP receipt (RFP) screen: waiting for screenshots")
+        return self._run(row)
 
-    def edit(self, doc, qty):
-        """Open voucher `doc`, set its qty. Dry: screenshot only. Armed: Save."""
-        raise NotImplementedError("editing an RFP: waiting for screenshots")
+    def _run(self, row, edit_doc=None, qty=None):
+        import subprocess, tempfile
+        payload = {k: row.get(k) for k in ("ref", "job_name", "batch", "qty")}
+        payload["production_date"] = str(row.get("production_date") or "")[:10]
+        if edit_doc:
+            payload["edit_doc"] = edit_doc
+            payload["qty"] = qty
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+            json.dump(payload, f, default=str)
+            row_file = f.name
+        try:
+            cmd = [js.NODE_BIN, NODE_POSTER]
+            env_file = os.environ.get("PACT_ENV_FILE") or os.environ.get("JOBS_SYNC_ENV")
+            if env_file and os.path.exists(env_file):
+                cmd = [js.NODE_BIN, "--env-file=" + env_file, NODE_POSTER]
+            env = dict(os.environ, WIP_ROW_FILE=row_file, WIP_ARMED="" if self.dry else "1")
+            proc = subprocess.run(cmd, cwd=HERE, capture_output=True, text=True, timeout=600, env=env)
+        finally:
+            os.unlink(row_file)
+        for line in (proc.stderr or "").strip().splitlines()[-40:]:
+            log("  pact:", line)
+        out = (proc.stdout or "").strip()
+        res = json.loads(out) if out.startswith("{") else {"ok": False, "error": (proc.stderr or "no output").strip()[-300:]}
+        self.last = res
+        if not res.get("ok"):
+            raise RuntimeError(res.get("error") or "wip_post.js failed")
+        if res.get("status") == "not_pending":
+            raise NotPending(res.get("note") or "job not in PACT pending list yet")
+        if res.get("status") == "dry":
+            raise DryRun("form filled, nothing posted; screenshot %s" % res.get("shot"))
+        return res.get("doc")
+
+    def edit(self, doc, qty, row=None):
+        # Owner 2026-12-04: same way as the RFP 10121 fix. wip_post.js opens the robot's own voucher
+        # (narration must carry this ref), sets the new qty and re-posts THAT voucher only.
+        if row is None:
+            raise RuntimeError("qty changed after it was posted as %s; change the RFP in PACT by hand" % doc)
+        got = self._run(row, edit_doc=doc, qty=qty)
+        if got and doc_no(got) != doc_no(doc):
+            raise RuntimeError("POSTED? check PACT: edit of %s came back as %s" % (doc, got))
+        return got
 
 
 # ---------------------------------------------------------------- one row
@@ -207,8 +281,13 @@ def process(row, pact):
         have = found.get("qty")
         if have is not None and float(have) == want:
             return ("done", "already in PACT as %s" % found["doc"], found["doc"], want)
-        pact.edit(found["doc"], want)
+        pact.edit(found["doc"], want, row)
         return ("done", "edited %s to %s" % (found["doc"], fmt(want)), found["doc"], want)
+    # Owner 2026-12-04 (final, replaces "Skip, don't post"): post EVERY dashboard challan, even when
+    # staff already made an RFP for the batch by hand. hand_entered() is only logged for the record.
+    manual = hand_entered(row)
+    if manual:
+        log("note: batch also has hand-made RFP %s in PACT; posting this challan anyway" % ", ".join(manual))
     doc = pact.create(row)
     if not doc:
         raise RuntimeError("PACT did not show an RFP number after Save")
@@ -232,11 +311,13 @@ def run_once(row_id=None, pact_factory=None):
                                               row.get("job_name") or row.get("job_key"), row["batch"], row["qty"]))
     factory = pact_factory or (lambda: PactWip(dry).open())
     if dry:
-        # Dry run: no claim, no status change; just exercise the screens (no Save).
+        # Dry run: no claim, no status change; just exercise the screens (no Post).
         pact = factory()
         try:
             res = process(row, pact)
             log("dry run result (nothing saved):", res)
+        except (DryRun, NotPending) as e:
+            log("dry run result (nothing saved): %s: %s" % (type(e).__name__, e))
         finally:
             pact.close()
         return "dry"
@@ -251,6 +332,10 @@ def run_once(row_id=None, pact_factory=None):
         finish(held, status, note, doc, qty)
         log("row", held["id"], status, note)
         return status
+    except NotPending as e:
+        back_to_pending(held, str(e))
+        log("row", held["id"], "waiting:", e)
+        return "waiting"
     except Exception as e:
         note = "%s: %s" % (type(e).__name__, e)
         log("row", held["id"], "FAILED", note)

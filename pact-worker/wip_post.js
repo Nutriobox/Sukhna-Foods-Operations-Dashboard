@@ -1,0 +1,521 @@
+// wip_post.js — enter ONE dashboard WIP challan in PACT as a "Receipts From Production - WIP"
+// voucher (RFP). Called by wip_agent.py (Python Playwright is not installed on the box).
+//
+// Owner 2026-12-04: "if i submit the data through the sukhna WIP then also update our PACT data".
+// Robot login = the worker's existing PACT_USER (owner's choice 2026-12-04).
+//
+// Steps (mapped by hand in PACT on 2026-12-04, nothing saved):
+//   Home > Flows tile "Receipt From Production - WIP" -> new Draft (PACT loads the Link panel's
+//   Pending List of Jobs: Document/GetLinkDetails) -> tick the job -> "Link Info" dialog:
+//   Stages = Stage 1 -> tick the WIP item -> Add Rows -> Ok  => PACT fills header Stages +
+//   Production Order and adds the line (Warehouse De-Canting Area, Qty 0, Yield = BOM per batch)
+//   -> Batch Allocation = "Batch N" (type-ahead list, exact name) -> line Qty = challan qty ->
+//   Narration = "Entered by AI - DASH-WIP-<entry id>" -> Post (only when armed).
+//
+// SAFE BY DEFAULT
+//   * Dry run unless WIP_ARMED=1 (wip_agent.py sets it only when /opt/pact-jobpmr/ARM_WIP exists):
+//     the form is filled and screenshotted, Post is never clicked, and the network guard blocks
+//     every write anyway (the post call is allowed only when armed).
+//   * A job that is not in PACT's Pending List (material not issued yet) -> status "not_pending";
+//     the queue row stays pending and is tried again later.
+//
+// Input : JSON file named by WIP_ROW_FILE: { ref, job_name, batch, qty }
+// Output: ONE JSON object on STDOUT (logs on STDERR):
+//   { ok:true, status:"dry"|"posted"|"not_pending", doc, shot, blocked } | { ok:false, error, shot }
+// Run on the worker:  WIP_ROW_FILE=/tmp/row.json node --env-file=/opt/pact-worker/.env wip_post.js
+
+const fs = require('fs');
+const path = require('path');
+const J = require('./lib/job-pmr');
+
+const log = (...a) => console.error(...a);
+const ARMED = process.env.WIP_ARMED === '1';
+const norm = J.norm;
+
+const rfpTile = (page) => page.getByRole('link', { name: 'Receipt From Production - WIP', exact: true }).filter({ visible: true }).first();
+
+// Pending-list rows come from PACT's own response (scrolling the virtual list misses rows).
+// Pure, tested: returns { index, row } of the job whose name matches exactly, or null.
+function findPendingJob(list, jobName) {
+  const want = norm(jobName);
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i] || {};
+    for (const v of Object.values(r)) if (typeof v === 'string' && norm(v) === want) return { index: i, row: r };
+  }
+  return null;
+}
+
+function validRow(row) {
+  if (!row || typeof row !== 'object') throw new Error('row file is not an object');
+  if (!/^DASH-WIP-\d+$/.test(String(row.ref || ''))) throw new Error('bad ref');
+  if (!String(row.job_name || '').trim()) throw new Error('job_name missing');
+  const b = Number(row.batch); if (!Number.isInteger(b) || b < 1 || b > 99) throw new Error('bad batch');
+  const q = Number(row.qty); if (!(q > 0 && q < 1e8)) throw new Error('bad qty');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(row.production_date || ''))) throw new Error('bad production_date');
+  // Optional extra narration text (e.g. "only for testing"); plain characters only, short.
+  const note = String(row.note || '').replace(/[^A-Za-z0-9 .,()\/-]/g, '').trim().slice(0, 60);
+  // edit_doc: change the qty of a voucher this robot already posted ("RFP-26-27/10121").
+  let edit = null;
+  if (row.edit_doc) {
+    const m = /^(?:RFP-)?(\d{2}-\d{2}\/)(\d{3,7})$/.exec(String(row.edit_doc).trim());
+    if (!m) throw new Error('bad edit_doc');
+    edit = { prefix: m[1], no: m[2] };
+  }
+  return { ref: row.ref, job_name: String(row.job_name).trim(), batch: b, qty: q, production_date: row.production_date, note, edit };
+}
+
+async function openNewRfp(page) {
+  const resp = page.waitForResponse((r) => /\/api\/Document\/GetLinkDetails/i.test(r.url()) && r.status() === 200, { timeout: 60000 });
+  await rfpTile(page).click();
+  const r = await resp;
+  const j = await r.json();
+  await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
+  return (j.Tables && j.Tables[0]) || [];
+}
+
+// Tick the job in the Link panel's Pending List (CDK virtual scroll of label.list-row).
+// Row text on screen may carry more than the name (codes, dates), so match the name as a whole
+// phrase: "... Batch - 1" must not match "... Batch - 10".
+function rowMatches(text, jobName) {
+  const t = norm(text), n = norm(jobName);
+  let i = t.indexOf(n);
+  while (i >= 0) {
+    const after = t.charAt(i + n.length), before = i ? t.charAt(i - 1) : '';
+    if (!/\d/.test(after) && !/[A-Z0-9]/.test(before)) return true;
+    i = t.indexOf(n, i + 1);
+  }
+  return false;
+}
+
+// The pending list is a virtual scroller (~4,300 rows; row heights vary), so only ~20 rows are in
+// the DOM at a time. Start at the row's proportional position and sweep outward a screen at a time
+// until the whole list has been seen.
+async function tickJob(page, jobName, index, total) {
+  const vp = page.locator('cdk-virtual-scroll-viewport.list-body').filter({ visible: true }).first();
+  await vp.waitFor({ state: 'visible' });
+  const geo = await vp.evaluate((e) => ({ sh: e.scrollHeight, ch: e.clientHeight }));
+  const step = Math.max(100, Math.floor(geo.ch * 0.8));
+  const est = Math.round((index / Math.max(1, total)) * geo.sh - geo.ch / 2);
+  const tops = [est];
+  for (let k = 1; k * step < geo.sh + geo.ch; k++) tops.push(est + k * step, est - k * step);
+  const seen = new Set();
+  for (const y of tops) {
+    const top = Math.max(0, Math.min(geo.sh - geo.ch, y));
+    if (seen.has(top)) continue; seen.add(top);
+    await vp.evaluate((e, v) => { e.scrollTop = v; }, top);
+    await page.waitForTimeout(250);
+    const texts = await vp.locator('label.list-row').allInnerTexts();
+    const hits = texts.map((t, i) => (rowMatches(t, jobName) ? i : -1)).filter((i) => i >= 0);
+    if (hits.length > 1) throw new Error(`${hits.length} rows on screen match the job name; not guessing`);
+    if (hits.length === 1) {
+      const cb = vp.locator('label.list-row').nth(hits[0]).locator('input[type=checkbox]');
+      await cb.check();
+      return;
+    }
+  }
+  const sample = await vp.locator('label.list-row').allInnerTexts().catch(() => []);
+  process.stderr.write('tickJob: last rows on screen: ' + JSON.stringify(sample.slice(0, 5)) + '\n');
+  throw new Error('job is in the pending list data but its row was not found on screen');
+}
+
+async function linkInfo(page) {
+  const dlg = page.locator('modal-container, [role=dialog], .modal').filter({ hasText: 'Link Info' }).filter({ visible: true }).first();
+  await dlg.waitFor({ state: 'visible', timeout: 30000 });
+  const stages = dlg.locator('select').filter({ has: page.locator('option', { hasText: /^\s*Stage 1\s*$/ }) }).first();
+  await stages.selectOption({ label: 'Stage 1' });
+  const items = dlg.locator('input[type=checkbox]').filter({ visible: true });
+  // first visible checkbox is "Select All"; the product rows follow it.
+  await page.waitForFunction((el) => el && el.querySelectorAll('input[type=checkbox]').length >= 2, await dlg.elementHandle(), { timeout: 20000 });
+  const n = await items.count();
+  if (n !== 2) throw new Error(`Link Info shows ${n - 1} items for Stage 1 (expected exactly 1 WIP item)`);
+  await items.nth(1).check();
+  await dlg.getByRole('button', { name: 'Add Rows' }).click();
+  await dlg.getByText('Stage 1', { exact: true }).nth(1).waitFor({ state: 'visible', timeout: 15000 });   // lower grid row
+  await dlg.getByRole('button', { name: 'Ok', exact: true }).click();
+  await dlg.waitFor({ state: 'hidden', timeout: 30000 });
+}
+
+async function setBatch(page, batch) {
+  const name = 'Batch ' + batch;
+  const box = page.locator('#dcCCNID34');
+  await box.click();
+  await box.fill(name);
+  const opt = page.getByText(name, { exact: true }).filter({ visible: true }).first();
+  await opt.waitFor({ state: 'visible', timeout: 15000 });
+  await opt.click();
+  const v = await box.inputValue().catch(() => '');
+  if (norm(v) !== norm(name)) throw new Error(`Batch Allocation shows "${v}", expected "${name}"`);
+}
+
+// Line Qty (captured 2026-12-04): the product grid is a SlickGrid; clicking the "Qty" cell opens
+// input.PactTextBoxEditor with the text selected; type + Tab commits (Yield Diff = Qty - Yield,
+// TotalRecQty = Qty). Committing opens "Generate Batch Numbers" (see lotDialog).
+async function setQty(page, qty) {
+  const hdr = page.locator('.slick-header-column').filter({ hasText: /^\s*Qty\s*$/ }).filter({ visible: true }).first();
+  const idx = await hdr.evaluate((h) => [...h.parentElement.children].indexOf(h));
+  const row = page.locator('.slick-row').filter({ visible: true }).first();
+  const cell = row.locator('.slick-cell').nth(idx);
+  await cell.scrollIntoViewIfNeeded();
+  await cell.click();
+  const ed = page.locator('input.PactTextBoxEditor');
+  await ed.waitFor({ state: 'visible', timeout: 10000 });
+  // Typed key by key like a person: a pasted value (fill) updates the cell but PACT then does not
+  // open "Generate Batch Numbers" (worker dry run 2026-12-04 08:25: lot cells stayed empty).
+  await ed.press('Control+A');
+  await ed.press('Backspace');
+  await ed.pressSequentially(String(qty), { delay: 60 });
+  await ed.press('Tab');
+  await page.waitForTimeout(1500);
+  const line = await gridLine(page);
+  log('  grid line after Qty: ' + JSON.stringify(line));
+  if (Number(String(line.Qty || '').replace(/,/g, '')) !== Number(qty)) throw new Error(`Qty cell shows "${line.Qty}" after typing ${qty}`);
+  return line;
+}
+
+// First visible product line of the main grid as { header: text } (read back to check the form).
+async function gridLine(page) {
+  return page.evaluate(() => {
+    const vis = (e) => !!(e && e.offsetParent);
+    const hdrs = [...document.querySelectorAll('.slick-header-column')].filter(vis);
+    const row = [...document.querySelectorAll('.slick-row')].find(vis);
+    if (!row || !hdrs.length) return {};
+    const parent = hdrs[0].parentElement;
+    const names = [...parent.children].map((h) => (h.innerText || '').trim());
+    const cells = [...row.querySelectorAll('.slick-cell')].map((c) => (c.innerText || '').trim());
+    const out = {};
+    names.forEach((n, i) => { if (n && cells[i] !== undefined) out[n] = cells[i]; });
+    return out;
+  });
+}
+
+// "Generate Batch Numbers" (stock lot of the WIP item) opens after Qty: Batch Number is filled by
+// PACT, Manufacturing Date* and Expiry Date* are required, then Save.
+// Owner 2026-12-04: Manufacturing = the challan's date, Expiry = that date + N days
+// (N = WIP_LOT_EXPIRY_DAYS in the .env; unset -> the robot stops here, never guesses).
+// Pure, tested: 'YYYY-MM-DD' + days -> { mfg:'dd/mm/yyyy', exp:'dd/mm/yyyy' } (PACT shows dd/mm/yyyy).
+function lotDates(isoDate, days) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate || ''));
+  if (!m) throw new Error('bad challan date ' + isoDate);
+  const n = /^\s*\d+\s*$/.test(String(days ?? '')) ? Number(days) : NaN;   // '' / unset must NOT become 0
+  if (!Number.isInteger(n) || n < 0 || n > 3650) throw new Error('WIP_LOT_EXPIRY_DAYS is not set to a whole number of days');
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  const f = (x) => [x.getUTCDate(), x.getUTCMonth() + 1].map((v) => String(v).padStart(2, '0')).join('/') + '/' + x.getUTCFullYear();
+  const e = new Date(d.getTime() + n * 86400000);
+  return { mfg: f(d), exp: f(e) };
+}
+
+async function lotDialog(page, isoDate) {
+  const dlg = page.locator('modal-container').filter({ hasText: 'Generate Batch Numbers' }).first();
+  // Not every WIP item is lot-tracked (PACT Batches list 2026-12-04: only 2 WIP lots that day).
+  const shown = await dlg.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false);
+  if (!shown) return false;
+  // Staff practice seen 2026-12-04 (Vada Pao WIP lots): Expiry = Manufacturing = same day.
+  const { mfg, exp } = lotDates(isoDate, process.env.WIP_LOT_EXPIRY_DAYS);
+  const field = (re) => dlg.locator('div').filter({ has: page.getByText(re) }).locator('input').first();
+  for (const [re, v] of [[/^\s*Manufactu\w* Date/, mfg], [/^\s*Expiry Date/, exp]]) {
+    const inp = field(re);
+    await inp.fill(v);
+    await inp.press('Tab');
+  }
+  // Not guessed further: first dry run on the box shows whether this Save is local or a server call.
+  await dlg.getByRole('button', { name: 'Save', exact: true }).click();
+  await dlg.waitFor({ state: 'hidden', timeout: 20000 });
+  return true;
+}
+
+// Cost calculation: on Post, PACT says "Click on the UnitCost field to proceed with cost
+// calculation" (worker armed run 2026-12-04 09:10, nothing saved). So click the UnitCost box in
+// Extra Fields first, like staff do, and read back the cost fields. Any request the guard blocks
+// during this click stops the run (nothing saved yet).
+// Extra Fields ids = PACT column names from this document's definition (GetDocumentDefinition 40999):
+// MaterialCost dcAlpha31 (filled by SpExt_ConsumtionCost after Batch Allocation; worker trace
+// 2026-12-04: 10271.2 for Chilli Lime Batch 1), TotalCost dcAlpha33 = MaterialCost + overhead,
+// UnitCost dcAlpha35 = TotalCost/TotalRecQty, TotalRecQty dcAlpha36 = Qty. PACT's rule "If(RATE=0)"
+// refuses Post with "Click on the UnitCost field to proceed with cost calculation".
+const OH_ID = 'dcAlpha32';
+const OH_DEFAULT = '0';
+const COST_IDS = { MaterialCost: 'dcAlpha31', TotalCost: 'dcAlpha33', UnitCost: 'dcAlpha35', TotalRecQty: 'dcAlpha36' };
+// These four are display-only: <app-pacttextbox><label for="dcAlpha35">UnitCost</label>
+// <label class="lblData input_cntrl disablecntrl">value</label> (worker page snapshot 09:24).
+const costLabel = (page, id) => page.locator('app-pacttextbox').filter({ has: page.locator(`label[for="${id}"]`) }).locator('label.lblData').first();
+async function costFields(page) {
+  const out = {};
+  for (const [name, id] of Object.entries(COST_IDS)) out[name] = await costLabel(page, id).textContent({ timeout: 3000 }).then((t) => (t || '').trim(), () => null);
+  // OverHeadCost (dcAlpha32) is editable; TotalCost = MaterialCost+((OverHeadCost*TotalRecQty)/1000)
+  // is NaN while it is empty, so PACT leaves TotalCost/UnitCost/line rate at 0.
+  out.OverHeadCost = await page.locator('input#' + OH_ID).inputValue({ timeout: 3000 }).catch(() => null);
+  return out;
+}
+const num = (v) => Number(String(v ?? '').replace(/,/g, ''));
+
+async function costCalc(page, guard) {
+  const blockedBefore = guard.blocked.length;
+  log('  cost fields before UnitCost click: ' + JSON.stringify(await costFields(page)));
+  const reqs = [];
+  const onReq = (r) => { const m = /\/api\/([^?]+)(?:\?.*spName=(\w+))?/.exec(r.url()); if (m) reqs.push(r.method() + ' ' + m[1] + (m[2] ? ':' + m[2] : '')); };
+  page.on('request', onReq);
+  try {
+    // OverHeadCost policy (user, 2026-12-04): 0 when PACT leaves it empty; never overwrite a value.
+    const oh = page.locator('input#' + OH_ID);
+    const ohNow = (await oh.inputValue().catch(() => '')).trim();
+    if (ohNow === '') {
+      await oh.scrollIntoViewIfNeeded();
+      await oh.fill(OH_DEFAULT);
+      await oh.press('Tab');
+      await page.waitForTimeout(1500);
+      log('  OverHeadCost was empty -> ' + OH_DEFAULT);
+    } else {
+      // Same value typed again + Tab: this is what makes PACT recalculate TotalCost/UnitCost after a
+      // Qty change on a saved voucher (edit dry run 2026-12-04: without it the old rate stayed).
+      await oh.scrollIntoViewIfNeeded();
+      await oh.fill(ohNow);
+      await oh.press('Tab');
+      await page.waitForTimeout(1500);
+      log('  OverHeadCost already ' + ohNow + ' (kept, re-entered to recalculate)');
+    }
+    // the caption label carries PACT's (click) handler; the value label has none
+    const cap = page.locator(`label.input_cntrl_label[for="${COST_IDS.UnitCost}"]`).first();
+    await cap.scrollIntoViewIfNeeded().catch(() => {});
+    await cap.click({ timeout: 5000 }).catch((e) => log('  caption click: ' + String(e.message).split(String.fromCharCode(10))[0]));
+    await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+  } finally { page.off('request', onReq); }
+  const costs = await costFields(page);
+  const line = await gridLine(page);
+  log('  cost fields after UnitCost click: ' + JSON.stringify(costs) + ' line UnitPrice ' + line.UnitPrice + ' Gross ' + line.Gross + ' requests: ' + JSON.stringify(reqs));
+  if (!(num(costs.MaterialCost) > 0)) throw new Error(`PACT shows no MaterialCost for this batch ("${costs.MaterialCost}"): material issue not posted yet? (nothing saved)`);
+  if (!(num(line.UnitPrice) > 0)) throw new Error(`line rate still 0 after the UnitCost click (UnitCost "${costs.UnitCost}"); PACT would refuse Post (nothing saved)`);
+  const newly = guard.blocked.slice(blockedBefore).filter((b) => !/ESS\/GetQueryData/.test(b.path));
+  if (newly.length) throw new Error('cost calculation needs a call the guard blocks (nothing saved): ' + newly.map((b) => b.method + ' ' + b.path).join(', '));
+  return costs;
+}
+
+// Narration (owner 2026-12-04): "Entered by AI - DASH-WIP-<id>" [+ " - <note>"]. The ref stays in
+// it so a voucher can always be traced back to its dashboard challan.
+function narrationText(ref, note) {
+  return 'Entered by AI - ' + ref + (note ? ' - ' + note : '');
+}
+async function setNarration(page, ref, note) {
+  await page.locator('#CommonNarration').fill(narrationText(ref, note));
+}
+
+// What the save call's decoded body must start with (checked by the guard, see postWindowAllows).
+function saveHeadNew() { return /^\[40999,0,"\d{2}-\d{2}\/","\d{1,7}",/; }
+function saveHeadEdit(prefix, no) {
+  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  return new RegExp('^\\[40999,[1-9]\\d{0,9},"' + esc(prefix) + '","' + esc(no) + '",');
+}
+
+// Open a saved RFP by Doc No on the open form (GetEditData). Only a voucher whose narration carries
+// this challan's ref is accepted: the robot never edits a hand-made voucher.
+async function openSaved(page, edit, row) {
+  const st0 = await docState(page);
+  if (st0.prefix !== edit.prefix) throw new Error(`Doc No prefix is "${st0.prefix}", expected "${edit.prefix}" (nothing changed)`);
+  await page.evaluate(() => {
+    const vis = (e) => !!(e && e.offsetParent);
+    const lab = [...document.querySelectorAll('label, span, div')].find((e) => vis(e) && /^\s*Doc No\s*\*?\s*$/.test(e.textContent || ''));
+    let box = lab; for (let i = 0; i < 4 && box && !box.querySelector('input'); i++) box = box.parentElement;
+    const inp = box && [...box.querySelectorAll('input')].filter(vis).pop();
+    if (inp) inp.setAttribute('data-wip', 'docno');
+  });
+  const d = page.locator('[data-wip=docno]');
+  const loaded = page.waitForResponse((r) => /\/api\/Document\/GetEditData/i.test(r.url()) && r.status() === 200, { timeout: 30000 });
+  await d.click(); await d.fill(edit.no); await d.press('Enter');
+  await loaded;
+  await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(2000);
+  const st = await docState(page);
+  const narr = await page.locator('#CommonNarration').inputValue().catch(() => '');
+  const batch = await page.locator('#dcCCNID34').inputValue().catch(() => '');
+  log('  opened ' + edit.prefix + edit.no + ': ' + JSON.stringify({ badge: st.badge, no: st.no, narr, batch }));
+  if (st.no !== edit.no || !/^posted$/i.test(st.badge)) throw new Error(`RFP ${edit.prefix}${edit.no} did not open as Posted (badge "${st.badge}", no "${st.no}")`);
+  if (!narr.includes(row.ref)) throw new Error(`RFP ${edit.prefix}${edit.no} is not this challan's voucher (narration "${narr}" has no ${row.ref}); change it by hand`);
+  if (norm(batch) !== norm('Batch ' + row.batch)) throw new Error(`RFP ${edit.prefix}${edit.no} is for "${batch}", expected "Batch ${row.batch}"`);
+}
+
+// RFP number in PACT's own words: "RFP-26-27/10115", "26-27/10115". Pure, tested.
+function findRfpNo(text) {
+  const m = /\b(?:RFP-)?(\d{2}-\d{2}\/\d{3,7})\b/.exec(String(text || ''));
+  return m ? m[1] : null;
+}
+
+// Doc No on the form: prefix select ("26-27/") + number box, and the status badge ("Draft").
+async function docState(page) {
+  return page.evaluate(() => {
+    const vis = (e) => !!(e && e.offsetParent);
+    const lab = [...document.querySelectorAll('label, span, div')].find((e) => vis(e) && /^\s*Doc No\s*\*?\s*$/.test(e.textContent || ''));
+    let box = lab; for (let i = 0; i < 4 && box && !box.querySelector('input'); i++) box = box.parentElement;
+    const sel = box && box.querySelector('select'); const inp = box && [...box.querySelectorAll('input')].filter(vis).pop();
+    const badge = [...document.querySelectorAll('span, div, label')].find((e) => vis(e) && e.children.length === 0 && /^\s*(Draft|Posted|Approved|Saved)\s*$/i.test(e.textContent || ''));
+    const toasts = [...document.querySelectorAll('.toast, .toast-message, .toast-title, [role=alert], .swal2-html-container, .swal2-title, .alert')]
+      .filter(vis).map((e) => (e.innerText || '').trim()).filter(Boolean);
+    return { prefix: sel ? (sel.options[sel.selectedIndex] || {}).text || '' : '', no: inp ? inp.value : '', badge: badge ? badge.textContent.trim() : '', toasts };
+  });
+}
+
+// Toolbar Post button: <button class="secondary-btn" title="Post"><i ...></i>Post</button>
+// (worker trace 2026-12-04 09:04). getByRole(name 'Post') + visible found nothing on the worker, so
+// match the exact title and report what the page shows (dry runs log this too, read-only).
+async function postButton(page) {
+  const all = page.locator('button[title="Post"]');
+  const n = await all.count();
+  const diag = [];
+  for (let i = 0; i < n; i++) {
+    const b = all.nth(i);
+    diag.push(await b.evaluate((e) => {
+      const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+      let hid = null; for (let a = e; a; a = a.parentElement) { const c = getComputedStyle(a); if (c.display === 'none' || c.visibility === 'hidden') { hid = (a.tagName + '.' + a.className).slice(0, 60); break; } }
+      return { text: (e.innerText || '').trim(), x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), disabled: e.disabled, pe: cs.pointerEvents, hiddenBy: hid,
+        vw: innerWidth, top: (document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) || {}).outerHTML?.slice(0, 80) || null };
+    }));
+  }
+  const ok = diag.map((d, i) => (d.w > 0 && d.h > 0 && !d.hiddenBy && !d.disabled ? i : -1)).filter((i) => i >= 0);
+  return { btn: ok.length === 1 ? all.nth(ok[0]) : null, diag };
+}
+
+// Post (owner 2026-12-04 "Yes, robot posts"). One click on the toolbar's Post, with the guard's
+// post window open only for this click. Never clicks Post twice. If PACT asks "are you sure"
+// (browser confirm) it is accepted; any other prompt or an in-app question stops the run.
+// Returns the RFP number; if writes went through but no number can be read, it throws a
+// "POSTED? check PACT" error so the queue row goes to failed (never retried by itself).
+async function post(page, guard, outDir, { saveHead = saveHeadNew(), edit = null } = {}) {
+  const before = await docState(page);
+  log('  before Post: ' + JSON.stringify(before));
+  if (!edit && !/^draft$/i.test(before.badge)) throw new Error(`form is not a Draft before Post (badge "${before.badge}")`);
+  if (edit && before.no !== edit.no) throw new Error(`form shows Doc No "${before.no}", expected ${edit.no} (nothing saved)`);
+  const pb = await postButton(page);
+  log('  Post button: ' + JSON.stringify(pb.diag));
+  if (!pb.btn) throw new Error('Post button not found exactly once on screen (nothing posted): ' + JSON.stringify(pb.diag).slice(0, 300));
+  const dialogs = [];
+  const onDialog = async (d) => {
+    dialogs.push({ type: d.type(), message: d.message() });
+    log(`  browser ${d.type()}: ${d.message()}`);
+    if (d.type() === 'confirm' && dialogs.length === 1 && guard.postWindow && guard.postWindow.open) await d.accept();
+    else await d.dismiss();
+  };
+  const responses = [];
+  const onResp = async (r) => {
+    const w = guard.postWindow; if (!w) return;
+    const p = r.url();
+    if (!w.allowed.some((a) => p.includes('/api/' + a.path))) return;
+    let body = ''; try { body = await r.text(); } catch {}
+    responses.push({ path: p.replace(/^.*\/api\//, '').split('?')[0], status: r.status(), body: body.slice(0, 20000) });
+  };
+  page.on('dialog', onDialog);
+  page.on('response', onResp);
+  guard.postWindow = { open: true, max: 3, allowed: [], saveHead };
+  try {
+    await pb.btn.scrollIntoViewIfNeeded();
+    await pb.btn.click();
+    // Wait for the save call(s) to finish, then for the form to settle.
+    const t0 = Date.now();
+    while (Date.now() - t0 < 60000) {
+      await page.waitForTimeout(1000);
+      if (guard.postWindow.allowed.length && responses.length >= guard.postWindow.allowed.length) break;
+    }
+    await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(2000);
+  } finally {
+    guard.postWindow.open = false;
+    page.off('dialog', onDialog);
+    page.off('response', onResp);
+  }
+  const after = await docState(page);
+  const record = { before, after, dialogs, allowed: guard.postWindow.allowed, responses };
+  fs.writeFileSync(path.join(outDir, 'post-capture.json'), JSON.stringify(record, null, 2));
+  log('  after Post: ' + JSON.stringify(after));
+  log('  post window: ' + JSON.stringify(guard.postWindow.allowed.map((a) => a.path)) + ' responses ' + JSON.stringify(responses.map((r) => [r.path, r.status, r.body.slice(0, 300)])));
+  await page.screenshot({ path: path.join(outDir, 'after-post.png'), fullPage: true }).catch(() => {});
+  if (!guard.postWindow.allowed.length) {
+    const blocked = guard.blocked.slice(-5).map((b) => b.method + ' ' + b.path).join(', ');
+    throw new Error(`Post sent nothing to PACT (nothing saved); last blocked: ${blocked || 'none'}`);
+  }
+  const bad = responses.find((r) => r.status >= 400);
+  const doc = findRfpNo(responses.map((r) => r.body).join(' ')) || findRfpNo(after.toasts.join(' '))
+    || (!/^draft$/i.test(after.badge) && after.prefix && /^\d+$/.test(after.no) ? after.prefix + after.no : null);
+  if (bad && !doc) throw new Error(`POSTED? check PACT: save call ${bad.path} returned ${bad.status}: ${bad.body.slice(0, 200)}`);
+  if (!doc) throw new Error(`POSTED? check PACT: ${guard.postWindow.allowed.length} save call(s) went through but no RFP number was read (form ${after.prefix}${after.no}, badge "${after.badge}")`);
+  if (edit && doc.replace(/^RFP-/, '') !== edit.prefix + edit.no) throw new Error(`POSTED? check PACT: edit of ${edit.prefix}${edit.no} came back as ${doc}`);
+  return 'RFP-' + doc.replace(/^RFP-/, '');
+}
+
+// Edit flow (owner 2026-12-04 "update our code the same way as the 10121 fix"): open the robot's own
+// saved RFP, set the new Qty (+ narration), recalculate cost, re-post the SAME voucher.
+async function runEdit(sess, row, outDir) {
+  const { page } = sess;
+  await openNewRfp(page);
+  await openSaved(page, row.edit, row);
+  await setQty(page, row.qty);
+  await setNarration(page, row.ref, row.note);
+  await costCalc(page, sess.guard);
+  // The line keeps its old rate until its Qty is committed again with the new header UnitCost
+  // (edit dry run 2026-12-04), so type the same Qty once more, then recalculate.
+  await setQty(page, row.qty);
+  const costs = await costCalc(page, sess.guard);
+  // After a qty change the line must carry the whole batch cost again (Gross = TotalCost).
+  const line = await gridLine(page);
+  const gross = num(line.Gross), total = num(costs.TotalCost);
+  log('  edit check: Gross ' + gross + ' vs TotalCost ' + total);
+  if (!(total > 0) || Math.abs(gross - total) > 0.05) throw new Error(`after the qty change Gross ${gross} != TotalCost ${total}; PACT did not recalculate (nothing saved)`);
+  const shot = path.join(outDir, 'filled.png');
+  await page.screenshot({ path: shot, fullPage: true });
+  if (!ARMED) {
+    log('  dry run: edit of ' + row.edit.prefix + row.edit.no + ' filled, Post not clicked');
+    process.stdout.write(JSON.stringify({ ok: true, status: 'dry', shot, blocked: sess.guard.blocked.length }));
+    await J.closeSession(sess);
+    return 0;
+  }
+  const doc = await post(page, sess.guard, outDir, { saveHead: saveHeadEdit(row.edit.prefix, row.edit.no), edit: row.edit });
+  process.stdout.write(JSON.stringify({ ok: true, status: 'posted', doc, shot, blocked: sess.guard.blocked.length }));
+  await J.closeSession(sess);
+  return 0;
+}
+
+async function main() {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const outDir = process.env.PMR_WEB_OUT || path.join(__dirname, 'run-output', 'wip-' + stamp);
+  let sess, shot = null;
+  try {
+    const row = validRow(JSON.parse(fs.readFileSync(process.env.WIP_ROW_FILE || '', 'utf8')));
+    sess = await J.openSession({ outDir, log, headless: process.env.HEADED !== '1', trace: true, profile: 'wip-rfp' });
+    await J.login(sess);
+    const { page } = sess;
+    if (row.edit) return await runEdit(sess, row, outDir);
+    const pending = await openNewRfp(page);
+    const hit = findPendingJob(pending, row.job_name);
+    if (!hit) {
+      process.stdout.write(JSON.stringify({ ok: true, status: 'not_pending', note: `job not in PACT pending list (${pending.length} jobs); material not issued yet?` }));
+      await J.closeSession(sess);
+      return 0;
+    }
+    await tickJob(page, row.job_name, hit.index, pending.length);
+    await linkInfo(page);
+    await setBatch(page, row.batch);
+    await setQty(page, row.qty);
+    const lot = await lotDialog(page, row.production_date);
+    log('  lot dialog: ' + (lot ? 'filled and saved' : 'not shown'));
+    if (lot) log('  grid line after lot: ' + JSON.stringify(await gridLine(page)));
+    await setNarration(page, row.ref, row.note);
+    await costCalc(page, sess.guard);
+    shot = path.join(outDir, 'filled.png');
+    await page.screenshot({ path: shot, fullPage: true });
+    if (!ARMED) {
+      log('  dry run: Post button seen as ' + JSON.stringify((await postButton(page)).diag) + ' (not clicked)');
+      process.stdout.write(JSON.stringify({ ok: true, status: 'dry', shot, blocked: sess.guard.blocked.length }));
+      await J.closeSession(sess);
+      return 0;
+    }
+    const doc = await post(page, sess.guard, outDir);
+    process.stdout.write(JSON.stringify({ ok: true, status: 'posted', doc, shot, blocked: sess.guard.blocked.length }));
+    await J.closeSession(sess);
+    return 0;
+  } catch (e) {
+    process.stdout.write(JSON.stringify({ ok: false, error: String(e && e.message ? e.message : e).split('\n')[0], shot }));
+    if (sess) await J.closeSession(sess, { failed: true }).catch(() => {});
+    return 1;
+  }
+}
+
+if (require.main === module) main().then((c) => process.exit(c));
+
+module.exports = { findPendingJob, validRow, lotDates, rowMatches, findRfpNo, narrationText, saveHeadNew, saveHeadEdit };

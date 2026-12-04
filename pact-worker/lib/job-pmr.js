@@ -39,20 +39,98 @@ function makeTimer(log) {
 
 // ---------- session ----------
 // One browser + one logged-in page for the whole run (no per-job login).
-async function openSession({ outDir, log = console.log, headless = true, trace = true }) {
+async function openSession({ outDir, log = console.log, headless = true, trace = true, profile = null }) {
   fs.mkdirSync(outDir, { recursive: true });
-  const browser = await chromium.launch({ headless });
+  // Local Chrome mode (owner 2026-12-04: "use PACT Chrome, not the AWS server"): a visible Google
+  // Chrome window on the owner's PC with its own saved profile (WIP_CHROME_PROFILE). The owner logs
+  // in there once with "Remember me"; the robot reuses that login and never types a password.
+  const profileDir = process.env.WIP_CHROME_PROFILE || '';
+  // Shared-window mode (owner 2026-12-04: "where I submit, log in PACT in the same Chrome and use
+  // Playwright"): attach to the owner's already-open Chrome (started by start-pact-chrome.bat with a
+  // local debugging port) and work in ONE new tab there. That tab shares the owner's PACT login, so
+  // nothing is re-typed. The guard is installed on the robot's tab only; the owner's tabs are untouched.
+  const cdp = process.env.WIP_CHROME_CDP || '';
+  if (cdp) {
+    const browser = await chromium.connectOverCDP(cdp);
+    const context = browser.contexts()[0];
+    if (!context) throw new Error('the shared Chrome window has no profile open: run start-pact-chrome.bat');
+    const page = await context.newPage();
+    // Same screen size the robot was built and tested with (SlickGrid only draws the columns that
+    // fit, so a smaller window shifts the Qty cell). Applies to the robot's tab only.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // A minimized Chrome window stops drawing its tabs, and PACT never finishes loading there
+    // (2026-12-04: login went through but the home page never came). Show the window for the run;
+    // closeSession minimizes it again if it was minimized.
+    let restoreMin = null;
+    try {
+      const cdpS = await context.newCDPSession(page);
+      const w = await cdpS.send('Browser.getWindowForTarget');
+      if (w.bounds && w.bounds.windowState === 'minimized') {
+        await cdpS.send('Browser.setWindowBounds', { windowId: w.windowId, bounds: { windowState: 'normal' } });
+        restoreMin = async () => { await cdpS.send('Browser.setWindowBounds', { windowId: w.windowId, bounds: { windowState: 'minimized' } }).catch(() => {}); };
+      }
+    } catch (e) { log('  could not check the Chrome window state: ' + String(e.message).split(String.fromCharCode(10))[0]); }
+    await page.bringToFront();
+    const host = process.env.PACT_URL ? new URL(process.env.PACT_URL).host : null;
+    const guard = await installGuard(page, { log, host, profile });
+    page.setDefaultTimeout(30000);
+    return { browser, context, page, guard, outDir, log, profileDir, shared: true, restoreMin };
+  }
+  let browser = null, context;
   // serviceWorkers 'block': a service worker could fetch outside context.route, so none may register.
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+  const ctxOpts = { ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' };
+  if (profileDir) {
+    context = await chromium.launchPersistentContext(profileDir, { ...ctxOpts, channel: 'chrome', headless: false });
+  } else {
+    browser = await chromium.launch({ headless });
+    context = await browser.newContext(ctxOpts);
+  }
   const host = process.env.PACT_URL ? new URL(process.env.PACT_URL).host : null;
-  const guard = await installGuard(context, { log, host });
+  const guard = await installGuard(context, { log, host, profile });
   if (trace) await context.tracing.start({ screenshots: true, snapshots: true });
-  const page = await context.newPage();
+  const page = context.pages()[0] || await context.newPage();
   page.setDefaultTimeout(30000);
-  return { browser, context, page, guard, outDir, log };
+  return { browser, context, page, guard, outDir, log, profileDir };
+}
+
+// Local Chrome mode: open PACT with the saved profile. Already logged in -> done. Login form with
+// the remembered user/password filled -> press Select. Empty form -> stop and ask the owner to log
+// in once (node wip_local_login.js). The robot never types a password here.
+// One retry: in the shared window the first try sometimes never reaches the home page although PACT
+// accepted the login (2026-12-04, intermittent).
+async function loginRemembered(sess) {
+  try { return await loginRememberedOnce(sess); } catch (e) {
+    if (/not logged in/.test(e.message)) throw e;
+    sess.log('  login try 1 failed (' + e.message.slice(0, 80) + '); trying once more');
+    return loginRememberedOnce(sess);
+  }
+}
+
+async function loginRememberedOnce(sess) {
+  const { page } = sess;
+  const url = process.env.PACT_URL;
+  if (!url) throw new Error('PACT_URL must be set in the env file');
+  const home = page.waitForResponse((r) => /\/api\/Common\/GetRibbonViewWeb/i.test(r.url()) && r.status() === 200, { timeout: 45000 });
+  home.catch(() => {});
+  await page.goto(url.replace(/#.*$/, '').replace(/\/?$/, '/'), { waitUntil: 'domcontentloaded' });
+  const userBox = page.getByRole('textbox', { name: 'Enter User Name' });
+  const first = await Promise.race([
+    home.then(() => 'home'),
+    userBox.waitFor({ state: 'visible', timeout: 45000 }).then(() => 'form'),
+  ]).catch(() => 'none');
+  if (first === 'form') {
+    await page.waitForTimeout(1500);   // let PACT / Chrome fill the remembered login
+    const u = (await userBox.inputValue().catch(() => '')).trim();
+    if (!u) throw new Error(sess.shared ? 'PACT is not logged in in the shared Chrome window: log in there once (tick Remember me)' : 'PACT is not logged in on this PC: run "node wip_local_login.js", log in once with Remember me');
+    await page.getByRole('button', { name: 'Select' }).click();
+    await home.catch(() => { throw new Error('PACT login with the remembered password failed: run "node wip_local_login.js" and log in again'); });
+  } else if (first !== 'home') throw new Error('PACT did not open (no login form, no home page)');
+  await closeBlockedCallErrors(sess);
+  await pmrTile(page).waitFor({ state: 'visible' });
 }
 
 async function login(sess) {
+  if (sess.shared || sess.profileDir) return loginRemembered(sess);
   const { page } = sess;
   const url = process.env.PACT_URL;
   const user = process.env.PACT_USER;
@@ -97,10 +175,17 @@ async function closeBlockedCallErrors(sess, { waitMs = 4000 } = {}) {
 
 async function closeSession(sess, { failed = false } = {}) {
   const { context, browser, outDir } = sess;
+  if (sess.shared) {   // close only the robot's tab, then disconnect; the owner's Chrome stays open
+    try { if (failed) await sess.page.screenshot({ path: path.join(outDir, 'failure.png'), fullPage: true }).catch(() => {}); }
+    // NOT browser.close(): on a connectOverCDP browser that shuts down the owner's whole Chrome
+    // (seen 2026-12-04). The caller ends with process.exit, which just drops the connection.
+    finally { await sess.page.close().catch(() => {}); if (sess.restoreMin) await sess.restoreMin(); }
+    return;
+  }
   try {
     if (failed) await sess.page.screenshot({ path: path.join(outDir, 'failure.png'), fullPage: true }).catch(() => {});
     await context.tracing.stop({ path: path.join(outDir, failed ? 'trace-failure.zip' : 'trace.zip') }).catch(() => {});
-  } finally { await browser.close().catch(() => {}); }
+  } finally { await (browser ? browser.close() : context.close()).catch(() => {}); }
 }
 
 // ---------- navigation helpers (real tiles on the Home "Flows" page) ----------
