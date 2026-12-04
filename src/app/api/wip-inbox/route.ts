@@ -1,0 +1,135 @@
+/**
+ * WIP challans -> PACT queue (owner 2026-12-04: "Submit & Print should also save in PACT RevenU").
+ * The page never waits for PACT: Submit saves + queues here, prints, and shows the status.
+ * The robot pact-worker/wip_agent.py (EC2) saves each queued challan in PACT.
+ *
+ *   POST { date, kind:"wip", entries:[{ item_code, item_name, batch, challan_wip, at, pact_qty? }] }
+ *        -> { ok, saved:true, queued:boolean, items:[{ id, ref, at, qty, k }] }
+ *        saves the challans (wip_challan_entries) and queues them (wip_pact_queue, status pending)
+ *   POST { action:"retry", entry_id }   -> failed (or never queued) challan back to pending
+ *   POST { action:"update", entry_id, qty } -> new qty on the challan; the robot edits the SAME
+ *        PACT voucher (409 "busy" while the robot is saving it)
+ *   GET  ?date=YYYY-MM-DD -> { ok, enabled, items: { <entry_id>: { status, pact_doc, note, qty, attempts } } }
+ *
+ * Queueing is on only with env WIP_PACT_QUEUE=on; when off, POST just saves (as /api/wip-entries)
+ * and GET says enabled:false, so the page shows no PACT status. Challans made before it was
+ * switched on are never queued (owner: skip older challans). Nothing here touches PACT.
+ */
+import {
+  ENTRIES, QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, insertEntries, json, kindOf,
+  pactQueueOn, queueEntries, refFor, sb, toRows, type InEntry,
+} from "@/lib/wip-entries";
+
+export const dynamic = "force-dynamic";
+
+type QRow = { entry_id: number; status: string; pact_doc: string | null; note: string | null; qty: number; attempts: number };
+
+export async function GET(req: Request) {
+  const date = new URL(req.url).searchParams.get("date") || "";
+  if (!DATE_RE.test(date)) return json({ ok: false, error: "bad_date" }, 400);
+  if (!pactQueueOn()) return json({ ok: true, enabled: false, items: {} });
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  try {
+    const r = await sb(`${QUEUE}?select=entry_id,status,pact_doc,note,qty,attempts&production_date=eq.${date}&order=id.asc`);
+    if (!r.ok) return json({ ok: false, error: "unavailable" });
+    const items: Record<string, Omit<QRow, "entry_id">> = {};
+    for (const q of (await r.json()) as QRow[]) {
+      items[q.entry_id] = { status: q.status, pact_doc: q.pact_doc, note: q.note, qty: Number(q.qty), attempts: q.attempts };
+    }
+    return json({ ok: true, enabled: true, items });
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
+
+export async function POST(req: Request) {
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: true, saved: false, source: "not_connected" });
+  let body: { date?: unknown; kind?: unknown; entries?: unknown; action?: unknown; entry_id?: unknown; qty?: unknown };
+  try {
+    body = await req.json();
+  } catch {
+    return json({ ok: false, error: "bad_json" }, 400);
+  }
+  if (body?.action === "retry") return retry(Number(body.entry_id));
+  if (body?.action === "update") return update(Number(body.entry_id), Number(body.qty));
+
+  const date = typeof body?.date === "string" ? body.date : "";
+  const kind = kindOf(body?.kind);
+  if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
+  const rows = toRows(date, kind, Array.isArray(body?.entries) ? (body.entries as InEntry[]) : []);
+  if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
+
+  const saved = await insertEntries(rows);
+  if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
+  const queued = pactQueueOn() && kind === "wip" ? await queueEntries(saved) : false;
+  return json({
+    ok: true, saved: true, count: saved.length, queued,
+    items: saved.map((r) => ({ id: r.id, ref: refFor(r.id), at: r.client_at, qty: Number(r.qty), k: `${r.job_key}|${r.batch}` })),
+  });
+}
+
+async function entryById(id: number) {
+  const r = await sb(`${ENTRIES}?select=id,production_date,kind,job_key,job_name,batch,qty,client_at,pact_qty&id=eq.${id}`);
+  if (!r.ok) return null;
+  return ((await r.json()) as { id: number; production_date: string; kind: string; job_key: string; job_name: string | null; batch: number; qty: number; client_at: string | null; pact_qty: number | null }[])[0] || null;
+}
+async function queueRow(entryId: number) {
+  const r = await sb(`${QUEUE}?select=id,status,qty,pact_doc&entry_id=eq.${entryId}`);
+  if (!r.ok) throw new Error("queue " + r.status);
+  return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null }[])[0] || null;
+}
+
+// Retry: a failed row goes back to pending (the robot checks PACT for the ref first, so a
+// voucher that was in fact saved is never saved twice). A WIP challan that was saved but never
+// queued (queue write failed) gets its row now.
+async function retry(entryId: number) {
+  if (!pactQueueOn()) return json({ ok: false, error: "disabled" }, 400);
+  if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
+  try {
+    const q = await queueRow(entryId);
+    if (!q) {
+      const e = await entryById(entryId);
+      if (!e || e.kind !== "wip") return json({ ok: false, error: "not_found" }, 404);
+      const ok = await queueEntries([{ ...e, qty: Number(e.qty) }]);
+      return json({ ok, status: "pending" });
+    }
+    if (q.status !== "failed") return json({ ok: true, status: q.status, unchanged: true });
+    const r = await sb(`${QUEUE}?entry_id=eq.${entryId}&status=eq.failed`, {
+      method: "PATCH", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ status: "pending", note: "retry requested", updated_at: new Date().toISOString() }),
+    });
+    return json({ ok: r.ok, status: "pending" });
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
+
+// Update: change the challan's qty; the robot then edits the existing PACT voucher (same ref).
+async function update(entryId: number, qty: number) {
+  if (!Number.isInteger(entryId) || entryId < 1 || !Number.isFinite(qty) || qty <= 0 || qty >= 1e8) {
+    return json({ ok: false, error: "bad_input" }, 400);
+  }
+  try {
+    const e = await entryById(entryId);
+    if (!e) return json({ ok: false, error: "not_found" }, 404);
+    if (!dateAllowed(e.production_date)) return json({ ok: false, error: "bad_date" }, 400);
+    const q = pactQueueOn() ? await queueRow(entryId) : null;
+    if (q && q.status === "processing") return json({ ok: false, error: "busy" }, 409);
+    const now = new Date().toISOString();
+    const r1 = await sb(`${ENTRIES}?id=eq.${entryId}`, {
+      method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ qty, updated_at: now }),
+    });
+    if (!r1.ok) return json({ ok: false, error: "unavailable" });
+    if (q) {
+      // Only when the robot is not working on it (status filter), so an in-flight save is never raced.
+      const r2 = await sb(`${QUEUE}?entry_id=eq.${entryId}&status=neq.processing`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ qty, status: "pending", note: q.pact_doc ? `edit ${q.pact_doc} to ${qty}` : "qty changed", updated_at: now }),
+      });
+      if (!r2.ok) return json({ ok: false, error: "unavailable" });
+    }
+    return json({ ok: true, entry_id: entryId, qty, status: q ? "pending" : null });
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
