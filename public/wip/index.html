@@ -173,6 +173,7 @@
   .pill.todo{background:var(--warnbg);color:var(--warn);border:1px solid #fcd9b0}
   .pill.done{background:#dcfce7;color:#15803d;border:1px solid #bbf7d0}
   .pill.over{background:#fee2e2;color:#b91c1c;border:1px solid #fecaca}
+  .pill.excess{background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd}
   @media (max-width:720px){
     .jhead{padding:14px 14px 12px}
     .jact{align-items:stretch;width:100%}
@@ -1005,14 +1006,15 @@
       cell.innerHTML = pend === 0
         ? '<span class="pill done">' + wipQty(0, r.unit) + '</span>'
         : pend < 0
-          ? '<span class="pill over">' + wipQty(pend, r.unit) + '</span><div class="pnote neg">over Ideal?</div>'
+          ? '<span class="pill excess">+' + wipQty(-pend, r.unit) + '</span><div class="pnote">excess</div>'   // owner 2026-12-04: excess as +N
           : '<span class="pill todo">' + wipQty(pend, r.unit) + '</span>';
     });
     Object.keys(tot).forEach(function(j){
       var t = tot[j], u = t.unit, set = function(id, h){ var e = document.getElementById(id); if (e) e.innerHTML = h; };
       set('jkI-' + j, t.hasIdeal ? wipQty(t.ideal, u) : '&mdash;');
       set('jkP-' + j, wipQty(t.punched, u));
-      set('jkR-' + j, t.hasIdeal ? wipQty(t.ideal - t.punched, u) : '&mdash;');
+      set('jkR-' + j, !t.hasIdeal ? '&mdash;' : (t.ideal - t.punched) < 0
+        ? '+' + wipQty(t.punched - t.ideal, u) + ' <span class="mut">excess</span>' : wipQty(t.ideal - t.punched, u));
       var pct = t.hasIdeal ? wipPct(t.punched, t.ideal) : 0;
       var bar = document.getElementById('jbar-' + j);
       if (bar){ bar.style.width = Math.min(pct, 100) + '%'; bar.className = pct > 100 ? 'over' : pct >= 100 ? 'full' : ''; }
