@@ -214,21 +214,25 @@ class WipAgentTest(unittest.TestCase):
         self.assertEqual(res, "idle")
         self.assertEqual(q.rows[1]["status"], "processing")
 
-    # Owner 2026-12-04 (final): post EVERY dashboard challan, even if staff punched the batch by hand.
-    def test_hand_rfp_on_batch_still_posts_challan(self):
+    # Owner 2026-12-04 evening: a batch already entered by hand in PACT is NOT posted again;
+    # the challan is linked to the hand-made RFP.
+    def test_hand_rfp_on_batch_skips_challan(self):
         self.arm()
         p = FakePact()
         rec = [{"job_name": "Chole", "batch_no": 1, "entries": [{"doc": "RFP-26-27/10103", "qty": 97000}]}]
         q, res = self.run1([row(1, qty=800)], p, receipts=rec)
-        self.assertEqual((res, p.created), ("done", [("DASH-WIP-11", 800)]))
-        self.assertEqual(q.rows[1]["pact_doc"], "RFP-100")
+        self.assertEqual((res, p.created), ("done", []))
+        self.assertEqual(q.rows[1]["pact_doc"], "RFP-26-27/10103")
+        self.assertIn(wa.BY_HAND, q.rows[1]["note"])
 
-    def test_hand_rfp_same_qty_still_posts_challan(self):
+    def test_robot_own_rfp_on_batch_does_not_block(self):
         self.arm()
         p = FakePact()
-        rec = [{"job_name": "Chole", "batch_no": 1, "entries": [{"doc": "10102", "qty": 55}]}]
-        q, _ = self.run1([row(1)], p, receipts=rec)
-        self.assertEqual(p.created, [("DASH-WIP-11", 55)])
+        rec = [{"job_name": "Chole", "batch_no": 1, "entries": [{"doc": "RFP-100", "qty": 500}]}]
+        q = FakeQueue([row(1, qty=500, status="done", pact_doc="RFP-100", note="saved as RFP-100"), row(2, qty=800)], rec)
+        js.sb = q
+        wa.run_once(pact_factory=lambda: p)
+        self.assertEqual(p.created, [("DASH-WIP-12", 800)])
 
     def test_two_challans_same_batch_both_post(self):
         self.arm()

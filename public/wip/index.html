@@ -994,6 +994,9 @@
     if (!q) return ' <span class="qs qn" title="Not sent to PACT">Not sent</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Send</button>';
     if (q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Pending</span>' + edit;
     if (q.status === 'processing') return ' <span class="qs qr">PACT: Processing&hellip;</span>';
+    // Robot found a hand-made RFP for this job + batch and did not post (owner 2026-12-04); the
+    // robot never edits a hand-made RFP, so no Edit button here.
+    if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + (q.pact_doc ? ' &middot; ' + wipRfpShort(q.pact_doc) : '') + ' (not posted again)</span>';
     if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Done' + (q.pact_doc ? ' &middot; ' + wipRfpShort(q.pact_doc) : '') + '</span>' + edit;
     return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit;
   }

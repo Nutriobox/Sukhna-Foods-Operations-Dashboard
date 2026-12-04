@@ -316,6 +316,11 @@ async function lotDialog(page, isoDate, sess) {
     targetNo = pre[pre.length - 1][1];                    // latest listed lot (owner's rule)
   } else {
     if (!/^\d{1,7}$/.test(batchNo)) throw new Error('lot dialog: Batch Number box shows "' + batchNo + '" (nothing posted)');
+    if (!ARMED) {   // test run: Save & Add would create lot record <batchNo>; stop here, dates already checked
+      const e = new Error('test run stops at Save & Add: lot ' + batchNo + ' (' + mfg + ' to ' + exp + ') would be created here; that write is allowed only on a real post, so nothing was saved');
+      e.dryStop = 'lot-add';
+      throw e;
+    }
     // Save & Add creates the lot record (SetQuickBatch [0,true,"<lot no>",mfg,exp,...]): armed runs only.
     if (sess && ARMED) sess.guard.lotWindow = { open: true, kind: 'batch', max: 1, allowed: [], date: pactDate(isoDate), exp: pactDate(exp) };
     try {
