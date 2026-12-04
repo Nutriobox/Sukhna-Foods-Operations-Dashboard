@@ -181,6 +181,14 @@
   .qs.qn{background:#f3f4f6;color:#6b7280;border-color:#e5e7eb}
   .qbtn{font:inherit;font-size:10.5px;font-weight:800;color:var(--brand-d);background:#fff;border:1px solid #cfd8d1;border-radius:6px;padding:0 6px;margin-left:3px;cursor:pointer}
   @media print{ .qbtn{display:none!important} }
+  /* PACT robot window switch (owner 2026-12-04) */
+  .rsw{display:inline-flex;align-items:center;gap:6px;margin:6px 0 2px;font-size:12px;font-weight:700;color:#334155}
+  .rsw button{font:inherit;font-size:11.5px;font-weight:800;border:1px solid #cfd8d1;background:#fff;color:#475569;padding:2px 10px;cursor:pointer}
+  .rsw button:first-of-type{border-radius:7px 0 0 7px}
+  .rsw button:last-of-type{border-radius:0 7px 7px 0;margin-left:-1px}
+  .rsw button.on{background:var(--brand-d);border-color:var(--brand-d);color:#fff}
+  .rsw .rmsg{font-weight:600;color:#64748b}
+  @media print{ .rsw{display:none!important} }
   .pill.excess{background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd}
   @media (max-width:720px){
     .jhead{padding:14px 14px 12px}
@@ -784,12 +792,46 @@
       + 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. '
       + (WK === 'fg'
         ? '<b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.'
-        : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.');
+        : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
+      + (WK === 'wip' && !wipIsSample ? '<br><span class="rsw" id="wipRobotSw"></span>' : '');
+    wipRobotPaint(); wipRobotLoad();
     wipJobMode = true;
     wipJobGate();
     wipJobPending();
     var sr = document.getElementById('wipSubmitRow');
     if (sr) sr.style.display = 'none';      // each job has its own Submit & Print
+  }
+
+  /* ---- PACT robot window switch (owner 2026-12-04): "while I submit, open Chrome so I can see
+     where the PACT entry goes wrong and fix it; and an option to turn it off". Saved on the server
+     (/api/wip-robot) so the robot on the PACT PC follows it from the next challan on.
+     Show = robot enters each challan in a visible Chrome window and leaves it open if PACT stops it.
+     Hide = robot works off-screen. ---- */
+  var wipRobotShow = null, wipRobotBusy = false, wipRobotMsg = '';
+  function wipRobotPaint(){
+    var el = document.getElementById('wipRobotSw'); if (!el) return;
+    var known = wipRobotShow !== null;
+    el.innerHTML = 'PACT robot window:'
+      + '<button type="button" class="' + (wipRobotShow === true ? 'on' : '') + '"' + (wipRobotBusy ? ' disabled' : '') + ' onclick="wipRobotSet(true)" title="Robot enters each challan in a Chrome window you can watch; if PACT stops it, the window stays open so you can fix the entry">Show</button>'
+      + '<button type="button" class="' + (wipRobotShow === false ? 'on' : '') + '"' + (wipRobotBusy ? ' disabled' : '') + ' onclick="wipRobotSet(false)" title="Robot works off-screen; no Chrome window appears">Hide</button>'
+      + '<span class="rmsg">' + (wipRobotMsg || (known ? (wipRobotShow ? 'Chrome opens on the PACT PC for each challan.' : 'Robot works off-screen.') : '')) + '</span>';
+  }
+  function wipRobotLoad(){
+    if (wipIsSample || WK !== 'wip') return;
+    fetch('/api/wip-robot', { cache: 'no-store' }).then(function(x){ return x.json(); }).catch(function(){ return null; })
+      .then(function(d){ if (d && d.ok){ wipRobotShow = !!d.show; wipRobotMsg = ''; } else { wipRobotMsg = 'Switch not available yet.'; } wipRobotPaint(); });
+  }
+  function wipRobotSet(v){
+    if (wipRobotBusy || wipIsSample) return;
+    wipRobotBusy = true; wipRobotMsg = 'Saving…'; wipRobotPaint();
+    fetch('/api/wip-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ show: !!v }) })
+      .then(function(x){ return x.json(); }).catch(function(){ return null; })
+      .then(function(d){
+        wipRobotBusy = false;
+        if (d && d.ok){ wipRobotShow = !!d.show; wipRobotMsg = (d.show ? 'On: Chrome opens on the PACT PC from the next challan.' : 'Off: robot works off-screen from the next challan.'); }
+        else wipRobotMsg = 'Could not save; try again.';
+        wipRobotPaint();
+      });
   }
 
   /* ---- Challan WIP entry on the per-job batch table ---- */
