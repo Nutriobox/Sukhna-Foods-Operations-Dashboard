@@ -46,6 +46,20 @@ function batchNo(v) {
   return Number.isInteger(n) && n >= 1 && n <= 500 ? n : null;
 }
 
+// Time of day from a PACT date value, "HH:MM" (IST), or null when PACT gives only a date
+// (midnight). Handles "2026-12-04T10:23:00", "/Date(ms)/" and "04/12/2026 10:23".
+function docTime(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const s = String(v).trim();
+  let hh = null, mm = null;
+  let m = s.match(/^\/Date\((-?\d+)/);
+  if (m) { const d = new Date(Number(m[1]) + 5.5 * 3600e3); hh = d.getUTCHours(); mm = d.getUTCMinutes(); }
+  else if ((m = s.match(/^\d{4}-\d{2}-\d{2}[T ](\d{2}):(\d{2})/))) { hh = Number(m[1]); mm = Number(m[2]); }
+  else if ((m = s.match(/^\d{1,2}[\/\-. ][^ ]+[\/\-. ]\d{4}[ T]+(\d{1,2}):(\d{2})/))) { hh = Number(m[1]); mm = Number(m[2]); }
+  if (hh === null || (hh === 0 && mm === 0)) return null;
+  return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+}
+
 // Receipt lines -> one row per (job, batch[, stage], product) with qty summed and every voucher
 // kept in `entries` (oldest first). Lines outside [fromIso, toIso] are dropped.
 // kind: 'wip' | 'fg'. Throws if the column order looks wrong (Doc No not RFP-/FGRN-, Qty not a number).
@@ -79,7 +93,8 @@ function aggregateReceipts(lines, kind, { fromIso = null, toIso = null } = {}) {
       groups.set(key, g);
     }
     g.qty += qty;
-    g.entries.push({ doc, date, qty });
+    const time = docTime(l['Doc Date']);
+    g.entries.push(time ? { doc, date, qty, time } : { doc, date, qty });
   }
   const out = [...groups.values()].map((g) => {
     g.entries.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.doc.localeCompare(b.doc, undefined, { numeric: true })));
@@ -125,4 +140,4 @@ function dateCsvs(lines, fromIso, toIso) {
   return out;
 }
 
-module.exports = { REPORTS, byOrder, batchNo, aggregateReceipts, parseReport, dateCsvs };
+module.exports = { REPORTS, byOrder, batchNo, aggregateReceipts, parseReport, dateCsvs, docTime };

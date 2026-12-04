@@ -712,7 +712,7 @@
         if (editable) anyEditable = true;
         wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
                           pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: false,
-                          pactList: chal ? wipChallanList(chal.map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') }; }), unit) : '' });
+                          pactList: chal ? wipChallanList(chal.map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') + wipRfpTime(c) }; }), unit) : '' });
         // Box always starts empty (owner, 2026-12-03): it is for the NEXT challan only.
         var chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
           + ' value="" oninput="wipJobInput(this)" placeholder="' + (editable ? '0' : '&mdash;') + '"' + (editable ? '' : ' disabled')
@@ -919,6 +919,15 @@
     var d = String(doc || ''), m = d.match(/\/(\d+)\s*$/), p = d.match(/^([A-Za-z]+)/);
     return m ? (p ? p[1].toUpperCase() : 'RFP') + ' ' + m[1] : (d || 'RFP');
   }
+  // Time of a PACT voucher (owner 2026-12-04): PACT's own time when the report has one (c.time,
+  // "HH:MM"), otherwise when the sync first read it from PACT (c.seen, shown with "~").
+  function wipRfpTime(c){
+    var hm = function(h, m){ var ap = h < 12 ? 'AM' : 'PM'; h = h % 12 || 12; return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ' ' + ap; };
+    if (c && c.time && /^\d{2}:\d{2}$/.test(c.time)) return ' &middot; ' + hm(Number(c.time.slice(0, 2)), Number(c.time.slice(3)));
+    var t = c && c.seen ? new Date(c.seen) : null;
+    if (t && !isNaN(t)) return ' &middot; <span title="Time the dashboard first read this voucher from PACT">~' + hm(t.getHours(), t.getMinutes()) + '</span>';
+    return '';
+  }
   function wipChallanList(list, unit){
     return '<div class="chl">' + list.map(function(c){
       return '<div><b>' + Number(c.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + '</b>'
@@ -942,14 +951,15 @@
   function wipExtraSum(r){ return r.entries.reduce(function(s, e){ return s + (wipIsExtra(e) ? Number(e.qty) : 0); }, 0); }
   function wipShownEntries(r){ return r.pact !== null ? r.entries.filter(wipIsExtra) : r.entries; }
   // Punched WIP (owner, 2026-12-03): taken from PACT when PACT has "Receipt From Production - WIP"
-  // vouchers for this job + batch (sum of RFP Qty). Otherwise = saved Challan total + the new
-  // Challan being typed (not yet submitted).
+  // vouchers for this job + batch (sum of RFP Qty), plus extra challans entered after that;
+  // otherwise = saved Challan total. Only SUBMITTED challans count (owner 2026-12-04: Punched must
+  // not change while typing, only after Submit & Print).
   function wipJobPunched(i){
-    var r = wipJobRows[i]; var v = wipJobVal(i);
-    var typed = (r.dirty && v !== null && isFinite(v)) ? v : 0;
-    if (r.pact !== null) return r.pact + wipExtraSum(r) + typed;   // PACT + extras entered after it
-    return wipJobSum(r) + typed;
+    var r = wipJobRows[i];
+    if (r.pact !== null) return r.pact + wipExtraSum(r);
+    return wipJobSum(r);
   }
+  function wipJobTyped(i){ var r = wipJobRows[i], v = wipJobVal(i); return (r.dirty && v !== null && isFinite(v) && v > 0) ? v : 0; }
   // A batch opens only after the previous issued batch of the same job has a Challan entry.
   function wipJobGate(){
     var lastByKey = {};
@@ -957,7 +967,7 @@
       var el = document.getElementById('jchal-' + i); if (!el) return;
       if (!r.issued){ el.disabled = true; el.placeholder = '—'; lastByKey[r.key] = i; return; }
       var prev = lastByKey[r.key];
-      var open = (prev === undefined) || wipJobPunched(prev) > 0;
+      var open = (prev === undefined) || wipJobPunched(prev) > 0 || wipJobTyped(prev) > 0;
       el.disabled = !open; el.placeholder = open ? '0' : '—';
       if (!open && el.value !== '' && !r.entries.length){ el.value = ''; r.dirty = false; }
       lastByKey[r.key] = i;
@@ -976,11 +986,11 @@
       if (pc){
         var note = '';
         if (r.pact !== null){
-          var nx = r.entries.filter(wipIsExtra).length + (r.dirty && wipJobVal(i) !== null ? 1 : 0);
+          var nx = r.entries.filter(wipIsExtra).length;
           note = 'PACT &middot; ' + r.pactDocs + (WK === 'fg' ? ' FGRN' : ' RFP') + (nx ? ' + ' + nx + ' extra' : '');
         }
-        else if (r.entries.length || (r.dirty && wipJobVal(i) !== null))
-          note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's') + (r.dirty && wipJobVal(i) !== null ? ' + new' : '');
+        else if (r.entries.length)
+          note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's');
         var pct = r.ideal !== null ? wipPct(punched, r.ideal) : null;
         pc.innerHTML = (punched || r.entries.length || r.pact !== null)
           ? '<div class="pq">' + wipQty(punched, r.unit) + '</div>'
