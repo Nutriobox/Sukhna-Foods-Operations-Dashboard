@@ -701,6 +701,10 @@ async function main() {
       try {
         if (!/\/api\/Document\/GetData/i.test(r.url()) || !/SpExt_ConsumtionCost/i.test(r.url() + (r.request().postData() || ''))) return;
         sess.costAnswer = (await r.text()).slice(0, 600);
+        let body = r.request().postData() || '';
+        try { const j = JSON.parse(body); if (j && typeof j.al === 'string') body = Buffer.from(j.al, 'base64').toString('utf8'); } catch (e) { /* plain */ }
+        sess.costAsk = (r.url().split('?')[1] || '') + ' | ' + body.slice(0, 800);
+        if (process.env.WIP_COST_DEBUG === '1') process.stderr.write('PACT cost ask: ' + sess.costAsk + '\nPACT cost answer: ' + sess.costAnswer + '\n');
       } catch (e) { /* ignore */ }
     });
     if (row.edit) return await runEdit(sess, row, outDir);
