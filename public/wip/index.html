@@ -243,7 +243,8 @@
     </button>
     <div class="brand"><span class="logo"><img src="/pmr/logo.png" alt="Sukhna Foods"></span><h1>Sukhna Production Tracking</h1></div>
     <div class="right">
-      <span class="op" id="wipOp" style="display:none"><span class="av" id="wipOpAv"></span>Operator: <b style="color:var(--ink)" id="wipOpName"></b></span>
+      <span class="op" id="wipOp">Operator: <b style="color:var(--ink)" id="wipOpName">&mdash;</b></span>
+      <a href="#" id="wipOpChange" onclick="wipChangeOperator();return false;">Set</a>
       <a href="/">&larr; Dashboard</a>
     </div>
   </div>
@@ -502,28 +503,37 @@
       .catch(function(){ wipGroups = []; wipIsSample = false; wipSetMode('unavailable', null, 'api'); wipRenderList(); });
   }
 
-  // Operator chip (owner 2026-12-04): the signed-in dashboard user's name, read from the
-  // Supabase Auth session this browser holds for the site (sb-<project>-auth-token). Hidden when
-  // nobody is signed in (no more fixed placeholder name).
-  function wipShowOperator(){
-    var el = document.getElementById('wipOp'); if (!el) return;
-    var user = null;
+  // Operator (owner 2026-12-04): "Operator: <name>  Change". The name is typed on each computer
+  // and kept there (localStorage); until then the signed-in dashboard user's name is used, if any.
+  var LS_OPERATOR = 'sukhna_operator';
+  function wipSignedInName(){
+    var name = '';
     try {
       Object.keys(localStorage).forEach(function(k){
-        if (user || !/^sb-.+-auth-token$/.test(k)) return;
+        if (name || !/^sb-.+-auth-token$/.test(k)) return;
         var j = JSON.parse(localStorage.getItem(k) || 'null');
         var u = j && (j.user || (j.currentSession && j.currentSession.user));
-        if (u && (u.email || u.user_metadata)) user = u;
+        var m = (u && u.user_metadata) || {};
+        name = String(m.full_name || m.name || ((u && u.email) || '').split('@')[0] || '').trim();
       });
     } catch(e){}
-    if (!user){ el.style.display = 'none'; return; }
-    var m = user.user_metadata || {};
-    var name = String(m.full_name || m.name || (user.email || '').split('@')[0] || '').trim();
-    if (!name){ el.style.display = 'none'; return; }
-    var ini = name.split(/[\s._-]+/).filter(Boolean).map(function(w){ return w.charAt(0); }).join('').slice(0, 2).toUpperCase();
-    document.getElementById('wipOpName').textContent = name;
-    document.getElementById('wipOpAv').textContent = ini;
-    el.style.display = '';
+    return name;
+  }
+  function wipOperator(){
+    var n = ''; try { n = (localStorage.getItem(LS_OPERATOR) || '').trim(); } catch(e){}
+    return n || wipSignedInName();
+  }
+  function wipShowOperator(){
+    var n = wipOperator(), el = document.getElementById('wipOpName'), ch = document.getElementById('wipOpChange');
+    if (el) el.textContent = n || '\u2014';
+    if (ch) ch.textContent = n ? 'Change' : 'Set';
+  }
+  function wipChangeOperator(){
+    var n = prompt('Operator name (kept on this computer):', wipOperator());
+    if (n === null) return;
+    n = String(n).trim().slice(0, 60);
+    try { if (n) localStorage.setItem(LS_OPERATOR, n); else localStorage.removeItem(LS_OPERATOR); } catch(e){}
+    wipShowOperator();
   }
   wipShowOperator();
   window.addEventListener('storage', wipShowOperator);
