@@ -47,7 +47,7 @@ function sbHeaders(extra: Record<string, string> = {}) {
   return { apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra };
 }
 
-type Row = { job_key: string; batch: number; qty: number; client_at: string | null; created_at: string; pact_qty: number | null };
+type Row = { id: number; job_key: string; batch: number; qty: number; client_at: string | null; created_at: string; pact_qty: number | null };
 
 export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
@@ -57,15 +57,15 @@ export async function GET(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: true, source: "not_connected", entries: {} });
   try {
     const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/${TABLE}?select=job_key,batch,qty,client_at,created_at,pact_qty` +
+      `${SUPABASE_URL}/rest/v1/${TABLE}?select=id,job_key,batch,qty,client_at,created_at,pact_qty` +
         `&production_date=eq.${date}&kind=eq.${kind}&order=created_at.asc,id.asc`,
       { headers: sbHeaders(), cache: "no-store" },
     );
     if (!res.ok) return json({ ok: true, source: "not_connected", entries: {} });
-    const entries: Record<string, { qty: number; at: string; pact: number | null }[]> = {};
+    const entries: Record<string, { id: number; qty: number; at: string; pact: number | null }[]> = {};
     for (const r of (await res.json()) as Row[]) {
       const k = `${r.job_key}|${r.batch}`;
-      (entries[k] = entries[k] || []).push({ qty: Number(r.qty), at: r.client_at || r.created_at, pact: r.pact_qty === null || r.pact_qty === undefined ? null : Number(r.pact_qty) });
+      (entries[k] = entries[k] || []).push({ id: r.id, qty: Number(r.qty), at: r.client_at || r.created_at, pact: r.pact_qty === null || r.pact_qty === undefined ? null : Number(r.pact_qty) });
     }
     return json({ ok: true, source: "server", entries });
   } catch {

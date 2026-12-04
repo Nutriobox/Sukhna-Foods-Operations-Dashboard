@@ -173,6 +173,14 @@
   .pill.todo{background:var(--warnbg);color:var(--warn);border:1px solid #fcd9b0}
   .pill.done{background:#dcfce7;color:#15803d;border:1px solid #bbf7d0}
   .pill.over{background:#fee2e2;color:#b91c1c;border:1px solid #fecaca}
+  .qs{display:inline-block;font-size:10.5px;font-weight:800;border-radius:999px;padding:1px 7px;margin-left:4px;border:1px solid transparent}
+  .qs.qp{background:#fff7ed;color:#c2410c;border-color:#fed7aa}
+  .qs.qr{background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe}
+  .qs.qd{background:#dcfce7;color:#15803d;border-color:#bbf7d0}
+  .qs.qf{background:#fee2e2;color:#b91c1c;border-color:#fecaca}
+  .qs.qn{background:#f3f4f6;color:#6b7280;border-color:#e5e7eb}
+  .qbtn{font:inherit;font-size:10.5px;font-weight:800;color:var(--brand-d);background:#fff;border:1px solid #cfd8d1;border-radius:6px;padding:0 6px;margin-left:3px;cursor:pointer}
+  @media print{ .qbtn{display:none!important} }
   .pill.excess{background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd}
   @media (max-width:720px){
     .jhead{padding:14px 14px 12px}
@@ -713,6 +721,7 @@
         if (editable) anyEditable = true;
         wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
                           pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: false,
+                          docSet: (chal || []).reduce(function(o, c){ if (c && c.doc) o[c.doc] = true; return o; }, {}),
                           pactList: chal ? wipChallanList(chal.map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') + wipRfpTime(c) }; }), unit) : '' });
         // Box always starts empty (owner, 2026-12-03): it is for the NEXT challan only.
         var chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
@@ -830,7 +839,7 @@
     var srv = (wipServer[date] && wipServer[date] !== 'loading') ? wipServer[date] : null;
     if (!srv) return local;
     var out = {};
-    Object.keys(srv).forEach(function(k){ out[k] = srv[k].map(function(e){ return { qty: e.qty, at: e.at, pact: (e.pact === undefined ? null : e.pact), synced: true }; }); });
+    Object.keys(srv).forEach(function(k){ out[k] = srv[k].map(function(e){ return { id: e.id || null, qty: e.qty, at: e.at, pact: (e.pact === undefined ? null : e.pact), synced: true }; }); });
     Object.keys(local).forEach(function(k){
       var pend = (local[k] || []).filter(function(e){ return e && e.synced !== true; });
       if (pend.length) out[k] = (out[k] || []).concat(pend);
@@ -839,13 +848,14 @@
     return out;
   }
   // Mark local entries as on the server (matched by key + time + qty).
-  function wipMarkSynced(date, list, kind){
+  function wipMarkSynced(date, list, kind, items){
+    var idOf = function(x){ var f = (items || []).filter(function(it){ return it.k === x.k && it.at === new Date(x.at).toISOString() && Number(it.qty) === Number(x.qty); })[0]; return f ? f.id : null; };
     var lsKey = kind === 'fg' ? 'sukhna_fg_jobs_v1' : 'sukhna_wip_jobs_v2', srv = wipServerAll[kind] || {};
     var all = {}; try { all = JSON.parse(localStorage.getItem(lsKey) || '{}') || {}; } catch(e){ all = {}; }
     var day = all[date] || {};
     list.forEach(function(x){
       (day[x.k] || []).forEach(function(e){ if (e.synced !== true && e.at === x.at && Number(e.qty) === Number(x.qty)) e.synced = true; });
-      if (srv[date] && srv[date] !== 'loading') (srv[date][x.k] = srv[date][x.k] || []).push({ qty: x.qty, at: x.at, pact: (x.pact === undefined ? null : x.pact) });
+      if (srv[date] && srv[date] !== 'loading') (srv[date][x.k] = srv[date][x.k] || []).push({ id: idOf(x), qty: x.qty, at: x.at, pact: (x.pact === undefined ? null : x.pact) });
     });
     all[date] = day; try { localStorage.setItem(lsKey, JSON.stringify(all)); } catch(e){}
   }
@@ -868,7 +878,8 @@
     (function next(n){
       if (n >= chunks.length){ cb(ok, refused); return; }
       var c = chunks[n];
-      fetch('/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
+      // WIP: /api/wip-inbox saves AND queues the challan for PACT (owner 2026-12-04); FG: save only.
+      fetch(kind === 'wip' ? '/api/wip-inbox' : '/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ date: date, kind: kind, entries: c.map(function(x){
           var p = x.k.lastIndexOf('|');
           return { item_code: x.k.slice(0, p), item_name: x.name || null, batch: Number(x.k.slice(p + 1)), challan_wip: Number(x.qty), at: x.at,
@@ -877,7 +888,7 @@
         .then(function(r){ return r.json().catch(function(){ return null; }); })
         .catch(function(){ return null; })
         .then(function(d){
-          if (d && d.ok && d.saved) wipMarkSynced(date, c, kind);
+          if (d && d.ok && d.saved) wipMarkSynced(date, c, kind, d.items);
           else if (d && d.error === 'locked' && Array.isArray(d.locked)){
             var bad = c.filter(function(x){ return d.locked.indexOf(x.k) >= 0; });
             wipDropLocal(date, bad, kind); refused = refused.concat(bad); ok = false;
@@ -911,7 +922,7 @@
           });
         });
         if (pend.length){ all[date] = local; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){} }
-        wipPostEntries(date, pend, function(){ if (cb) cb(true); });
+        wipPostEntries(date, pend, function(){ wipQueueLoad(date, function(){ if (cb) cb(true); }); });
       });
   }
   // "RFP-26-27/9714" -> "RFP 9714"
@@ -940,9 +951,82 @@
     if (!entries || !entries.length) return '';
     return wipChallanList(entries.map(function(e, n){
       var t = e.at ? new Date(e.at) : null;
-      return { qty: e.qty, note: 'Challan ' + (n + 1) + (t && !isNaN(t) ? ' &middot; ' + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '') };
+      return { qty: e.qty, note: 'Challan ' + (n + 1) + (t && !isNaN(t) ? ' &middot; ' + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '') + wipQBadge(e) };
     }), unit);
   }
+
+  /* ---- PACT queue status per challan (owner 2026-12-04; /api/wip-inbox, robot wip_agent.py) ----
+     Pending -> Processing -> Done (RFP no.) | Failed (+ Retry). Edit changes the qty; the robot
+     then edits the SAME PACT voucher. Shown only when the queue is switched on (WIP only). */
+  var wipQueueAll = {};   // date -> { enabled, items: { entry_id: {status, pact_doc, note, qty, attempts} } }
+  function wipQ(e){
+    var d = wipQueueAll[wipCurrentDate];
+    return (WK === 'wip' && d && d.enabled && e && e.id) ? (d.items[e.id] || null) : null;
+  }
+  function wipQueueOn(){ var d = wipQueueAll[wipCurrentDate]; return WK === 'wip' && !!(d && d.enabled); }
+  function wipQueueLoad(date, cb){
+    if (WK !== 'wip'){ if (cb) cb(); return; }
+    fetch('/api/wip-inbox?date=' + encodeURIComponent(date), { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); })
+      .catch(function(){ return null; })
+      .then(function(d){ if (d && d.ok) wipQueueAll[date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); });
+  }
+  function wipQBadge(e){
+    if (!wipQueueOn() || !e || !e.id) return '';
+    var q = wipQ(e), esc = function(t){ return String(t || '').replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    var edit = ' <button type="button" class="qbtn" onclick="wipEditChallan(' + e.id + ')" title="Change this challan qty (PACT is updated too)">Edit</button>';
+    if (!q) return ' <span class="qs qn" title="Not sent to PACT">Not sent</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Send</button>';
+    if (q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Pending</span>' + edit;
+    if (q.status === 'processing') return ' <span class="qs qr">PACT: Processing&hellip;</span>';
+    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Done' + (q.pact_doc ? ' &middot; ' + wipRfpShort(q.pact_doc) : '') + '</span>' + edit;
+    return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit;
+  }
+  function wipJobRefreshLists(){
+    if (!wipJobMode) return;
+    wipJobRows.forEach(function(r, i){ var li = document.getElementById('jlist-' + i); if (li) li.innerHTML = wipJobListHtml(wipShownEntries(r), r.unit); });
+    wipJobPending();
+  }
+  function wipQMsg(r, t){ var m = r ? document.getElementById('jsaved-' + r.j) : null; if (m) m.textContent = t; }
+  function wipRowOfEntry(id){
+    for (var i = 0; i < wipJobRows.length; i++){
+      var e = wipJobRows[i].entries.filter(function(x){ return x.id === id; })[0];
+      if (e) return { r: wipJobRows[i], e: e };
+    }
+    return null;
+  }
+  function wipQRetry(id){
+    var f = wipRowOfEntry(id), date = wipCurrentDate;
+    fetch('/api/wip-inbox', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'retry', entry_id: id }) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        wipQMsg(f && f.r, d && d.ok ? 'Sent to PACT again (it checks PACT first, so nothing is saved twice).' : 'Could not retry; try again.');
+        wipQueueLoad(date, wipJobRefreshLists);
+      });
+  }
+  function wipEditChallan(id){
+    var f = wipRowOfEntry(id); if (!f) return;
+    var v = prompt('New Challan ' + wkL() + ' qty for Batch ' + f.r.batch + ' (PACT is updated too):', f.e.qty);
+    if (v === null) return;
+    var n = Number(v);
+    if (!isFinite(n) || n <= 0){ wipQMsg(f.r, 'Qty must be more than 0.'); return; }
+    var date = wipCurrentDate;
+    fetch('/api/wip-inbox', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'update', entry_id: id, qty: n }) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (d && d.ok){
+          f.e.qty = n;
+          var srv = wipServer[date]; if (srv && srv !== 'loading') Object.keys(srv).forEach(function(k){ srv[k].forEach(function(x){ if (x.id === id) x.qty = n; }); });
+          wipQMsg(f.r, 'Challan changed to ' + n + '. PACT will be updated.');
+        } else wipQMsg(f.r, d && d.error === 'busy' ? 'PACT is saving this challan right now; edit again in a minute.' : 'Could not change the challan; try again.');
+        wipQueueLoad(date, wipJobRefreshLists);
+      });
+  }
+  // While anything is Pending / Processing, refresh the statuses every 10 s.
+  setInterval(function(){
+    if (!wipJobMode || !wipQueueOn() || document.hidden) return;
+    var d = wipQueueAll[wipCurrentDate], busy = Object.keys(d.items).some(function(k){ var s = d.items[k].status; return s === 'pending' || s === 'processing'; });
+    if (busy) wipQueueLoad(wipCurrentDate, wipJobRefreshLists);
+  }, 10000);
   function wipJobEntries(v){ return Array.isArray(v) ? v.filter(function(e){ return e && isFinite(Number(e.qty)); }) : []; }
   function wipJobVal(i){ var el = document.getElementById('jchal-' + i); return (!el || el.value === '') ? null : Number(el.value); }
   function wipJobSum(r){ return r.entries.reduce(function(s, e){ return s + Number(e.qty); }, 0); }
@@ -950,15 +1034,22 @@
   // (e.pact = PACT total at that moment). Counted on top of PACT; earlier challans are not.
   function wipIsExtra(e){ return e && e.pact !== null && e.pact !== undefined && e.pact !== ''; }
   function wipExtraSum(r){ return r.entries.reduce(function(s, e){ return s + (wipIsExtra(e) ? Number(e.qty) : 0); }, 0); }
-  function wipShownEntries(r){ return r.pact !== null ? r.entries.filter(wipIsExtra) : r.entries; }
+  function wipShownEntries(r){ return r.pact !== null ? r.entries.filter(function(e){ return wipIsExtra(e) || wipQ(e); }) : r.entries; }
+  // Does a submitted challan count on top of PACT's total? A challan sent to PACT by the robot
+  // counts until its RFP shows up in PACT's own list (then PACT's total has it); a challan not
+  // sent counts when the batch has no PACT receipts, or when it is an extra (see wipIsExtra).
+  function wipEntryCounts(r, e){
+    var q = wipQ(e);
+    if (q) return !(q.pact_doc && r.docSet && r.docSet[q.pact_doc]);
+    return r.pact === null ? true : wipIsExtra(e);
+  }
   // Punched WIP (owner, 2026-12-03): taken from PACT when PACT has "Receipt From Production - WIP"
   // vouchers for this job + batch (sum of RFP Qty), plus extra challans entered after that;
   // otherwise = saved Challan total. Only SUBMITTED challans count (owner 2026-12-04: Punched must
   // not change while typing, only after Submit & Print).
   function wipJobPunched(i){
     var r = wipJobRows[i];
-    if (r.pact !== null) return r.pact + wipExtraSum(r);
-    return wipJobSum(r);
+    return (r.pact !== null ? r.pact : 0) + r.entries.reduce(function(s, e){ return s + (wipEntryCounts(r, e) ? Number(e.qty) : 0); }, 0);
   }
   function wipJobTyped(i){ var r = wipJobRows[i], v = wipJobVal(i); return (r.dirty && v !== null && isFinite(v) && v > 0) ? v : 0; }
   // A batch opens only after the previous issued batch of the same job has a Challan entry.
@@ -981,7 +1072,9 @@
     wipJobRows.forEach(function(r, i){
       var pc = document.getElementById('jpunch-' + i), cell = document.getElementById('jpend-' + i);
       var punched = wipJobPunched(i);
-      var t = tot[r.j] = tot[r.j] || { ideal: 0, punched: 0, unit: r.unit, hasIdeal: false };
+      var typed = wipJobTyped(i);   // owner 2026-12-04: Pending follows the Challan being typed; Punched does not
+      var t = tot[r.j] = tot[r.j] || { ideal: 0, punched: 0, typed: 0, unit: r.unit, hasIdeal: false };
+      t.typed += typed;
       if (r.ideal !== null){ t.ideal += r.ideal; t.hasIdeal = true; }
       t.punched += punched || 0;
       if (pc){
@@ -1002,7 +1095,7 @@
       }
       if (!cell) return;
       if (r.ideal === null){ cell.innerHTML = '<span class="mut">&mdash;</span>'; return; }
-      var pend = r.ideal - punched;
+      var pend = r.ideal - punched - typed;
       cell.innerHTML = pend === 0
         ? '<span class="pill done">' + wipQty(0, r.unit) + '</span>'
         : pend < 0
@@ -1013,8 +1106,9 @@
       var t = tot[j], u = t.unit, set = function(id, h){ var e = document.getElementById(id); if (e) e.innerHTML = h; };
       set('jkI-' + j, t.hasIdeal ? wipQty(t.ideal, u) : '&mdash;');
       set('jkP-' + j, wipQty(t.punched, u));
-      set('jkR-' + j, !t.hasIdeal ? '&mdash;' : (t.ideal - t.punched) < 0
-        ? '+' + wipQty(t.punched - t.ideal, u) + ' <span class="mut">excess</span>' : wipQty(t.ideal - t.punched, u));
+      var tp = t.ideal - t.punched - t.typed;
+      set('jkR-' + j, !t.hasIdeal ? '&mdash;' : tp < 0
+        ? '+' + wipQty(-tp, u) + ' <span class="mut">excess</span>' : wipQty(tp, u));
       var pct = t.hasIdeal ? wipPct(t.punched, t.ideal) : 0;
       var bar = document.getElementById('jbar-' + j);
       if (bar){ bar.style.width = Math.min(pct, 100) + '%'; bar.className = pct > 100 ? 'over' : pct >= 100 ? 'full' : ''; }
@@ -1081,8 +1175,12 @@
       // Redraw with the saved entries.
       if (wipCurrentDate === date && wipJobMode){
         if (ok && wipServer[date] && wipServer[date] !== 'loading') { /* server copy already updated by wipMarkSynced */ }
-        wipRenderJobBatches(date);
-        var s2 = document.getElementById('jsaved-' + jIdx); if (s2) s2.textContent = msg;
+        wipQueueLoad(date, function(){
+          if (wipCurrentDate !== date || !wipJobMode) return;
+          wipRenderJobBatches(date);
+          var s2 = document.getElementById('jsaved-' + jIdx);
+          if (s2) s2.textContent = msg + (ok && wipQueueOn() ? ' Sending to PACT…' : '');
+        });
       } else saved.textContent = msg;
     });
   }
