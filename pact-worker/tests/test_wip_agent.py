@@ -250,5 +250,23 @@ class WipAgentTest(unittest.TestCase):
         self.assertEqual((res, p.created), ("dry", []))
         self.assertFalse([c for c in q.calls if c[0] == "PATCH"])
 
+    # Owner 2026-12-04 "auto-wait": no MaterialCost -> waiting (retried by itself), not Failed;
+    # after MATERIAL_TRIES tries -> Failed with a clear note.
+    def test_no_material_cost_waits(self):
+        self.arm()
+        p = FakePact(fail=wa.NotPending(wa.MATERIAL_NOTE))
+        q, res = self.run1([row(1)], p)
+        self.assertEqual(res, "waiting")
+        self.assertEqual(q.rows[1]["status"], "pending")
+        self.assertIn(wa.MATERIAL_NOTE, q.rows[1]["note"])
+        self.assertIsNone(wa.next_pending())          # not picked again before the wait has passed
+
+    def test_no_material_cost_gives_up_after_limit(self):
+        self.arm()
+        p = FakePact(fail=wa.NotPending(wa.MATERIAL_NOTE))
+        q, res = self.run1([row(1, attempts=wa.MATERIAL_TRIES)], p)
+        self.assertEqual(res, "failed")
+        self.assertIn("post the material issue", q.rows[1]["note"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
