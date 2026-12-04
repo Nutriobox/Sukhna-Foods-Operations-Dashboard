@@ -660,6 +660,13 @@ async function main() {
     try { await linkInfo(page, sess); } finally { if (sess.guard.lotWindow) sess.guard.lotWindow.open = false; }
     await setBatch(page, row.batch);
     await setQty(page, row.qty);
+    // MaterialCost (SpExt_ConsumtionCost after Batch Allocation) empty = material issue not posted;
+    // PACT would refuse Post. Stop here, BEFORE Save & Add creates a lot record (auto run 2026-12-04
+    // 17:57: Orange Ice Tea made lot records, then failed on this check in costCalc). Checked after
+    // Qty, not before: waiting for it before Qty left the line rate at 0 (Pizza Base test 18:05).
+    let mc = '';
+    for (let i = 0; i < 20 && !(num(mc) > 0); i++) { mc = (await costFields(page)).MaterialCost; if (!(num(mc) > 0)) await page.waitForTimeout(500); }
+    if (!(num(mc) > 0)) throw new Error(`PACT shows no MaterialCost for this batch ("${mc || ''}"): material issue not posted yet? (nothing saved)`);
     const lot = await lotDialog(page, row.production_date, sess);
     log('  lot dialog: ' + (lot ? 'filled and saved' : 'not shown'));
     if (lot) log('  grid line after lot: ' + JSON.stringify(await gridLine(page)));
