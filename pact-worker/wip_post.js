@@ -695,6 +695,14 @@ async function main() {
     sess = await J.openSession({ outDir, log, headless: process.env.HEADED !== '1', trace: true, profile: 'wip-rfp' });
     await J.login(sess);
     const { page } = sess;
+    // Keep PACT's own cost answer (SpExt_ConsumtionCost, a read) so a "no MaterialCost" stop can
+    // say what PACT returned for this job + batch.
+    page.on('response', async (r) => {
+      try {
+        if (!/\/api\/Document\/GetData/i.test(r.url()) || !/SpExt_ConsumtionCost/i.test(r.url() + (r.request().postData() || ''))) return;
+        sess.costAnswer = (await r.text()).slice(0, 600);
+      } catch (e) { /* ignore */ }
+    });
     if (row.edit) return await runEdit(sess, row, outDir);
     const pending = await openNewRfp(page);
     const hit = findPendingJob(pending, row.job_name);
@@ -715,7 +723,7 @@ async function main() {
     // Qty, not before: waiting for it before Qty left the line rate at 0 (Pizza Base test 18:05).
     let mc = '';
     for (let i = 0; i < 20 && !(num(mc) > 0); i++) { mc = (await costFields(page)).MaterialCost; if (!(num(mc) > 0)) await page.waitForTimeout(500); }
-    if (!(num(mc) > 0)) throw new Error(`PACT shows no MaterialCost for this batch ("${mc || ''}"): material issue not posted yet? (nothing saved)`);
+    if (!(num(mc) > 0)) { process.stderr.write("PACT cost answer (SpExt_ConsumtionCost): " + (sess.costAnswer || "none seen") + "\n"); throw new Error(`PACT shows no MaterialCost for this batch ("${mc || ""}"): material issue not posted yet? (nothing saved)`); }
     const lot = await lotDialog(page, row.production_date, sess);
     log('  lot dialog: ' + (lot ? 'filled and saved' : 'not shown'));
     if (lot) log('  grid line after lot: ' + JSON.stringify(await gridLine(page)));

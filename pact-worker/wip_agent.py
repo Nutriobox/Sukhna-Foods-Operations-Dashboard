@@ -103,6 +103,11 @@ def reset_stale():
 
 WAIT_MIN = int(os.environ.get("WIP_WAIT_MIN", "15"))   # job not yet in PACT's pending list: try again after this
 WAITING = "waiting:"
+# Material issue not posted in PACT yet (no MaterialCost): try again every MATERIAL_WAIT_MIN, at most
+# MATERIAL_TRIES times in all, then Failed (lot-tracked items make a lot record at Link Info each try).
+MATERIAL_NOTE = "material issue not posted in PACT yet (no MaterialCost); trying again by itself"
+MATERIAL_WAIT_MIN = int(os.environ.get("WIP_MATERIAL_WAIT_MIN", "30"))
+MATERIAL_TRIES = int(os.environ.get("WIP_MATERIAL_TRIES", "12"))
 
 
 def next_pending(row_id=None):
@@ -110,9 +115,11 @@ def next_pending(row_id=None):
         rows = js.sb("GET", "%s?select=*&id=eq.%d&status=eq.pending" % (QUEUE, int(row_id)))
         return rows[0] if rows else None
     cut = iso(utcnow() - datetime.timedelta(minutes=WAIT_MIN))
+    mcut = iso(utcnow() - datetime.timedelta(minutes=MATERIAL_WAIT_MIN))
     rows = js.sb("GET", "%s?select=*&status=eq.pending&order=id.asc" % QUEUE) or []
-    for r in rows:   # rows waiting for PACT (material not issued yet) are skipped until WAIT_MIN passed
-        if str(r.get("note") or "").startswith(WAITING) and str(r.get("updated_at") or "") > cut:
+    for r in rows:   # rows waiting for PACT are skipped until their wait has passed
+        note = str(r.get("note") or "")
+        if note.startswith(WAITING) and str(r.get("updated_at") or "") > (mcut if MATERIAL_NOTE in note else cut):
             continue
         return r
     return None
@@ -263,7 +270,12 @@ class PactWip:
         res = json.loads(out) if out.startswith("{") else {"ok": False, "error": (proc.stderr or "no output").strip()[-300:]}
         self.last = res
         if not res.get("ok"):
-            raise RuntimeError(res.get("error") or "wip_post.js failed")
+            err = res.get("error") or "wip_post.js failed"
+            # Owner 2026-12-04 ("auto-wait"): no MaterialCost = material issue not posted in PACT yet.
+            # Not a failure: wait and try again by itself (see next_pending / MATERIAL_TRIES).
+            if "no MaterialCost" in err:
+                raise NotPending(MATERIAL_NOTE)
+            raise RuntimeError(err)
         if res.get("status") == "not_pending":
             raise NotPending(res.get("note") or "job not in PACT pending list yet")
         if res.get("status") == "dry":
@@ -350,6 +362,11 @@ def run_once(row_id=None, pact_factory=None):
         log("row", held["id"], status, note)
         return status
     except NotPending as e:
+        if str(e) == MATERIAL_NOTE and int(held.get("attempts") or 0) >= MATERIAL_TRIES:
+            note = "no MaterialCost in PACT after %d tries: post the material issue in PACT, then press Retry" % int(held.get("attempts") or 0)
+            finish(held, "failed", note)
+            log("row", held["id"], "FAILED", note)
+            return "failed"
         back_to_pending(held, str(e))
         log("row", held["id"], "waiting:", e)
         return "waiting"

@@ -1034,6 +1034,8 @@
     var q = wipQ(e), esc = function(t){ return String(t || '').replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
     var edit = ' <button type="button" class="qbtn" onclick="wipEditChallan(' + e.id + ')" title="Change this challan qty (PACT is updated too)">Edit</button>';
     if (!q) return ' <span class="qs qn" title="Not sent to PACT">Not sent</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Send</button>';
+    // Robot found no MaterialCost in PACT: it waits and tries again by itself (owner 2026-12-04).
+    if (q.status === 'pending' && /no MaterialCost/i.test(q.note || '')) return ' <span class="qs qp" title="Material issue for this job + batch is not posted in PACT yet. The robot tries again every 30 min by itself; post the material issue in PACT to finish.">PACT: Waiting for material issue</span>' + edit;
     if (q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Pending</span>' + edit;
     if (q.status === 'processing') return ' <span class="qs qr">PACT: Processing&hellip;</span>';
     // Robot found a hand-made RFP for this job + batch and did not post (owner 2026-12-04); the
