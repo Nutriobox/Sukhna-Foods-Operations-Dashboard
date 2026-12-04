@@ -43,7 +43,9 @@ class ReportsSyncTest(unittest.TestCase):
     def test_fg_upsert_then_delete_window(self):
         res = rs.apply_payload(self.payload(fg={"ok": True, "from": "2026-11-24", "to": "2026-12-03", "lines": 1, "rows": [FG_ROW]}), ("fg",))
         self.assertEqual(res["fg"][0], "ok")
-        (m1, p1, b1), (m2, p2, _) = self.c.calls
+        (m0, p0, _), (m1, p1, b1), (m2, p2, _) = self.c.calls
+        self.assertEqual((m0, p0), ("GET", "pact_fg_receipts?select=entries&last_doc_date=gte.2026-11-24"))
+        self.assertEqual(b1[0]["entries"][0]["seen"], b1[0]["synced_at"])   # new voucher: seen now
         self.assertEqual(m1, "POST")
         self.assertTrue(p1.startswith("pact_fg_receipts?on_conflict=job_name,batch_no,product_code"))
         self.assertEqual(b1[0]["qty"], 83)
@@ -58,7 +60,7 @@ class ReportsSyncTest(unittest.TestCase):
         rows = rs.map_receipts([r, dict(r, stage="Stage 2")], "wip", "t")
         self.assertEqual(len(rows), 2)
         rs.apply_payload(self.payload(wip={"ok": True, "from": "a", "to": "b", "rows": [r]}), ("wip",))
-        self.assertIn("on_conflict=job_name,batch_no,stage,product_code", self.c.calls[0][1])
+        self.assertIn("on_conflict=job_name,batch_no,stage,product_code", self.c.calls[1][1])
 
     def test_failed_or_empty_report_leaves_table_alone(self):
         res = rs.apply_payload(self.payload(
@@ -138,6 +140,24 @@ class ReportsSyncTest(unittest.TestCase):
             rs.upload_date_files = orig
         self.assertEqual(sent, [{"2026-12-03": "/x.csv"}])
         self.assertIn("1 date file(s) saved", res["process_flow"][2])
+
+    def test_seen_time_only_for_new_vouchers(self):
+        class P(Calls):
+            def __call__(s2, method, path, body=None, headers=None):
+                super().__call__(method, path, body, headers)
+                if method == "GET":
+                    return [{"entries": [{"doc": "OLD-1"}, {"doc": "OLD-2", "seen": "t0"}]}]
+                return []
+        js.sb = P()
+        rows = [{"entries": [{"doc": "OLD-1"}, {"doc": "OLD-2"}, {"doc": "NEW-3"}]}]
+        rs.carry_seen("wip", rows, "2026-12-01", "t1")
+        self.assertEqual([e.get("seen") for e in rows[0]["entries"]], [None, "t0", "t1"])
+
+    def test_seen_skipped_when_prior_unreadable(self):
+        js.sb = Calls(fail_on="pact_fg_receipts")
+        rows = [{"entries": [{"doc": "X"}]}]
+        rs.carry_seen("fg", rows, "2026-12-01", "t1")
+        self.assertNotIn("seen", rows[0]["entries"][0])
 
 
 if __name__ == "__main__":

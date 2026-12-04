@@ -109,6 +109,32 @@ def map_rows(kind, rows, stamp):
     return map_process_flow(rows, stamp) if kind == "process_flow" else map_receipts(rows, kind, stamp)
 
 
+def carry_seen(kind, rows, d_from, stamp):
+    """Give every receipt voucher a "seen" time: when this sync FIRST read it from PACT
+    (PACT's report has only the voucher date). Vouchers already cached keep their seen time;
+    ones cached before this existed get none (unknown) rather than a wrong time."""
+    try:
+        prior = js.sb("GET", "%s?select=entries&last_doc_date=gte.%s" % (TABLES[kind]["table"], d_from)) or []
+    except Exception as e:
+        js.log("reports %s: could not read earlier vouchers (%s); no seen times this run" % (kind, e))
+        return
+    known = {}
+    for p in prior:
+        for e in p.get("entries") or []:
+            if e.get("doc"):
+                known[e["doc"]] = e.get("seen")
+    for r in rows:
+        for e in r.get("entries") or []:
+            doc = e.get("doc")
+            if not doc:
+                continue
+            if doc in known:
+                if known[doc]:
+                    e["seen"] = known[doc]
+            else:
+                e["seen"] = stamp
+
+
 def replace_window(kind, rows, d_from, d_to, stamp, chunk=500):
     t = TABLES[kind]
     for i in range(0, len(rows), chunk):
@@ -136,6 +162,8 @@ def apply_payload(payload, kinds=KINDS):
             result[kind] = ("error", 0, "0 rows for %s..%s; table left as-is" % (rep.get("from"), rep.get("to")))
             continue
         try:
+            if kind in ("wip", "fg"):
+                carry_seen(kind, rows, rep["from"], stamp)
             replace_window(kind, rows, rep["from"], rep["to"], stamp)
             result[kind] = ("ok", len(rows), "%s..%s, %s lines" % (rep["from"], rep["to"], rep.get("lines")))
         except Exception as e:

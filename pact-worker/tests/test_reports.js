@@ -129,3 +129,10 @@ test('process flow: one CSV per production date, in the window, Excel-safe', () 
   assert.strictEqual(rows[0], 'JOB,Production Date,Batch Allocation,Issue No');
   assert.strictEqual(rows[1], '"A, ""x""",03/12/2026,Batch 1,SIP-1');
 });
+
+test('receipt voucher time: kept when PACT gives one, none for a plain date', () => {
+  assert.strictEqual(R.docTime('2026-12-04T10:23:00'), '10:23');
+  assert.strictEqual(R.docTime('2026-12-04T00:00:00'), null);
+  assert.strictEqual(R.docTime('04/12/2026 14:05'), '14:05');
+  assert.strictEqual(R.docTime('04/Dec/2026'), null);
+});
