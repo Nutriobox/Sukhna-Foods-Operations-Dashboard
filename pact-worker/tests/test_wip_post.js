@@ -170,4 +170,52 @@ t('edit row: edit_doc parsed, junk refused', () => {
   assert.throws(() => W.validRow({ ...base, edit_doc: 'RFP-26-27/10121"x' }), /bad edit_doc/);
 });
 
+t('guard: IsBatchExists lot check allowed (GET, name + number only)', () => {
+  const u = (v) => 'Document/IsBatchExists?param=' + encodeURIComponent(JSON.stringify(v));
+  assert.strictEqual(G.classify(req('GET', u(['VADA PAO (70 GMS/8 PCS PACK) 04-12-2026 6-batch.', '51052'])), HOST, 'wip-rfp'), 'read');
+  assert.strictEqual(G.classify(req('POST', u(['X', '1']), '{}'), HOST, 'wip-rfp'), 'block');
+  assert.strictEqual(G.classify(req('GET', u(['X', '1', '2'])), HOST, 'wip-rfp'), 'block');
+  assert.strictEqual(G.classify(req('GET', u(['X; delete from t', '1'])), HOST, 'wip-rfp'), 'block');
+  assert.strictEqual(G.classify(req('GET', u(['X', 'abc'])), HOST, 'wip-rfp'), 'block');
+  assert.strictEqual(G.classify(req('GET', u(['X', '1'])), HOST, null), 'block');
+});
+
+t('lot window: SetQuickBatch only when open, only this job + date, max times', () => {
+  const JOB = 'VADA PAO (70 GMS/8 PCS PACK) 04-12-2026 6-batch.';
+  const u = (a) => 'Inventory/SetQuickBatch?param=' + encodeURIComponent(JSON.stringify(a));
+  const ok = req('GET', u([0, 0, JOB, '04/Dec/2026', '04/Dec/2026', 0, 0, 0, 51052, null, 0, 0, '']));
+  const w = () => ({ open: true, max: 2, allowed: [], jobName: JOB, date: W.pactDate('2026-12-04') });
+  assert.strictEqual(W.pactDate('2026-12-04'), '04/Dec/2026');
+  assert.strictEqual(G.lotWindowAllows(ok, HOST, null), false);                         // test run: blocked
+  assert.strictEqual(G.lotWindowAllows(ok, HOST, { ...w(), open: false }), false);
+  assert.ok(G.lotWindowAllows(ok, HOST, w()));
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, 'OTHER JOB', '04/Dec/2026', '04/Dec/2026'])), HOST, w()), false);
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, '05/Dec/2026', '05/Dec/2026'])), HOST, w()), false);
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([5, 0, JOB, '04/Dec/2026', '04/Dec/2026'])), HOST, w()), false); // edit of an existing lot
+  assert.strictEqual(G.lotWindowAllows(req('POST', u([0, 0, JOB, '04/Dec/2026', '04/Dec/2026']), '{}'), HOST, w()), false);
+  const full = w(); full.allowed.push('a', 'b');
+  assert.strictEqual(G.lotWindowAllows(ok, HOST, full), false);                         // max reached
+  assert.strictEqual(G.classify(ok, HOST, 'wip-rfp'), 'block');                         // never a plain read
+});
+
+t('lot window (batch): Save & Add lot only with this lot no. shape, date and expiry', () => {
+  const u = (a) => 'Inventory/SetQuickBatch?param=' + encodeURIComponent(JSON.stringify(a));
+  // exact shape from the owner's recorded hand entry (RFP 26-27/10129)
+  const ok = req('GET', u([0, true, '59', '04/Dec/2026', '10/Dec/2026', 0, 0, 0, 51052, '1/JAN/1900', 0, false, '']));
+  const w = () => ({ open: true, kind: 'batch', max: 1, allowed: [], date: W.pactDate('2026-12-04'), exp: W.pactDate('10/12/2026') });
+  assert.strictEqual(W.pactDate('10/12/2026'), '10/Dec/2026');
+  assert.ok(G.lotWindowAllows(ok, HOST, w()));
+  assert.strictEqual(G.lotWindowAllows(ok, HOST, null), false);
+  assert.strictEqual(G.lotWindowAllows(ok, HOST, { ...w(), kind: 'job', jobName: 'X' }), false);      // job window never allows the batch shape
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, true, '59', '04/Dec/2026', '11/Dec/2026'])), HOST, w()), false); // other expiry
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, true, "59'; drop", '04/Dec/2026', '10/Dec/2026'])), HOST, w()), false);
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([7, true, '59', '04/Dec/2026', '10/Dec/2026'])), HOST, w()), false); // edit of a lot
+});
+
+t('lot dialog label regex keeps its backslash', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'wip_post.js'), 'utf8');
+  assert.ok(src.includes("'^Manufactu\\\\w* Date'"));
+  assert.ok(new RegExp('^Manufactu\\w* Date', 'i').test('Manufactury Date *'));
+});
+
 console.log(n + ' passed');

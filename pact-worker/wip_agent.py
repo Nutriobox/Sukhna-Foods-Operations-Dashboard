@@ -253,7 +253,7 @@ class PactWip:
         if res.get("status") == "not_pending":
             raise NotPending(res.get("note") or "job not in PACT pending list yet")
         if res.get("status") == "dry":
-            raise DryRun("form filled, nothing posted; screenshot %s" % res.get("shot"))
+            raise DryRun("%s; screenshot %s" % (res.get("note") or "form filled, nothing posted", res.get("shot")))
         return res.get("doc")
 
     def edit(self, doc, qty, row=None):
@@ -283,11 +283,12 @@ def process(row, pact):
             return ("done", "already in PACT as %s" % found["doc"], found["doc"], want)
         pact.edit(found["doc"], want, row)
         return ("done", "edited %s to %s" % (found["doc"], fmt(want)), found["doc"], want)
-    # Owner 2026-12-04 (final, replaces "Skip, don't post"): post EVERY dashboard challan, even when
-    # staff already made an RFP for the batch by hand. hand_entered() is only logged for the record.
+    # Owner 2026-12-04 evening (replaces "post every challan"): when staff already made an RFP for
+    # this job + batch by hand, do NOT post; link the challan to that RFP so the page shows it.
     manual = hand_entered(row)
     if manual:
-        log("note: batch also has hand-made RFP %s in PACT; posting this challan anyway" % ", ".join(manual))
+        log("batch already has hand-made RFP %s in PACT; not posting this challan" % ", ".join(manual))
+        return ("done", "%s in PACT as %s; not posted by the robot" % (BY_HAND, ", ".join(manual)), manual[0], None)
     doc = pact.create(row)
     if not doc:
         raise RuntimeError("PACT did not show an RFP number after Save")
@@ -318,6 +319,8 @@ def run_once(row_id=None, pact_factory=None):
             log("dry run result (nothing saved):", res)
         except (DryRun, NotPending) as e:
             log("dry run result (nothing saved): %s: %s" % (type(e).__name__, e))
+        except Exception as e:   # a test run never changes the queue; report the stop in one line
+            log("dry run stopped (nothing saved): %s" % e)
         finally:
             pact.close()
         return "dry"

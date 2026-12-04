@@ -40,9 +40,19 @@ function findPendingJob(list, jobName) {
   const want = norm(jobName);
   for (let i = 0; i < list.length; i++) {
     const r = list[i] || {};
-    for (const v of Object.values(r)) if (typeof v === 'string' && norm(v) === want) return { index: i, row: r };
+    for (const v of Object.values(r)) if (typeof v === 'string' && norm(v) === want) return { index: i, row: r, name: v };
   }
   return null;
+}
+
+// 'YYYY-MM-DD' -> '04/Dec/2026' (PACT's date in SetQuickBatch). Pure, tested.
+// 'YYYY-MM-DD' (or 'dd/mm/yyyy') -> '04/Dec/2026', the form PACT sends in its API params.
+function pactDate(iso) {
+  const dm = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(iso || ''));
+  if (dm) iso = dm[3] + '-' + dm[2] + '-' + dm[1];
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) throw new Error('bad date ' + iso);
+  return m[3] + '/' + ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m[2] - 1] + '/' + m[1];
 }
 
 function validRow(row) {
@@ -118,7 +128,7 @@ async function tickJob(page, jobName, index, total) {
   throw new Error('job is in the pending list data but its row was not found on screen');
 }
 
-async function linkInfo(page) {
+async function linkInfo(page, sess) {
   const dlg = page.locator('modal-container, [role=dialog], .modal').filter({ hasText: 'Link Info' }).filter({ visible: true }).first();
   await dlg.waitFor({ state: 'visible', timeout: 30000 });
   const stages = dlg.locator('select').filter({ has: page.locator('option', { hasText: /^\s*Stage 1\s*$/ }) }).first();
@@ -130,9 +140,36 @@ async function linkInfo(page) {
   if (n !== 2) throw new Error(`Link Info shows ${n - 1} items for Stage 1 (expected exactly 1 WIP item)`);
   await items.nth(1).check();
   await dlg.getByRole('button', { name: 'Add Rows' }).click();
+  // Lot-tracked items: PACT checks/creates the lot here (IsBatchExists, SetQuickBatch). In a test run
+  // SetQuickBatch is blocked and PACT shows an error naming it: close it (only if the guard caused it).
+  if (sess) {
+    const before = sess.guard.blocked.length;
+    await J.closeBlockedCallErrors(sess, { waitMs: 3000 });
+    const lotBlocked = sess.guard.blocked.slice(before).some((b) => /Inventory\/SetQuickBatch/.test(b.path));
+    if (lotBlocked) log('  test run: PACT would create the lot record here (SetQuickBatch blocked, nothing saved)');
+  }
   await dlg.getByText('Stage 1', { exact: true }).nth(1).waitFor({ state: 'visible', timeout: 15000 });   // lower grid row
   await dlg.getByRole('button', { name: 'Ok', exact: true }).click();
-  await dlg.waitFor({ state: 'hidden', timeout: 30000 });
+  // Ok is where PACT creates the lot for lot-tracked items (Vada Pao, 2026-12-04 failure.png: the
+  // "Error!" box naming Inventory/SetQuickBatch appeared after Ok and Link Info stayed open).
+  // Wait for Link Info to close OR for PACT's error box; never wait blind.
+  const err = page.getByText(/Failed to execute 'send' on 'XMLHttpRequest'/).filter({ visible: true });
+  const until = Date.now() + 30000;
+  while (Date.now() < until) {
+    if (!(await dlg.isVisible().catch(() => false))) return;
+    if (await err.count()) {
+      const text = (await err.first().innerText().catch(() => '')) || '';
+      const p = (text.match(/\/api\/([A-Za-z_\/]+)/) || [])[1] || '';
+      if (sess && /^Inventory\/SetQuickBatch$/.test(p) && sess.guard.blocked.some((b) => b.path === p) && !ARMED) {
+        const e = new Error('test run stops at Link Info Ok: this item is lot-tracked and PACT creates the lot record here (SetQuickBatch); that write is allowed only on a real post, so nothing was saved');
+        e.dryStop = 'lot';
+        throw e;
+      }
+      throw new Error('PACT error after Link Info Ok: ' + text.replace(/\s+/g, ' ').slice(0, 200));
+    }
+    await page.waitForTimeout(250);
+  }
+  throw new Error('Link Info did not close within 30 s after Ok');
 }
 
 async function setBatch(page, batch) {
@@ -154,21 +191,45 @@ async function setQty(page, qty) {
   const hdr = page.locator('.slick-header-column').filter({ hasText: /^\s*Qty\s*$/ }).filter({ visible: true }).first();
   const idx = await hdr.evaluate((h) => [...h.parentElement.children].indexOf(h));
   const row = page.locator('.slick-row').filter({ visible: true }).first();
-  const cell = row.locator('.slick-cell').nth(idx);
+  // SlickGrid tags each cell with its column number (class "l<n> r<n>") and draws only the columns
+  // that are on screen, so counting cells breaks when the grid scrolls sideways (2026-12-04: the
+  // robot typed into Yield). Always address the cell by its column tag.
+  const cell = row.locator('.slick-cell.l' + idx).first();
+  if (!(await cell.count())) {
+    await page.locator('.slick-viewport').filter({ visible: true }).first().evaluate((v, i) => {
+      const h = document.querySelectorAll('.slick-header-column')[i]; if (h) v.scrollLeft = Math.max(0, h.offsetLeft - 200);
+    }, idx);
+    await page.waitForTimeout(500);
+  }
   await cell.scrollIntoViewIfNeeded();
   await cell.click();
   const ed = page.locator('input.PactTextBoxEditor');
   await ed.waitFor({ state: 'visible', timeout: 10000 });
   // Typed key by key like a person: a pasted value (fill) updates the cell but PACT then does not
   // open "Generate Batch Numbers" (worker dry run 2026-12-04 08:25: lot cells stayed empty).
-  await ed.press('Control+A');
-  await ed.press('Backspace');
-  await ed.pressSequentially(String(qty), { delay: 60 });
+  // The first keystroke is sometimes lost while the editor opens (2026-12-04: "100" arrived as
+  // "00" = 0). Check the editor text before Tab and retype until it is exactly the qty.
+  let typed = '';
+  for (let tries = 1; tries <= 3; tries++) {
+    await page.waitForTimeout(300 * tries);
+    await ed.press('Control+A');
+    await ed.press('Backspace');
+    await ed.pressSequentially(String(qty), { delay: 80 });
+    typed = await ed.inputValue().catch(() => '?');
+    if (Number(typed.replace(/,/g, '')) === Number(qty)) break;
+    log('  Qty editor shows "' + typed + '" after typing ' + qty + '; typing again');
+  }
   await ed.press('Tab');
   await page.waitForTimeout(1500);
   const line = await gridLine(page);
   log('  grid line after Qty: ' + JSON.stringify(line));
-  if (Number(String(line.Qty || '').replace(/,/g, '')) !== Number(qty)) throw new Error(`Qty cell shows "${line.Qty}" after typing ${qty}`);
+  if (Number(String(line.Qty || '').replace(/,/g, '')) !== Number(qty)) {
+    // Say what PACT showed instead of guessing (2026-12-04: Orange Ice Tea Qty went back to 0).
+    const msgs = await page.evaluate(() => [...document.querySelectorAll('.toast, .toast-message, [role=alert], .swal2-html-container, .swal2-title, modal-container, .modal-body')]
+      .filter((e) => e.offsetParent).map((e) => (e.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 200)).filter(Boolean)).catch(() => []);
+    log('  Qty did not stick: editor had "' + typed + '"; PACT showed ' + JSON.stringify(msgs));
+    throw new Error(`Qty cell shows "${line.Qty}" after typing ${qty} (editor had "${typed}"; PACT: ${msgs.join(' | ').slice(0, 200) || 'no message'})`);
+  }
   return line;
 }
 
@@ -181,9 +242,9 @@ async function gridLine(page) {
     if (!row || !hdrs.length) return {};
     const parent = hdrs[0].parentElement;
     const names = [...parent.children].map((h) => (h.innerText || '').trim());
-    const cells = [...row.querySelectorAll('.slick-cell')].map((c) => (c.innerText || '').trim());
+    // By column tag (class "l<n>"), never by position: only on-screen columns are drawn.
     const out = {};
-    names.forEach((n, i) => { if (n && cells[i] !== undefined) out[n] = cells[i]; });
+    names.forEach((n, i) => { const c = row.querySelector('.slick-cell.l' + i); if (n && c) out[n] = (c.innerText || '').trim(); });
     return out;
   });
 }
@@ -204,23 +265,128 @@ function lotDates(isoDate, days) {
   return { mfg: f(d), exp: f(e) };
 }
 
-async function lotDialog(page, isoDate) {
+// Steps copied from the owner's hand entry (recording 2026-12-04, RFP 26-27/10129):
+// dates -> Save & Add ("Saved Succesfully", PACT adds the lot row with Quantity 1.0000) ->
+// type the full received qty into that row's Quantity ("Added: Batch Numbers X of X") -> Save.
+async function lotDialog(page, isoDate, sess) {
   const dlg = page.locator('modal-container').filter({ hasText: 'Generate Batch Numbers' }).first();
   // Not every WIP item is lot-tracked (PACT Batches list 2026-12-04: only 2 WIP lots that day).
   const shown = await dlg.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false);
   if (!shown) return false;
-  // Staff practice seen 2026-12-04 (Vada Pao WIP lots): Expiry = Manufacturing = same day.
   const { mfg, exp } = lotDates(isoDate, process.env.WIP_LOT_EXPIRY_DAYS);
-  const field = (re) => dlg.locator('div').filter({ has: page.getByText(re) }).locator('input').first();
-  for (const [re, v] of [[/^\s*Manufactu\w* Date/, mfg], [/^\s*Expiry Date/, exp]]) {
-    const inp = field(re);
+  const lotRows = () => dlg.evaluate((root) => [...root.querySelectorAll('.slick-row')].filter((r) => r.offsetParent)
+    .map((r) => [...r.querySelectorAll('.slick-cell')].map((c) => (c.innerText || '').trim()))
+    .filter((cells) => cells.slice(1).some((t) => t !== '')));
+  // Robot armed run 2026-12-04 11:51: the dialog already listed a lot row for the whole job
+  // (109,060) while this entry needed 1,400. The owner's entry started empty. Never guess which
+  // lot to use: stop if anything is listed before we add ours.
+  // Owner 2026-12-04: "Save & Add, or if a batch exists, the latest batch is taken (scroll down)".
+  // So: lots already listed -> use the last one (latest), no new lot; none listed -> Save & Add.
+  const pre = await lotRows();
+  if (pre.length) log('  lot dialog already lists ' + pre.length + ' lot(s); using the latest: ' + JSON.stringify(pre[pre.length - 1]).slice(0, 160));
+  // Each date box is the ONE input in the smallest block that holds its label (2026-12-04 Orange Ice
+  // Tea: a wider match found the Manufacturing box twice, so Expiry stayed empty).
+  const mark = (re, tag) => dlg.evaluate((root, a) => {
+    const rx = new RegExp(a.re, 'i');
+    const lab = [...root.querySelectorAll('label, span, div')].find((e) => e.children.length === 0 && rx.test((e.textContent || '').trim()));
+    let box = lab; while (box && box !== root && box.querySelectorAll('input').length !== 1) box = box.parentElement;
+    const inp = box && box !== root ? box.querySelector('input') : null;
+    if (inp) inp.setAttribute('data-wip-lot', a.tag);
+    return !!inp;
+  }, { re: re, tag });
+  // (the label is "Manufactury Date" in PACT; '\\w' because this is a JS string: a plain '\w'
+  // turned into 'w' and the box was never found, robot armed run 2026-12-04 11:51)
+  for (const [re, tag, v] of [['^Manufactu\\w* Date', 'mfg', mfg], ['^Expiry Date', 'exp', exp]]) {
+    if (!(await mark(re, tag))) throw new Error('lot dialog: no "' + tag + '" date box found (nothing posted)');
+    const inp = dlg.locator(`input[data-wip-lot="${tag}"]`);
+    await inp.click();
     await inp.fill(v);
     await inp.press('Tab');
+    let got = await inp.inputValue().catch(() => '');
+    if (got !== v) got = await pickDate(page, inp, v);   // the owner used the calendar; typed text may not stick
+    if (got !== v) throw new Error(`lot dialog: ${tag} date shows "${got}", expected "${v}" (nothing posted)`);
   }
-  // Not guessed further: first dry run on the box shows whether this Save is local or a server call.
-  await dlg.getByRole('button', { name: 'Save', exact: true }).click();
+  // Batch Number is a read-only box PACT fills (59, 60, ...): read it from the dialog text.
+  const batchNo = ((await dlg.innerText().catch(() => '')).match(/Batch Number\s*\*?\s*\n\s*(\S+)/) || [])[1] || '';
+  const note = async () => ((await dlg.innerText().catch(() => '')).match(/Added:[^\n]*/) || [''])[0].trim();
+  const nums = (s) => { const m = /Batch Numbers\s+([\d.,]+)\s+of\s+([\d.,]+)/i.exec(s); return m ? [m[1], m[2]].map((x) => Number(x.replace(/,/g, ''))) : null; };
+  log('  lot dialog: lot no. ' + batchNo + ', dates ' + mfg + ' / ' + exp + '; ' + (await note()));
+  let targetNo;
+  if (pre.length) {
+    targetNo = pre[pre.length - 1][1];                    // latest listed lot (owner's rule)
+  } else {
+    if (!/^\d{1,7}$/.test(batchNo)) throw new Error('lot dialog: Batch Number box shows "' + batchNo + '" (nothing posted)');
+    if (!ARMED) {   // test run: Save & Add would create lot record <batchNo>; stop here, dates already checked
+      const e = new Error('test run stops at Save & Add: lot ' + batchNo + ' (' + mfg + ' to ' + exp + ') would be created here; that write is allowed only on a real post, so nothing was saved');
+      e.dryStop = 'lot-add';
+      throw e;
+    }
+    // Save & Add creates the lot record (SetQuickBatch [0,true,"<lot no>",mfg,exp,...]): armed runs only.
+    if (sess && ARMED) sess.guard.lotWindow = { open: true, kind: 'batch', max: 1, allowed: [], date: pactDate(isoDate), exp: pactDate(exp) };
+    try {
+      // "Save & Add" is a <span class="primary-btn-wicon">, not a <button> (owner recording 2026-12-04).
+      await dlg.locator('button, span.primary-btn-wicon, [role=button]').filter({ hasText: /^\s*Save\s*&\s*Add\s*$/ }).filter({ visible: true }).first().click();
+      await dlg.getByText(/Saved Succes/i).first().waitFor({ state: 'visible', timeout: 15000 })
+        .catch(() => { throw new Error('lot dialog: no "Saved Succesfully" after Save & Add (' + (sess && sess.guard.blocked.length ? 'guard blocked ' + sess.guard.blocked[sess.guard.blocked.length - 1].path : 'no blocked call') + ')'); });
+    } finally { if (sess && sess.guard.lotWindow) sess.guard.lotWindow.open = false; }
+    await page.waitForTimeout(1000);
+    const rows = await lotRows();
+    if (rows.length !== 1 || rows[0][1] !== batchNo) throw new Error('lot dialog: expected exactly our lot ' + batchNo + ' after Save & Add, got ' + JSON.stringify(rows).slice(0, 200));
+    targetNo = batchNo;
+  }
+  const before = nums(await note());
+  if (!before) throw new Error('lot dialog: cannot read "Added: Batch Numbers X of Y" (' + (await note()) + ')');
+  const need = before[1];
+  log('  lot dialog: ' + (await note()) + ' -> setting Quantity of lot ' + targetNo + ' to ' + need);
+  // The lot row's Quantity is typed to the full received qty (TotalRecQty), as the owner did.
+  const qIdx = await dlg.locator('.slick-header-column').filter({ hasText: /^\s*Quantity\s*$/ }).first().evaluate((h) => [...h.parentElement.children].indexOf(h));
+  const qCell = dlg.locator('.slick-row').filter({ visible: true }).filter({ has: page.locator('.slick-cell.l1', { hasText: new RegExp('^\\s*' + String(targetNo).replace(/[.*+?^${}()|[\]\\\/]/g, '\\$&') + '\\s*$') }) }).last().locator('.slick-cell.l' + qIdx).first();
+  if (!(await qCell.count())) throw new Error('lot dialog: lot row ' + targetNo + ' not found in the list (nothing posted)');
+  for (let tries = 1; tries <= 3; tries++) {
+    await qCell.click();
+    const ed = dlg.locator('input.PactTextBoxEditor, .slick-cell.active input, .slick-cell.editable input').first();
+    await ed.waitFor({ state: 'visible', timeout: 10000 });
+    await page.waitForTimeout(300 * tries);
+    await ed.press('Control+A'); await ed.press('Backspace');
+    await ed.pressSequentially(String(need), { delay: 60 });
+    const typed = await ed.inputValue().catch(() => '');
+    await ed.press('Tab');
+    await page.waitForTimeout(800);
+    const now = nums(await note());
+    if (now && now[0] === need && now[1] === need) break;
+    log('  lot Quantity: editor had "' + typed + '", note says "' + (await note()) + '"' + (tries < 3 ? '; typing again' : ''));
+    if (tries === 3) throw new Error('lot dialog: lot not set to the full qty ("' + (await note()) + '"; nothing posted)');
+  }
+  log('  lot dialog: ' + (await note()));
+  // Like Save & Add, this Save may not be a real <button> (robot armed run 2026-12-04 12:07: role lookup timed out).
+  await dlg.locator('button, span.primary-btn-wicon, [role=button]').filter({ hasText: /^\s*Save\s*$/ }).filter({ visible: true }).last().click();
   await dlg.waitFor({ state: 'hidden', timeout: 20000 });
   return true;
+}
+
+// Calendar fallback (the owner clicked the calendar icon, then the day). The picker shows one month
+// with a few days of the months before/after, so: move to the right month, then pick the day cell
+// from the correct end of the list. The box is read back by the caller; nothing is assumed.
+async function pickDate(page, inp, v) {
+  const [dd, mm, yyyy] = v.split('/').map(Number);
+  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const icon = inp.locator('xpath=ancestor::*[.//span[contains(@class,"List__button-icon")]][1]').locator('span.List__button-icon').first();
+  await icon.click().catch(() => {});
+  const head = page.getByText(/(January|February|March|April|May|June|July|August|September|October|November|December)\s*​?\s*\d{4}/).filter({ visible: true }).last();
+  if (!(await head.waitFor({ state: 'visible', timeout: 5000 }).then(() => true, () => false))) return inp.inputValue().catch(() => '');
+  for (let i = 0; i < 24; i++) {
+    const t = (await head.innerText().catch(() => '')).replace(/[​\s]+/g, ' ');
+    const m = /(\w+) (\d{4})/.exec(t); if (!m) break;
+    const diff = (yyyy - +m[2]) * 12 + (mm - 1 - months.indexOf(m[1]));
+    if (diff === 0) break;
+    await page.getByText(diff > 0 ? '›' : '‹', { exact: true }).filter({ visible: true }).last().click();
+    await page.waitForTimeout(200);
+  }
+  const days = page.locator('span.ng-star-inserted').filter({ hasText: new RegExp('^\\s*' + dd + '\\s*$') }).filter({ visible: true });
+  const n = await days.count();
+  if (n) await (dd >= 15 ? days.nth(n - 1) : days.first()).click();
+  await page.waitForTimeout(300);
+  return inp.inputValue().catch(() => '');
 }
 
 // Cost calculation: on Post, PACT says "Click on the UnitCost field to proceed with cost
@@ -489,10 +655,19 @@ async function main() {
       return 0;
     }
     await tickJob(page, row.job_name, hit.index, pending.length);
-    await linkInfo(page);
+    // Lot record only on a real (armed) post, only for this job + date (owner 2026-12-04).
+    if (ARMED) sess.guard.lotWindow = { open: true, kind: 'job', max: 1, allowed: [], jobName: hit.name, date: pactDate(row.production_date) };
+    try { await linkInfo(page, sess); } finally { if (sess.guard.lotWindow) sess.guard.lotWindow.open = false; }
     await setBatch(page, row.batch);
     await setQty(page, row.qty);
-    const lot = await lotDialog(page, row.production_date);
+    // MaterialCost (SpExt_ConsumtionCost after Batch Allocation) empty = material issue not posted;
+    // PACT would refuse Post. Stop here, BEFORE Save & Add creates a lot record (auto run 2026-12-04
+    // 17:57: Orange Ice Tea made lot records, then failed on this check in costCalc). Checked after
+    // Qty, not before: waiting for it before Qty left the line rate at 0 (Pizza Base test 18:05).
+    let mc = '';
+    for (let i = 0; i < 20 && !(num(mc) > 0); i++) { mc = (await costFields(page)).MaterialCost; if (!(num(mc) > 0)) await page.waitForTimeout(500); }
+    if (!(num(mc) > 0)) throw new Error(`PACT shows no MaterialCost for this batch ("${mc || ''}"): material issue not posted yet? (nothing saved)`);
+    const lot = await lotDialog(page, row.production_date, sess);
     log('  lot dialog: ' + (lot ? 'filled and saved' : 'not shown'));
     if (lot) log('  grid line after lot: ' + JSON.stringify(await gridLine(page)));
     await setNarration(page, row.ref, row.note);
@@ -510,6 +685,14 @@ async function main() {
     await J.closeSession(sess);
     return 0;
   } catch (e) {
+    if (e && e.dryStop && !ARMED && sess) {   // planned end of a test run (lot-tracked item), not a failure
+      shot = path.join(outDir, 'dry-stop.png');
+      await sess.page.screenshot({ path: shot, fullPage: true }).catch(() => { shot = null; });
+      log('  dry run: ' + e.message);
+      process.stdout.write(JSON.stringify({ ok: true, status: 'dry', stop: e.dryStop, note: e.message, shot, blocked: sess.guard.blocked.length }));
+      await J.closeSession(sess).catch(() => {});
+      return 0;
+    }
     process.stdout.write(JSON.stringify({ ok: false, error: String(e && e.message ? e.message : e).split('\n')[0], shot }));
     if (sess) await J.closeSession(sess, { failed: true }).catch(() => {});
     return 1;
@@ -518,4 +701,4 @@ async function main() {
 
 if (require.main === module) main().then((c) => process.exit(c));
 
-module.exports = { findPendingJob, validRow, lotDates, rowMatches, findRfpNo, narrationText, saveHeadNew, saveHeadEdit };
+module.exports = { findPendingJob, validRow, lotDates, rowMatches, findRfpNo, narrationText, saveHeadNew, saveHeadEdit, pactDate };
