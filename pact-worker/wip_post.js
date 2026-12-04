@@ -128,6 +128,55 @@ async function tickJob(page, jobName, index, total) {
   throw new Error('job is in the pending list data but its row was not found on screen');
 }
 
+// Owner 2026-12-04: "click on Pending List and search the product" (recorded hand entry, RFP 10129):
+// Pending List link -> "Search" box (Production Order / Full Text / Contains) -> type the job name ->
+// click its row ("CLEAR SELECTION (1)") -> OK -> Link Info opens.
+async function pickPendingJob(page, jobName) {
+  await page.locator('a.quicklink').filter({ hasText: /^\s*Pending List\s*$/ }).filter({ visible: true }).first().click();
+  const dlg = page.locator('modal-container, [role=dialog], .modal').filter({ hasText: 'Detailed Search' }).filter({ visible: true }).first();
+  await dlg.waitFor({ state: 'visible', timeout: 30000 });
+  const box = dlg.locator('input[placeholder^="Search"]').filter({ visible: true }).first();
+  await box.click();
+  await box.fill(jobName);
+  await box.press('Control+f');   // PACT runs the search on Ctrl+F (owner 2026-12-04)
+  // rows whose Name is exactly this job (whole phrase: "Batch - 1" must not match "Batch - 10")
+  let hits = [];
+  for (let i = 0; i < 20; i++) {
+    await page.waitForTimeout(500);
+    const texts = await dlg.locator('.slick-row').filter({ visible: true }).allInnerTexts();
+    hits = texts.map((t, k) => (rowMatches(t, jobName) ? k : -1)).filter((k) => k >= 0);
+    if (hits.length && texts.length <= 50) break;
+  }
+  if (hits.length !== 1) throw new Error(`Pending List search shows ${hits.length} rows for "${jobName}" (expected 1; nothing saved)`);
+  const row = dlg.locator('.slick-row').filter({ visible: true }).nth(hits[0]);
+  // The owner clicked the name text (an inner <div> of the Name cell); PACT then shows
+  // "CLEAR SELECTION (1)". Try the same target first, then the cell itself; check after each.
+  // Selected = PACT marks the row's cells "selected" (probe 2026-12-04; the "CLEAR SELECTION (1)"
+  // text seen in the owner's window does not always render).
+  const sel = row.locator('.slick-cell.selected').first();
+  const nameCell = row.locator('.slick-cell').filter({ hasText: /\S/ }).nth(2);
+  const targets = [
+    ['name text', nameCell.locator('div, span').filter({ hasText: /\S/ }).last()],
+    ['name cell', nameCell],
+    ['code cell', row.locator('.slick-cell').filter({ hasText: /\S/ }).nth(1)],
+  ];
+  let picked = '';
+  for (const [what, t] of targets) {
+    if (!(await t.count())) continue;
+    await t.click({ timeout: 5000 }).catch(() => {});
+    if (await sel.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)) { picked = what; break; }
+  }
+  if (!picked) {
+    const dbg = await row.evaluate((r) => ({ row: r.className, cells: [...r.children].map((c) => c.className + ' | ' + c.innerHTML.slice(0, 160)) })).catch(() => null);
+    process.stderr.write('Pending List row: ' + JSON.stringify(dbg) + '\n');
+    process.stderr.write('Pending List dialog text: ' + JSON.stringify((await dlg.innerText().catch(() => '')).slice(0, 400)) + '\n');
+    throw new Error('Pending List: the job row did not get selected (nothing saved)');
+  }
+  log('  Pending List: job selected (' + picked + ')');
+  await dlg.locator('button, span.primary-btn-wicon, [role=button]').filter({ hasText: /^\s*OK\s*$/ }).filter({ visible: true }).first().click();
+  await dlg.waitFor({ state: 'hidden', timeout: 30000 }).catch(() => {});
+}
+
 async function linkInfo(page, sess) {
   const dlg = page.locator('modal-container, [role=dialog], .modal').filter({ hasText: 'Link Info' }).filter({ visible: true }).first();
   await dlg.waitFor({ state: 'visible', timeout: 30000 });
@@ -654,7 +703,7 @@ async function main() {
       await J.closeSession(sess);
       return 0;
     }
-    await tickJob(page, row.job_name, hit.index, pending.length);
+    await pickPendingJob(page, hit.name);   // Pending List search, like staff (owner 2026-12-04)
     // Lot record only on a real (armed) post, only for this job + date (owner 2026-12-04).
     if (ARMED) sess.guard.lotWindow = { open: true, kind: 'job', max: 1, allowed: [], jobName: hit.name, date: pactDate(row.production_date) };
     try { await linkInfo(page, sess); } finally { if (sess.guard.lotWindow) sess.guard.lotWindow.open = false; }

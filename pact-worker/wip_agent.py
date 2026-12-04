@@ -179,6 +179,19 @@ def hand_entered(row):
     return hand or None
 
 
+def show_window_setting():
+    """WIP page switch "PACT robot window: Show / Hide" (owner 2026-12-04), table
+    wip_robot_settings (sql/wip_robot_settings.sql). "1" = visible window, left open if PACT stops
+    the entry; "0" = off-screen. "" (table missing / unreadable) = old behaviour (tab in the PACT window)."""
+    try:
+        rows = js.sb("GET", "wip_robot_settings?id=eq.1&select=show_window") or []
+        if rows:
+            return "1" if rows[0].get("show_window") else "0"
+    except Exception as e:
+        log("robot window setting not readable (%s); using the PACT window" % str(e)[:120])
+    return ""
+
+
 def counts():
     out = {}
     for r in js.sb("GET", "%s?select=status" % QUEUE) or []:
@@ -239,7 +252,8 @@ class PactWip:
             env_file = os.environ.get("PACT_ENV_FILE") or os.environ.get("JOBS_SYNC_ENV")
             if env_file and os.path.exists(env_file):
                 cmd = [js.NODE_BIN, "--env-file=" + env_file, NODE_POSTER]
-            env = dict(os.environ, WIP_ROW_FILE=row_file, WIP_ARMED="" if self.dry else "1")
+            env = dict(os.environ, WIP_ROW_FILE=row_file, WIP_ARMED="" if self.dry else "1",
+                       WIP_SHOW_WINDOW=show_window_setting())
             proc = subprocess.run(cmd, cwd=HERE, capture_output=True, text=True, timeout=600, env=env)
         finally:
             os.unlink(row_file)

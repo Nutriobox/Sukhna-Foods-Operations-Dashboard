@@ -84,10 +84,32 @@ async function openSession({ outDir, log = console.log, headless = true, trace =
     // A minimized window freezes its tabs and connectOverCDP then hangs (2026-12-04), so un-minimize
     // first over Chrome's raw debugging socket; closeSession minimizes it again afterwards.
     const restoreMin = await showChromeWindow(cdp, log);
+    // WIP page switch "PACT robot window" (owner 2026-12-04), passed by wip_agent.py:
+    //   '1' Show: the robot works in its OWN window on screen (a bit slower, to follow), and leaves it
+    //       open when PACT stops the entry, so the owner can see the problem and finish by hand.
+    //   '0' Hide: its own window kept off-screen (not minimized: a minimized window freezes the tab).
+    //   ''  old behaviour: a tab in the PACT window.
+    const mode = process.env.WIP_SHOW_WINDOW === '1' ? 'show' : process.env.WIP_SHOW_WINDOW === '0' ? 'hide' : '';
     const browser = await chromium.connectOverCDP(cdp, { timeout: 60000 });
     const context = browser.contexts()[0];
     if (!context) throw new Error('the shared Chrome window has no profile open: run start-pact-chrome.bat');
-    const page = await context.newPage();
+    let page;
+    if (mode) {
+      const bcdp = await browser.newBrowserCDPSession();
+      const opened = context.waitForEvent('page', { timeout: 20000 });
+      const { targetId } = await bcdp.send('Target.createTarget', { url: 'about:blank', newWindow: true, background: mode === 'hide' });
+      page = await opened;
+      try {
+        const { windowId } = await bcdp.send('Browser.getWindowForTarget', { targetId });
+        const bounds = mode === 'show' ? { left: 20, top: 10, width: 1480, height: 1020, windowState: 'normal' }
+                                       : { left: -4000, top: 0, width: 1480, height: 1020, windowState: 'normal' };
+        await bcdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+        await bcdp.send('Browser.setWindowBounds', { windowId, bounds: { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height } });
+        log('  robot window: ' + (mode === 'show' ? 'shown on screen' : 'off-screen'));
+      } catch (e) { log('  robot window placement failed: ' + String(e.message).split(String.fromCharCode(10))[0]); }
+    } else {
+      page = await context.newPage();
+    }
     // Same screen size the robot was built and tested with (SlickGrid only draws the columns that
     // fit, so a smaller window shifts the Qty cell). Applies to the robot's tab only.
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -100,7 +122,7 @@ async function openSession({ outDir, log = console.log, headless = true, trace =
     const host = process.env.PACT_URL ? new URL(process.env.PACT_URL).host : null;
     const guard = await installGuard(page, { log, host, profile });
     page.setDefaultTimeout(30000);
-    return { browser, context, page, guard, outDir, log, profileDir, shared: true, restoreMin };
+    return { browser, context, page, guard, outDir, log, profileDir, shared: true, restoreMin, windowMode: mode };
   }
   let browser = null, context;
   // serviceWorkers 'block': a service worker could fetch outside context.route, so none may register.
@@ -205,7 +227,17 @@ async function closeSession(sess, { failed = false } = {}) {
     try { if (failed) await sess.page.screenshot({ path: path.join(outDir, 'failure.png'), fullPage: true }).catch(() => {}); }
     // NOT browser.close(): on a connectOverCDP browser that shuts down the owner's whole Chrome
     // (seen 2026-12-04). The caller ends with process.exit, which just drops the connection.
-    finally { await sess.page.close().catch(() => {}); if (sess.restoreMin) await sess.restoreMin(); }
+    finally {
+      if (sess.windowMode === 'show' && failed) {
+        // Show mode: leave the half-done entry on screen so the owner can see where PACT stopped and
+        // finish/fix it by hand. The write guard ends with this process, so the owner's own Save works.
+        sess.log('  robot window left open: PACT stopped this entry; fix it there or close the window');
+      } else {
+        if (sess.windowMode === 'show') await sess.page.waitForTimeout(3000).catch(() => {});   // let the owner see the result
+        await sess.page.close().catch(() => {});
+      }
+      if (sess.restoreMin) await sess.restoreMin();
+    }
     return;
   }
   try {
