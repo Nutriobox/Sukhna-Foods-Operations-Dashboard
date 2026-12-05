@@ -167,6 +167,8 @@
   .pq{font-weight:800}
   .mbar{width:120px;max-width:100%;height:5px;background:#edf0ed;border-radius:999px;overflow:hidden;margin:5px 0 3px auto}
   .pnote{font-size:11px;color:#9aa29b;font-weight:600}
+  .wcell .pq{font-weight:800}
+  .wover{color:#0369a1}
   .pnote.neg{color:#b91c1c}
   .pill{display:inline-block;font-weight:800;font-size:12.5px;border-radius:999px;padding:4px 11px;font-variant-numeric:tabular-nums}
   .pill .mut{color:inherit;opacity:.7;font-weight:600}
@@ -758,7 +760,7 @@
         wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
                           pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: false,
                           docSet: (chal || []).reduce(function(o, c){ if (c && c.doc) o[c.doc] = true; return o; }, {}),
-                          rfps: chal || [] });
+                          rfps: chal || [], wip: WK === 'fg' ? wkWipOfBatch(b) : null });
         // Box always starts empty (owner, 2026-12-03): it is for the NEXT challan only.
         var chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
           + ' value="" oninput="wipJobInput(this)" placeholder="' + (editable ? '0' : '&mdash;') + '"' + (editable ? '' : ' disabled')
@@ -769,6 +771,7 @@
         body += '<tr class="brow b-' + state[0] + '">'
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
           + '<span class="bst ' + state[0] + '">' + state[1] + '</span></div></div></td>'
+          + (WK === 'fg' ? '<td class="num wcell" id="jwip-' + idx + '">' + dash + '</td>' : '')
           + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + '</td>'
           + '<td class="pcell" id="jpunch-' + idx + '">' + dash + '</td>'
           + '<td class="num" id="jpend-' + idx + '">' + dash + '</td>'
@@ -793,7 +796,10 @@
         +   '<div class="jsaved" id="jsaved-' + jIdx + '"></div>'
         + '</div></div>'
         + '<div class="jprog"><div class="jbar"><i id="jbar-' + jIdx + '"></i></div><span id="jpct-' + jIdx + '"></span></div>'
-        + '<div class="jscroll"><table class="wtab itab"><thead><tr><th>Batch</th><th class="num">Ideal ' + wkL() + '</th><th class="pcell">Punched ' + wkL() + '</th><th class="num">Pending</th><th class="ccell">Challan ' + wkL() + '</th></tr></thead>'
+        // FG (owner 2026-12-05): Batch | Punched WIP | Ideal FG | Punched FG | Pending FG | Challan FG
+        + '<div class="jscroll"><table class="wtab itab"><thead><tr><th>Batch</th>'
+        + (WK === 'fg' ? '<th class="num wcell" title="WIP punched in PACT for this batch, converted to the FG unit with the BOM ratio (Ideal FG / Ideal WIP)">Punched WIP</th>' : '')
+        + '<th class="num">Ideal ' + wkL() + '</th><th class="pcell">Punched ' + wkL() + '</th><th class="num">Pending' + (WK === 'fg' ? ' FG' : '') + '</th><th class="ccell">Challan ' + wkL() + '</th></tr></thead>'
         + '<tbody>' + body + '</tbody></table></div></section>';
     });
     document.getElementById('wipItems').innerHTML = cards;
@@ -804,7 +810,7 @@
       + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready (more than Ideal is allowed as excess), then <b>Submit &amp; Print</b>. '
       + 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. '
       + (WK === 'fg'
-        ? '<b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending</b> = Ideal &minus; Punched.'
+        ? '<b>Punched WIP</b> = the batch&rsquo;s WIP in PACT, converted to the FG unit with the BOM ratio (Ideal FG &divide; Ideal WIP); &ldquo;FG left&rdquo; = that minus Punched FG and the Challan being typed. <b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending FG</b> = Ideal &minus; Punched.'
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
       + (WK === 'wip' && !wipIsSample ? '<br><span class="rsw" id="wipRobotSw"></span>' : '');
     wipRobotPaint(); wipRobotLoad();
@@ -872,6 +878,31 @@
   // green once PACT has its Stock Production (RMIssueNo ITP-...); "Yes / Edit Post" and the WIP
   // page still follow the store issue. Without the flag (older cache) the colour follows Yes / No.
   function wipRowGreen(j, open){ return (WK === 'wip' && typeof j.stock_production === 'boolean') ? j.stock_production : open; }
+  // FG page "Punched WIP" (owner 2026-12-05): the batch's WIP punched in PACT (WIP unit) and the
+  // same quantity in the FG unit, using the BOM's own ratio: Ideal FG / Ideal WIP per batch
+  // (last-stage output / Stage-1 output). Units are never assumed equal; with no ratio (BOM has no
+  // FG or WIP output) only the WIP quantity is shown and nothing is converted.
+  function wkWipOfBatch(b){
+    var num = function(v){ return (v === null || v === undefined || v === '' || !isFinite(Number(v))) ? null : Number(v); };
+    var iw = num(b.ideal_wip), ifg = num(b.ideal_fg);
+    return { qty: num(b.punched_wip), unit: b.ideal_unit || '', entered: num(b.wip_entered),
+             ratio: (iw > 0 && ifg > 0) ? ifg / iw : null, fgUnit: b.ideal_fg_unit || '' };
+  }
+  function wkWipInFg(w){ return (w && w.qty !== null && w.ratio !== null) ? Math.round(w.qty * w.ratio * 100) / 100 : null; }
+  function wkWipCell(r, punchedFg, typed){
+    var w = r.wip, dash = '<span class="mut">&mdash;</span>';
+    if (!w) return dash;
+    if (w.qty === null || w.qty <= 0){
+      return dash + (w.entered > 0 ? '<div class="pnote">' + wipQty(w.entered, w.unit) + ' in challans, not in PACT yet</div>' : '');
+    }
+    var fg = wkWipInFg(w);
+    if (fg === null) return '<div class="pq">' + wipQty(w.qty, w.unit) + '</div><div class="pnote">no BOM ratio to convert to FG</div>';
+    // Challan FG reflected against Punched WIP: FG still to come from this WIP.
+    var left = Math.round((fg - punchedFg - typed) * 100) / 100;
+    return '<div class="pq">' + wipQty(fg, w.fgUnit) + '</div>'
+      + '<div class="pnote">from ' + wipQty(w.qty, w.unit) + ' WIP</div>'
+      + '<div class="pnote">' + (left < 0 ? '<b class="wover">+' + wipQty(-left, w.fgUnit) + ' FG over WIP</b>' : 'FG left: ' + wipQty(left, w.fgUnit)) + '</div>';
+  }
   function wkIssued(b){ return b.issue_to_production === true || b.issue_to_production === 'Yes'; }
   function wkWipDone(b){ return (Number(b.punched_wip) || 0) > 0 || (Number(b.wip_entered) || 0) > 0; }
   function wkOpen(b){ return wkIssued(b) && (WK !== 'fg' || wkWipDone(b)); }
@@ -1349,6 +1380,8 @@
             + lists.rfp + lists.rest
           : '<span class="mut">&mdash;</span>' + (WK !== 'fg' && r.entries.length ? '<div class="pnote">not in PACT yet</div>' : '') + lists.rest;
       }
+      var wc = r.wip ? document.getElementById('jwip-' + i) : null;
+      if (wc) wc.innerHTML = wkWipCell(r, punched || 0, typed);
       if (!cell) return;
       if (r.ideal === null){ cell.innerHTML = '<span class="mut">&mdash;</span>'; return; }
       var pend = r.ideal - punched - typed;
