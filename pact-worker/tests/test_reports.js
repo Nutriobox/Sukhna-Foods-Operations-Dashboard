@@ -130,6 +130,24 @@ test('process flow: one CSV per production date, in the window, Excel-safe', () 
   assert.strictEqual(rows[1], '"A, ""x""",03/12/2026,Batch 1,SIP-1');
 });
 
+test('process flow: issued = store issue (SIP-), produced = Stock Production RMIssueNo (ITP-)', () => {
+  const PFm = require('../lib/process-flow');
+  const L = (job, batch, sip, itp) => ({ JOB: job, 'Production Date': '2026-12-05T00:00:00', 'Batch Allocation': batch, 'Issue No': sip, RMIssueNo: itp });
+  const rows = PFm.aggregate([L('J', 'Batch 1', 'SIP-1', ''), L('J', 'Batch 1', '', 'ITP-26-27/7801'),
+    L('J', 'Batch 2', 'SIP-2', ''), L('K', 'Batch 1', '', '')]);
+  const by = Object.fromEntries(rows.map((r) => [r.job_name + '|' + r.batch, [r.issued, r.produced]]));
+  assert.deepStrictEqual(by, { 'J|Batch 1': [true, true], 'J|Batch 2': [true, false], 'K|Batch 1': [false, false] });
+});
+
+test('process flow: RMIssueNo column holding non-ITP values is an error', () => {
+  const PFm = require('../lib/process-flow');
+  const cols = Array.from({ length: 16 }, (_, i) => 'c' + i);
+  const row = Object.fromEntries(cols.map((c, i) => [c, i === 9 ? 'SIP-1' : i === 15 ? 'RFP-26-27/1' : 'x']));
+  assert.throws(() => PFm.findRows({ Tables: [[row]], Columns: [cols] }), /RMIssueNo/);
+  row.c15 = 'ITP-26-27/7801';
+  assert.strictEqual(PFm.findRows({ Tables: [[row]], Columns: [cols] })[0].RMIssueNo, 'ITP-26-27/7801');
+});
+
 test('receipt voucher time: kept when PACT gives one, none for a plain date', () => {
   assert.strictEqual(R.docTime('2026-12-04T10:23:00'), '10:23');
   assert.strictEqual(R.docTime('2026-12-04T00:00:00'), null);
