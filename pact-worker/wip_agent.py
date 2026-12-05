@@ -391,11 +391,31 @@ def after_run(result):
     close_chrome()
 
 
+def manual_note(reason):
+    if reason == MATERIAL_NOTE or "MaterialCost" in reason:
+        return "no MaterialCost in PACT: post the material issue (SIP) in PACT, then press Retry"
+    return "%s: check PACT, then press Retry" % reason
+
+
+def fail_waiting():
+    """Owner 2026-12-05 ("Manual Retry Only"): challans still waiting from the old auto-retry rule
+    become Failed with their reason, so they wait for Retry instead of being tried again."""
+    rows = js.sb("GET", "%s?select=id,note&status=eq.pending&note=like.%s*" % (QUEUE, WAITING)) or []
+    for r in rows:
+        reason = str(r.get("note") or "")[len(WAITING):].strip()
+        js.sb("PATCH", "%s?id=eq.%d&status=eq.pending" % (QUEUE, int(r["id"])),
+              body={"status": "failed", "finished_at": iso(), "updated_at": iso(), "note": manual_note(reason)[:MAX_NOTE]},
+              headers={"Prefer": "return=minimal"})
+        log("row", r["id"], "was waiting -> FAILED (manual Retry only)")
+    return [r["id"] for r in rows]
+
+
 def run_once(row_id=None, pact_factory=None):
     dry = not armed()
     robot_credentials()                                   # refuse early without the robot login
     if not dry:
         reset_stale()
+        fail_waiting()
     row = next_pending(row_id)
     if not row:
         log("nothing pending")
@@ -428,14 +448,12 @@ def run_once(row_id=None, pact_factory=None):
         log("row", held["id"], status, note)
         return status
     except NotPending as e:
-        if str(e) == MATERIAL_NOTE and int(held.get("attempts") or 0) >= MATERIAL_TRIES:
-            note = "no MaterialCost in PACT after %d tries: post the material issue in PACT, then press Retry" % int(held.get("attempts") or 0)
-            finish(held, "failed", note)
-            log("row", held["id"], "FAILED", note)
-            return "failed"
-        back_to_pending(held, str(e))
-        log("row", held["id"], "waiting:", e)
-        return "waiting"
+        # Owner 2026-12-05 ("Manual Retry Only"): nothing is tried again by itself. The challan is
+        # Failed with the reason; the person fixes PACT (or the qty with Edit) and presses Retry.
+        note = manual_note(str(e))
+        finish(held, "failed", note)
+        log("row", held["id"], "FAILED", note)
+        return "failed"
     except Exception as e:
         note = "%s: %s" % (type(e).__name__, e)
         log("row", held["id"], "FAILED", note)
