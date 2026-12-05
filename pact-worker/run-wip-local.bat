@@ -10,7 +10,15 @@ rem To stop the robot: close this window. To stop posting but keep testing: dele
 cd /d "%~dp0"
 set JOBS_SYNC_ENV=%~dp0.env.local
 set PACT_ENV_FILE=%~dp0.env.local
+rem 2026-12-05: Python writes only to logs\wip_agent.log (crashes too), never to this
+rem window: a click inside a console window pauses any program writing to it, which froze the
+rem robot at 12:54. So nothing is printed here while it runs.
+if not exist logs mkdir logs
+title PACT WIP robot - running (log: pact-worker\logs\wip_agent.log)
+echo PACT WIP robot is running. Progress: pact-worker\logs\wip_agent.log
+echo Close this window to stop the robot.
 :loop
-python wip_agent.py --once
+rem Output to nul, not a file: the robot Chrome inherited a log file handle and locked it (13:07).
+python wip_agent.py --once >nul 2>&1
 timeout /t 15 /nobreak >nul
 goto loop

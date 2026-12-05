@@ -383,7 +383,10 @@ def open_chrome(sleep=None):
         return
     for attempt in (1, 2):
         log("opening the PACT Chrome window for this challan" + (" (again)" if attempt == 2 else ""))
-        subprocess.Popen(["cmd", "/c", os.path.join(HERE, "start-pact-chrome.bat")], cwd=HERE)
+        # No inherited handles: Chrome outlives this run and would keep the loop's files locked.
+        subprocess.Popen(["cmd", "/c", os.path.join(HERE, "start-pact-chrome.bat")], cwd=HERE,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True)
         for _ in range(30):
             sleep(1)
             if chrome_up():
@@ -520,4 +523,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        # run-wip-local.bat sends the console to nul, so a crash goes to the log file.
+        log("robot crashed:\n" + traceback.format_exc())
+        sys.exit(1)
