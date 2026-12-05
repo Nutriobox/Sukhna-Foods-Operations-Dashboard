@@ -75,6 +75,8 @@
   .ghead{display:flex;align-items:center;gap:10px;padding:14px;cursor:pointer}
   .gname{font-weight:800;font-size:16px}.gmeta{color:var(--mut);font-size:13px}
   .st{font-size:11px;font-weight:800;padding:4px 10px;border-radius:999px;border:1px solid}
+  .cx{font-size:12px;font-weight:700;padding:5px 12px;border-radius:999px;border:1px solid var(--danger);background:#fff;color:var(--danger);cursor:pointer;margin-right:8px}
+  .cx:disabled{opacity:.5;cursor:default}
   .note{color:var(--danger);font-size:12.5px;margin-top:4px;word-break:break-word}
   .track{height:6px;background:#e5ebe7;border-radius:4px;margin-top:6px;overflow:hidden;max-width:420px}
   .fill{height:100%;background:var(--accent)}
@@ -493,6 +495,18 @@ function addBom(code) {
 // ---------- submitted ----------
 function parseProgress(note) { const m = /^progress:(\d+)\|(.*)$/.exec(note || ''); return m ? { pct: Math.min(100, Number(m[1])), label: m[2] } : null; }
 function stColor(s) { return s === 'posted' ? 'var(--ok)' : s === 'error' ? 'var(--danger)' : s === 'processing' ? 'var(--accent)' : 'var(--mut)'; }
+// Cancel a submission the PACT robot has not started yet (status 'queued'). The server refuses once the robot has
+// started it, so a cancel can never leave half an entry in PACT. Cancelling frees the plan to be submitted again.
+async function cancelSubmission(id, btn) {
+  if (!confirm('Cancel submission #' + id + '? The robot will not post anything for it.')) return;
+  if (btn) { btn.disabled = true; btn.textContent = 'Cancelling…'; }
+  try {
+    const res = await fetch('/api/pmr-cancel', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, by: state.operator || 'web' }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.ok) throw new Error(j.error || ('HTTP ' + res.status));
+  } catch (e) { alert('Could not cancel #' + id + ': ' + (e.message || e)); }
+  loadSubmitted();
+}
 async function loadSubmitted() {
   $('subErr').textContent = '';
   try {
@@ -524,6 +538,7 @@ function renderSubmitted() {
     else if (it.note && !String(it.note).startsWith('progress:')) extra = '<div class="note">' + esc(it.note) + '</div>';
     let h = '<div class="grp"><div class="ghead" onclick="state.open[' + it.id + ']=!state.open[' + it.id + '];renderSubmitted()"><div style="flex:1"><div class="gname">' + esc(it.group_name) + ' <span class="muted" style="font-size:12px;font-weight:500">#' + it.id + '</span></div>' +
       '<div class="gmeta">Jobs ' + postedJobs + '/' + jobs.length + ' · PMRs ' + postedPmrs + '/' + allPmrs.length + ' posted · ' + esc(new Date(it.created_at).toLocaleString()) + '</div>' + extra + '</div>' +
+      (it.status === 'queued' ? '<button class="cx" onclick="event.stopPropagation();cancelSubmission(' + it.id + ',this)">Cancel</button>' : '') +
       '<span class="st" style="color:' + col + ';border-color:' + col + '">' + esc(String(it.status).toUpperCase()) + '</span><span class="muted">' + (open ? '▾' : '▸') + '</span></div>';
     if (open) {
       for (const j of jobs) {
