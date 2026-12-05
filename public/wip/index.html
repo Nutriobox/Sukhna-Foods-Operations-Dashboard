@@ -855,6 +855,10 @@
       ? { ideal: b.ideal_fg, unit: b.ideal_fg_unit, punched: b.punched_fg, docs: b.punched_fg_docs, challans: b.fg_challans }
       : { ideal: b.ideal_wip, unit: b.ideal_unit, punched: b.punched_wip, docs: b.punched_docs, challans: b.challans };
   }
+  // Jobs list row colour (owner 2026-12-05, "Only the green colour"): on the WIP list a row is
+  // green once PACT has its Stock Production (RMIssueNo ITP-...); "Yes / Edit Post" and the WIP
+  // page still follow the store issue. Without the flag (older cache) the colour follows Yes / No.
+  function wipRowGreen(j, open){ return (WK === 'wip' && typeof j.stock_production === 'boolean') ? j.stock_production : open; }
   function wkIssued(b){ return b.issue_to_production === true || b.issue_to_production === 'Yes'; }
   function wkWipDone(b){ return (Number(b.punched_wip) || 0) > 0 || (Number(b.wip_entered) || 0) > 0; }
   function wkOpen(b){ return wkIssued(b) && (WK !== 'fg' || wkWipDone(b)); }
@@ -1544,8 +1548,9 @@
         var merged = [], byKey = {};
         (q ? jobMatches : g.jobs).forEach(function(j){
           var iss = wkOpen(j), why = iss ? '' : ((WK === 'fg' && wkIssued(j)) ? 'wip' : 'issue');
-          var k = (j.name || '') + '|' + (iss ? 1 : 0) + why;
-          if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, why: why, batches: [] }; merged.push(byKey[k]); }
+          var green = wipRowGreen(j, iss);
+          var k = (j.name || '') + '|' + (iss ? 1 : 0) + why + '|' + (green ? 'g' : 'r');
+          if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, green: green, why: why, batches: [] }; merged.push(byKey[k]); }
           if (j.batch) byKey[k].batches.push(j.batch);
         });
         merged.forEach(function(j){
@@ -1553,7 +1558,7 @@
           // Missing flag => locked, so nothing is editable unless the source says Yes.
           var issued = j.issue_to_production === true;
           var jr = document.createElement('tr');
-          jr.className = 'jrow ' + (issued ? 'ok' : 'no') + (sel ? ' sel' : '');
+          jr.className = 'jrow ' + (j.green ? 'ok' : 'no') + (sel ? ' sel' : '');
           jr.innerHTML =
             '<td><span class="codecell indent"><span class="fic j">'+ICO_FILE+'</span><span class="jcode">'+(j.code || '&mdash;')+'</span></span></td>'
             + '<td>'+j.name+'</td>'

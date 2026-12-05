@@ -78,10 +78,24 @@ class ReportsSyncTest(unittest.TestCase):
         self.assertEqual(res["fg"][0], "ok")
 
     def test_process_flow_mapping(self):
-        rows = rs.map_process_flow([{"job_name": " J ", "batch": "Batch 2", "production_date": "2026-12-03", "issued": 1, "lines": 4},
+        rows = rs.map_process_flow([{"job_name": " J ", "batch": "Batch 2", "production_date": "2026-12-03", "issued": 1, "produced": 1, "lines": 4},
                                     {"job_name": "", "production_date": "2026-12-03"}], "t")
         self.assertEqual(rows, [{"job_name": "J", "batch": "Batch 2", "production_date": "2026-12-03",
-                                 "issued": True, "lines": 4, "synced_at": "t"}])
+                                 "issued": True, "produced": True, "lines": 4, "synced_at": "t"}])
+
+    def test_process_flow_without_produced_column_still_syncs(self):
+        calls = []
+        def sb(method, path, body=None, headers=None):
+            if method == "POST" and body and "produced" in body[0]:
+                raise RuntimeError("HTTP 400: Could not find the 'produced' column of 'pact_process_flow_cache'")
+            calls.append((method, path, body))
+            return []
+        js.sb = sb
+        rows = rs.map_process_flow([{"job_name": "J", "batch": "Batch 1", "production_date": "2026-12-05", "issued": 1, "produced": 0}], "t")
+        rs.replace_window("process_flow", rows, "2026-12-04", "2026-12-05", "t")
+        self.assertEqual([c[0] for c in calls], ["POST", "DELETE"])
+        self.assertNotIn("produced", calls[0][2][0])
+        self.assertTrue(calls[0][2][0]["issued"])
 
     def test_sync_once_logs_each_report(self):
         res = rs.sync_once(("fg",), fetcher=lambda kinds: self.payload(fg={"ok": True, "from": "a", "to": "b", "rows": [FG_ROW]}))

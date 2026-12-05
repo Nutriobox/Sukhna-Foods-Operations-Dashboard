@@ -61,6 +61,7 @@ type FlowRow = {
   batch: string;
   production_date: string;
   issued: boolean;
+  produced?: boolean | null; // Stock Production (RMIssueNo ITP-...), owner 2026-12-05
   synced_at: string | null;
 };
 
@@ -69,6 +70,7 @@ type JobOut = {
   name: string;
   batch?: string;
   issue_to_production?: boolean;
+  stock_production?: boolean; // jobs list colour (owner 2026-12-05); absent until the column exists
   ideal_wip?: number | null; // per batch, from the BOM's Stage-1 output (pact_bom_ideal)
   ideal_unit?: string | null;
   bom_code?: string | null;
@@ -178,9 +180,10 @@ async function wipEnteredByDateJobBatch(dates: string[]): Promise<Map<string, nu
 // Production Date, with Issue To Production). Returns null when that table is
 // missing or empty, so the route falls back to the plain Jobs cache.
 async function fromProcessFlow() {
-  const res = await sb(
-    "pact_process_flow_cache?select=job_name,batch,production_date,issued,synced_at&order=production_date.desc,job_name.asc,batch.asc",
-  );
+  const order = "&order=production_date.desc,job_name.asc,batch.asc";
+  let res = await sb(`pact_process_flow_cache?select=job_name,batch,production_date,issued,produced,synced_at${order}`);
+  // Column "produced" not added yet (sql/pact_process_flow_cache_produced.sql): old select.
+  if (!res.ok) res = await sb(`pact_process_flow_cache?select=job_name,batch,production_date,issued,synced_at${order}`);
   if (!res.ok) return null;
   const rows = (await res.json()) as FlowRow[];
   if (!Array.isArray(rows) || rows.length === 0) return null;
@@ -223,6 +226,7 @@ async function fromProcessFlow() {
       name: r.job_name,
       batch: r.batch,
       issue_to_production: !!r.issued,
+      ...(typeof r.produced === "boolean" ? { stock_production: r.produced } : {}),
       ideal_wip: bom ? Number(bom.ideal_qty) : null,
       ideal_unit: bom ? bom.unit : null,
       bom_code: bom ? bom.bom_code : null,

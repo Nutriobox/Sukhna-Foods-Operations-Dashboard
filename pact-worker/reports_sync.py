@@ -77,7 +77,8 @@ def map_process_flow(rows, stamp):
         batch = (r.get("batch") or "Batch 1").strip()
         out[(job, batch, date)] = {
             "job_name": job, "batch": batch, "production_date": date,
-            "issued": bool(r.get("issued")), "lines": int(r.get("lines") or 0), "synced_at": stamp,
+            "issued": bool(r.get("issued")), "produced": bool(r.get("produced")),
+            "lines": int(r.get("lines") or 0), "synced_at": stamp,
         }
     return list(out.values())
 
@@ -138,8 +139,19 @@ def carry_seen(kind, rows, d_from, stamp):
 def replace_window(kind, rows, d_from, d_to, stamp, chunk=500):
     t = TABLES[kind]
     for i in range(0, len(rows), chunk):
-        js.sb("POST", "%s?on_conflict=%s" % (t["table"], t["conflict"]), body=rows[i:i + chunk],
-              headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+        part = rows[i:i + chunk]
+        try:
+            js.sb("POST", "%s?on_conflict=%s" % (t["table"], t["conflict"]), body=part,
+                  headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+        except Exception as e:
+            # Column "produced" (sql/pact_process_flow_cache_produced.sql, owner 2026-12-05) not
+            # added yet: keep the jobs list syncing without the Stock Production colour.
+            if kind != "process_flow" or "produced" not in str(e):
+                raise
+            js.log("pact_process_flow_cache has no 'produced' column yet; synced without it")
+            js.sb("POST", "%s?on_conflict=%s" % (t["table"], t["conflict"]),
+                  body=[{k: v for k, v in r.items() if k != "produced"} for r in part],
+                  headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
     q = "%s?%s=gte.%s&%s=lte.%s&synced_at=lt.%s" % (
         t["table"], t["date_col"], d_from, t["date_col"], d_to, urllib.parse.quote(stamp))
     js.sb("DELETE", q, headers={"Prefer": "return=minimal"})

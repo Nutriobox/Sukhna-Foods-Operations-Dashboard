@@ -165,6 +165,12 @@ async function readOne(kind, from, to, outDir) {
     const t = Date.now();
     try {
       const payload = await readReport(sess, kind, from, to);
+      // Debug (PFR_RAW_DUMP=1): first 400 raw rows with every column, to check column positions.
+      if (process.env.PFR_RAW_DUMP && payload && payload.Columns) {
+        const cols = payload.Columns[0].filter((c) => !/Ver$/.test(c));
+        const rows = (payload.Tables[0] || []).slice(0, 400).map((r) => cols.map((c) => r[c]));
+        fs.writeFileSync(path.join(outDir, `raw-${kind}.json`), JSON.stringify({ n: cols.length, rows }), 'utf8');
+      }
       const res = R.parseReport(kind, payload, { fromIso: from, toIso: to });
       log(`  ${kind}: ok ${res.rows.length} rows from ${res.lines} lines (${((Date.now() - t) / 1000).toFixed(0)}s)`);
       const rep = { ok: true, id: R.REPORTS[kind].id, from, to, lines: res.lines, skipped: res.skipped, rows: res.rows };

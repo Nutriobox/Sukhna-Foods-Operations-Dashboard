@@ -1,9 +1,11 @@
 // Pure helpers for the PACT "Process Flow Report" (report id 10247).
 // No I/O here: turns the report's row data into one row per (Job, Batch, Production Date).
 //
-// Rule (owner, 2026-12-02): "Issue To Production" = Yes when the batch's stage-1 input was
-// issued from stores, i.e. ANY material line of that (Job, Batch, Production Date) carries an
-// Issue No (SIP-... store issue). Otherwise No.
+// Rules per (Job, Batch, Production Date):
+//   issued   (owner 2026-12-02): "Issue To Production" = Yes when ANY line carries an Issue No
+//            (SIP-... store issue). Opens the batch for WIP challans on the WIP page.
+//   produced (owner 2026-12-05): ANY line carries an RMIssueNo (ITP-... Stock Production).
+//            Only the green / red colour of the jobs list follows this ("Only the green colour").
 
 const MONTHS = { jan:1, feb:2, mar:3, apr:4, may:5, jun:6, jul:7, aug:8, sep:9, oct:10, nov:11, dec:12 };
 const pad = (n) => String(n).padStart(2, '0');
@@ -32,6 +34,7 @@ const COLS = {
   date: ['productiondate', 'proddate'],
   batch: ['batchallocation', 'batch'],
   issue: ['issueno', 'issuenumber'],
+  rmissue: ['rmissueno', 'rmissuenumber'],
 };
 function picker(sample) {
   const keys = Object.keys(sample || {});
@@ -45,7 +48,8 @@ function picker(sample) {
 // key is a GUID ("C2d5a5a8...") and "<guid>Ver" helper columns sit next to link columns. Column
 // ORDER matches the report / Excel export, so name them by position (Ver columns skipped).
 const PFR_COLS = ['JOB', 'Production Date', 'Batch Allocation', 'Product Code', 'Product Name', 'Warehouse',
-  'Request No', 'Request Unit', 'Request Qty', 'Issue No'];
+  'Request No', 'Request Unit', 'Request Qty', 'Issue No', 'Issue Units', 'Issue Qty',
+  'Receipt No', 'Receipt Units', 'Receipt Qty', 'RMIssueNo'];
 function fromTables(payload) {
   const cols = payload && Array.isArray(payload.Columns) && Array.isArray(payload.Columns[0]) ? payload.Columns[0] : null;
   const rows = payload && Array.isArray(payload.Tables) && Array.isArray(payload.Tables[0]) ? payload.Tables[0] : null;
@@ -60,6 +64,9 @@ function fromTables(payload) {
   // Sanity check: Issue No values must look like store issues (SIP-...) or be empty.
   const bad = out.slice(0, 200).filter((o) => o['Issue No'] && !/^SIP-/i.test(String(o['Issue No']))).length;
   if (bad) throw new Error('Process Flow column order changed: "Issue No" column holds non-SIP values');
+  // Same for RMIssueNo (raw column 16, seen 2026-12-05): Stock Production numbers ITP-... or empty.
+  const badRm = out.slice(0, 400).filter((o) => o.RMIssueNo && !/^ITP-/i.test(String(o.RMIssueNo))).length;
+  if (badRm) throw new Error('Process Flow column order changed: "RMIssueNo" column holds non-ITP values');
   return out;
 }
 
@@ -103,9 +110,10 @@ function aggregate(rows, { fromIso = null, toIso = null } = {}) {
     const batch = String(r[p.batch] || '').trim() || 'Batch 1';
     const key = `${job}\u0001${batch}\u0001${date}`;
     let g = groups.get(key);
-    if (!g) { g = { job_name: job, batch, production_date: date, issued: false, lines: 0 }; groups.set(key, g); }
+    if (!g) { g = { job_name: job, batch, production_date: date, issued: false, produced: false, lines: 0 }; groups.set(key, g); }
     g.lines++;
-    if (p.issue && String(r[p.issue] || '').trim()) g.issued = true;
+    if (p.issue && String(r[p.issue] || '').trim()) g.issued = true;              // store issue (SIP-...)
+    if (p.rmissue && String(r[p.rmissue] || '').trim()) g.produced = true;        // Stock Production (ITP-...)
   }
   return [...groups.values()].sort((a, b) =>
     a.production_date < b.production_date ? 1 : a.production_date > b.production_date ? -1
