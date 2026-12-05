@@ -8,7 +8,8 @@
  *        saves the challans (wip_challan_entries) and queues them (wip_pact_queue, status pending)
  *   POST { action:"retry", entry_id }   -> failed (or never queued) challan back to pending
  *   POST { action:"update", entry_id, qty } -> new qty on the challan; the robot edits the SAME
- *        PACT voucher (409 "busy" while the robot is saving it)
+ *        PACT voucher (409 "busy" while the robot is saving it). A Failed challan stays Failed
+ *        with the new qty until Retry (owner 2026-12-05: manual retry only).
  *   GET  ?date=YYYY-MM-DD -> { ok, enabled, items: { <entry_id>: { status, pact_doc, note, qty, attempts } } }
  *
  * Queueing is on only with env WIP_PACT_QUEUE=on; when off, POST just saves (as /api/wip-entries)
@@ -120,6 +121,16 @@ async function update(entryId: number, qty: number) {
       method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ qty, updated_at: now }),
     });
     if (!r1.ok) return json({ ok: false, error: "unavailable" });
+    if (q && q.status === "failed") {
+      // Owner 2026-12-05 ("Manual Retry Only"): Edit of a Failed challan changes the qty and keeps it
+      // Failed; it goes to PACT only when the person presses Retry.
+      const r3 = await sb(`${QUEUE}?entry_id=eq.${entryId}&status=eq.failed`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ qty, note: `qty changed to ${qty}; press Retry to send it to PACT`, updated_at: now }),
+      });
+      if (!r3.ok) return json({ ok: false, error: "unavailable" });
+      return json({ ok: true, entry_id: entryId, qty, status: "failed" });
+    }
     if (q) {
       // Only when the robot is not working on it (status filter), so an in-flight save is never raced.
       const r2 = await sb(`${QUEUE}?entry_id=eq.${entryId}&status=neq.processing`, {

@@ -40,6 +40,7 @@ class FakeQueue:
                 if op == "eq" and str(cur) != val: ok = False
                 if op == "lt" and not (cur is not None and str(cur) < val): ok = False
                 if op == "not" and val == "is.null" and cur is None: ok = False
+                if op == "like" and not str(cur or "").startswith(val.rstrip("*")): ok = False
             if ok:
                 out.append(r)
         return out
@@ -188,19 +189,19 @@ class WipAgentTest(unittest.TestCase):
         self.assertEqual(q.rows[1]["status"], "failed")
         self.assertIn("check PACT", q.rows[1]["note"])
 
-    def test_job_not_in_pact_pending_list_waits(self):
+    def test_job_not_in_pact_pending_list_fails_for_manual_retry(self):
         self.arm()
         p = FakePact(fail=wa.NotPending("job not in PACT pending list"))
         q, res = self.run1([row(1), row(2)], p)
-        self.assertEqual(res, "waiting")
-        self.assertEqual(q.rows[1]["status"], "pending")
-        self.assertTrue(q.rows[1]["note"].startswith("waiting:"))
-        # next run skips the waiting row (recently tried) and takes row 2
-        q.rows[1]["updated_at"] = wa.iso()
+        self.assertEqual(res, "failed")
+        self.assertEqual(q.rows[1]["status"], "failed")
+        self.assertIn("press Retry", q.rows[1]["note"])
+        # next run takes row 2; row 1 is not tried again by itself
         p2 = FakePact()
         js.sb = q
         self.assertEqual(wa.run_once(pact_factory=lambda: p2), "done")
         self.assertEqual(p2.created, [("DASH-WIP-12", 55)])
+        self.assertEqual(q.rows[1]["status"], "failed")
 
     def test_dry_run_poster_result_changes_nothing(self):
         q, res = self.run1([row(1)], FakePact(fail=wa.DryRun("filled")))
@@ -267,23 +268,24 @@ class WipAgentTest(unittest.TestCase):
         self.assertEqual((res, p.created), ("dry", []))
         self.assertFalse([c for c in q.calls if c[0] == "PATCH"])
 
-    # Owner 2026-12-04 "auto-wait": no MaterialCost -> waiting (retried by itself), not Failed;
-    # after MATERIAL_TRIES tries -> Failed with a clear note.
-    def test_no_material_cost_waits(self):
+    # Owner 2026-12-05 "Manual Retry Only": no MaterialCost -> Failed at once (no waiting, no
+    # automatic retry); the person posts the material issue and presses Retry.
+    def test_no_material_cost_fails_for_manual_retry(self):
         self.arm()
         p = FakePact(fail=wa.NotPending(wa.MATERIAL_NOTE))
         q, res = self.run1([row(1)], p)
-        self.assertEqual(res, "waiting")
-        self.assertEqual(q.rows[1]["status"], "pending")
-        self.assertIn(wa.MATERIAL_NOTE, q.rows[1]["note"])
-        self.assertIsNone(wa.next_pending())          # not picked again before the wait has passed
-
-    def test_no_material_cost_gives_up_after_limit(self):
-        self.arm()
-        p = FakePact(fail=wa.NotPending(wa.MATERIAL_NOTE))
-        q, res = self.run1([row(1, attempts=wa.MATERIAL_TRIES)], p)
         self.assertEqual(res, "failed")
+        self.assertEqual(q.rows[1]["status"], "failed")
+        self.assertIn("press Retry", q.rows[1]["note"])
+        self.assertIsNone(wa.next_pending())          # never picked again by itself
+
+    def test_old_waiting_rows_become_failed(self):
+        self.arm()
+        p = FakePact()
+        q, res = self.run1([row(1, note="waiting: " + wa.MATERIAL_NOTE)], p)
+        self.assertEqual(q.rows[1]["status"], "failed")
         self.assertIn("post the material issue", q.rows[1]["note"])
+        self.assertEqual(p.created, [])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
