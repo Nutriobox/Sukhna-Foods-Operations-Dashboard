@@ -33,7 +33,7 @@
   .nav.on{background:var(--brand-tint);color:var(--brand-d);font-weight:800}
   .nav .ic{width:22px;height:22px;flex:0 0 22px;display:flex;align-items:center;justify-content:center;color:#6b746d}
   .nav.on .ic{color:var(--brand)}
-  .nav .lbl{flex:1;white-space:nowrap;overflow:hidden}
+  .nav .lbl{flex:1;overflow:hidden;line-height:1.25}  /* long names (Stock Secondary Packing) wrap, not clip */
   .nav .cnt{font-size:12px;font-weight:800;color:#8a928b;background:#f0f2f0;border-radius:999px;padding:1px 9px;min-width:24px;text-align:center}
   .nav.on .cnt{color:#fff;background:var(--brand)}
   .side .spacer{flex:1}
@@ -301,6 +301,8 @@
       <button class="nav" data-view="overview" onclick="showView('overview')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span><span class="lbl">Overview</span></button>
       <button class="nav on" data-view="wip" onclick="wipHome()"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.3 7 12 12l8.7-5M12 22V12"/></svg></span><span class="lbl">WIP receipts</span><span class="cnt">&ndash;</span></button>
       <button class="nav" data-view="fg" onclick="fgHome()"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span><span class="lbl">FG receipts</span><span class="cnt">&ndash;</span></button>
+      <button class="nav" data-view="secpack" onclick="showView('secpack')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="1.5"/><path d="M3 7l2.5-4h13L21 7M10 3v6l2-1 2 1V3"/></svg></span><span class="lbl">Stock Secondary Packing</span><span class="cnt">&ndash;</span></button>
+      <button class="nav" data-view="matreturn" onclick="showView('matreturn')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10l9-6 9 6v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M15 15H9m0 0 2.5-2.5M9 15l2.5 2.5"/></svg></span><span class="lbl">Material Return to Store</span><span class="cnt">&ndash;</span></button>
       <button class="nav" data-view="pending" onclick="showView('pending')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span><span class="lbl">Pending jobs</span><span class="cnt">&ndash;</span></button>
       <button class="nav" data-view="posted" onclick="showView('posted')"><span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/></svg></span><span class="lbl">Posted</span><span class="cnt">&ndash;</span></button>
       <div class="spacer"></div>
@@ -422,6 +424,20 @@
             <li>Success &mdash; the exact banner and the FG document-number series; the approval step and who does it.</li>
           </ul>
         </div>
+      </section>
+
+      <section id="view-secpack" class="view">
+        <div class="crumbs">Production / Stock Secondary Packing</div>
+        <div class="h2">Stock Secondary Packing</div>
+        <p class="foot" style="margin:12px 0 16px">Secondary packing of finished goods (e.g. packets into cartons) will be entered here.</p>
+        <div class="empty">Not set up yet &mdash; this tab is part of the layout; its screen comes next.</div>
+      </section>
+
+      <section id="view-matreturn" class="view">
+        <div class="crumbs">Production / Material Return to Store</div>
+        <div class="h2">Material Return to Store</div>
+        <p class="foot" style="margin:12px 0 16px">Unused material returned from production to the store will be entered here.</p>
+        <div class="empty">Not set up yet &mdash; this tab is part of the layout; its screen comes next.</div>
       </section>
 
       <section id="view-pending" class="view">
