@@ -15,8 +15,9 @@ export async function GET(req: Request) {
     const cols = "id,production_date,group_name,status,result,note,attempts,created_at,payload";
     let q: string;
     if (id) q = `production_jobs?id=eq.${encodeURIComponent(id)}&select=${cols}`;
-    else if (date) q = `production_jobs?production_date=eq.${encodeURIComponent(date)}&select=${cols}&order=created_at.desc`;
-    else q = `production_jobs?select=${cols}&order=created_at.desc&limit=50`;
+    // Rows taken off the Submitted list (/api/pmr-remove) stay in the table but are not listed.
+    else if (date) q = `production_jobs?production_date=eq.${encodeURIComponent(date)}&status=neq.removed&select=${cols}&order=created_at.desc`;
+    else q = `production_jobs?status=neq.removed&select=${cols}&order=created_at.desc&limit=50`;
     const res = await sb(q);
     if (!res.ok) return json({ ok: false, error: `supabase ${res.status}` }, 502);
     return json({ ok: true, items: await res.json() });

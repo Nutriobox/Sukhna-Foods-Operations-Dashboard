@@ -77,6 +77,7 @@
   .st{font-size:11px;font-weight:800;padding:4px 10px;border-radius:999px;border:1px solid}
   .cx{font-size:12px;font-weight:700;padding:5px 12px;border-radius:999px;border:1px solid var(--danger);background:#fff;color:var(--danger);cursor:pointer;margin-right:8px}
   .cx:disabled{opacity:.5;cursor:default}
+  .cx.rm{border-color:var(--line);color:var(--mut)}
   .note{color:var(--danger);font-size:12.5px;margin-top:4px;word-break:break-word}
   .track{height:6px;background:#e5ebe7;border-radius:4px;margin-top:6px;overflow:hidden;max-width:420px}
   .fill{height:100%;background:var(--accent)}
@@ -507,6 +508,19 @@ async function cancelSubmission(id, btn) {
   } catch (e) { alert('Could not cancel #' + id + ': ' + (e.message || e)); }
   loadSubmitted();
 }
+// Remove a FINISHED submission (posted / partial / error / cancelled) from this list. Nothing in PACT changes; the
+// record is kept on the server (status 'removed') so it can be restored. Queued ones must be cancelled first.
+const REMOVABLE = ['posted', 'partial', 'error', 'cancelled'];
+async function removeSubmission(id, btn) {
+  if (!confirm('Remove submission #' + id + ' from this list?\n\nNothing in PACT is changed: jobs and PMRs already posted stay in PACT.')) return;
+  if (btn) { btn.disabled = true; btn.textContent = 'Removing…'; }
+  try {
+    const res = await fetch('/api/pmr-remove', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, by: state.operator || 'web' }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.ok) throw new Error(j.error || ('HTTP ' + res.status));
+  } catch (e) { alert('Could not remove #' + id + ': ' + (e.message || e)); }
+  loadSubmitted();
+}
 async function loadSubmitted() {
   $('subErr').textContent = '';
   try {
@@ -539,6 +553,7 @@ function renderSubmitted() {
     let h = '<div class="grp"><div class="ghead" onclick="state.open[' + it.id + ']=!state.open[' + it.id + '];renderSubmitted()"><div style="flex:1"><div class="gname">' + esc(it.group_name) + ' <span class="muted" style="font-size:12px;font-weight:500">#' + it.id + '</span></div>' +
       '<div class="gmeta">Jobs ' + postedJobs + '/' + jobs.length + ' · PMRs ' + postedPmrs + '/' + allPmrs.length + ' posted · ' + esc(new Date(it.created_at).toLocaleString()) + '</div>' + extra + '</div>' +
       (it.status === 'queued' ? '<button class="cx" onclick="event.stopPropagation();cancelSubmission(' + it.id + ',this)">Cancel</button>' : '') +
+      (REMOVABLE.includes(it.status) ? '<button class="cx rm" title="Remove from this list (PACT is not changed)" onclick="event.stopPropagation();removeSubmission(' + it.id + ',this)">Remove</button>' : '') +
       '<span class="st" style="color:' + col + ';border-color:' + col + '">' + esc(String(it.status).toUpperCase()) + '</span><span class="muted">' + (open ? '▾' : '▸') + '</span></div>';
     if (open) {
       for (const j of jobs) {
