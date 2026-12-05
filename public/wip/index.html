@@ -766,7 +766,7 @@
           + ' value="" oninput="wipJobInput(this)" placeholder="' + (editable ? '0' : '&mdash;') + '"' + (editable ? '' : ' disabled')
           + '>';
         var state = chal ? ['pact', 'In PACT']
-          : !issued ? ['lock', (WK === 'fg' && wkIssued(b)) ? 'WIP not done' : 'Not issued']
+          : !issued ? ['lock', !wkIssued(b) ? 'Not issued' : WK === 'fg' ? 'WIP not done' : 'No stock production']
           : ['open', 'Open'];
         body += '<tr class="brow b-' + state[0] + '">'
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
@@ -874,9 +874,9 @@
       ? { ideal: b.ideal_fg, unit: b.ideal_fg_unit, punched: b.punched_fg, docs: b.punched_fg_docs, challans: b.fg_challans }
       : { ideal: b.ideal_wip, unit: b.ideal_unit, punched: b.punched_wip, docs: b.punched_docs, challans: b.challans };
   }
-  // Jobs list row colour (owner 2026-12-05, "Only the green colour"): on the WIP list a row is
-  // green once PACT has its Stock Production (RMIssueNo ITP-...); "Yes / Edit Post" and the WIP
-  // page still follow the store issue. Without the flag (older cache) the colour follows Yes / No.
+  // Jobs list row colour: on the WIP list a row is green once PACT has its Stock Production
+  // (RMIssueNo ITP-...). Since owner 2026-12-05 (later) "Edit Post" follows it too (wkOpen), so
+  // green = editable, red = locked. Without the flag (older cache) the colour follows Yes / No.
   function wipRowGreen(j, open){ return (WK === 'wip' && typeof j.stock_production === 'boolean') ? j.stock_production : open; }
   // FG page "Punched WIP" (owner 2026-12-05): the batch's WIP punched in PACT (WIP unit) and the
   // same quantity in the FG unit, using the BOM's own ratio: Ideal FG / Ideal WIP per batch
@@ -905,7 +905,11 @@
   }
   function wkIssued(b){ return b.issue_to_production === true || b.issue_to_production === 'Yes'; }
   function wkWipDone(b){ return (Number(b.punched_wip) || 0) > 0 || (Number(b.wip_entered) || 0) > 0; }
-  function wkOpen(b){ return wkIssued(b) && (WK !== 'fg' || wkWipDone(b)); }
+  // WIP (owner 2026-12-05, jobs list screenshot: "if row is red then not editable, only stock
+  // production data editable"): a WIP batch opens only once PACT has its Stock Production
+  // (RMIssueNo ITP-...) as well as the store issue. Older cache without the flag: store issue only.
+  function wkProduced(b){ return typeof b.stock_production === 'boolean' ? b.stock_production : true; }
+  function wkOpen(b){ return wkIssued(b) && (WK === 'fg' ? wkWipDone(b) : wkProduced(b)); }
   function wkHash(rest){ return '#' + (WK === 'fg' ? 'fg' + (rest ? '&' : '') : '') + (rest || ''); }
   function wipSetKind(k){
     WK = (k === 'fg') ? 'fg' : 'wip';
@@ -1318,7 +1322,9 @@
     var lastByKey = {};
     wipJobRows.forEach(function(r, i){
       var el = document.getElementById('jchal-' + i); if (!el) return;
-      if (!r.issued){ el.disabled = true; el.placeholder = '—'; lastByKey[r.key] = i; return; }
+      // A locked batch (not issued / no stock production) never gets a challan, so it does not hold
+      // back the next open batch (owner 2026-12-05: Batch 1 red, Batch 2 green -> Batch 2 editable).
+      if (!r.issued){ el.disabled = true; el.placeholder = '—'; return; }
       var prev = lastByKey[r.key];
       var open = (prev === undefined) || wipJobPunched(prev) > 0 || wipJobRows[prev].entries.length > 0 || wipJobTyped(prev) > 0;
       el.disabled = !open; el.placeholder = open ? '0' : '—';
@@ -1699,7 +1705,7 @@
         // colour collapse into one row, e.g. "Batch 1 to 5" green, "Batch 1, 6" red.
         var merged = [], byKey = {};
         (q ? jobMatches : g.jobs).forEach(function(j){
-          var iss = wkOpen(j), why = iss ? '' : ((WK === 'fg' && wkIssued(j)) ? 'wip' : 'issue');
+          var iss = wkOpen(j), why = iss ? '' : !wkIssued(j) ? 'issue' : WK === 'fg' ? 'wip' : 'prod';
           var green = wipRowGreen(j, iss);
           var k = (j.name || '') + '|' + (iss ? 1 : 0) + why + '|' + (green ? 'g' : 'r');
           if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, green: green, why: why, batches: [] }; merged.push(byKey[k]); }
@@ -1717,7 +1723,7 @@
             + '<td class="batchno">'+wipBatchLabel(j.batches)+'</td>'
             + '<td>' + (issued
                 ? '<span class="issue-yes">Yes <button type="button" class="editpost">Edit Post</button></span>'
-                : '<span class="issue-no">' + (j.why === 'wip' ? 'WIP not done (locked)' : 'No (locked)') + '</span>') + '</td>'
+                : '<span class="issue-no">' + (j.why === 'wip' ? 'WIP not done (locked)' : j.why === 'prod' ? 'No Stock Production (locked)' : 'No (locked)') + '</span>') + '</td>'
             + '<td>'+fmtDate(g.date)+'</td>';
           if (issued){
             jr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date + '&job=' + encodeURIComponent(j.name)); });
