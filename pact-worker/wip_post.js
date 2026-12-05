@@ -689,11 +689,12 @@ async function runEdit(sess, row, outDir) {
 async function main() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const outDir = process.env.PMR_WEB_OUT || path.join(__dirname, 'run-output', 'wip-' + stamp);
-  let sess, shot = null;
+  let sess, shot = null, loggedIn = false;
   try {
     const row = validRow(JSON.parse(fs.readFileSync(process.env.WIP_ROW_FILE || '', 'utf8')));
     sess = await J.openSession({ outDir, log, headless: process.env.HEADED !== '1', trace: true, profile: 'wip-rfp' });
     await J.login(sess);
+    loggedIn = true;
     const { page } = sess;
     // Keep PACT's own cost answer (SpExt_ConsumtionCost, a read) so a "no MaterialCost" stop can
     // say what PACT returned for this job + batch.
@@ -754,7 +755,9 @@ async function main() {
       await J.closeSession(sess).catch(() => {});
       return 0;
     }
-    process.stdout.write(JSON.stringify({ ok: false, error: String(e && e.message ? e.message : e).split('\n')[0], shot }));
+    // before_login: the stop came before PACT's form was opened (Chrome connect / login), so
+    // nothing can have been saved; wip_agent.py may reopen Chrome and run once more.
+    process.stdout.write(JSON.stringify({ ok: false, error: String(e && e.message ? e.message : e).split('\n')[0], shot, before_login: !loggedIn }));
     if (sess) await J.closeSession(sess, { failed: true }).catch(() => {});
     return 1;
   }
