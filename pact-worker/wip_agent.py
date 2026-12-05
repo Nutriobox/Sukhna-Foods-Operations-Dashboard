@@ -162,7 +162,8 @@ BY_HAND = "entered by hand"
 
 
 def hand_entered(row):
-    """Owner 2026-12-04 ("Skip if already entered", then "Skip, don't post"): staff still enter
+    """Owner 2026-12-04 ("Skip if already entered", then "Skip, don't post"), narrowed 2026-12-05
+    to hand RFPs newer than the challan (see below): staff still enter
     RFPs in PACT by hand, often one RFP for the whole batch while the page gets part challans
     (Chilli Lime Batch 1: hand RFP-26-27/10103 = 97,000 Gms, page challan 500). So if PACT has ANY
     RFP for this job + batch that the robot did not save itself, the batch is in PACT by hand:
@@ -173,10 +174,17 @@ def hand_entered(row):
         return None
     rows = js.sb("GET", "pact_wip_receipts?select=job_name,entries&stage=eq.Stage%%201&batch_no=eq.%d"
                  % int(row["batch"])) or []
+    # Owner 2026-12-05 ("Yes, change and post"): only a hand RFP that is NEWER than the challan
+    # means "already entered by hand". An older hand RFP (Chilli Lime 10103 at 1:46 PM, challan 3
+    # at 7:16 PM) is the earlier batch entry; the new challan is an extra and is posted.
+    # "seen" = first time reports_sync saw the RFP (up to 30 min after it was made), so a
+    # borderline case counts as newer = skipped (never a double post). No time known = newer.
+    made = str(row.get("created_at") or "")
     docs = []
     for r in rows:
         if (r.get("job_name") or "").strip().upper() == name.upper():
-            docs += [e.get("doc") for e in (r.get("entries") or []) if doc_no(e.get("doc"))]
+            docs += [e.get("doc") for e in (r.get("entries") or [])
+                     if doc_no(e.get("doc")) and not (made and e.get("seen") and str(e["seen"]) < made)]
     if not docs:
         return None
     # RFPs the robot saved itself (rows linked to a hand RFP carry BY_HAND in their note).
@@ -325,6 +333,64 @@ def fmt(n):
     return str(int(n)) if float(n).is_integer() else str(n)
 
 
+
+# ---------------------------------------------------------------- PACT Chrome on demand
+# Owner 2026-12-05: "Chrome should not remain open all the time. It should open only when I click
+# the Submit button and close automatically after the submission process is completed."
+# The robot Chrome (start-pact-chrome.bat) is opened only when a submitted challan is due, and
+# closed again (close-pact-chrome.js) once no more challans are due right now.
+CHROME_CDP = os.environ.get("WIP_CHROME_CDP") or "http://127.0.0.1:9222"
+
+
+def chrome_up():
+    import urllib.request
+    try:
+        with urllib.request.urlopen(CHROME_CDP.rstrip("/") + "/json/version", timeout=3) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def open_chrome():
+    import subprocess, time
+    if chrome_up():
+        return
+    log("opening the PACT Chrome window for this challan")
+    subprocess.Popen(["cmd", "/c", os.path.join(HERE, "start-pact-chrome.bat")], cwd=HERE)
+    for _ in range(30):
+        time.sleep(1)
+        if chrome_up():
+            time.sleep(3)   # let the first page start loading
+            return
+    raise RuntimeError("PACT Chrome window did not open (start-pact-chrome.bat)")
+
+
+def close_chrome():
+    import subprocess
+    if not chrome_up():
+        return
+    try:
+        p = subprocess.run([js.NODE_BIN, os.path.join(HERE, "close-pact-chrome.js")], cwd=HERE,
+                           capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, WIP_CHROME_CDP=CHROME_CDP))
+        log((p.stdout or p.stderr or "PACT Chrome close: no answer").strip().splitlines()[-1])
+    except Exception as e:
+        log("PACT Chrome close failed: %s" % e)
+
+
+def after_run(result):
+    """Close the robot Chrome once the work is done and nothing else is due right now. Left open
+    when the "Show" switch is on and the entry failed, so the owner can see where PACT stopped."""
+    if result == "idle":
+        return
+    if result == "failed" and show_window_setting() == "1":
+        log("robot window left open (Show is on and the entry failed)")
+        return
+    if next_pending():
+        return   # the next challan is due: keep the window for it
+    close_chrome()
+
+
 def run_once(row_id=None, pact_factory=None):
     dry = not armed()
     robot_credentials()                                   # refuse early without the robot login
@@ -336,7 +402,7 @@ def run_once(row_id=None, pact_factory=None):
         return "idle"
     log("%s row %s %s %s batch %s qty %s" % ("DRY RUN" if dry else "ARMED", row["id"], row["ref"],
                                               row.get("job_name") or row.get("job_key"), row["batch"], row["qty"]))
-    factory = pact_factory or (lambda: PactWip(dry).open())
+    factory = pact_factory or (lambda: (open_chrome(), PactWip(dry).open())[1])
     if dry:
         # Dry run: no claim, no status change; just exercise the screens (no Post).
         pact = factory()
@@ -395,7 +461,7 @@ def main(argv=None):
         print(json.dumps({"armed": armed(), "counts": counts()}))
         return 0
     if a.once or a.id:
-        run_once(a.id)
+        after_run(run_once(a.id))
         return 0
     ap.print_help()
     return 2

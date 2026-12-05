@@ -225,6 +225,23 @@ class WipAgentTest(unittest.TestCase):
         self.assertEqual(q.rows[1]["pact_doc"], "RFP-26-27/10103")
         self.assertIn(wa.BY_HAND, q.rows[1]["note"])
 
+    def test_older_hand_rfp_does_not_block_extra_challan(self):
+        self.arm()
+        p = FakePact()
+        rec = [{"job_name": "Chole", "batch_no": 1, "entries": [
+            {"doc": "RFP-26-27/10103", "qty": 97000, "seen": "2026-12-04T08:16:32+00:00"}]}]
+        q, res = self.run1([row(1, qty=200, created_at="2026-12-04T13:46:16+00:00")], p, receipts=rec)
+        self.assertEqual(p.created, [("DASH-WIP-11", 200)])
+
+    def test_newer_hand_rfp_skips_challan(self):
+        self.arm()
+        p = FakePact()
+        rec = [{"job_name": "Chole", "batch_no": 1, "entries": [
+            {"doc": "RFP-26-27/10200", "qty": 200, "seen": "2026-12-04T14:16:00+00:00"}]}]
+        q, res = self.run1([row(1, qty=200, created_at="2026-12-04T13:46:16+00:00")], p, receipts=rec)
+        self.assertEqual((res, p.created), ("done", []))
+        self.assertEqual(q.rows[1]["pact_doc"], "RFP-26-27/10200")
+
     def test_robot_own_rfp_on_batch_does_not_block(self):
         self.arm()
         p = FakePact()

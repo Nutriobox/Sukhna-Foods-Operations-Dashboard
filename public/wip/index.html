@@ -1163,10 +1163,26 @@
   // Owner 2026-12-04 (replaces the rule above): Punched WIP comes ONLY from PACT (its "Receipt From
   // Production - WIP" vouchers). A submitted challan stays in the Challan column until its RFP is in PACT.
   // FG (no PACT robot yet) keeps the earlier rule: PACT total plus submitted challans.
+  // Owner 2026-12-05: an RFP the robot has just saved in PACT counts in Punched straight away,
+  // before the PACT report sync (every 30 min) lists it; once the report has that RFP number,
+  // PACT's own total is used and it is not counted twice. Hand-entered / skipped challans never count.
+  function wipRobotRfps(r){
+    if (WK !== 'wip') return [];
+    var seen = {}, out = [];
+    r.entries.forEach(function(e){
+      var q = wipQ(e);
+      if (!q || q.status !== 'done' || !q.pact_doc || /entered by hand|skipped/i.test(String(q.note || ''))) return;
+      if ((r.docSet && r.docSet[q.pact_doc]) || seen[q.pact_doc]) return;
+      seen[q.pact_doc] = true;
+      var n = Number(q.qty), qty = isFinite(n) && n > 0 ? n : Number(e.qty);   // q.qty = the posted qty (follows Edit)
+      out.push({ doc: q.pact_doc, qty: qty });
+    });
+    return out;
+  }
   function wipJobPunched(i){
     var r = wipJobRows[i];
     if (WK === 'fg') return (r.pact !== null ? r.pact : 0) + r.entries.reduce(function(s, e){ return s + (wipEntryCounts(r, e) ? Number(e.qty) : 0); }, 0);
-    return r.pact !== null ? r.pact : 0;
+    return (r.pact !== null ? r.pact : 0) + wipRobotRfps(r).reduce(function(s, x){ return s + x.qty; }, 0);
   }
   function wipJobTyped(i){ var r = wipJobRows[i], v = wipJobVal(i); return (r.dirty && v !== null && isFinite(v) && v > 0) ? v : 0; }
   // A batch opens only after the previous issued batch of the same job has a Challan entry.
@@ -1196,16 +1212,18 @@
       if (r.ideal !== null){ t.ideal += r.ideal; t.hasIdeal = true; }
       t.punched += punched || 0;
       if (pc){
-        var note = '';
-        if (r.pact !== null)
-          note = 'PACT &middot; ' + r.pactDocs + (WK === 'fg' ? ' FGRN' : ' RFP');
+        var note = '', robo = wipRobotRfps(r);
+        if (r.pact !== null || robo.length)
+          note = 'PACT &middot; ' + ((r.pact !== null ? r.pactDocs : 0) + robo.length) + (WK === 'fg' ? ' FGRN' : ' RFP');
+        var roboList = robo.length ? wipChallanList(robo.map(function(x){
+          return { qty: x.qty, note: wipRfpShort(x.doc) + ' &middot; <span title="Saved in PACT by the robot; PACT report not synced yet">just posted</span>' }; }), r.unit) : '';
         var pct = r.ideal !== null ? wipPct(punched, r.ideal) : null;
         if (WK === 'fg' && r.pact === null && r.entries.length) note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's');
-        pc.innerHTML = (r.pact !== null || (WK === 'fg' && (punched || r.entries.length)))
+        pc.innerHTML = (r.pact !== null || robo.length || (WK === 'fg' && (punched || r.entries.length)))
           ? '<div class="pq">' + wipQty(punched, r.unit) + '</div>'
             + (pct !== null ? '<div class="mbar' + (pct > 100 ? ' over' : pct >= 100 ? ' full' : '') + '"><i style="width:' + Math.min(pct, 100) + '%"></i></div>' : '')
             + (note ? '<div class="pnote">' + note + (pct !== null ? ' &middot; ' + pct + '%' : '') + '</div>' : '')
-            + (r.pactList || '')
+            + (r.pactList || '') + roboList
           : '<span class="mut">&mdash;</span>' + (WK !== 'fg' && r.entries.length ? '<div class="pnote">not in PACT yet</div>' : '');
       }
       if (!cell) return;
