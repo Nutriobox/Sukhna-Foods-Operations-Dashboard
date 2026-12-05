@@ -287,5 +287,66 @@ class WipAgentTest(unittest.TestCase):
         self.assertIn("post the material issue", q.rows[1]["note"])
         self.assertEqual(p.created, [])
 
+
+class ChromeOnDemandTest(unittest.TestCase):
+    """2026-12-05 rows 15 + 19: the robot Chrome quit by itself seconds after opening."""
+
+    def setUp(self):
+        self.saved = (wa.chrome_up, wa.open_chrome, wa.PactWip._run1, wa.log)
+        wa.log = lambda *a: None
+
+    def tearDown(self):
+        wa.chrome_up, wa.open_chrome, wa.PactWip._run1, wa.log = self.saved
+
+    def test_chrome_lost_before_login_runs_once_more(self):
+        calls, opened = [], []
+        def run1(self_, row, edit_doc=None, qty=None):
+            calls.append(1)
+            if len(calls) == 1:
+                raise wa.ChromeGone("connect ECONNREFUSED 127.0.0.1:9222")
+            return "RFP-26-27/1"
+        wa.PactWip._run1, wa.open_chrome = run1, lambda: opened.append(1)
+        self.assertEqual(wa.PactWip(False).create({"ref": "R"}), "RFP-26-27/1")
+        self.assertEqual((len(calls), len(opened)), (2, 1))
+
+    def test_chrome_lost_twice_fails_without_third_try(self):
+        calls = []
+        def run1(self_, row, edit_doc=None, qty=None):
+            calls.append(1)
+            raise wa.ChromeGone("Target page, context or browser has been closed")
+        wa.PactWip._run1, wa.open_chrome = run1, lambda: None
+        with self.assertRaises(RuntimeError) as cm:
+            wa.PactWip(False).create({"ref": "R"})
+        self.assertIn("nothing saved", str(cm.exception))
+        self.assertEqual(len(calls), 2)
+
+    def test_other_errors_are_not_retried(self):
+        calls = []
+        def run1(self_, row, edit_doc=None, qty=None):
+            calls.append(1)
+            raise RuntimeError("line rate still 0")
+        wa.PactWip._run1, wa.open_chrome = run1, lambda: None
+        with self.assertRaises(RuntimeError):
+            wa.PactWip(False).create({"ref": "R"})
+        self.assertEqual(len(calls), 1)
+
+    def test_chrome_gone_only_for_connection_errors(self):
+        self.assertTrue(wa.chrome_gone_error("browserType.connectOverCDP: connect ECONNREFUSED 127.0.0.1:9222"))
+        self.assertTrue(wa.chrome_gone_error("page.goto: Target page, context or browser has been closed"))
+        self.assertFalse(wa.chrome_gone_error("RFP 26-27/10161 is not this challan's voucher"))
+
+    def test_open_chrome_relaunches_when_it_quits_right_away(self):
+        import subprocess
+        ups = iter([False, True, False, True, True])   # start, up, gone after 5 s, up again, still up
+        wa.chrome_up = lambda: next(ups)
+        launched, orig = [], subprocess.Popen
+        subprocess.Popen = lambda *a, **k: launched.append(a)
+        try:
+            wa.open_chrome(sleep=lambda s: None)
+        finally:
+            subprocess.Popen = orig
+        self.assertEqual(len(launched), 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

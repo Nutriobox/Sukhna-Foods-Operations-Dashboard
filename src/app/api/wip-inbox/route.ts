@@ -65,8 +65,14 @@ export async function POST(req: Request) {
   const queued = pactQueueOn() && kind === "wip" ? await queueEntries(saved) : false;
   return json({
     ok: true, saved: true, count: saved.length, queued,
-    items: saved.map((r) => ({ id: r.id, ref: refFor(r.id), at: r.client_at, qty: Number(r.qty), k: `${r.job_key}|${r.batch}` })),
+    items: saved.map((r) => ({ id: r.id, ref: refFor(r.id), at: isoAt(r.client_at), qty: Number(r.qty), k: `${r.job_key}|${r.batch}` })),
   });
+}
+
+// Same form the page sends ("…Z"); Postgres returns "…+00:00".
+function isoAt(v: string | null) {
+  const d = v ? new Date(v) : null;
+  return d && !isNaN(d.getTime()) ? d.toISOString() : v;
 }
 
 async function entryById(id: number) {

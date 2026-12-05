@@ -924,7 +924,9 @@
   }
   // Mark local entries as on the server (matched by key + time + qty).
   function wipMarkSynced(date, list, kind, items){
-    var idOf = function(x){ var f = (items || []).filter(function(it){ return it.k === x.k && it.at === new Date(x.at).toISOString() && Number(it.qty) === Number(x.qty); })[0]; return f ? f.id : null; };
+    // Compare times as instants: the server sends "…+00:00", the page keeps "…Z" (2026-12-05 bug).
+    var sameAt = function(a, b){ var ta = new Date(a).getTime(); return isFinite(ta) && ta === new Date(b).getTime(); };
+    var idOf = function(x){ var f = (items || []).filter(function(it){ return it.k === x.k && sameAt(it.at, x.at) && Number(it.qty) === Number(x.qty); })[0]; return f ? f.id : null; };
     var lsKey = kind === 'fg' ? 'sukhna_fg_jobs_v1' : 'sukhna_wip_jobs_v2', srv = wipServerAll[kind] || {};
     var all = {}; try { all = JSON.parse(localStorage.getItem(lsKey) || '{}') || {}; } catch(e){ all = {}; }
     var day = all[date] || {};

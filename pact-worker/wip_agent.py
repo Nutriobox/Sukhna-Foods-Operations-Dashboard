@@ -253,6 +253,19 @@ class PactWip:
         return self._run(row)
 
     def _run(self, row, edit_doc=None, qty=None):
+        try:
+            return self._run1(row, edit_doc, qty)
+        except ChromeGone as e:
+            # 2026-12-05 rows 15 + 19: the robot Chrome quit by itself seconds after it was opened,
+            # before PACT's form was reached (nothing saved). Reopen it and run this challan once more.
+            log("PACT Chrome closed before login (%s); reopening it and trying once more" % e)
+            open_chrome()
+            try:
+                return self._run1(row, edit_doc, qty)
+            except ChromeGone as e2:
+                raise RuntimeError("PACT Chrome closed by itself twice before login (%s); nothing saved" % e2)
+
+    def _run1(self, row, edit_doc=None, qty=None):
         import subprocess, tempfile
         payload = {k: row.get(k) for k in ("ref", "job_name", "batch", "qty")}
         payload["production_date"] = str(row.get("production_date") or "")[:10]
@@ -283,6 +296,8 @@ class PactWip:
             # Not a failure: wait and try again by itself (see next_pending / MATERIAL_TRIES).
             if "no MaterialCost" in err:
                 raise NotPending(MATERIAL_NOTE)
+            if res.get("before_login") and chrome_gone_error(err):
+                raise ChromeGone(err)
             raise RuntimeError(err)
         if res.get("status") == "not_pending":
             raise NotPending(res.get("note") or "job not in PACT pending list yet")
@@ -351,18 +366,40 @@ def chrome_up():
         return False
 
 
-def open_chrome():
+class ChromeGone(Exception):
+    """The robot Chrome went away before PACT's form was opened (nothing saved)."""
+
+
+def chrome_gone_error(err):
+    e = str(err)
+    return ("ECONNREFUSED" in e or "has been closed" in e or "Browser closed" in e
+            or "socket hang up" in e or "fetch failed" in e)
+
+
+def open_chrome(sleep=None):
     import subprocess, time
+    sleep = sleep or time.sleep
     if chrome_up():
         return
-    log("opening the PACT Chrome window for this challan")
-    subprocess.Popen(["cmd", "/c", os.path.join(HERE, "start-pact-chrome.bat")], cwd=HERE)
-    for _ in range(30):
-        time.sleep(1)
+    for attempt in (1, 2):
+        log("opening the PACT Chrome window for this challan" + (" (again)" if attempt == 2 else ""))
+        # No inherited handles: Chrome outlives this run and would keep the loop's files locked.
+        subprocess.Popen(["cmd", "/c", os.path.join(HERE, "start-pact-chrome.bat")], cwd=HERE,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True)
+        for _ in range(30):
+            sleep(1)
+            if chrome_up():
+                break
+        else:
+            raise RuntimeError("PACT Chrome window did not open (start-pact-chrome.bat)")
+        # 2026-12-05 rows 15 + 19: Chrome answered and then quit by itself 1-5 s later. Use it only
+        # once it is still there after the first page has had time to load.
+        sleep(5)
         if chrome_up():
-            time.sleep(3)   # let the first page start loading
             return
-    raise RuntimeError("PACT Chrome window did not open (start-pact-chrome.bat)")
+        log("PACT Chrome quit by itself right after opening")
+    raise RuntimeError("PACT Chrome quit by itself right after opening, twice (start-pact-chrome.bat)")
 
 
 def close_chrome():
@@ -486,4 +523,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:
+        # run-wip-local.bat sends the console to nul, so a crash goes to the log file.
+        log("robot crashed:\n" + traceback.format_exc())
+        sys.exit(1)
