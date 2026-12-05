@@ -60,11 +60,16 @@ const NAV = {
 // Stock Inward also 10 days — matches the window Satvik wants in his PACT view
 // and lets a late-posted GRN still land in the dashboard for a week after.
 const DATE_DAYS = { si: 10, pf: 10 };
+// Days AHEAD the range ends (default 0 = today). 2026-12-05: PMRs are raised for production
+// dates a day or two out, and the Stock Issue app lists them by production date, so the Process
+// Flow pull runs a week ahead -- with the range ending today, a 7 Dec PMR never reached the app.
+const DATE_AHEAD = { pf: 7 };
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmtDate = (d) => d.getUTCDate() + ' ' + MON[d.getUTCMonth()] + ' ' + d.getUTCFullYear();
-function istRange(daysBack) {
-  const now = new Date(Date.now() + 5.5 * 3600 * 1000);
-  const from = new Date(now.getTime() - daysBack * 86400 * 1000);
+function istRange(daysBack, daysAhead = 0) {
+  const today = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const from = new Date(today.getTime() - daysBack * 86400 * 1000);
+  const now = new Date(today.getTime() + daysAhead * 86400 * 1000);   // the range's END date
   const iso = (d) => d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
   return { fromStr: fmtDate(from), toStr: fmtDate(now), fromISO: iso(from), toISO: iso(now) };
 }
@@ -559,7 +564,7 @@ async function runCostingReport({ report, headers, colmap, hashCaptionMap, posit
     let dateDiag = '';
     if (DATE_DAYS[report]) {
       await page.waitForTimeout(2500); // let the report/parameter screen render
-      const { fromStr, toStr, fromISO, toISO } = istRange(DATE_DAYS[report]);
+      const { fromStr, toStr, fromISO, toISO } = istRange(DATE_DAYS[report], DATE_AHEAD[report] || 0);
       try {
         const dr = await setDateRange(page, fromStr, toStr, fromISO, toISO);
         dateDiag = ('range ' + fromStr + '->' + toStr + ' from=' + dr.fromSet + ' to=' + dr.toSet + ' nIn=' + dr.totalInputs
