@@ -50,8 +50,11 @@
   .pill.yes{background:var(--accent);border-color:var(--accent);color:#fff}
   .bt{background:none;border:none;color:var(--brand);font-size:20px;font-weight:800;cursor:pointer;padding:0 6px}
   .bn{display:inline-block;min-width:22px;font-weight:700}
+  td input.bi{width:62px;font-weight:700}
   .rm{background:none;border:none;color:var(--danger);font-weight:800;cursor:pointer;font-size:15px}
   .summary{margin-top:12px;font-weight:600}
+  .syncrow{display:flex;align-items:center;gap:10px;margin-top:10px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px}
+  .syncrow span{flex:1}.syncrow .btn{padding:7px 12px;font-size:13px}
   .bar{display:flex;gap:10px;margin-top:14px;justify-content:flex-end}
   .banner{border:1px solid var(--ok);background:#0b7a3b12;border-radius:12px;padding:14px;margin-top:14px}
   .banner b{font-size:16px}
@@ -120,6 +123,7 @@
           <button class="quick" onclick="setDate(addDays(todayIso(),1))">Tomorrow</button>
           <span class="muted" id="bomCount" style="margin-left:auto;font-size:12.5px">Loading BOMs…</span>
         </div>
+        <div class="syncrow"><span id="syncTxt" class="muted">BOM list not loaded yet</span><button class="btn prim" id="syncBtn" onclick="syncFromPact()">⟳ Sync from PACT</button></div>
         <div class="err" id="planErr"></div>
         <div id="planBody"></div>
       </div>
@@ -269,6 +273,10 @@ function toDefault(qty, uom, defUom, name, perUnit) {
   return null;
 }
 const fmtQty = (n) => String(+(+n).toFixed(3));
+// Batches can be a decimal (1.5 = one full batch + a half batch). One PMR per started batch; the last covers the remainder.
+const batchCount = (b) => (b > 0 && isFinite(b) ? +(+b).toFixed(3) : 1);
+const pmrCount = (b) => Math.ceil(batchCount(b) - 1e-9);
+function batchSizes(b) { const n = batchCount(b), k = pmrCount(n), out = []; for (let i = 1; i <= k; i++) out.push(i < k ? 1 : +(n - (k - 1)).toFixed(3)); return out; }
 
 function expandSecondaryRows(rows, bomsByCode) {
   const present = new Set(rows.map((r) => r.bomCode));
@@ -279,7 +287,7 @@ function expandSecondaryRows(rows, bomsByCode) {
     if (!row.secondaryPackaging || !bom || !bom.hasSecondaryPackaging || !bom.secondaryBomCode) continue;
     if (present.has(bom.secondaryBomCode)) continue;
     const sec = bomsByCode[bom.secondaryBomCode]; if (!sec) continue;
-    const batches = Math.max(1, Math.floor(row.batches || 1));
+    const batches = batchCount(row.batches);
     const fin = row.stage2Qty > 0 ? { qty: row.stage2Qty, uom: row.stage2Uom } : { qty: row.stage1Qty, uom: row.stage1Uom };
     const primaryTotal = fin.qty * batches;
     const ps = packSize(bom.name);
@@ -317,8 +325,8 @@ function buildVouchers(productionDate, rows, byCode) {
   const jobs = [], pmrs = [];
   for (const row of expanded) {
     const bom = byCode[row.bomCode];
-    const batches = Math.max(1, Math.floor(row.batches || 1));
-    jobs.push({ bomCode: row.bomCode, bomName: row.bomName, docName: row.bomName + ' ' + ddmmyyyy(productionDate) + ' ' + batches + 'BATCH', batches, isPack: !!row.autoFromSecondaryOf, parentBomCode: row.autoFromSecondaryOf });
+    const batches = batchCount(row.batches);
+    jobs.push({ bomCode: row.bomCode, bomName: row.bomName, docName: row.bomName + ' ' + ddmmyyyy(productionDate) + ' ' + fmtQty(batches) + 'BATCH', batches, isPack: !!row.autoFromSecondaryOf, parentBomCode: row.autoFromSecondaryOf });
     const lines = [];
     if (bom) {
       for (const l of bom.stage1) lines.push({ materialCode: l.materialCode, materialName: l.materialName, qty: l.qtyPerBatch, uom: l.uom, stage: 1 });
@@ -328,7 +336,8 @@ function buildVouchers(productionDate, rows, byCode) {
       }
       for (const l of bom.stage2) lines.push({ materialCode: l.materialCode, materialName: l.materialName, qty: l.qtyPerBatch, uom: l.uom, stage: 2 });
     }
-    for (let b = 1; b <= batches; b++) pmrs.push({ jobBomCode: row.bomCode, batchNo: b, bomCode: row.bomCode, bomName: row.bomName, lines });
+    batchSizes(batches).forEach((q, i) => pmrs.push({ jobBomCode: row.bomCode, batchNo: i + 1, batchQty: q, bomCode: row.bomCode, bomName: row.bomName,
+      lines: q === 1 ? lines : lines.map((l) => Object.assign({}, l, { qty: +(l.qty * q).toFixed(3) })) }));
   }
   return { jobs, pmrs };
 }
@@ -337,7 +346,7 @@ function dedupeKey(productionDate, rows) {
 }
 
 // ---------- state ----------
-const state = { operator: '', date: addDays(todayIso(), 1), boms: [], byCode: {}, rows: [], loading: false, busy: false, result: null, items: [], open: {}, timer: null };
+const state = { syncedAt: null, syncing: false, operator: '', date: addDays(todayIso(), 1), boms: [], byCode: {}, rows: [], loading: false, busy: false, result: null, items: [], open: {}, timer: null };
 function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function lsSet(k, v) { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch (e) {} }
 
@@ -353,16 +362,50 @@ function showTab(t) {
 function setDate(iso) { state.date = iso; $('date').value = iso; }
 function shiftDate(n) { setDate(addDays(state.date, n)); }
 
+async function fetchBomFeed() {
+  const res = await fetch('/api/costing/bom?t=' + Date.now(), { cache: 'no-store' });
+  if (!res.ok) throw new Error('BOM feed ' + res.status);
+  const j = await res.json();
+  if (!j || !Array.isArray(j.data)) throw new Error('BOM feed returned no data');
+  return j;
+}
+function applyFeed(j) {
+  state.boms = transformBomIdeal(j.data);
+  state.byCode = Object.fromEntries(state.boms.map((b) => [b.bomCode, b]));
+  state.syncedAt = j.synced_at || null;
+  $('bomCount').textContent = state.boms.length + ' BOMs';
+  if (!state.syncing) $('syncTxt').textContent = state.syncedAt ? 'BOMs synced from PACT ' + new Date(state.syncedAt).toLocaleString() + ' · auto-sync daily 4:00 AM' : 'BOM list not synced yet';
+}
+// "Sync from PACT": queue a fresh Stage-wise BOM pull on the PACT worker (same as the Costing dashboard), then wait up
+// to ~5 min for the new snapshot and reload. The list also refreshes itself daily at 4:00 AM IST (scheduled sync).
+async function syncFromPact() {
+  if (state.syncing) return;
+  const before = state.syncedAt, t0 = Date.now();
+  state.syncing = true; $('syncBtn').disabled = true; $('planErr').textContent = ''; $('syncTxt').textContent = 'Asking PACT for the latest BOMs…';
+  try {
+    const r = await fetch('/api/sync-costing?report=bom', { method: 'POST' });
+    const q = await r.json().catch(() => ({}));
+    if (!r.ok || !q.ok) throw new Error(q.error || ('sync could not be queued (HTTP ' + r.status + ')'));
+    while (Date.now() - t0 < 5 * 60 * 1000) {
+      await new Promise((res) => setTimeout(res, 10000));
+      $('syncTxt').textContent = 'Syncing from PACT… ' + Math.round((Date.now() - t0) / 1000) + ' s (usually 1–3 min)';
+      const j = await fetchBomFeed().catch(() => null);
+      if (j && j.synced_at && j.synced_at !== before) { state.syncing = false; applyFeed(j); renderPlan(); alert('BOMs updated: ' + state.boms.length + ' BOMs from PACT.'); return; }
+      const la = j && j.last_attempt;
+      if (la && la.synced_at && la.synced_at > (before || '')) throw new Error('PACT sync failed: ' + (la.error || la.status || 'no data'));
+    }
+    throw new Error('PACT sync is taking longer than 5 minutes; the list updates on its own, reload the page later.');
+  } catch (e) { $('planErr').textContent = String(e.message || e); }
+  finally {
+    state.syncing = false; $('syncBtn').disabled = false;
+    $('syncTxt').textContent = state.syncedAt ? 'BOMs synced from PACT ' + new Date(state.syncedAt).toLocaleString() + ' · auto-sync daily 4:00 AM' : 'BOM list not synced yet';
+  }
+}
 async function loadBoms() {
   state.loading = true; $('planErr').textContent = ''; $('bomCount').textContent = 'Loading BOMs…'; renderPlan();
   try {
-    const res = await fetch('/api/costing/bom', { cache: 'no-store' });
-    if (!res.ok) throw new Error('BOM feed ' + res.status);
-    const j = await res.json();
-    if (!j || !Array.isArray(j.data)) throw new Error('BOM feed returned no data');
-    state.boms = transformBomIdeal(j.data);
-    state.byCode = Object.fromEntries(state.boms.map((b) => [b.bomCode, b]));
-    $('bomCount').textContent = state.boms.length + ' BOMs';
+    const j = await fetchBomFeed();
+    applyFeed(j);
   } catch (e) { $('planErr').textContent = String(e.message || e); $('bomCount').textContent = ''; }
   finally { state.loading = false; renderPlan(); }
 }
@@ -388,24 +431,26 @@ function renderPlan() {
   } else {
     h += '<div class="tblwrap"><table><thead><tr><th>#</th><th>BOM name</th><th>S1 Qty</th><th>UOM</th><th>S2 Qty</th><th>UOM</th><th>Sec Pack</th><th>Batches</th><th></th></tr></thead><tbody>';
     rows.forEach((r, i) => {
-      const auto = !!r.autoFromSecondaryOf, c = esc(r.bomCode);
+      const auto = !!r.autoFromSecondaryOf, c = esc(r.bomCode), b = batchCount(r.batches);
+      // S1 / S2 = TOTAL output for all batches (per-batch x batches); typing a total sets the batches to match.
+      const tot = (per) => (auto || !per ? '<td>' + fmtQty(auto ? per : 0) + '</td>'
+        : '<td><input type="number" step="any" min="0" value="' + fmtQty(per * b) + '" onchange="setBatches(\'' + c + '\',Number(this.value)/' + per + ')"></td>');
       h += '<tr class="' + (auto ? 'auto' : '') + '"><td>' + (i + 1) + '</td>' +
         '<td class="name"><div class="nm">' + esc(r.bomName) + '</div><div class="code">' + c + (auto ? ' · AUTO PACK' : '') + '</div></td>' +
-        (auto ? '<td>' + esc(r.stage1Qty) + '</td>' : '<td><input type="number" step="any" value="' + esc(r.stage1Qty) + '" onchange="patchRow(\'' + c + '\',{stage1Qty:Number(this.value)||0})"></td>') +
-        uomCell(r.stage1Qty, r.stage1Uom, r.stage1DefUom, r.bomName, r.stage1DefPer) +
-        (auto ? '<td>' + esc(r.stage2Qty) + '</td>' : '<td><input type="number" step="any" value="' + esc(r.stage2Qty) + '" onchange="patchRow(\'' + c + '\',{stage2Qty:Number(this.value)||0})"></td>') +
-        uomCell(r.stage2Qty, r.stage2Uom, r.stage2DefUom, r.bomName) +
+        tot(r.stage1Qty) + uomCell(auto ? r.stage1Qty : r.stage1Qty * b, r.stage1Uom, r.stage1DefUom, r.bomName, r.stage1DefPer) +
+        tot(r.stage2Qty) + uomCell(auto ? r.stage2Qty : r.stage2Qty * b, r.stage2Uom, r.stage2DefUom, r.bomName) +
         (auto ? '<td class="muted">—</td>' : '<td><button class="pill' + (r.secondaryPackaging ? ' yes' : '') + '" onclick="toggleSec(\'' + c + '\')">' + (r.secondaryPackaging ? 'YES' : 'NO') + '</button></td>') +
-        (auto ? '<td>' + r.batches + '</td>' : '<td><button class="bt" onclick="patchRow(\'' + c + '\',{batches:Math.max(1,' + r.batches + '-1)})">−</button><span class="bn">' + r.batches + '</span><button class="bt" onclick="patchRow(\'' + c + '\',{batches:' + r.batches + '+1})">+</button></td>') +
+        (auto ? '<td>' + fmtQty(b) + '</td>' : '<td style="white-space:nowrap"><button class="bt" title="0.5 less" onclick="if(' + b + '>0.5)setBatches(\'' + c + '\',Math.max(0.5,' + b + '-0.5))">−</button><input class="bi" type="number" step="0.5" min="0.5" value="' + fmtQty(b) + '" onchange="setBatches(\'' + c + '\',Number(this.value))"><button class="bt" title="0.5 more" onclick="setBatches(\'' + c + '\',' + b + '+0.5)">+</button></td>') +
         '<td>' + (auto ? '' : '<button class="rm" title="Remove" onclick="removeRow(\'' + c + '\')">✕</button>') + '</td></tr>';
     });
-    const pmrCount = rows.reduce((n, r) => n + Math.max(1, r.batches), 0);
-    h += '</tbody></table></div><div class="summary">Will create ' + rows.length + ' job' + (rows.length !== 1 ? 's' : '') + ' and ' + pmrCount + ' PMR' + (pmrCount !== 1 ? 's' : '') + '.</div>' +
+    const nPmr = rows.reduce((n, r) => n + pmrCount(r.batches), 0);
+    h += '</tbody></table></div><div class="summary">Will create ' + rows.length + ' job' + (rows.length !== 1 ? 's' : '') + ' and ' + nPmr + ' PMR' + (nPmr !== 1 ? 's' : '') + '.</div>' +
       '<div class="bar"><button class="btn" onclick="state.rows=[];renderPlan()">Clear</button><button class="btn prim" id="submitBtn" onclick="submitPlan()"' + (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Submitting…' : 'Submit to PACT') + '</button></div>';
   }
   body.innerHTML = h;
 }
 function patchRow(code, patch) { state.rows = state.rows.map((x) => (x.bomCode === code ? Object.assign({}, x, patch) : x)); renderPlan(); }
+function setBatches(code, v) { if (v > 0 && isFinite(v)) patchRow(code, { batches: +(+v).toFixed(3) }); else renderPlan(); }
 function removeRow(code) { state.rows = state.rows.filter((x) => x.bomCode !== code); renderPlan(); }
 function toggleSec(code) {
   const row = state.rows.find((x) => x.bomCode === code); if (!row) return;
@@ -484,7 +529,7 @@ function renderSubmitted() {
       for (const j of jobs) {
         const batches = allPmrs.filter((x) => x.jobBomCode === j.bomCode).sort((a, b) => a.batchNo - b.batchNo);
         h += '<div class="job"><div class="jn">' + esc(j.docName) + (j.isPack ? ' · pack' : '') + '</div><div class="jno">' + (jobNo[j.bomCode] ? 'Job No: ' + esc(jobNo[j.bomCode]) : 'Job No: — (pending)') + '</div>' +
-          batches.map((b) => '<div class="pmr"><span>Batch ' + b.batchNo + '</span><span><b>' + esc(pmrNo[j.bomCode + '#' + b.batchNo] || '—') + '</b></span><span>' + (b.lines || []).length + ' materials</span></div>').join('') + '</div>';
+          batches.map((b) => '<div class="pmr"><span>Batch ' + b.batchNo + (b.batchQty && b.batchQty !== 1 ? ' (' + b.batchQty + ')' : '') + '</span><span><b>' + esc(pmrNo[j.bomCode + '#' + b.batchNo] || '—') + '</b></span><span>' + (b.lines || []).length + ' materials</span></div>').join('') + '</div>';
       }
     }
     return h + '</div>';
@@ -501,6 +546,8 @@ function boot() {
   if (!state.boms.length) loadBoms(); else renderPlan();
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePicker(); });
+// A tab left open overnight picks up the 4:00 AM BOM sync when it is looked at again.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.operator && !state.syncing) fetchBomFeed().then((j) => { applyFeed(j); renderPlan(); }).catch(() => {}); });
 boot();
 </script>
 </body>
