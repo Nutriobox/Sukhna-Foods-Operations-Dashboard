@@ -1,0 +1,23 @@
+{
+  "id": "/wip/",
+  "name": "Sukhna Production",
+  "short_name": "Production",
+  "description": "WIP receipts, FG receipts and Stock Secondary Packing - Sukhna Foods.",
+  "start_url": "/wip/index.html",
+  "scope": "/wip/",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "any",
+  "background_color": "#f5f6f5",
+  "theme_color": "#0b7a3b",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "WIP receipts", "short_name": "WIP", "url": "/wip/index.html", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "FG receipts", "short_name": "FG", "url": "/wip/index.html#fg", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Stock Secondary Packing", "short_name": "Packing", "url": "/wip/index.html#sp", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}
