@@ -229,6 +229,8 @@
   #wipLock .spin{width:30px;height:30px;border:3px solid #dcfce7;border-top-color:#0b7a3b;border-radius:50%;margin:0 auto 12px;animation:wipspin .8s linear infinite}
   @keyframes wipspin{to{transform:rotate(360deg)}}
   #wipLock button{margin-top:14px}
+  /* OK in the middle of every popup (Done, errors), like "Printer is not connected" (owner 2026-12-07). */
+  #wipLock .lk > button{margin:18px auto 0;min-width:140px;justify-content:center}
   /* After printing (owner 2026-12-07): "Did the slip print?" and "Printer is not connected". */
   #wipLock .lk.ask,#wipLock .lk.noprn{padding:26px 28px 22px;min-width:340px;animation:wippop .16s ease-out}
   #wipLock .ico{width:52px;height:52px;border-radius:50%;margin:0 auto 14px;display:flex;align-items:center;justify-content:center}
