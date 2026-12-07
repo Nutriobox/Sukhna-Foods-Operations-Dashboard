@@ -6,7 +6,7 @@
  * (no login), so the page works on factory computers/phones.
  *   GET  ?date=YYYY-MM-DD[&kind=fg]  -> { ok, source:"server", entries: { "jobKey|batch": [{qty, at}] } }
  *   POST { date, kind?, entries:[{ item_code, item_name, batch, challan_wip, at? }] }
- * kind = "wip" (default, WIP receipts page) or "fg" (FG receipts page).
+ * kind = "wip" (default, WIP receipts page), "fg" (FG receipts page) or "sp" (Stock Secondary Packing).
  *        -> { ok, saved:true, count }  |  { ok:true, saved:false, source:"not_connected" }
  * POST only INSERTS validated rows (append-only); there is no edit or delete path.
  *
@@ -32,7 +32,8 @@ function json(body: unknown, status = 200) {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_ENTRIES = 50;
-const kindOf = (v: unknown) => (v === "fg" ? "fg" : "wip");
+// "sp" = Stock Secondary Packing page (owner 2026-12-05; needs sql/secondary_packing_kind.sql)
+const kindOf = (v: unknown) => (v === "fg" || v === "sp" ? v : "wip");
 
 // Production dates the page can enter: the last 10 days up to tomorrow (IST-safe margin).
 function dateAllowed(d: string): boolean {
