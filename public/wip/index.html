@@ -1192,7 +1192,7 @@
     document.getElementById('wipPrnYes').focus();
   }
   function wipPrinterNotConnected(){
-    wipLockShow('noprn', 'Printer is not connected', 'The challan is saved in PACT, but the slip did not print. Connect or switch on the printer.');
+    wipLockShow('noprn', 'Printer is not connected', 'The challan is saved' + (WK === 'wip' ? ' in PACT' : '') + ', but the slip did not print. Connect or switch on the printer.');
     var lk = document.querySelector('#wipLock .lk'); if (!lk) return;
     lk.insertAdjacentHTML('afterbegin', '<div class="ico">' + WIP_ICO_OFF + '</div>');
     lk.insertAdjacentHTML('beforeend', '<div class="acts"><button type="button" class="btn prim" id="wipPrnOk">OK</button></div>');
