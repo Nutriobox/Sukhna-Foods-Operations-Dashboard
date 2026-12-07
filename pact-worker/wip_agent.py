@@ -41,7 +41,11 @@ HERE      = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR   = os.environ.get("JOBS_SYNC_LOG_DIR", os.path.join(HERE, "logs"))
 ARM_FILE  = os.environ.get("WIP_ARM_FILE", "/opt/pact-jobpmr/ARM_WIP")
 SHOT_DIR  = os.environ.get("WIP_SHOT_DIR", os.path.join(LOG_DIR, "wip_shots"))
-QUEUE     = "wip_pact_queue"
+# FG robot (owner 2026-12-07, AWS desktop): WIP_KIND=fg takes rows from its own table
+# fg_pact_queue (sql/fg_pact_queue.sql) and wip_post.js saves them as "FG Receipt from
+# Production". Without WIP_KIND everything below is exactly the WIP robot.
+FG        = os.environ.get("WIP_KIND") == "fg"
+QUEUE     = "fg_pact_queue" if FG else "wip_pact_queue"
 STALE_MIN = int(os.environ.get("WIP_STALE_MIN", "15"))
 MAX_NOTE  = 400
 
@@ -59,7 +63,7 @@ def log(*a):
     print(line, flush=True)
     try:
         os.makedirs(LOG_DIR, exist_ok=True)
-        with open(os.path.join(LOG_DIR, "wip_agent.log"), "a", encoding="utf-8") as f:
+        with open(os.path.join(LOG_DIR, "fg_agent.log" if FG else "wip_agent.log"), "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
         pass
@@ -172,8 +176,11 @@ def hand_entered(row):
     name = (row.get("job_name") or "").strip()
     if not name:
         return None
-    rows = js.sb("GET", "pact_wip_receipts?select=job_name,entries&stage=eq.Stage%%201&batch_no=eq.%d"
-                 % int(row["batch"])) or []
+    if FG:   # FG receipts by hand: PACT "List of FG Receipt From Productions" (reports_sync.py, fg)
+        rows = js.sb("GET", "pact_fg_receipts?select=job_name,entries&batch_no=eq.%d" % int(row["batch"])) or []
+    else:
+        rows = js.sb("GET", "pact_wip_receipts?select=job_name,entries&stage=eq.Stage%%201&batch_no=eq.%d"
+                     % int(row["batch"])) or []
     # Owner 2026-12-05 ("Yes, change and post"): only a hand RFP that is NEWER than the challan
     # means "already entered by hand". An older hand RFP (Chilli Lime 10103 at 1:46 PM, challan 3
     # at 7:16 PM) is the earlier batch entry; the new challan is an extra and is posted.

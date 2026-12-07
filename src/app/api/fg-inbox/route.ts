@@ -1,0 +1,136 @@
+/**
+ * FG challans -> PACT queue (owner 2026-12-07: "build FG queue"). Same shape as /api/wip-inbox,
+ * but its own table (fg_pact_queue) and switch (env FG_PACT_QUEUE=on), so WIP is untouched.
+ * The FG robot (pact-worker/wip_agent.py with WIP_KIND=fg, AWS desktop) saves each queued
+ * challan in PACT as "FG Receipt from Production".
+ *
+ *   POST { date, kind:"fg", entries:[...] } -> saves the challans (wip_challan_entries, kind fg)
+ *        and, when the switch is on, queues them (status pending). Switch off = save only.
+ *   POST { action:"retry", entry_id }      -> failed (or never queued) challan back to pending
+ *   POST { action:"update", entry_id, qty } -> new qty while the challan is not yet in PACT.
+ *        Once PACT has it (done) the qty is changed in PACT by hand (409 "posted"): the FG robot
+ *        does not edit saved FG receipts.
+ *   GET  ?date=YYYY-MM-DD -> { ok, enabled, items: { <entry_id>: { status, pact_doc, note, qty, attempts } } }
+ * Nothing here touches PACT.
+ */
+import {
+  ENTRIES, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, fgQueueOn, fgRefFor,
+  insertEntries, json, queueFgEntries, sb, toRows, type InEntry,
+} from "@/lib/wip-entries";
+
+export const dynamic = "force-dynamic";
+
+type QRow = { entry_id: number; status: string; pact_doc: string | null; note: string | null; qty: number; attempts: number };
+
+export async function GET(req: Request) {
+  const date = new URL(req.url).searchParams.get("date") || "";
+  if (!DATE_RE.test(date)) return json({ ok: false, error: "bad_date" }, 400);
+  if (!fgQueueOn()) return json({ ok: true, enabled: false, items: {} });
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  try {
+    const r = await sb(`${FG_QUEUE}?select=entry_id,status,pact_doc,note,qty,attempts&production_date=eq.${date}&order=id.asc`);
+    if (!r.ok) return json({ ok: false, error: "unavailable" });
+    const items: Record<string, Omit<QRow, "entry_id">> = {};
+    for (const q of (await r.json()) as QRow[]) {
+      items[q.entry_id] = { status: q.status, pact_doc: q.pact_doc, note: q.note, qty: Number(q.qty), attempts: q.attempts };
+    }
+    return json({ ok: true, enabled: true, items });
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
+
+export async function POST(req: Request) {
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: true, saved: false, source: "not_connected" });
+  let body: { date?: unknown; entries?: unknown; action?: unknown; entry_id?: unknown; qty?: unknown };
+  try {
+    body = await req.json();
+  } catch {
+    return json({ ok: false, error: "bad_json" }, 400);
+  }
+  if (body?.action === "retry") return retry(Number(body.entry_id));
+  if (body?.action === "update") return update(Number(body.entry_id), Number(body.qty));
+
+  const date = typeof body?.date === "string" ? body.date : "";
+  if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
+  const rows = toRows(date, "fg", Array.isArray(body?.entries) ? (body.entries as InEntry[]) : []);
+  if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
+
+  const saved = await insertEntries(rows);
+  if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
+  const queued = fgQueueOn() ? await queueFgEntries(saved) : false;
+  return json({
+    ok: true, saved: true, count: saved.length, queued,
+    items: saved.map((r) => ({ id: r.id, ref: fgRefFor(r.id), at: isoAt(r.client_at), qty: Number(r.qty), k: `${r.job_key}|${r.batch}` })),
+  });
+}
+
+function isoAt(v: string | null) {
+  const d = v ? new Date(v) : null;
+  return d && !isNaN(d.getTime()) ? d.toISOString() : v;
+}
+
+async function entryById(id: number) {
+  const r = await sb(`${ENTRIES}?select=id,production_date,kind,job_key,job_name,batch,qty,client_at,pact_qty&id=eq.${id}`);
+  if (!r.ok) return null;
+  return ((await r.json()) as { id: number; production_date: string; kind: string; job_key: string; job_name: string | null; batch: number; qty: number; client_at: string | null; pact_qty: number | null }[])[0] || null;
+}
+async function queueRow(entryId: number) {
+  const r = await sb(`${FG_QUEUE}?select=id,status,qty,pact_doc&entry_id=eq.${entryId}`);
+  if (!r.ok) throw new Error("queue " + r.status);
+  return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null }[])[0] || null;
+}
+
+async function retry(entryId: number) {
+  if (!fgQueueOn()) return json({ ok: false, error: "disabled" }, 400);
+  if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
+  try {
+    const q = await queueRow(entryId);
+    if (!q) {
+      const e = await entryById(entryId);
+      if (!e || e.kind !== "fg") return json({ ok: false, error: "not_found" }, 404);
+      const ok = await queueFgEntries([{ ...e, qty: Number(e.qty) }]);
+      return json({ ok, status: "pending" });
+    }
+    if (q.status !== "failed") return json({ ok: true, status: q.status, unchanged: true });
+    const r = await sb(`${FG_QUEUE}?entry_id=eq.${entryId}&status=eq.failed`, {
+      method: "PATCH", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ status: "pending", note: "retry requested", updated_at: new Date().toISOString() }),
+    });
+    return json({ ok: r.ok, status: "pending" });
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
+
+async function update(entryId: number, qty: number) {
+  if (!Number.isInteger(entryId) || entryId < 1 || !Number.isFinite(qty) || qty <= 0 || qty >= 1e8) {
+    return json({ ok: false, error: "bad_input" }, 400);
+  }
+  try {
+    const e = await entryById(entryId);
+    if (!e || e.kind !== "fg") return json({ ok: false, error: "not_found" }, 404);
+    if (!dateAllowed(e.production_date)) return json({ ok: false, error: "bad_date" }, 400);
+    const q = fgQueueOn() ? await queueRow(entryId) : null;
+    if (q && q.status === "processing") return json({ ok: false, error: "busy" }, 409);
+    if (q && q.status === "done") return json({ ok: false, error: "posted", pact_doc: q.pact_doc }, 409);
+    const now = new Date().toISOString();
+    const r1 = await sb(`${ENTRIES}?id=eq.${entryId}`, {
+      method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ qty, updated_at: now }),
+    });
+    if (!r1.ok) return json({ ok: false, error: "unavailable" });
+    if (q) {
+      // Failed stays Failed with the new qty until Retry (manual retry only, as on WIP).
+      const status = q.status === "failed" ? "failed" : "pending";
+      const r2 = await sb(`${FG_QUEUE}?entry_id=eq.${entryId}&status=eq.${q.status}`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ qty, status, note: status === "failed" ? `qty changed to ${qty}; press Retry to send it to PACT` : "qty changed", updated_at: now }),
+      });
+      if (!r2.ok) return json({ ok: false, error: "unavailable" });
+      return json({ ok: true, entry_id: entryId, qty, status });
+    }
+    return json({ ok: true, entry_id: entryId, qty, status: null });
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
