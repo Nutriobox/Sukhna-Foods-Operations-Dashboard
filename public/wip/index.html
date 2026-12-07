@@ -1033,7 +1033,8 @@
       if (n >= chunks.length){ cb(ok, refused); return; }
       var c = chunks[n];
       // WIP: /api/wip-inbox saves AND queues the challan for PACT (owner 2026-12-04); FG: save only.
-      fetch(kind === 'wip' ? '/api/wip-inbox' : '/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
+      // FG (owner 2026-12-07): /api/fg-inbox saves and, when FG_PACT_QUEUE is on, queues for the FG robot.
+      fetch(kind === 'wip' ? '/api/wip-inbox' : kind === 'fg' ? '/api/fg-inbox' : '/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ date: date, kind: kind, entries: c.map(function(x){
           var p = x.k.lastIndexOf('|');
           return { item_code: x.k.slice(0, p), item_name: x.name || null, batch: Number(x.k.slice(p + 1)), challan_wip: Number(x.qty), at: x.at,
@@ -1112,18 +1113,25 @@
   /* ---- PACT queue status per challan (owner 2026-12-04; /api/wip-inbox, robot wip_agent.py) ----
      Pending -> Processing -> Done (RFP no.) | Failed (+ Retry). Edit changes the qty; the robot
      then edits the SAME PACT voucher. Shown only when the queue is switched on (WIP only). */
-  var wipQueueAll = {};   // date -> { enabled, items: { entry_id: {status, pact_doc, note, qty, attempts} } }
+  // FG has its own queue (owner 2026-12-07, /api/fg-inbox, table fg_pact_queue); keyed per kind.
+  var wipQueueAll = {};   // kind|date -> { enabled, items: { entry_id: {status, pact_doc, note, qty, attempts} } }
+  function wkQueued(){ return WK === 'wip' || WK === 'fg'; }
+  function wkInbox(){ return WK === 'fg' ? '/api/fg-inbox' : '/api/wip-inbox'; }
+  function wipQd(date){ return wipQueueAll[WK + '|' + date]; }
   function wipQ(e){
-    var d = wipQueueAll[wipCurrentDate];
-    return (WK === 'wip' && d && d.enabled && e && e.id) ? (d.items[e.id] || null) : null;
+    var d = wipQd(wipCurrentDate);
+    return (wkQueued() && d && d.enabled && e && e.id) ? (d.items[e.id] || null) : null;
   }
-  function wipQueueOn(){ var d = wipQueueAll[wipCurrentDate]; return WK === 'wip' && !!(d && d.enabled); }
+  function wipQueueOn(){ var d = wipQd(wipCurrentDate); return wkQueued() && !!(d && d.enabled); }
+  // Punched comes only from PACT (+ robot saves): always on WIP; on FG once its queue is on.
+  function wkPactOnly(){ return WK === 'wip' || (WK === 'fg' && wipQueueOn()); }
   function wipQueueLoad(date, cb){
-    if (WK !== 'wip'){ if (cb) cb(); return; }
-    fetch('/api/wip-inbox?date=' + encodeURIComponent(date), { cache: 'no-store' })
+    if (!wkQueued()){ if (cb) cb(); return; }
+    var kind = WK;
+    fetch((kind === 'fg' ? '/api/fg-inbox' : '/api/wip-inbox') + '?date=' + encodeURIComponent(date), { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); })
       .catch(function(){ return null; })
-      .then(function(d){ if (d && d.ok) wipQueueAll[date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); });
+      .then(function(d){ if (d && d.ok) wipQueueAll[kind + '|' + date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); });
   }
   function wipQBadge(e, onRfp){
     if (!wipQueueOn() || !e || !e.id) return '';
@@ -1140,7 +1148,8 @@
     if (q.status === 'done' && /skipped by owner/i.test(q.note || '')) return ' <span class="qs qn" title="' + esc(q.note) + '">PACT: Skipped (not posted)</span>';
     var doc = (q.pact_doc && !onRfp) ? ' &middot; ' + wipRfpShort(q.pact_doc) : '';
     if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + doc + ' (not posted again)</span>';
-    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Done' + doc + '</span>' + edit;
+    // FG: the robot does not edit a saved FG receipt, so no Edit once it is in PACT.
+    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Done' + doc + '</span>' + (WK === 'fg' ? '' : edit);
     // Owner 2026-12-05: manual Retry only (the robot never tries a Failed challan again by itself).
     return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit;
   }
@@ -1161,13 +1170,13 @@
     if (!last) return { ready: false, why: 'Submit a challan first' };
     rows.forEach(function(r){ r.entries.forEach(function(e){
       if (e.at !== last) return;
-      if (WK === 'wip'){
+      if (wkPactOnly()){
         var q = wipQ(e);
         if (!q || q.status !== 'done' || !q.pact_doc){ waiting = true; return; }
       } else if (!e.synced && !e.id){ waiting = true; return; }
       out.push({ product: wipProductName(r.name), qty: Number(e.qty), unit: r.unit || '', at: e.at, batch: 'Batch ' + r.batch });
     }); });
-    if (waiting || !out.length) return { ready: false, why: WK === 'wip' ? 'Waiting for the PACT RFP number' : 'Waiting for the save' };
+    if (waiting || !out.length) return { ready: false, why: wkPactOnly() ? 'Waiting for the PACT number' : 'Waiting for the save' };
     return { ready: true, lines: out };
   }
   function wipJobPrintButtons(){
@@ -1199,7 +1208,7 @@
     document.getElementById('wipPrnYes').focus();
   }
   function wipPrinterNotConnected(){
-    wipLockShow('noprn', 'Printer is not connected', 'The challan is saved' + (WK === 'wip' ? ' in PACT' : '') + ', but the slip did not print. Connect or switch on the printer.');
+    wipLockShow('noprn', 'Printer is not connected', 'The challan is saved' + (wkPactOnly() ? ' in PACT' : '') + ', but the slip did not print. Connect or switch on the printer.');
     var lk = document.querySelector('#wipLock .lk'); if (!lk) return;
     lk.insertAdjacentHTML('afterbegin', '<div class="ico">' + WIP_ICO_OFF + '</div>');
     lk.insertAdjacentHTML('beforeend', '<div class="acts"><button type="button" class="btn prim" id="wipPrnOk">OK</button></div>');
@@ -1248,7 +1257,7 @@
       if (res.away){ wipLockShow('ok', 'Saved', res.msg, true); return; }
       var ids = [];
       wipJobRows.forEach(function(r){ if (r.j === jIdx) r.entries.forEach(function(e){ if (e.at === res.at && e.id) ids.push(e.id); }); });
-      if (!(WK === 'wip' && wipQueueOn())){
+      if (!wipQueueOn()){
         // FG / PACT queue off: submitted = saved; print now.
         var lines = []; wipJobRows.forEach(function(r){ if (r.j === jIdx) r.entries.forEach(function(e){ if (e.at === res.at) lines.push(wipSlipLine(r, e)); }); });
         wipLockPrint(lines); return;
@@ -1305,7 +1314,7 @@
     var f = wipRowOfEntry(id), date = wipCurrentDate;
     wipLockBusy = true;
     wipLockShow('busy', 'Submitting&hellip;', 'Sending this challan to PACT again&hellip;');
-    fetch('/api/wip-inbox', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'retry', entry_id: id }) })
+    fetch(wkInbox(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'retry', entry_id: id }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok)){ wipQMsg(f && f.r, 'Could not retry; try again.'); wipLockShow('err', 'Retry failed', 'The server did not take the retry. Nothing was sent or printed; try again.', true); return; }
@@ -1320,21 +1329,22 @@
     var n = Number(v);
     if (!isFinite(n) || n <= 0){ wipQMsg(f.r, 'Qty must be more than 0.'); return; }
     var date = wipCurrentDate;
-    fetch('/api/wip-inbox', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'update', entry_id: id, qty: n }) })
+    fetch(wkInbox(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'update', entry_id: id, qty: n }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (d && d.ok){
           f.e.qty = n;
           var srv = wipServer[date]; if (srv && srv !== 'loading') Object.keys(srv).forEach(function(k){ srv[k].forEach(function(x){ if (x.id === id) x.qty = n; }); });
           wipQMsg(f.r, d.status === 'failed' ? 'Challan changed to ' + n + '. Press Retry to send it to PACT.' : 'Challan changed to ' + n + '. PACT will be updated.');
-        } else wipQMsg(f.r, d && d.error === 'busy' ? 'PACT is saving this challan right now; edit again in a minute.' : 'Could not change the challan; try again.');
+        } else wipQMsg(f.r, d && d.error === 'busy' ? 'PACT is saving this challan right now; edit again in a minute.'
+          : d && d.error === 'posted' ? 'Already in PACT' + (d.pact_doc ? ' as ' + d.pact_doc : '') + '; change it in PACT by hand.' : 'Could not change the challan; try again.');
         wipQueueLoad(date, wipJobRefreshLists);
       });
   }
   // While anything is Pending / Processing, refresh the statuses every 10 s.
   setInterval(function(){
     if (!wipJobMode || !wipQueueOn() || document.hidden) return;
-    var d = wipQueueAll[wipCurrentDate], busy = Object.keys(d.items).some(function(k){ var s = d.items[k].status; return s === 'pending' || s === 'processing'; });
+    var d = wipQd(wipCurrentDate), busy = Object.keys(d.items).some(function(k){ var s = d.items[k].status; return s === 'pending' || s === 'processing'; });
     if (busy) wipQueueLoad(wipCurrentDate, wipJobRefreshLists);
   }, 10000);
   function wipJobEntries(v){ return Array.isArray(v) ? v.filter(function(e){ return e && isFinite(Number(e.qty)); }) : []; }
@@ -1364,7 +1374,7 @@
   // before the PACT report sync (every 30 min) lists it; once the report has that RFP number,
   // PACT's own total is used and it is not counted twice. Hand-entered / skipped challans never count.
   function wipRobotRfps(r){
-    if (WK !== 'wip') return [];
+    if (!wkPactOnly()) return [];
     var seen = {}, out = [];
     r.entries.forEach(function(e){
       var q = wipQ(e);
@@ -1378,7 +1388,7 @@
   }
   function wipJobPunched(i){
     var r = wipJobRows[i];
-    if (WK !== 'wip') return (r.pact !== null ? r.pact : 0) + r.entries.reduce(function(s, e){ return s + (wipEntryCounts(r, e) ? Number(e.qty) : 0); }, 0);
+    if (!wkPactOnly()) return (r.pact !== null ? r.pact : 0) + r.entries.reduce(function(s, e){ return s + (wipEntryCounts(r, e) ? Number(e.qty) : 0); }, 0);
     return (r.pact !== null ? r.pact : 0) + wipRobotRfps(r).reduce(function(s, x){ return s + x.qty; }, 0);
   }
   function wipJobTyped(i){ var r = wipJobRows[i], v = wipJobVal(i); return (r.dirty && v !== null && isFinite(v) && v > 0) ? v : 0; }
@@ -1412,7 +1422,7 @@
     var shown = wipShownEntries(r), byDoc = {}, rest = [];
     var docs = {}; (r.rfps || []).forEach(function(c){ if (c && c.doc) docs[c.doc] = true; }); robo.forEach(function(x){ docs[x.doc] = true; });
     shown.forEach(function(e){
-      var n = shown.indexOf(e), q = WK === 'wip' ? wipQ(e) : null;   // same Challan numbers as before
+      var n = shown.indexOf(e), q = wkPactOnly() ? wipQ(e) : null;   // same Challan numbers as before
       if (q && q.status === 'done' && q.pact_doc && docs[q.pact_doc]) (byDoc[q.pact_doc] = byDoc[q.pact_doc] || []).push({ e: e, n: n });
       else rest.push({ e: e, n: n });
     });
@@ -1420,7 +1430,7 @@
     var lines = (r.rfps || []).map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') + wipRfpTime(c) + tail(c.doc) }; })
       .concat(robo.map(function(x){ return { qty: x.qty, note: wipRfpShort(x.doc) + ' &middot; <span title="Saved in PACT by the robot; PACT report not synced yet">just posted</span>' + tail(x.doc) }; }));
     var restHtml = rest.length ? '<div class="chl' + (lines.length ? ' unlist' : '') + '">' + rest.map(function(x){
-      var counted = WK !== 'wip' && wipEntryCounts(r, x.e);
+      var counted = !wkPactOnly() && wipEntryCounts(r, x.e);
       return '<div class="' + (counted ? '' : 'unl') + '"><b>' + Number(x.e.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + '</b>'
         + (r.unit ? ' <span class="mut">' + r.unit + '</span>' : '') + ' <span class="mut chn">' + wipChallanMeta(x.e, x.n, false) + '</span></div>';
     }).join('') + '</div>' : '';
@@ -1443,13 +1453,13 @@
           note = 'PACT &middot; ' + ((r.pact !== null ? r.pactDocs : 0) + robo.length) + (WK === 'fg' ? ' FGRN' : WK === 'sp' ? ' doc' : ' RFP');
         var lists = wipPunchedLists(r, robo);
         var pct = r.ideal !== null ? wipPct(punched, r.ideal) : null;
-        if (WK !== 'wip' && r.pact === null && r.entries.length) note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's');
-        pc.innerHTML = (r.pact !== null || robo.length || (WK !== 'wip' && (punched || r.entries.length)))
+        if (!wkPactOnly() && r.pact === null && r.entries.length) note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's');
+        pc.innerHTML = (r.pact !== null || robo.length || (!wkPactOnly() && (punched || r.entries.length)))
           ? '<div class="pq">' + wipQty(punched, r.unit) + '</div>'
             + (pct !== null ? '<div class="mbar' + (pct > 100 ? ' over' : pct >= 100 ? ' full' : '') + '"><i style="width:' + Math.min(pct, 100) + '%"></i></div>' : '')
             + (note ? '<div class="pnote">' + note + (pct !== null ? ' &middot; ' + pct + '%' : '') + '</div>' : '')
             + lists.rfp + lists.rest
-          : '<span class="mut">&mdash;</span>' + (WK === 'wip' && r.entries.length ? '<div class="pnote">not in PACT yet</div>' : '') + lists.rest;
+          : '<span class="mut">&mdash;</span>' + (wkPactOnly() && r.entries.length ? '<div class="pnote">not in PACT yet</div>' : '') + lists.rest;
       }
       var wc = r.wip ? document.getElementById('jwip-' + i) : null;
       if (wc) wc.innerHTML = wkWipCell(r, punched || 0, typed);

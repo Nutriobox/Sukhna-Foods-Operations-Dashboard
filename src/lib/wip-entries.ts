@@ -79,6 +79,29 @@ export async function insertEntries(rows: EntryRow[]): Promise<(EntryRow & { id:
   }
 }
 
+/* ---- FG queue (owner 2026-12-07): its own table so the WIP robot never sees FG rows. ---- */
+export const FG_QUEUE = "fg_pact_queue";
+/** Saving FG challans into PACT is switched on by env FG_PACT_QUEUE=on (Vercel), apart from WIP. */
+export const fgQueueOn = () => process.env.FG_PACT_QUEUE === "on";
+export const fgRefFor = (entryId: number) => `DASH-FG-${entryId}`;
+
+/** Queue rows for saved FG entries (one per entry; a repeat is ignored thanks to unique entry_id). */
+export async function queueFgEntries(saved: (EntryRow & { id: number })[]): Promise<boolean> {
+  const q = saved.filter((r) => r.kind === "fg").map((r) => ({
+    entry_id: r.id, ref: fgRefFor(r.id), kind: "fg", production_date: r.production_date,
+    job_key: r.job_key, job_name: r.job_name, batch: r.batch, qty: r.qty, status: "pending",
+  }));
+  if (!q.length) return true;
+  try {
+    const res = await sb(`${FG_QUEUE}?on_conflict=entry_id`, {
+      method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify(q),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /** Queue rows for saved WIP entries (one per entry; a repeat is ignored thanks to unique entry_id). */
 export async function queueEntries(saved: (EntryRow & { id: number })[]): Promise<boolean> {
   const q = saved.filter((r) => r.kind === "wip").map((r) => ({

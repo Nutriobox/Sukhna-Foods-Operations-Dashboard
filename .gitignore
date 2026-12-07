@@ -50,3 +50,4 @@ pact-*-steps.js
 pact-worker/local-chrome/
 pact-worker/ARM_WIP
 pact-worker/run-output/
+pact-worker/ARM_FG
