@@ -128,6 +128,52 @@ def map_returns(rows, stamp):
     return list(out.values())
 
 
+DRY_TABLE = "pact_dry_store_balance"
+DRY_COLS = ("job_name", "production_date", "last_production_date", "batches", "batches_produced", "product_code",
+            "product_name", "units", "issued", "used", "excess", "balance", "produced", "status",
+            "issue_nos", "production_nos", "excess_nos")
+
+
+def map_dry(rows, stamp):
+    """Dry-store balance rows (one per job + item, all batches) from the Process Flow read."""
+    out = {}
+    for r in rows or []:
+        job = (r.get("job_name") or "").strip()
+        code = (r.get("product_code") or "").strip()
+        date = r.get("production_date")
+        if not job or not code or not date:
+            continue
+        row = {k: r.get(k) for k in DRY_COLS}
+        row.update(job_name=job, product_code=code, last_production_date=r.get("last_production_date") or date,
+                   batches=int(r.get("batches") or 0), batches_produced=int(r.get("batches_produced") or 0),
+                   produced=bool(r.get("produced")), issue_nos=r.get("issue_nos") or [],
+                   production_nos=r.get("production_nos") or [], excess_nos=r.get("excess_nos") or [],
+                   synced_at=stamp)
+        out[(job, code)] = row
+    return list(out.values())
+
+
+def apply_dry(rep):
+    """Write the dry-store balance that rides on the Process Flow read. Never affects the jobs
+    list: errors are only logged and returned as a note."""
+    if rep.get("dry_error"):
+        return "dry store NOT read (%s)" % rep["dry_error"][:120]
+    if rep.get("dry") is None:
+        return ""
+    stamp = utc_now()
+    rows = map_dry(rep.get("dry"), stamp)
+    try:
+        for i in range(0, len(rows), 500):
+            js.sb("POST", "%s?on_conflict=job_name,product_code" % DRY_TABLE, body=rows[i:i + 500],
+                  headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
+        js.sb("DELETE", "%s?production_date=gte.%s&production_date=lte.%s&synced_at=lt.%s" % (
+            DRY_TABLE, rep["from"], rep["to"], urllib.parse.quote(stamp)), headers={"Prefer": "return=minimal"})
+        return "dry store %d item rows" % len(rows)
+    except Exception as e:   # table not created yet, or Supabase down: jobs list stays OK
+        js.log("reports dry store: %s" % e)
+        return "dry store NOT saved (%s)" % str(e)[:120]
+
+
 def map_rows(kind, rows, stamp):
     if kind == "process_flow":
         return map_process_flow(rows, stamp)
@@ -208,6 +254,10 @@ def apply_payload(payload, kinds=KINDS):
         except Exception as e:
             result[kind] = ("error", len(rows), "supabase: %s" % str(e)[:300])
             continue
+        if kind == "process_flow":
+            note = apply_dry(rep)
+            if note:
+                result[kind] = ("ok", len(rows), result[kind][2] + ", " + note)
         if rep.get("files"):
             try:
                 n = upload_date_files(rep["files"])

@@ -197,6 +197,47 @@ class ReportsSyncTest(unittest.TestCase):
         rs.carry_seen("fg", rows, "2026-12-01", "t1")
         self.assertNotIn("seen", rows[0]["entries"][0])
 
+    # ---- dry-store balance riding on the Process Flow read (owner 2026-12-08) ----
+    def _pf(self, **extra):
+        rep = {"ok": True, "from": "2026-12-03", "to": "2026-12-08", "lines": 3,
+               "rows": [{"job_name": "J", "batch": "Batch 1", "production_date": "2026-12-07"}]}
+        rep.update(extra)
+        return rs.apply_payload(self.payload(process_flow=rep), ("process_flow",))
+
+    def test_dry_rows_upserted_then_window_cleared(self):
+        dry = [{"job_name": "J", "production_date": "2026-12-07", "batches": 2, "batches_produced": 2, "product_code": "RM0002",
+                "product_name": "Salt", "units": "Gms", "issued": 1000, "used": 700, "excess": 100, "balance": 200,
+                "produced": True, "status": "to_return", "issue_nos": ["SIP-1"], "production_nos": ["ITP-1"], "excess_nos": []}]
+        res = self._pf(dry=dry)
+        self.assertEqual(res["process_flow"][0], "ok")
+        self.assertIn("dry store 1 item rows", res["process_flow"][2])
+        dc = [c for c in self.c.calls if "pact_dry_store_balance" in c[1]]
+        self.assertEqual([c[0] for c in dc], ["POST", "DELETE"])
+        self.assertIn("on_conflict=job_name,product_code", dc[0][1])
+        self.assertEqual(dc[0][2][0]["batches"], 2)
+        self.assertEqual(dc[0][2][0]["last_production_date"], "2026-12-07")
+        self.assertEqual(dc[0][2][0]["balance"], 200)
+        self.assertEqual(dc[0][2][0]["status"], "to_return")
+        self.assertIn("production_date=gte.2026-12-03", dc[1][1])
+        self.assertIn("production_date=lte.2026-12-08", dc[1][1])
+
+    def test_dry_table_missing_keeps_jobs_list_ok(self):
+        self.c.fail_on = "pact_dry_store_balance"
+        res = self._pf(dry=[{"job_name": "J", "production_date": "2026-12-07", "product_code": "RM1"}])
+        self.assertEqual(res["process_flow"][0], "ok")
+        self.assertIn("dry store NOT saved", res["process_flow"][2])
+        self.assertTrue(any(c[1].startswith("pact_process_flow_cache?on_conflict") for c in self.c.calls))
+
+    def test_dry_read_error_writes_nothing(self):
+        res = self._pf(dry_error="needs the 36-column report")
+        self.assertEqual(res["process_flow"][0], "ok")
+        self.assertIn("dry store NOT read", res["process_flow"][2])
+        self.assertFalse(any("pact_dry_store_balance" in c[1] for c in self.c.calls))
+
+    def test_no_dry_key_no_dry_calls(self):
+        self._pf()
+        self.assertFalse(any("pact_dry_store_balance" in c[1] for c in self.c.calls))
+
 
 if __name__ == "__main__":
     unittest.main()
