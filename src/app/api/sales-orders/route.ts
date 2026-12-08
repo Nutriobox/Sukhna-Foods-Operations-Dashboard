@@ -14,6 +14,9 @@ import { NextResponse } from "next/server";
  * the Honeywell list show EVERY factory sales order — posted and non-posted —
  * with no app rebuild needed. Server-side (service key) — no keys in the app.
  *
+ * PostgREST caps a single response at 1000 rows, so both lists are paged via the
+ * Range header to return the whole set.
+ *
  *  GET /api/sales-orders        -> { ok, orders: [{id, vendor, soNumber, soDate, status, itemCount}] }
  *  GET /api/sales-orders?id=NN  -> { ok, order: {..., items:[{code,name,qty,unit,rate}]} }
  *  GET /api/sales-orders?so=XX  -> { ok, order: {..., items:[...]} }  (falls back to all_sales_orders)
@@ -22,6 +25,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,OPTIONS" };
+const PAGE = 1000;
 
 function creds() {
   const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, "");
@@ -31,6 +35,22 @@ function creds() {
 function headers() {
   const { key } = creds();
   return { apikey: key as string, Authorization: `Bearer ${key}` };
+}
+
+/** Fetch every row of a PostgREST query, paging past the 1000-row cap with Range. */
+async function fetchAll(urlStr: string): Promise<Array<Record<string, unknown>>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (let from = 0; ; from += PAGE) {
+    const r = await fetch(urlStr, {
+      headers: { ...headers(), "Range-Unit": "items", Range: `${from}-${from + PAGE - 1}` },
+      cache: "no-store",
+    });
+    const rows = (await r.json()) as unknown;
+    if (!Array.isArray(rows)) { if (from === 0) throw new Error("bad response"); break; }
+    out.push(...(rows as Array<Record<string, unknown>>));
+    if (rows.length < PAGE) break;
+  }
+  return out;
 }
 
 // Map an all_sales_orders item {product, ordered, delivered, pending} to the
@@ -106,9 +126,8 @@ export async function GET(req: Request) {
     }
 
     // ---- LIST: pending/partial (scannable) + fully-dispatched (locked) ----
-    const r = await fetch(`${base}?select=id,vendor_name,so_number,so_date,status,items&order=created_at.desc`, { headers: headers(), cache: "no-store" });
-    const rows = (await r.json()) as Array<Record<string, unknown>>;
-    const orders = (Array.isArray(rows) ? rows : []).map((o) => ({
+    const rows = await fetchAll(`${base}?select=id,vendor_name,so_number,so_date,status,items&order=created_at.desc`);
+    const orders = rows.map((o) => ({
       id: o.id, vendor: o.vendor_name, soNumber: o.so_number, soDate: o.so_date, status: o.status,
       itemCount: Array.isArray(o.items) ? o.items.length : 0,
     }));
@@ -117,12 +136,8 @@ export async function GET(req: Request) {
     const have = new Set<string>();
     for (const o of orders) if (o.soNumber != null) have.add(String(o.soNumber));
     try {
-      const ra = await fetch(
-        `${allBase}?status=eq.dispatched&select=id,customer,so_number,items&order=so_number.desc`,
-        { headers: headers(), cache: "no-store" }
-      );
-      const arows = (await ra.json()) as Array<Record<string, unknown>>;
-      for (const a of Array.isArray(arows) ? arows : []) {
+      const arows = await fetchAll(`${allBase}?status=eq.dispatched&select=id,customer,so_number,items&order=so_number.desc`);
+      for (const a of arows) {
         const son = a.so_number == null ? "" : String(a.so_number);
         if (!son || have.has(son)) continue;
         have.add(son);

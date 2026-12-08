@@ -7,6 +7,8 @@ import { NextResponse } from "next/server";
  * delivered / pending quantities and a status of pending | partial | dispatched.
  *
  * Powers the dashboard's "Sales Order Register" page. Server-side (service key).
+ * PostgREST caps a single response at 1000 rows, so the list is fetched in pages
+ * via the Range header to return the WHOLE register.
  *
  *  GET /api/all-sales-orders        -> { ok, synced, counts, orders: [{soNumber, customer, ordered, delivered, pending, status, items}] }
  *  GET /api/all-sales-orders?so=XX  -> { ok, order: {soNumber, customer, ordered, delivered, pending, status, items} }
@@ -15,6 +17,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,OPTIONS" };
+const PAGE = 1000;
 
 function creds() {
   const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, "");
@@ -26,6 +29,22 @@ function headers() {
   return { apikey: key as string, Authorization: `Bearer ${key}` };
 }
 function num(v: unknown): number { const n = Number(v); return Number.isFinite(n) ? n : 0; }
+
+/** Fetch every row of a PostgREST query, paging past the 1000-row cap with Range. */
+async function fetchAll(urlStr: string): Promise<Array<Record<string, unknown>>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (let from = 0; ; from += PAGE) {
+    const r = await fetch(urlStr, {
+      headers: { ...headers(), "Range-Unit": "items", Range: `${from}-${from + PAGE - 1}` },
+      cache: "no-store",
+    });
+    const rows = (await r.json()) as unknown;
+    if (!Array.isArray(rows)) { if (from === 0) throw new Error("bad response"); break; }
+    out.push(...(rows as Array<Record<string, unknown>>));
+    if (rows.length < PAGE) break;
+  }
+  return out;
+}
 
 function mapRow(o: Record<string, unknown>) {
   return {
@@ -57,14 +76,9 @@ export async function GET(req: Request) {
       return NextResponse.json({ ok: true, order: mapRow(o) }, { headers: CORS });
     }
 
-    const r = await fetch(
-      `${base}?select=so_number,customer,ordered_qty,delivered_qty,pending_qty,status,items,synced_at&order=so_number.desc`,
-      { headers: headers(), cache: "no-store" }
+    const rows = await fetchAll(
+      `${base}?select=so_number,customer,ordered_qty,delivered_qty,pending_qty,status,items,synced_at&order=so_number.desc`
     );
-    const rows = (await r.json()) as Array<Record<string, unknown>>;
-    if (!Array.isArray(rows)) {
-      return NextResponse.json({ ok: false, error: "Sales order register not available yet." }, { status: 500, headers: CORS });
-    }
     const orders = rows.map(mapRow);
     const counts: Record<string, number> = { all: orders.length, pending: 0, partial: 0, dispatched: 0 };
     let synced: unknown = null;
