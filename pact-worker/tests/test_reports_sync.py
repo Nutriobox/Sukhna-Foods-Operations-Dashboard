@@ -55,6 +55,30 @@ class ReportsSyncTest(unittest.TestCase):
         self.assertIn("last_doc_date=lte.2026-12-03", p2)
         self.assertIn("synced_at=lt.", p2)
 
+    def test_mat_return_upsert_then_delete_window(self):
+        row = {"doc_no": "MRT-26-27/288", "doc_date": "2026-11-19", "product_code": "RM0132", "stage": "Stage 1",
+               "product_name": "Caramel Color", "units": "Gms", "qty": 50, "value": 2.5, "unit_price": 0.05, "lines": 5,
+               "lots": [{"lot": "RD0041/15042601", "qty": 50}], "batch_label": "Batch 2", "batch_no": 2,
+               "bom": "WHOLE WHEAT CHICKEN MOMOS (32G/16 PCS)", "production_order": None, "warehouse": "De-Canting Area"}
+        res = rs.apply_payload(self.payload(mat_return={"ok": True, "from": "2026-11-07", "to": "2026-12-08", "lines": 5, "rows": [row, dict(row, doc_no="")]}), ("mat_return",))
+        self.assertEqual(res["mat_return"][0], "ok")
+        (m1, p1, b1), (m2, p2, _) = self.c.calls
+        self.assertTrue(p1.startswith("pact_material_returns?on_conflict=doc_no,product_code,stage"))
+        self.assertEqual(len(b1), 1)
+        self.assertEqual((b1[0]["qty"], b1[0]["lines"], b1[0]["bom"]), (50, 5, row["bom"]))
+        self.assertEqual(m2, "DELETE")
+        self.assertIn("doc_date=gte.2026-11-07", p2)
+        self.assertIn("doc_date=lte.2026-12-08", p2)
+
+    def test_mat_return_empty_window_is_ok_and_writes_nothing(self):
+        res = rs.apply_payload(self.payload(mat_return={"ok": True, "from": "a", "to": "b", "rows": []}), ("mat_return",))
+        self.assertEqual(res["mat_return"][0], "ok")
+        self.assertEqual(self.c.calls, [])
+
+    def test_empty_receipts_still_an_error(self):
+        res = rs.apply_payload(self.payload(fg={"ok": True, "from": "a", "to": "b", "rows": []}), ("fg",))
+        self.assertEqual(res["fg"][0], "error")
+
     def test_wip_key_includes_stage(self):
         r = dict(FG_ROW, product_code="WP0047", stage="Stage 1")
         rows = rs.map_receipts([r, dict(r, stage="Stage 2")], "wip", "t")

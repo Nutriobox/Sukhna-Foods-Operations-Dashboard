@@ -3,6 +3,7 @@
 //   process_flow  10247 Process Flow Report                    (jobs list, last PFR_DAYS days)
 //   wip           10207 List of Receipt From Production - WIP  (Punched WIP, last RCPT_DAYS days)
 //   fg            10208 List of FG Receipt From Productions     (Punched FG,  last RCPT_DAYS days)
+//   mat_return    10210 List of Material Return to Stores       (returns,     last RETURN_DAYS days)
 //
 // Path in PACT (same clicks as a person, captured 2026-12-03): BI > List of Reports, type the
 // report name in the list's search box, double-click it, set Doc Date From / To in the filter
@@ -16,7 +17,8 @@
 // ok is true when at least one report was read. Each report is independent: one failing does
 // not stop the others.
 // Run on the worker:  node --env-file=/opt/pact-worker/.env reports_read.js [process_flow] [wip] [fg]
-// Env (optional): PFR_DAYS (default 5), RCPT_DAYS (default 9), REPORT_WAIT_MS (default 240000), HEADED=1.
+// Env (optional): PFR_DAYS (default 5), RCPT_DAYS (default 9), RETURN_DAYS (default 31),
+//                 REPORT_WAIT_MS (default 240000), HEADED=1.
 
 const path = require('path');
 const fs = require('fs');
@@ -26,6 +28,8 @@ const R = require('./lib/pact-reports');
 
 const PFR_DAYS = Number(process.env.PFR_DAYS || 5);
 const RCPT_DAYS = Number(process.env.RCPT_DAYS || 9);
+const RETURN_DAYS = Number(process.env.RETURN_DAYS || 31);
+const DAYS = { process_flow: PFR_DAYS, mat_return: RETURN_DAYS };
 const WAIT_MS = Number(process.env.REPORT_WAIT_MS || 240000);
 const log = (...a) => console.error(...a);
 const body = (req) => { try { return JSON.parse(req.postData() || '{}'); } catch { return {}; } };
@@ -219,7 +223,7 @@ async function readOne(kind, from, to, outDir) {
   const reports = {};
   const blocked = [], login = [];
   for (const kind of kinds) {
-    const from = PF.istDay(-(kind === 'process_flow' ? PFR_DAYS : RCPT_DAYS));
+    const from = PF.istDay(-(DAYS[kind] || RCPT_DAYS));
     try {
       const { rep, sess } = await readOne(kind, from, to, outDir);
       reports[kind] = rep;
