@@ -83,10 +83,8 @@
   /* --- Material Return to Store (PACT report 10210, read-only) --- */
   .mrd{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:var(--mut)}
   .mrd input{font:inherit;font-size:13px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
-  .mrday{font-size:12px;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:#9aa29b;margin:18px 0 8px}
-  .mrv .hd .tag{font-size:11.5px;font-weight:600;color:var(--brand-d);background:var(--brand-tint);border:1px solid #cfe5d7;border-radius:999px;padding:2px 9px}
-  .mrv .wtab td.n,.mrv .wtab th.n{text-align:right;font-variant-numeric:tabular-nums}
-  .mrv .lots{font-size:11.5px;color:var(--mut);line-height:1.35}
+  .mrlots{font-size:11.5px;color:var(--mut);line-height:1.35}
+  .jtab .mrval{color:var(--mut);font-weight:600;margin-left:6px}
   svg{display:block}
   /* --- WIP entry screen (sample data, local draft only) --- */
   .datebar{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 4px}
@@ -452,18 +450,35 @@
       </section>
 
       <section id="view-matreturn" class="view">
+
+      <!-- ===== PAGE 1: returns list (date folders, Jobs-screen style) ===== -->
+      <div id="mrListPage">
         <div class="crumbs">Production / Material Return to Store</div>
-        <div class="h2">Material Return to Store</div>
-        <p class="foot" style="margin:8px 0 4px">Material returned from production to the store, as posted in PACT (report <i>List of Material Return to Stores</i>, vouchers MRT-&hellip;). Read-only.</p>
-        <div class="toolbar">
+        <div class="h2">Returns <span class="chip">PACT &middot; read-only</span></div>
+        <div id="mrSource" class="foot" style="margin:4px 0 0"></div>
+        <div class="jtoolbar">
+          <div class="search" style="max-width:340px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg><input id="mrQ" oninput="mrRenderList()" placeholder="Search voucher, BOM, batch or item"></div>
           <label class="mrd">From <input type="date" id="mrFrom" onchange="mrLoad()"></label>
           <label class="mrd">To <input type="date" id="mrTo" onchange="mrLoad()"></label>
-          <div class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg><input id="mrQ" placeholder="Search voucher, item, BOM or batch" oninput="mrRender()"></div>
-          <button class="btn" onclick="mrLoad()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Refresh</button>
+          <button class="btn" onclick="mrRefresh()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Refresh</button>
+          <span class="refreshnote" id="mrRefreshNote"></span>
         </div>
-        <div id="mrNote" class="fnote" style="display:none"></div>
-        <div id="mrStats" class="cards3" style="display:none"></div>
-        <div id="mrList"><div class="empty">Loading material returns&hellip;</div></div>
+        <div id="mrUnavailable" class="empty" style="display:none"></div>
+        <table class="jtab" id="mrTable">
+          <thead><tr><th>Code</th><th>Name (BOM)</th><th>Batch No.</th><th>Items returned</th><th>Return Date</th></tr></thead>
+          <tbody id="mrBody"></tbody>
+        </table>
+        <p class="foot" id="mrFoot" style="margin-top:10px"></p>
+      </div>
+
+      <!-- ===== PAGE 2: one return voucher ===== -->
+      <div id="mrDocPage" style="display:none">
+        <button class="btn" style="margin-bottom:12px" onclick="location.hash='#mr'"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg> Back to returns</button>
+        <div class="crumbs">Production / Material Return to Store / <span id="mrDocCrumb"></span></div>
+        <div class="h2"><span id="mrDocTitle">Material Return to Store</span> <span class="chip">PACT &middot; read-only</span></div>
+        <div class="foot" style="margin:2px 0 12px">As posted in PACT. Nothing on this page changes PACT.</div>
+        <div id="mrDoc"></div>
+      </div>
       </section>
 
       <section id="view-pending" class="view">
@@ -492,99 +507,163 @@
 </div>
 
 <script>
-  /* ===== Material Return to Store: PACT returns via /api/pact-returns (read-only) ===== */
-  var mrRows = [], mrLoaded = false, mrSeq = 0;
+  /* ===== Material Return to Store: PACT returns via /api/pact-returns (read-only) =====
+     Same two pages as WIP / FG: #mr = list (one folder per return date, one row per MRT
+     voucher), #mr&date=YYYY-MM-DD&doc=MRT-… = that voucher as a job card. */
+  var mrRows = [], mrLoaded = false, mrSeq = 0, mrState = 'loading', mrInfo = {}, mrOpen = {};
   function mrEsc(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function mrNum(n, dp){ return Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: dp == null ? 3 : dp }); }
   function mrHome(){
+    if (location.hash !== '#mr'){ history.replaceState(null, '', location.pathname + location.search + '#mr'); }
+    mrRoute();
+  }
+  function mrRoute(){
     showView('matreturn');
     var f = document.getElementById('mrFrom'), t = document.getElementById('mrTo');
     if (!t.value) t.value = isoDaysAgo(0);
     if (!f.value) f.value = isoDaysAgo(31);
-    if (!mrLoaded) mrLoad();
+    var m = location.hash.match(/^#mr&date=(\d{4}-\d{2}-\d{2})&doc=(.+)$/);
+    var doc = null; if (m){ try { doc = decodeURIComponent(m[2]); } catch(e){ doc = null; } }
+    document.getElementById('mrListPage').style.display = doc ? 'none' : '';
+    document.getElementById('mrDocPage').style.display = doc ? '' : 'none';
+    if (doc){
+      // A voucher outside the loaded dates (link opened directly): widen the range to its day.
+      if (m[1] < f.value){ f.value = m[1]; mrLoaded = false; }
+      if (m[1] > t.value){ t.value = m[1]; mrLoaded = false; }
+    }
+    if (!mrLoaded) mrLoad(); else mrRenderAll();
+    document.querySelector('.main').scrollTop = 0;
+  }
+  function mrDocKey(){ var m = location.hash.match(/^#mr&date=\d{4}-\d{2}-\d{2}&doc=(.+)$/); try { return m ? decodeURIComponent(m[1]) : null; } catch(e){ return null; } }
+  function mrRenderAll(){ if (mrDocKey()) mrRenderDoc(mrDocKey()); else mrRenderList(); }
+  function mrRefresh(){
+    mrLoad();
+    var n = document.getElementById('mrRefreshNote'); n.textContent = 'Refreshed ' + new Date().toLocaleTimeString();
+    setTimeout(function(){ if (n.textContent.indexOf('Refreshed') === 0) n.textContent = ''; }, 2500);
   }
   function mrLoad(){
     var from = document.getElementById('mrFrom').value, to = document.getElementById('mrTo').value;
-    var list = document.getElementById('mrList');
-    if (!from || !to || from > to){ list.innerHTML = '<div class="empty">Pick a From date on or before the To date.</div>'; return; }
+    if (!from || !to || from > to){ mrState = 'baddates'; mrRenderAll(); return; }
     var seq = ++mrSeq;
-    list.innerHTML = '<div class="empty">Loading material returns&hellip;</div>';
+    mrState = 'loading'; mrRenderAll();
     fetch('/api/pact-returns?from=' + from + '&to=' + to, { cache: 'no-store', headers: { accept: 'application/json' } })
       .then(function(r){ return r.json(); })
       .then(function(d){
         if (seq !== mrSeq) return;
         mrLoaded = true;
-        var note = document.getElementById('mrNote');
-        if (!d || !d.ok){
-          mrRows = [];
-          var why = d && d.error === 'not_set_up' ? 'The returns table is not set up yet.'
-            : d && d.error === 'range_too_long' ? 'Pick a range of 400 days or less.'
-            : 'PACT material returns are unavailable right now.';
-          note.style.display = 'none';
-          document.getElementById('mrStats').style.display = 'none';
-          list.innerHTML = '<div class="empty">' + why + '</div>';
-          return;
-        }
-        mrRows = d.rows || [];
-        var bits = ['Last read from PACT: <b>' + (d.synced_at ? new Date(d.synced_at).toLocaleString() : '&mdash;') + '</b>'];
-        if (d.latest_doc_date) bits.push('newest return in PACT: <b>' + fmtDate(d.latest_doc_date) + '</b>');
-        note.innerHTML = bits.join(' &middot; ');
-        note.style.display = '';
-        mrRender();
+        if (!d || !d.ok){ mrRows = []; mrState = d && d.error === 'range_too_long' ? 'toolong' : d && d.error === 'not_set_up' ? 'notsetup' : 'unavailable'; }
+        else { mrRows = d.rows || []; mrState = 'ok'; mrInfo = { synced: d.synced_at, latest: d.latest_doc_date }; }
+        mrRenderAll();
       })
-      .catch(function(){
-        if (seq !== mrSeq) return;
-        mrRows = [];
-        document.getElementById('mrStats').style.display = 'none';
-        list.innerHTML = '<div class="empty">PACT material returns are unavailable right now.</div>';
-      });
+      .catch(function(){ if (seq !== mrSeq) return; mrRows = []; mrState = 'unavailable'; mrRenderAll(); });
   }
-  function mrRender(){
-    var q = (document.getElementById('mrQ').value || '').trim().toLowerCase();
-    var rows = !q ? mrRows : mrRows.filter(function(r){
-      return [r.doc_no, r.product_code, r.product_name, r.bom, r.batch_label, r.production_order].join(' ').toLowerCase().indexOf(q) >= 0;
-    });
-    var docs = [], byDoc = {};
+  // rows -> vouchers [{doc, date, bom, batch, order, warehouse, items:[], value, lots}], newest first.
+  function mrVouchers(rows){
+    var out = [], by = {};
     rows.forEach(function(r){
-      var v = byDoc[r.doc_no];
-      if (!v){ v = byDoc[r.doc_no] = { doc: r.doc_no, date: r.doc_date, bom: r.bom, batch: r.batch_label, order: r.production_order, items: [], value: 0 }; docs.push(v); }
+      var v = by[r.doc_no];
+      if (!v){ v = by[r.doc_no] = { doc: r.doc_no, date: r.doc_date, bom: r.bom, batch: r.batch_label, order: r.production_order, warehouse: r.warehouse, items: [], value: 0, lots: 0 }; out.push(v); }
       v.items.push(r);
       v.value += Number(r.value || 0);
+      v.lots += (r.lots || []).filter(function(l){ return l && l.lot; }).length;
     });
-    var total = docs.reduce(function(a, v){ return a + v.value; }, 0);
-    var stats = document.getElementById('mrStats');
-    stats.style.display = '';
-    stats.innerHTML = '<div class="stat"><div class="k">Return vouchers</div><div class="v g">' + docs.length + '</div></div>'
-      + '<div class="stat"><div class="k">Items returned</div><div class="v w">' + rows.length + '</div></div>'
-      + '<div class="stat"><div class="k">Value (PACT rate)</div><div class="v a">&#8377; ' + mrNum(total, 2) + '</div></div>';
+    return out;
+  }
+  function mrNotice(){
+    var msg = mrState === 'loading' ? 'Loading material returns&hellip;'
+      : mrState === 'baddates' ? 'Pick a From date on or before the To date.'
+      : mrState === 'toolong' ? 'Pick a range of 400 days or less.'
+      : mrState === 'notsetup' ? 'The returns table is not set up yet.'
+      : mrState === 'unavailable' ? '<div style="font-size:15px;font-weight:700;margin-bottom:6px">PACT data unavailable</div><div class="foot">Material returns could not be read right now. No sample data is shown on the live site.</div>' : '';
+    return msg;
+  }
+  function mrRenderList(){
+    var un = document.getElementById('mrUnavailable'), tbl = document.getElementById('mrTable'), foot = document.getElementById('mrFoot');
+    var src = document.getElementById('mrSource');
+    src.innerHTML = mrState === 'ok'
+      ? 'From PACT report <i>List of Material Return to Stores</i> (MRT vouchers). Last read from PACT: <b>' + (mrInfo.synced ? new Date(mrInfo.synced).toLocaleString() : '&mdash;') + '</b>'
+        + (mrInfo.latest ? ' &middot; newest return in PACT: <b>' + fmtDate(mrInfo.latest) + '</b>' : '')
+      : '';
     var cnt = document.querySelector('.nav[data-view="matreturn"] .cnt');
-    if (cnt) cnt.textContent = mrRows.length ? String(Object.keys(mrRows.reduce(function(a, r){ a[r.doc_no] = 1; return a; }, {})).length) : '0';
-    var list = document.getElementById('mrList');
-    if (!docs.length){
-      list.innerHTML = '<div class="empty">' + (q ? 'No returns match &ldquo;' + mrEsc(q) + '&rdquo;.' : 'No material returns in PACT for these dates.') + '</div>';
+    if (mrState !== 'ok'){
+      un.style.display = ''; un.innerHTML = mrNotice();
+      tbl.style.display = 'none'; foot.textContent = '';
+      if (cnt) cnt.innerHTML = '&ndash;';
       return;
     }
-    var html = '', lastDay = null;
-    docs.forEach(function(v){
-      if (v.date !== lastDay){ lastDay = v.date; html += '<div class="mrday">' + fmtDate(v.date) + '</div>'; }
-      html += '<div class="witem mrv"><div class="hd"><span class="nm">' + mrEsc(v.doc) + '</span>'
-        + (v.batch ? '<span class="tag">' + mrEsc(v.batch) + '</span>' : '')
-        + (v.bom ? '<span class="id">BOM: ' + mrEsc(v.bom) + '</span>' : '')
-        + (v.order ? '<span class="id">Job: ' + mrEsc(v.order) + '</span>' : '')
-        + '<span class="id" style="margin-left:auto">&#8377; ' + mrNum(v.value, 2) + '</span></div>'
-        + '<table class="wtab"><thead><tr><th>Item</th><th>Stage</th><th class="n">Qty</th><th class="n">Rate</th><th class="n">Value</th><th>Lots</th></tr></thead><tbody>'
-        + v.items.map(function(r){
-            var lots = (r.lots || []).filter(function(l){ return l && l.lot; });
-            return '<tr><td><b>' + mrEsc(r.product_name || r.product_code) + '</b><div class="lots">' + mrEsc(r.product_code) + '</div></td>'
-              + '<td>' + mrEsc(r.stage || '') + '</td>'
-              + '<td class="n"><b>' + mrNum(r.qty) + '</b> <span class="mut">' + mrEsc(r.units || '') + '</span></td>'
-              + '<td class="n">' + (r.unit_price == null ? '' : mrNum(r.unit_price, 4)) + '</td>'
-              + '<td class="n">' + mrNum(r.value, 2) + '</td>'
-              + '<td class="lots">' + lots.map(function(l){ return mrEsc(l.lot) + (lots.length > 1 ? ' &middot; ' + mrNum(l.qty) : ''); }).join('<br>') + '</td></tr>';
-          }).join('')
-        + '</tbody></table></div>';
+    un.style.display = 'none'; tbl.style.display = '';
+    var all = mrVouchers(mrRows);
+    if (cnt) cnt.textContent = String(all.length);
+    var q = (document.getElementById('mrQ').value || '').trim().toLowerCase();
+    var body = document.getElementById('mrBody'); body.innerHTML = '';
+    var days = [], byDay = {};
+    all.forEach(function(v){ (byDay[v.date] = byDay[v.date] || (days.push(v.date), [])).push(v); });
+    days.sort(function(a, b){ return a < b ? 1 : -1; });
+    var shown = 0;
+    days.forEach(function(d, di){
+      var dstr = ddmmyyyy(d), nice = fmtDate(d).toLowerCase();
+      var dayMatch = !q || dstr.indexOf(q) > -1 || d.indexOf(q) > -1 || nice.indexOf(q) > -1;
+      var list = byDay[d].filter(function(v){
+        return !q || dayMatch || [v.doc, v.bom, v.batch, v.order].concat(v.items.map(function(r){ return r.product_code + ' ' + r.product_name; })).join(' ').toLowerCase().indexOf(q) > -1;
+      });
+      if (!list.length) return;
+      var isOpen = mrOpen[d] === undefined ? di === 0 : mrOpen[d];
+      var expanded = q ? true : isOpen;
+      var dayVal = list.reduce(function(a, v){ return a + v.value; }, 0);
+      var tr = document.createElement('tr'); tr.className = 'drow';
+      tr.innerHTML = '<td><span class="codecell"><span class="tri' + (expanded ? ' open' : '') + '">' + TRI + '</span><span class="fic">' + ICO_FOLDER + '</span><span class="jcode">' + dstr + '</span></span></td>'
+        + '<td>' + list.length + ' return voucher' + (list.length === 1 ? '' : 's') + '</td><td></td>'
+        + '<td>' + list.reduce(function(a, v){ return a + v.items.length; }, 0) + ' items<span class="mrval">&#8377; ' + mrNum(dayVal, 2) + '</span></td>'
+        + '<td>' + fmtDate(d) + (d === TODAY ? '<span class="todaytag">today</span>' : '') + '</td>';
+      tr.addEventListener('click', function(){ mrOpen[d] = !expanded; mrRenderList(); });
+      body.appendChild(tr);
+      if (!expanded) return;
+      list.forEach(function(v){
+        shown++;
+        var jr = document.createElement('tr'); jr.className = 'jrow ok';
+        jr.innerHTML = '<td><span class="codecell indent"><span class="fic j">' + ICO_FILE + '</span><span class="jcode">' + mrEsc(v.doc) + '</span></span></td>'
+          + '<td>' + (v.bom ? mrEsc(v.bom) : '<span class="mut">&mdash;</span>') + (v.order ? '<div class="mrlots">Job: ' + mrEsc(v.order) + '</div>' : '') + '</td>'
+          + '<td class="batchno">' + (v.batch ? mrEsc(v.batch) : '&mdash;') + '</td>'
+          + '<td><span class="issue-yes">' + v.items.length + ' item' + (v.items.length === 1 ? '' : 's') + ' <button type="button" class="editpost">View</button></span><span class="mrval">&#8377; ' + mrNum(v.value, 2) + '</span></td>'
+          + '<td>' + fmtDate(v.date) + '</td>';
+        jr.addEventListener('click', function(){ location.hash = '#mr&date=' + v.date + '&doc=' + encodeURIComponent(v.doc); });
+        body.appendChild(jr);
+      });
     });
-    list.innerHTML = html;
+    if (!body.children.length){
+      var tr0 = document.createElement('tr');
+      tr0.innerHTML = '<td colspan="5" class="nores">' + (q ? 'No returns match your search.' : 'No material returns in PACT for these dates.' + (mrInfo.latest ? ' Newest return: ' + fmtDate(mrInfo.latest) + '.' : '')) + '</td>';
+      body.appendChild(tr0);
+    }
+    foot.textContent = all.length + ' return voucher' + (all.length === 1 ? '' : 's') + ' from ' + fmtDate(document.getElementById('mrFrom').value) + ' to ' + fmtDate(document.getElementById('mrTo').value) + '. Click a voucher to see what was returned.';
+  }
+  function mrRenderDoc(doc){
+    var host = document.getElementById('mrDoc');
+    document.getElementById('mrDocCrumb').textContent = doc;
+    document.getElementById('mrDocTitle').textContent = 'Material Return to Store — ' + doc;
+    if (mrState !== 'ok'){ host.innerHTML = '<div class="empty">' + mrNotice() + '</div>'; return; }
+    var v = mrVouchers(mrRows.filter(function(r){ return r.doc_no === doc; }))[0];
+    if (!v){ host.innerHTML = '<div class="empty">Voucher ' + mrEsc(doc) + ' was not found in PACT returns for these dates.</div>'; return; }
+    var tags = ['<span class="tag">' + mrEsc(v.doc) + '</span>', '<span class="tag">' + fmtDate(v.date) + '</span>'];
+    if (v.batch) tags.push('<span class="tag">' + mrEsc(v.batch) + '</span>');
+    if (v.warehouse) tags.push('<span class="tag">' + mrEsc(v.warehouse) + '</span>');
+    if (v.order) tags.push('<span class="tag">Job: ' + mrEsc(v.order) + '</span>');
+    host.innerHTML = '<section class="jcard"><div class="jhead"><div class="jtitle"><div class="jname">' + (v.bom ? mrEsc(v.bom) : 'Material return') + '</div>'
+      + '<div class="jmeta">' + tags.join('') + '</div></div>'
+      + '<div class="jkpis"><div class="kpi"><span>Items</span><b>' + v.items.length + '</b></div>'
+      + '<div class="kpi"><span>Lots</span><b>' + v.lots + '</b></div>'
+      + '<div class="kpi"><span>Value (PACT)</span><b>&#8377; ' + mrNum(v.value, 2) + '</b></div></div></div>'
+      + '<div class="jscroll"><table class="wtab itab"><thead><tr><th>Item</th><th>Stage</th><th class="num">Qty returned</th><th class="num">Rate</th><th class="num">Value</th><th>Lots</th></tr></thead><tbody>'
+      + v.items.map(function(r){
+          var lots = (r.lots || []).filter(function(l){ return l && l.lot; });
+          return '<tr><td><b>' + mrEsc(r.product_name || r.product_code) + '</b><div class="mrlots">' + mrEsc(r.product_code) + '</div></td>'
+            + '<td>' + mrEsc(r.stage || '') + '</td>'
+            + '<td class="num"><b>' + mrNum(r.qty) + '</b> <span class="mut">' + mrEsc(r.units || '') + '</span></td>'
+            + '<td class="num">' + (r.unit_price == null ? '' : mrNum(r.unit_price, 4)) + '</td>'
+            + '<td class="num">' + mrNum(r.value, 2) + '</td>'
+            + '<td class="mrlots">' + lots.map(function(l){ return mrEsc(l.lot) + (lots.length > 1 ? ' &middot; ' + mrNum(l.qty) : ''); }).join('<br>') + '</td></tr>';
+        }).join('')
+      + '</tbody></table></div></section>';
   }
 
   function showView(name){
@@ -1825,6 +1904,7 @@
     wipRoute();
   }
   window.addEventListener('hashchange', function(){
+    if (/^#mr(&|$)/.test(location.hash)){ mrRoute(); return; }
     if (document.getElementById('view-wip').classList.contains('on')) wipRoute();
   });
 
@@ -2128,7 +2208,7 @@
     wipExpanded[TODAY] = true;
     if (wipSampleAllowed()){ wipGroups = SAMPLE_JOBS; wipIsSample = true; wipSetMode('sample', null, null); }
     else { wipSetMode('unavailable', null, 'loading'); }   // real mode: wipLoadJobs() refines this
-    wipRoute();
+    if (/^#mr(&|$)/.test(location.hash)) mrRoute(); else wipRoute();
   })();
 </script>
 </body>
