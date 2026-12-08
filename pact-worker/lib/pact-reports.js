@@ -166,7 +166,10 @@ function parseReport(kind, payload, range) {
   if (kind === 'process_flow') {
     const raw = PF.findRows(payload);
     if (!raw.length) throw new Error('Process Flow response had no JOB / Batch Allocation rows (columns changed?)');
-    return { rows: PF.aggregate(raw, range), lines: raw.length, skipped: 0 };
+    const res = { rows: PF.aggregate(raw, range), lines: raw.length, skipped: 0 };
+    // Dry-store balance (Material Return to Store tab). Never lets the jobs list fail.
+    try { res.dry = PF.dryStoreBalances(raw, range); } catch (e) { res.dry_error = String(e.message || e).split('\n')[0]; }
+    return res;
   }
   if (kind === 'mat_return') return aggregateReturns(byOrder(payload, REPORTS[kind].cols), range);
   return aggregateReceipts(byOrder(payload, REPORTS[kind].cols), kind, range);

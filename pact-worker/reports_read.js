@@ -178,6 +178,8 @@ async function readOne(kind, from, to, outDir) {
       const res = R.parseReport(kind, payload, { fromIso: from, toIso: to });
       log(`  ${kind}: ok ${res.rows.length} rows from ${res.lines} lines (${((Date.now() - t) / 1000).toFixed(0)}s)`);
       const rep = { ok: true, id: R.REPORTS[kind].id, from, to, lines: res.lines, skipped: res.skipped, rows: res.rows };
+      if (res.dry) { rep.dry = res.dry; log(`  ${kind}: dry store ${res.dry.length} item rows`); }
+      if (res.dry_error) { rep.dry_error = res.dry_error; log(`  ${kind}: dry store FAIL ${res.dry_error}`); }
       // Process Flow: also keep the full report, one CSV per production date (owner 2026-12-04:
       // "create a date folder and save it"); reports_sync.py uploads them to the date folders.
       if (kind === 'process_flow') {
