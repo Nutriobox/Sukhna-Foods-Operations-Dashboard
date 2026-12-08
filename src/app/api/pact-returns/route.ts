@@ -17,6 +17,7 @@ const SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || "";
 const TABLE = "pact_material_returns";
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_DAYS = 400;
+const PAGE = 1000;
 const COLS = "doc_no,doc_date,product_code,product_name,stage,units,qty,value,unit_price,lines,lots,batch_label,batch_no,bom,production_order,warehouse,synced_at";
 
 function json(body: unknown, status = 200) {
@@ -46,8 +47,18 @@ export async function GET(req: Request) {
   if ((Date.parse(to) - Date.parse(from)) / 86400e3 > MAX_DAYS) return json({ ok: false, error: "range_too_long" }, 400);
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
   try {
+    // Supabase returns at most 1000 rows per request: read the range in pages.
+    const readAll = async () => {
+      const out: Record<string, unknown>[] = [];
+      for (let off = 0; off < 20000; off += PAGE) {
+        const part = await sbGet(`${TABLE}?select=${COLS}&doc_date=gte.${from}&doc_date=lte.${to}&order=doc_date.desc,doc_no.desc,stage.asc,product_code.asc&limit=${PAGE}&offset=${off}`);
+        out.push(...part);
+        if (part.length < PAGE) break;
+      }
+      return out;
+    };
     const [rows, last, latest] = await Promise.all([
-      sbGet(`${TABLE}?select=${COLS}&doc_date=gte.${from}&doc_date=lte.${to}&order=doc_date.desc,doc_no.desc,stage.asc,product_code.asc&limit=10000`),
+      readAll(),
       sbGet(`${TABLE}?select=synced_at&order=synced_at.desc&limit=1`),
       sbGet(`${TABLE}?select=doc_date&order=doc_date.desc&limit=1`),
     ]);
