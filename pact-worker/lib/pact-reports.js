@@ -3,6 +3,7 @@
 //   process_flow  10247 Process Flow Report                    -> jobs list (lib/process-flow.js)
 //   wip           10207 List of Receipt From Production - WIP  -> Punched WIP per job + batch
 //   fg            10208 List of FG Receipt From Productions     -> Punched FG per job + batch
+//   mat_return    10210 List of Material Return to Stores       -> returns per voucher + product
 //
 // A report's row data arrives as POST Report/ReportDataSet (QueryCode RPT022, p2 = report id)
 // shaped { Tables:[[row...]], Columns:[[guid...]] }. Row keys are GUIDs, with "<guid>Ver" helper
@@ -22,6 +23,15 @@ const REPORTS = {
     id: '10208', title: 'List of FG Receipt From Productions', docPrefix: /^FGRN-/i,
     cols: ['Doc No', 'Doc Date', 'Batch Allocation', 'Product Code', 'Product Name', 'Units', 'Qty',
       'BOM Yield', 'Yield Diff', 'UnitPrice', 'Value', 'Stages', 'Production Order'],
+  },
+  // Owner approved 2026-12-08. Columns read from the report definition (ReportDefnXML captions)
+  // and checked against the live data the same day. "Productionorder" is "-" on almost every
+  // line: a return is tied to its job through BOM + Batch Allocation instead.
+  mat_return: {
+    id: '10210', title: 'List of Material Return to Stores', docPrefix: /^MRT-/i,
+    cols: ['Doc No', 'Doc Date', 'Production Order', 'Batch Allocation', 'Warehouse', 'Product Code',
+      'Product Name', 'BalanceQty', 'Units', 'Qty', 'UnitPrice', 'Value', 'RemBatchQty', 'BOM', 'Stages',
+      'Batch Number', 'Manufacturing Date', 'Expiry Date'],
   },
 };
 
@@ -106,6 +116,51 @@ function aggregateReceipts(lines, kind, { fromIso = null, toIso = null } = {}) {
   return { rows: out, lines: lines.length, skipped };
 }
 
+// Material return lines -> one row per (voucher, product, stage), qty and value summed. PACT
+// lists one line per lot taken back (often several, sometimes identical), so the lots are kept
+// in `lots` [{ lot, qty }] and `lines` counts the report lines. Lines outside the window are dropped.
+const r3 = (n) => Math.round(n * 1000) / 1000;
+function aggregateReturns(lines, { fromIso = null, toIso = null } = {}) {
+  const spec = REPORTS.mat_return;
+  const sample = lines.slice(0, 200);
+  if (sample.some((l) => l['Doc No'] && !spec.docPrefix.test(String(l['Doc No'])))) throw new Error('mat_return report column order changed: "Doc No" holds non-MRT- values');
+  if (sample.some((l) => l['Doc No'] && !Number.isFinite(Number(l.Qty)))) throw new Error('mat_return report column order changed: "Qty" is not numeric');
+  const groups = new Map();
+  let skipped = 0;
+  const txt = (v) => { const t = String(v == null ? '' : v).trim(); return t && t !== '-' ? t : null; };
+  for (const l of lines) {
+    const doc = txt(l['Doc No']);
+    const code = txt(l['Product Code']);
+    const date = PF.parseDate(l['Doc Date']);
+    const qty = Number(l.Qty);
+    if (!doc || !code || !date || !Number.isFinite(qty)) { skipped++; continue; }
+    if (fromIso && date < fromIso) continue;
+    if (toIso && date > toIso) continue;
+    const stage = txt(l.Stages) && txt(l.Stages) !== 'Stages' ? txt(l.Stages) : '';
+    const key = [doc, code, stage].join('\u0001');
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        doc_no: doc, doc_date: date, product_code: code, stage,
+        product_name: txt(l['Product Name']), units: txt(l.Units),
+        qty: 0, value: 0, unit_price: Number.isFinite(Number(l.UnitPrice)) ? Number(l.UnitPrice) : null, lines: 0, lots: [],
+        batch_label: txt(l['Batch Allocation']), batch_no: batchNo(l['Batch Allocation']),
+        bom: txt(l.BOM) && txt(l.BOM) !== 'BOM' ? txt(l.BOM) : null,
+        production_order: txt(l['Production Order']), warehouse: txt(l.Warehouse),
+      };
+      groups.set(key, g);
+    }
+    g.qty += qty;
+    g.value += Number.isFinite(Number(l.Value)) ? Number(l.Value) : 0;
+    g.lines++;
+    const lot = txt(l['Batch Number']) && txt(l['Batch Number']) !== 'Batches' ? txt(l['Batch Number']) : null;
+    const prev = g.lots.find((x) => x.lot === lot);
+    if (prev) prev.qty = r3(prev.qty + qty); else g.lots.push({ lot, qty: r3(qty) });
+  }
+  const rows = [...groups.values()].map((g) => ({ ...g, qty: r3(g.qty), value: Math.round(g.value * 100) / 100 }));
+  return { rows, lines: lines.length, skipped };
+}
+
 // Parse one report response into rows for its cache table.
 function parseReport(kind, payload, range) {
   if (kind === 'process_flow') {
@@ -113,6 +168,7 @@ function parseReport(kind, payload, range) {
     if (!raw.length) throw new Error('Process Flow response had no JOB / Batch Allocation rows (columns changed?)');
     return { rows: PF.aggregate(raw, range), lines: raw.length, skipped: 0 };
   }
+  if (kind === 'mat_return') return aggregateReturns(byOrder(payload, REPORTS[kind].cols), range);
   return aggregateReceipts(byOrder(payload, REPORTS[kind].cols), kind, range);
 }
 
@@ -140,4 +196,4 @@ function dateCsvs(lines, fromIso, toIso) {
   return out;
 }
 
-module.exports = { REPORTS, byOrder, batchNo, aggregateReceipts, parseReport, dateCsvs, docTime };
+module.exports = { REPORTS, byOrder, batchNo, aggregateReceipts, aggregateReturns, parseReport, dateCsvs, docTime };

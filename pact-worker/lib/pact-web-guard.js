@@ -22,7 +22,10 @@ const WRITE_SQL = /\b(insert|update|delete|merge|exec|execute|drop|alter|create|
 //   10247 Process Flow Report                     (2026-12-02)
 //   10207 List of Receipt From Production - WIP   (2026-12-03)
 //   10208 List of FG Receipt From Productions     (2026-12-03)
-const REPORT_IDS = ['10247', '10207', '10208'];
+//   10210 List of Material Return to Stores       (2026-12-08, WIP page "Material Return to Store" tab)
+//   10212 List of Excess Stock Returns To Central Stores (2026-12-08; approved, not read yet: no
+//         vouchers in the last 120 days, so its column order could not be checked)
+const REPORT_IDS = ['10247', '10207', '10208', '10210', '10212'];
 const isReportId = (v) => REPORT_IDS.includes(String(v));
 const REPORT_DEF_RE = new RegExp('^\\[0,(' + REPORT_IDS.join('|') + '),');
 

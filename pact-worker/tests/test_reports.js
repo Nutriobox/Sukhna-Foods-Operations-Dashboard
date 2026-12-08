@@ -154,3 +154,49 @@ test('receipt voucher time: kept when PACT gives one, none for a plain date', ()
   assert.strictEqual(R.docTime('04/12/2026 14:05'), '14:05');
   assert.strictEqual(R.docTime('04/Dec/2026'), null);
 });
+
+// Lines as the live report gave them on 2026-12-08 (MRT-26-27/288: five lots of the same item).
+const MR = R.REPORTS.mat_return.cols;
+const mrLine = (doc, date, code, qty, value, lot, stage = 'Stage 1') => [doc, date, '-', 'Batch 2', 'De-Canting Area', code,
+  'Item ' + code, 759.6, 'Gms', qty, 0.05, value, null, 'WHOLE WHEAT CHICKEN MOMOS (32G/16 PCS)', stage, lot, '2026-04-15T00:00:00', '2027-11-05T00:00:00'];
+
+test('mat_return: sums per voucher+product+stage, keeps lots, drops lines outside the window', () => {
+  const p = payload(MR, [
+    mrLine('MRT-26-27/288', '2026-11-19T00:00:00', 'RM0132', 6, 0.3, 'RD0041/15042601'),
+    mrLine('MRT-26-27/288', '2026-11-19T00:00:00', 'RM0132', 19, 0.95, 'RD0041/15042601'),
+    mrLine('MRT-26-27/288', '2026-11-19T00:00:00', 'RM0132', 1, 0.05, 'RD0099/01012601'),
+    mrLine('MRT-26-27/288', '2026-11-19T00:00:00', 'RM0393', 81, 1.863, 'RP0006/15072601', 'Stage 2'),
+    mrLine('MRT-26-27/7', '2026-08-19T00:00:00', 'FGO115', 1, 0, 'Batches'),
+  ]);
+  const { rows, lines } = R.parseReport('mat_return', p, { fromIso: '2026-11-07', toIso: '2026-12-08' });
+  assert.strictEqual(lines, 5);
+  assert.strictEqual(rows.length, 2);
+  const c = rows.find((r) => r.product_code === 'RM0132');
+  assert.strictEqual(c.qty, 26);
+  assert.strictEqual(c.value, 1.3);
+  assert.strictEqual(c.lines, 3);
+  assert.strictEqual(c.stage, 'Stage 1');
+  assert.strictEqual(c.batch_no, 2);
+  assert.strictEqual(c.production_order, null);   // "-" in PACT
+  assert.strictEqual(c.doc_date, '2026-11-19');
+  assert.deepStrictEqual(c.lots, [{ lot: 'RD0041/15042601', qty: 25 }, { lot: 'RD0099/01012601', qty: 1 }]);
+});
+
+test('mat_return: placeholder lot "Batches" and BOM "BOM" become null', () => {
+  const l = mrLine('MRT-26-27/7', '2026-08-19T00:00:00', 'FGO115', 1, 0, 'Batches', 'Stages');
+  l[13] = 'BOM';
+  const { rows } = R.parseReport('mat_return', payload(MR, [l]), {});
+  assert.strictEqual(rows[0].bom, null);
+  assert.strictEqual(rows[0].stage, '');
+  assert.deepStrictEqual(rows[0].lots, [{ lot: null, qty: 1 }]);
+});
+
+test('mat_return: refuses a shifted column order', () => {
+  const l = mrLine('MRT-26-27/1', '2026-11-19T00:00:00', 'RM1', 1, 0, 'x');
+  assert.throws(() => R.parseReport('mat_return', payload(MR, [l.slice(1)]), {}), /column order changed/);
+});
+
+test('guard: material return report 10210 is an allowed report', () => {
+  const G = require('../lib/pact-web-guard');
+  assert.ok(G.REPORT_IDS.includes('10210'));
+});

@@ -7,6 +7,7 @@ report that was read, replaces its date window in the matching cache table:
   process_flow (10247) -> public.pact_process_flow_cache  (jobs list, window = production_date)
   wip          (10207) -> public.pact_wip_receipts        (Punched WIP, window = last_doc_date)
   fg           (10208) -> public.pact_fg_receipts         (Punched FG,  window = last_doc_date)
+  mat_return   (10210) -> public.pact_material_returns    (Material Return to Store tab, window = doc_date)
 
 Per table: 1. upsert every row with a fresh synced_at, 2. delete rows inside the window
 that this run did not see (voucher/job removed in PACT). A report that failed or came
@@ -34,12 +35,15 @@ sys.path.insert(0, HERE)
 import jobs_sync as js  # env loading, Supabase client, logging
 
 NODE_READER = os.environ.get("REPORTS_READER", os.path.join(HERE, "reports_read.js"))
-KINDS = ("process_flow", "wip", "fg")
+KINDS = ("process_flow", "wip", "fg", "mat_return")
+# Kinds where an empty window is normal (no returns that month): not an error, table untouched.
+EMPTY_OK = ("mat_return",)
 
 TABLES = {
     "process_flow": {"table": "pact_process_flow_cache", "conflict": "job_name,batch,production_date", "date_col": "production_date"},
     "wip": {"table": "pact_wip_receipts", "conflict": "job_name,batch_no,stage,product_code", "date_col": "last_doc_date"},
     "fg": {"table": "pact_fg_receipts", "conflict": "job_name,batch_no,product_code", "date_col": "last_doc_date"},
+    "mat_return": {"table": "pact_material_returns", "conflict": "doc_no,product_code,stage", "date_col": "doc_date"},
 }
 
 
@@ -106,8 +110,30 @@ def map_receipts(rows, kind, stamp):
     return list(out.values())
 
 
+RETURN_COLS = ("doc_no", "doc_date", "product_code", "stage", "product_name", "units", "qty", "value",
+               "unit_price", "lines", "lots", "batch_label", "batch_no", "bom", "production_order", "warehouse")
+
+
+def map_returns(rows, stamp):
+    out = {}
+    for r in rows or []:
+        doc = (r.get("doc_no") or "").strip()
+        code = (r.get("product_code") or "").strip()
+        if not doc or not code or not r.get("doc_date"):
+            continue
+        row = {k: r.get(k) for k in RETURN_COLS}
+        row.update(doc_no=doc, product_code=code, stage=(r.get("stage") or "").strip(),
+                   lots=r.get("lots") or [], lines=int(r.get("lines") or 1), synced_at=stamp)
+        out[(doc, code, row["stage"])] = row
+    return list(out.values())
+
+
 def map_rows(kind, rows, stamp):
-    return map_process_flow(rows, stamp) if kind == "process_flow" else map_receipts(rows, kind, stamp)
+    if kind == "process_flow":
+        return map_process_flow(rows, stamp)
+    if kind == "mat_return":
+        return map_returns(rows, stamp)
+    return map_receipts(rows, kind, stamp)
 
 
 def carry_seen(kind, rows, d_from, stamp):
@@ -171,7 +197,8 @@ def apply_payload(payload, kinds=KINDS):
         stamp = utc_now()
         rows = map_rows(kind, rep.get("rows"), stamp)
         if not rows:
-            result[kind] = ("error", 0, "0 rows for %s..%s; table left as-is" % (rep.get("from"), rep.get("to")))
+            st = "ok" if kind in EMPTY_OK else "error"
+            result[kind] = (st, 0, "0 rows for %s..%s; table left as-is" % (rep.get("from"), rep.get("to")))
             continue
         try:
             if kind in ("wip", "fg"):
