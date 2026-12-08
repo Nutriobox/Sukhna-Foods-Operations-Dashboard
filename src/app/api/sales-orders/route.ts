@@ -1,12 +1,22 @@
 import { NextResponse } from "next/server";
 
 /**
- * Pending sales orders (per vendor) for the Android app's "Fetch sales order"
- * screen. Read from Supabase `pending_sales_orders`; the PACT sync fills this
- * table later. Server-side (service key) — no keys in the app.
+ * Sales orders for the Android app's "Fetch sales order" screen.
+ *
+ * PENDING / PARTIAL orders (still have qty to dispatch) come from Supabase
+ * `pending_sales_orders` — the PACT "Pending Sales Order Quantity" sync fills
+ * this table. These stay fully SCANNABLE: id, detail-by-id and the dispatch
+ * flow are untouched.
+ *
+ * FULLY-DISPATCHED orders are dropped by the PACT pending report, so they are
+ * merged in from `all_sales_orders` (status = 'dispatched'), mapped to
+ * status "completed" so the app shows them LOCKED (no re-dispatch). This makes
+ * the Honeywell list show EVERY factory sales order — posted and non-posted —
+ * with no app rebuild needed. Server-side (service key) — no keys in the app.
  *
  *  GET /api/sales-orders        -> { ok, orders: [{id, vendor, soNumber, soDate, status, itemCount}] }
  *  GET /api/sales-orders?id=NN  -> { ok, order: {..., items:[{code,name,qty,unit,rate}]} }
+ *  GET /api/sales-orders?so=XX  -> { ok, order: {..., items:[...]} }  (falls back to all_sales_orders)
  */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,6 +33,25 @@ function headers() {
   return { apikey: key as string, Authorization: `Bearer ${key}` };
 }
 
+// Map an all_sales_orders item {product, ordered, delivered, pending} to the
+// shape the app's SalesOrderItem.fromJson reads {code,name,unit,rate,qty,ordered,delivered}.
+function mapAllItems(items: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(items)) return [];
+  return items.map((raw) => {
+    const it = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    return {
+      code: "",
+      name: it.product ?? "",
+      unit: "",
+      rate: "",
+      hsn: "",
+      ordered: Number(it.ordered ?? 0),
+      delivered: Number(it.delivered ?? 0),
+      qty: Number(it.pending ?? 0),
+    };
+  });
+}
+
 export async function OPTIONS() { return new NextResponse(null, { status: 204, headers: CORS }); }
 
 export async function GET(req: Request) {
@@ -32,18 +61,37 @@ export async function GET(req: Request) {
   const id = sp.get("id");
   const so = sp.get("so");
   const base = `${url}/rest/v1/pending_sales_orders`;
+  const allBase = `${url}/rest/v1/all_sales_orders`;
   try {
     if (so) {
+      // Pending/partial first (scannable, full item detail from the pending report).
       const r = await fetch(`${base}?so_number=eq.${encodeURIComponent(so)}&select=*`, { headers: headers(), cache: "no-store" });
       const rows = (await r.json()) as Array<Record<string, unknown>>;
-      const o = rows[0];
-      if (!o) return NextResponse.json({ ok: false, error: "not found" }, { status: 404, headers: CORS });
-      return NextResponse.json({
-        ok: true,
-        order: { id: o.id, vendor: o.vendor_name, soNumber: o.so_number, soDate: o.so_date, status: o.status, items: Array.isArray(o.items) ? o.items : [] },
-      }, { headers: CORS });
+      const o = Array.isArray(rows) ? rows[0] : undefined;
+      if (o) {
+        return NextResponse.json({
+          ok: true,
+          order: { id: o.id, vendor: o.vendor_name, soNumber: o.so_number, soDate: o.so_date, status: o.status, items: Array.isArray(o.items) ? o.items : [] },
+        }, { headers: CORS });
+      }
+      // Fallback: a fully-dispatched order dropped from the pending feed — serve it
+      // read-only from all_sales_orders so the app's "View" still works (locked).
+      try {
+        const ra = await fetch(`${allBase}?so_number=eq.${encodeURIComponent(so)}&select=*&limit=1`, { headers: headers(), cache: "no-store" });
+        const arows = (await ra.json()) as Array<Record<string, unknown>>;
+        const a = Array.isArray(arows) ? arows[0] : undefined;
+        if (a) {
+          return NextResponse.json({
+            ok: true,
+            order: { id: a.id, vendor: a.customer, soNumber: a.so_number, soDate: "", status: "completed", items: mapAllItems(a.items) },
+          }, { headers: CORS });
+        }
+      } catch { /* all_sales_orders not available — fall through to 404 */ }
+      return NextResponse.json({ ok: false, error: "not found" }, { status: 404, headers: CORS });
     }
     if (id) {
+      // Detail by id stays pending-only: only scannable (pending) orders are ever
+      // looked up by id, so the dispatch flow is unchanged.
       const r = await fetch(`${base}?id=eq.${encodeURIComponent(id)}&select=*`, { headers: headers(), cache: "no-store" });
       const rows = (await r.json()) as Array<Record<string, unknown>>;
       const o = rows[0];
@@ -56,12 +104,39 @@ export async function GET(req: Request) {
         },
       }, { headers: CORS });
     }
+
+    // ---- LIST: pending/partial (scannable) + fully-dispatched (locked) ----
     const r = await fetch(`${base}?select=id,vendor_name,so_number,so_date,status,items&order=created_at.desc`, { headers: headers(), cache: "no-store" });
     const rows = (await r.json()) as Array<Record<string, unknown>>;
     const orders = (Array.isArray(rows) ? rows : []).map((o) => ({
       id: o.id, vendor: o.vendor_name, soNumber: o.so_number, soDate: o.so_date, status: o.status,
       itemCount: Array.isArray(o.items) ? o.items.length : 0,
     }));
+
+    // Merge fully-dispatched orders (not in the pending feed) as LOCKED rows.
+    const have = new Set<string>();
+    for (const o of orders) if (o.soNumber != null) have.add(String(o.soNumber));
+    try {
+      const ra = await fetch(
+        `${allBase}?status=eq.dispatched&select=id,customer,so_number,items&order=so_number.desc`,
+        { headers: headers(), cache: "no-store" }
+      );
+      const arows = (await ra.json()) as Array<Record<string, unknown>>;
+      for (const a of Array.isArray(arows) ? arows : []) {
+        const son = a.so_number == null ? "" : String(a.so_number);
+        if (!son || have.has(son)) continue;
+        have.add(son);
+        orders.push({
+          id: a.id,
+          vendor: a.customer,
+          soNumber: a.so_number,
+          soDate: "",
+          status: "completed",           // -> app shows it as COMPLETED / locked
+          itemCount: Array.isArray(a.items) ? a.items.length : 0,
+        });
+      }
+    } catch { /* all_sales_orders not available yet — return the pending list only */ }
+
     return NextResponse.json({ ok: true, orders }, { headers: CORS });
   } catch (e) {
     return NextResponse.json({ ok: false, error: String(e) }, { status: 500, headers: CORS });

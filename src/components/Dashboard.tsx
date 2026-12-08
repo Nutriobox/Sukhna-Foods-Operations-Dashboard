@@ -1836,7 +1836,17 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
             <span className="tile-go">Open {TileSvg.arrow}</span>
           </span>
         </a>
-        <a className="tile dispatch" href="/dispatch-report">
+        <a className="tile dispatch" href="/sales-register">
+          <span className="tile-band" />
+          <span className="tile-body">
+            <span className="tile-ic">{TileSvg.clipboard}</span>
+            <span className="tile-ttl">Sales Order Register</span>
+            <span className="tile-sub">Every B2B Factory Sales Order &mdash; posted and non-posted &mdash; with ordered, delivered and pending quantities and status, filterable and exportable.</span>
+            <span className="tile-meta">Full register · pending &amp; dispatched</span>
+            <span className="tile-go">Open {TileSvg.arrow}</span>
+          </span>
+        </a>
+<a className="tile dispatch" href="/dispatch-report">
           <span className="tile-band" />
           <TileInfoButton k="dispatchReport" />
           <span className="tile-body">
