@@ -1353,6 +1353,11 @@
     if (!q) return ' <span class="qs qn" title="Not sent to PACT">Not sent</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Send</button>';
     // Robot found no MaterialCost in PACT: it waits and tries again by itself (owner 2026-12-04).
     if (q.status === 'pending' && /no MaterialCost/i.test(q.note || '')) return ' <span class="qs qp" title="Material issue for this job + batch is not posted in PACT yet. The robot tries again every 30 min by itself; post the material issue in PACT to finish.">PACT: Waiting for material issue</span>' + edit;
+    // FG (owner 2026-12-09): plain Queued / Posting / Posted / Failed + the reason written out, not only on hover.
+    if (WK === 'fg' && q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Queued</span>' + edit;
+    if (WK === 'fg' && q.status === 'processing') return ' <span class="qs qr">PACT: Posting now&hellip;</span>';
+    if (WK === 'fg' && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit
+      + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + esc(q.note || 'no reason given') + '</div>';
     if (q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Pending</span>' + edit;
     if (q.status === 'processing') return ' <span class="qs qr">PACT: Processing&hellip;</span>';
     // Robot found a hand-made RFP for this job + batch and did not post (owner 2026-12-04); the
@@ -1362,7 +1367,7 @@
     var doc = (q.pact_doc && !onRfp) ? ' &middot; ' + wipRfpShort(q.pact_doc) : '';
     if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + doc + ' (not posted again)</span>';
     // FG: the robot does not edit a saved FG receipt, so no Edit once it is in PACT.
-    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Done' + doc + '</span>' + (WK === 'fg' ? '' : edit);
+    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: ' + (WK === 'fg' ? 'Posted' : 'Done') + doc + '</span>' + (WK === 'fg' ? '' : edit);
     // Owner 2026-12-05: manual Retry only (the robot never tries a Failed challan again by itself).
     return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit;
   }
