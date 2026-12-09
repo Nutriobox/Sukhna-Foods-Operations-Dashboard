@@ -1356,7 +1356,9 @@
     // FG (owner 2026-12-09): plain Queued / Posting / Posted / Failed + the reason written out, not only on hover.
     if (WK === 'fg' && q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Queued</span>' + edit;
     if (WK === 'fg' && q.status === 'processing') return ' <span class="qs qr">PACT: Posting now&hellip;</span>';
-    if (WK === 'fg' && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit
+    // Owner 2026-12-09: "What the robot saw" = batch names read from PACT, last log lines, screenshots.
+    var seen = ' <button type="button" class="qbtn" onclick="fgRobotReport(' + e.id + ')" title="Batch names PACT offered, the robot\'s log and screenshots of its last run">What the robot saw</button>';
+    if (WK === 'fg' && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit + seen
       + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + esc(q.note || 'no reason given') + '</div>';
     if (q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Pending</span>' + edit;
     if (q.status === 'processing') return ' <span class="qs qr">PACT: Processing&hellip;</span>';
@@ -1371,6 +1373,58 @@
     // Owner 2026-12-05: manual Retry only (the robot never tries a Failed challan again by itself).
     return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit;
   }
+  /* ---- FG robot report (owner 2026-12-09) ----
+     /api/fg-robot-report?ref=DASH-FG-<entry id>: the robot's last run for this challan — why it
+     stopped, the Batch Allocation names it read in PACT, its last log lines and screenshots. */
+  window.fgRobotReport = function(id){
+    var ref = 'DASH-FG-' + id;
+    var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    var ov = document.getElementById('fgRepOv');
+    if (!ov){
+      ov = document.createElement('div'); ov.id = 'fgRepOv';
+      ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:24px 12px';
+      ov.onclick = function(ev){ if (ev.target === ov) ov.style.display = 'none'; };
+      document.body.appendChild(ov);
+    }
+    ov.style.display = 'flex';
+    ov.innerHTML = '<div id="fgRepBox" style="background:#fff;border-radius:12px;max-width:980px;width:100%;padding:18px 20px;font-size:14px;line-height:1.45">Loading what the robot saw for ' + esc(ref) + '&hellip;</div>';
+    var box = document.getElementById('fgRepBox');
+    var close = '<button type="button" class="qbtn" style="float:right" onclick="document.getElementById(\'fgRepOv\').style.display=\'none\'">Close</button>';
+    fetch('/api/fg-robot-report?ref=' + encodeURIComponent(ref), { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); })
+      .catch(function(){ return null; })
+      .then(function(d){
+        if (!d || !d.ok){
+          box.innerHTML = close + '<h3 style="margin:0 0 8px">' + esc(ref) + '</h3><p>' + (d && d.error === 'no_report'
+            ? 'No robot report yet for this challan. Reports are made from the next robot run on: press <b>Retry</b> and open this again after the run.'
+            : 'Could not load the robot report (' + esc(d && d.error || 'network') + ').') + '</p>';
+          return;
+        }
+        var p = d.report || {}, h = close + '<h3 style="margin:0 0 4px">What the robot saw &middot; ' + esc(ref) + '</h3>'
+          + '<div style="color:#555;font-size:12px;margin-bottom:10px">Run finished ' + esc(p.time) + ' (AWS desktop time) &middot; ' + esc(p.job_name) + '</div>';
+        h += '<p style="margin:0 0 10px"><b>' + (p.ok ? 'Posted' + (p.doc ? ' as ' + esc(p.doc) : '') : 'Stopped:') + '</b> ' + (p.ok ? '' : esc(p.reason || 'no reason given')) + '</p>';
+        if (p.batch_list_seen){
+          h += '<div style="margin:0 0 10px"><b>Batch Allocation in PACT</b> &mdash; wanted <b>' + esc(p.batch_wanted) + '</b>: '
+            + (p.batch_found ? '<span style="color:#067647">found</span>' : '<span style="color:#b42318">not found in what the robot read</span>')
+            + '<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">' + p.batch_list_seen.map(function(b){
+                var hit = String(b).replace(/\s+/g, ' ').trim().toLowerCase() === String(p.batch_wanted).toLowerCase();
+                return '<span style="border:1px solid ' + (hit ? '#067647' : '#ccc') + ';background:' + (hit ? '#ecfdf3' : '#f7f7f7') + ';border-radius:6px;padding:1px 6px;font-size:12px">' + esc(b) + '</span>';
+              }).join('') + '</div>'
+            + '<div style="color:#777;font-size:12px;margin-top:3px">Read from the screen by text recognition, in PACT\'s own order (PACT sorts as text: Batch 1, 10&ndash;19, 2, 20&hellip;). Small reading mistakes like &ldquo;Batch I&rdquo; for &ldquo;Batch 1&rdquo; are normal.</div></div>';
+        } else {
+          h += '<p style="color:#777;margin:0 0 10px">The robot stopped before it opened the Batch Allocation list.</p>';
+        }
+        if (p.link_info_row) h += '<p style="margin:0 0 10px"><b>Link Info row</b> (code, name, job qty, received, balance&hellip;): ' + esc([].concat(p.link_info_row).join(' ')) + '</p>';
+        if (p.writes && p.writes.length) h += '<p style="margin:0 0 10px;color:#b42318"><b>Written in PACT in this run:</b> ' + esc(p.writes.join(', ')) + '</p>';
+        (d.images || []).forEach(function(im){
+          var label = { 'batch-list.jpg': 'Batch Allocation list as the robot saw it', 'last-step.jpg': 'Screen at the last step before it stopped', 'end.jpg': 'Screen when the run ended' }[im.name] || im.name;
+          h += '<div style="margin:12px 0 4px;font-weight:600">' + esc(label) + ' <a href="' + esc(im.url) + '" target="_blank" rel="noopener" style="font-weight:400;font-size:12px">open full size</a></div>'
+            + '<img src="' + esc(im.url) + '" alt="' + esc(label) + '" style="max-width:100%;border:1px solid #ddd;border-radius:6px">';
+        });
+        if (p.log && p.log.length) h += '<details style="margin-top:12px"><summary style="cursor:pointer"><b>Robot log</b> (last ' + p.log.length + ' lines)</summary><pre style="white-space:pre-wrap;font-size:11px;background:#f7f7f7;padding:8px;border-radius:6px;max-height:360px;overflow:auto">' + esc(p.log.join('\n')) + '</pre></details>';
+        box.innerHTML = h;
+      });
+  };
   function wipJobRefreshLists(){
     if (!wipJobMode) return;
     wipJobPending();
