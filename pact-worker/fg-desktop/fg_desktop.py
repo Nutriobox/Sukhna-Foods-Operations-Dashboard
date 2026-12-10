@@ -1,0 +1,2052 @@
+"""FG robot for the PACT DESKTOP app (owner 2026-12-08: "I want the FG robot to work through the
+PACT desktop app instead" ... "Build the FG robot steps for the desktop app in TEST MODE only").
+
+TEST MODE ONLY. This program never saves anything in PACT:
+  * It never presses Post, Submit, Approve, Save, Save & Barcode, Delete, Add Rows or Ok.
+    (One exception: the Ok of PACT's "Search" window, which only confirms the Pending List pick.)
+    In Link Info, "Add Rows" / "Ok" is where PACT creates the FG lot record (SetQuickBatch, a real
+    write), so the run ends there: it picks the stage + item, takes a screenshot and presses Close.
+  * It only READS the FG queue (fg_pact_queue): it never claims a row or writes a status back, so
+    the Chrome FG robot (run-fg-local.bat, wip_agent.py) is not affected.
+  * At the end it closes its own FG Receipt draft with the tab's X (PACT asks nothing; unsaved).
+
+Steps (mapped by hand on sukhna-dev-desktop 2026-12-08, PACT.VIEW 28.5.2, carahul):
+  1. PACT window (signed in by the owner) -> PRODUCTION ribbon -> "Receipts From Production - WIP"
+     drop-down -> "FG Receipt from Production" -> new [Draft] tab.
+  2. Pending List (typeslst, oldest first, virtualised) -> scroll up from the bottom until the
+     challan's job name shows -> click its tick box -> PACT opens "Link Info".
+  3. Link Info has no automation children: read by Windows OCR. Try every Stage, read the rows,
+     pick the ONE stage whose only row is an FG code (same rule as pickFgStage in wip_post.js),
+     tick that row.  -> screenshot -> Close (NOT Add Rows / Ok).
+  4. Close the draft tab.
+
+SAVE STEPS (owner 2026-12-08 "build the save steps in desktop robot"): --save posts ONE challan and
+only when the arm file (C:\\pact-fg\\ARM_FG_DESKTOP) exists. Order: claim the queue row (pending ->
+processing) -> skip if the batch was entered by hand -> FG rate must be > 0 and near its last PACT
+rate (fg-last-rates.json) -> Batch Allocation, Narration "Entered by AI - <ref>", Qty -> lot window:
+dates, Save & Add, lot Quantity, Save -> rate again -> Draft check -> Post once -> read the FGRN
+number -> queue row done / failed ("POSTED? check PACT" if Post was pressed but no number read).
+--check-save walks the same steps, finds every button and presses none of them.
+
+Run (inside the Administrator desktop session):
+  python fg_desktop.py --ref DASH-FG-113        (one queue row, read only)
+  python fg_desktop.py --job "<job name>"       (no queue read)
+  python fg_desktop.py --ref DASH-FG-113 --check-save   (no-save check of the save steps)
+  python fg_desktop.py --ref DASH-FG-113 --save         (REAL post; arm file needed)
+Output: one JSON line on stdout and in C:\\pact-fg\\desktop-shots\\<stamp>\\result.json.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import desk_lib as D  # noqa: E402
+
+# Buttons this robot must never press (checked again in press()).
+FORBIDDEN = re.compile(r"^(post|post\s*&\s*print|submit|submit\s*&\s*print|approve|save|save\s*&.*|delete|add\s*rows|ok|0k|revise)$", re.I)
+PAST_LINK_INFO = False   # set by --past-link-info (owner 2026-12-08 "Yes, build next steps")
+FG_CODE = re.compile(r"^FGO?\d{3,}$", re.I)
+
+
+class Stop(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- pure helpers (tested)
+def pick_fg_stage(by_stage):
+    """by_stage = {"Stage 1": [["WP0047", ...words], ...], ...} -> the one stage whose only row has an FG code."""
+    fg = [k for k, rows in by_stage.items() if len(rows) == 1 and rows[0] and FG_CODE.match(rows[0][0])]
+    if len(fg) != 1:
+        raise Stop("Link Info: %d stages with one FG item (expected 1): %s" % (len(fg), json.dumps(by_stage)[:300]))
+    return fg[0]
+
+
+def grid_rows(lines, top, bottom, code_x_min, code_x_max):
+    """Group OCR lines of the Link Info upper grid into rows: each row starts with a product code
+    in the Product Code column. Returns [[code, ...other words in that row]]."""
+    rows = []
+    for l in lines:
+        cy = l["y"] + l["h"] / 2
+        if not (top < cy < bottom):
+            continue
+        for wd in l["words"]:
+            if code_x_min <= wd["x"] <= code_x_max and re.match(r"^[A-Z]{2}O?\d{3,}$", wd["text"].strip(), re.I):
+                row = [wd["text"].strip().upper()]
+                for l2 in lines:
+                    if abs((l2["y"] + l2["h"] / 2) - cy) < 7:
+                        row += [w2["text"] for w2 in l2["words"] if w2 is not wd]
+                rows.append({"y": cy, "words": row})
+    rows.sort(key=lambda r: r["y"])
+    return rows
+
+
+def press(x, y, label):
+    """Every writing button goes through here. In test mode they are all refused. In a SAVE run
+    (--save + arm file, owner 2026-12-08 "build the save steps in desktop robot") only the buttons
+    of one FG receipt are allowed, each a fixed number of times: lot Save & Add, lot Save, Post,
+    and the Ok of PACT's answer. Delete / Revise / Submit / Approve are never allowed."""
+    k = re.sub(r"\s+", " ", str(label or "").strip().lower())
+    if FORBIDDEN.match(k):
+        if not (ARMED and ALLOWED.get(k, 0) > 0):
+            raise Stop("refusing to press %r (%s)" % (label, "already pressed" if ARMED and k in ALLOWED else "test mode"))
+        ALLOWED[k] -= 1
+    D.click(x, y)
+
+
+# ---------------------------------------------------------------- save-run helpers (pure, tested)
+ARMED = False            # True only with --save AND the arm file (ARM_FILE) present
+ARM_FILE = os.environ.get("FG_DESK_ARM_FILE", os.path.join(HERE, "ARM_FG_DESKTOP"))
+ALLOWED = {}             # label -> presses left, set by arm()
+LOT_RE = re.compile(r"([A-Z]{1,4}?)([0-9OCDQIL|]{1,8})/([0-9OCDQIL|]{6,10})")
+
+
+def arm():
+    global ARMED
+    ARMED = True
+    ALLOWED.clear()
+    ALLOWED.update({"save & add": 1, "save": 1, "post": 2, "ok": 3})
+
+
+def lot_norm(s):
+    """Pure, tested. OCR of an FG lot number (FN0069/05122601) -> normalised text, else None.
+    O/C/D/Q and I/L in the number parts are read as 0 and 1 (run 2026-12-08 12:24: OCR showed
+    "FGC1158/081226C1"); the letter prefix is kept."""
+    m = LOT_RE.fullmatch(re.sub(r"\s+", "", str(s or "").upper()))
+    if not m:
+        return None
+    fix = str.maketrans("OCDQIL|", "0000111")
+    return "%s%s/%s" % (m.group(1), m.group(2).translate(fix), m.group(3).translate(fix))
+
+
+def lot_key(s):
+    """Pure, tested. Lot number for comparing an OCR read with PACT's own text: I / L / | read as 1
+    and O as 0 everywhere, prefix included. 12:04 run: the item alias is F1B041 (digit 1), OCR of
+    the lot window read FIB041; line 1 (UIA, exact) shows F1B041/09122601."""
+    return re.sub(r"\s+", "", str(s or "").upper()).translate(str.maketrans("IL|O", "1110"))
+
+
+def lot_on_line(line, lot, qty):
+    """Pure, tested. FG line 1 (UIA {header: text}) after PACT closed the lot window: None when its
+    BatchNo is `lot` and its Qty is the challan qty, else the reason (text) it is not."""
+    line = line or {}
+    got = lot_norm(line.get("BatchNo")) or str(line.get("BatchNo") or "").strip()
+    if got != lot and lot_key(got) != lot_key(lot):
+        return "line 1 BatchNo is %r, not %s" % (line.get("BatchNo"), lot)
+    try:
+        q = float(str(line.get("Qty") or "").replace(",", ""))
+    except ValueError:
+        return "line 1 Qty %r is not a number" % line.get("Qty")
+    if abs(q - float(qty)) > 1e-6:
+        return "line 1 Qty is %g, not the challan qty %g" % (q, float(qty))
+    return None
+
+
+def pre_post_problem(line, lot_res, qty, no_lot_window=False):
+    """Pure, tested. Last check before Post (2026-12-09 10:40 run: Qty typing did not take, line 1
+    still said 143 for a 2 Pkt challan, no lot window, and Post was pressed). None only when
+    line 1 Qty is exactly the challan qty AND this run saved a lot for it (and line 1's BatchNo, when
+    shown, is that lot); else the reason. Post is never pressed on a reason."""
+    line = line or {}
+    try:
+        q = float(str(line.get("Qty") or "").replace(",", ""))
+    except ValueError:
+        return "line 1 Qty %r is not a number" % line.get("Qty")
+    if abs(q - float(qty)) > 1e-6:
+        return "line 1 Qty is %g, not the challan qty %g" % (q, float(qty))
+    lot = (lot_res or {}).get("lot")
+    if no_lot_window and not lot_res:
+        # owner 2026-12-09 "Yes, post anyway": PACT opened no lot window at all for this line
+        # (Veg Galouti FG0154, qty = whole job balance); Post with the right Qty is allowed.
+        return None
+    if not ((lot_res or {}).get("saved") and lot):
+        return "no lot was set for line 1 in this run"
+    if str(line.get("BatchNo") or "").strip():
+        why = lot_on_line(line, lot, qty)
+        if why:
+            return why
+    return None
+
+
+def added_counts(text):
+    """Pure, tested. 'Added: Batch Numbers 0 of 10' (OCR) -> (0.0, 10.0), else None."""
+    fix = str.maketrans("OoIl|", "00111")
+    m = re.search(r"Batch\s*Numbers?\s*([0-9OoIl|.,]+)\s*of\s*([0-9OoIl|.,]+)", str(text or ""), re.I)
+    if not m:
+        return None
+    try:
+        return tuple(float(g.translate(fix).replace(",", "").rstrip(".")) for g in m.groups())
+    except ValueError:
+        return None
+
+
+def num(s):
+    try:
+        v = float(str(s).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+    return v if v == v and v not in (float("inf"), float("-inf")) else None
+
+
+def rate_check(code, unit_price, rates):
+    """Pure, tested. FG line UnitPrice (PACT's own cost) must be > 0, else Stop (nothing saved).
+    Owner 2026-12-09 ("minimise the time"): PACT's rate is accepted like a person entering by hand
+    would; the old 0.2x..5x band against fg-last-rates.json stopped a good rate (Paprika 28.76 vs a
+    bogus last rate 1.0), so a jump is only reported by rate_note(), never a stop."""
+    p = num(unit_price)
+    if p is None or p <= 0:
+        raise Stop("FG line rate is %r for %s: PACT has no cost yet (material issue posted?); nothing saved" % (unit_price, code))
+    return p
+
+
+def rate_note(code, p, rates):
+    """Pure, tested. One log line comparing the rate with the item's last PACT rate (info only)."""
+    ref = (rates or {}).get(str(code or "").strip())
+    last = num((ref or {}).get("last"))
+    if not last or last <= 0:
+        return "FG rate %s for %s (no past PACT rate to compare)" % (p, code)
+    tag = "within" if 0.2 * last <= p <= 5 * last else "OUTSIDE (info only)"
+    return "FG rate %s for %s is %s the band of its last PACT rate %s (%s)" % (p, code, tag, last, (ref or {}).get("doc") or "?")
+
+
+def doc_from_text(text):
+    """Pure, tested. PACT's answer 'Saved as FGRN-26-27/8423 [Posted]' -> 'FGRN-26-27/8423'
+    ('26-27/8423' when the prefix letters are not read). Else None."""
+    m = re.search(r"\b(?:([A-Z]{2,6})\s*-\s*)?(\d{2}\s*-\s*\d{2}\s*/\s*\d{3,7})\b", str(text or ""))
+    if not m:
+        return None
+    no = re.sub(r"\s+", "", m.group(2))
+    return (m.group(1) + "-" + no) if m.group(1) else no
+
+
+def narration_text(ref):
+    return "Entered by AI - %s" % ref
+
+
+# ---------------------------------------------------------------- queue (read only)
+def queue_row(ref):
+    os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, ".env.local"))
+    import jobs_sync as js  # existing helper on the desktop (C:\pact-fg); reads the env file itself
+    rows = js.sb("GET", "fg_pact_queue?select=id,ref,job_name,batch,qty,production_date,status&ref=eq.%s" % ref) or []
+    if not rows:
+        raise Stop("queue row %s not found" % ref)
+    return rows[0]
+
+
+def job_code(job_name):
+    """PACT job code (A003711) for the job name, from pact_jobs_cache (read only). Exactly one or stop."""
+    from urllib.parse import quote
+    os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, ".env.local"))
+    import jobs_sync as js
+    rows = js.sb("GET", "pact_jobs_cache?select=job_code,name&name=ilike.%s" % quote(job_name.strip(), safe="")) or []
+    codes = sorted({r["job_code"] for r in rows if D.norm(r.get("name")) == D.norm(job_name)})
+    if len(codes) != 1:
+        raise Stop("job code for %r: %d found %s (expected 1)" % (job_name, len(codes), codes))
+    return codes[0]
+
+
+def search_hit(lines, code, job, header_y):
+    """Pure, tested. OCR lines of PACT's Search window -> the one row whose Code is `code` and whose
+    (cut-off) Name starts like the job name. Returns the code word box or raises Stop."""
+    hits = []
+    for l in lines:
+        if l["y"] <= header_y:
+            continue
+        for wd in l["words"]:
+            if wd["text"].strip().upper() == code.upper():
+                # OCR returns each grid column as its own line: collect the words on the same
+                # screen row to the right of the code (run 2026-12-08 10:33: name came back empty)
+                cy = wd["y"] + wd["h"] / 2
+                right = sorted((x for l2 in lines for x in l2["words"]
+                                if abs(x["y"] + x["h"] / 2 - cy) < 7 and x["x"] > wd["x"] + wd["w"]), key=lambda x: x["x"])
+                hits.append((wd, " ".join(x["text"] for x in right)))
+    if len(hits) != 1:
+        raise Stop("Search shows %d rows with code %s (expected 1)" % (len(hits), code))
+    wd, name = hits[0]
+    ocrish = lambda s: re.sub(r"[^A-Z0-9]", "", D.norm(s)).translate(str.maketrans("OIL", "011"))[:10]
+    want, got = ocrish(job), ocrish(name)   # OCR reads "AI" as "A1", "O" as "0"
+    if not want or want != got:
+        raise Stop("Search row %s name %r does not start like the job %r" % (code, name, job))
+    return wd
+
+
+def batch_key(text):
+    """Pure, tested. OCR text of a Batch Allocation row -> "BATCH <n>" with OCR digit mistakes
+    fixed in the number part ("Batch I" = Batch 1, "Batch II" = Batch 11, 11:15 run). Else None."""
+    m = re.fullmatch(r"\s*batch\s*([0-9IiLlOo|]+)\s*\.?\s*", str(text or ""), re.I)
+    if not m:
+        return None
+    return "BATCH " + m.group(1).upper().translate(str.maketrans("ILO|", "1101"))
+
+
+def batch_shown(shown, want):
+    """Pure, tested. True when OCR text of the Batch Allocation box shows exactly `want` ("Batch N").
+    "Batch 1" must not pass as "Batch 10"; OCR reads of "Batch" as "patch"/"8atch" are accepted."""
+    w = " ".join(str(want or "").upper().split())
+    t = " ".join(str(shown or "").upper().split())
+    if re.search(r"(?<![0-9A-Z])%s(?![0-9])" % re.escape(w), t):
+        return True
+    for x in re.findall(r"[BP8]ATCH\s*[0-9ILO|]+", t):
+        if batch_key("B" + x[1:]) == w:
+            return True
+    return False
+
+
+def qty_same(shown, q):
+    """Pure, tested. True when the Qty cell already shows the qty to type (e.g. '104.0000' vs '104')."""
+    try:
+        return abs(float(str(shown).replace(",", "").strip()) - float(q)) < 1e-6
+    except (TypeError, ValueError):
+        return False
+
+
+FG_EXPIRY_DAYS = 364   # owner 2026-12-09: all FG items, Expiry = Mfg + 364 days
+
+
+def shelf_life(code, table):
+    """Pure, tested. Days of shelf life for an FG product code from fg-shelf-life.json, else None
+    (owner 2026-12-05: missing item = stop, never guess). Same rule as fgShelfLife in wip_post.js."""
+    v = (table or {}).get(str(code or "").strip())
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 3650 else None
+
+
+def lot_dates(iso_date, days):
+    """Pure, tested. Challan production date (YYYY-MM-DD) + shelf life -> (Mfg, Expiry) as
+    DD/MM/YYYY, the format PACT desktop shows (Doc Date 08/12/2026)."""
+    import datetime as dt
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(iso_date or ""))
+    if not m:
+        raise Stop("challan production date %r is not a date" % iso_date)
+    d = dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    f = lambda x: x.strftime("%d/%m/%Y")
+    return f(d), f(d + dt.timedelta(days=int(days)))
+
+
+def date_shown(ocr_text, want):
+    """Pure, tested. True when OCR of a date box shows `want` (DD/MM/YYYY). OCR digit slips
+    (O->0, I/l->1) are fixed; separators may be read as '/', '-', '.' or dropped."""
+    t = re.sub(r"[^0-9]", "", str(ocr_text or "").translate(str.maketrans("OoIl|", "00111")))
+    return re.sub(r"[^0-9]", "", want) in t
+
+
+def load_shelf_life():
+    for p in (os.path.join(HERE, "fg-shelf-life.json"), os.path.join(os.path.dirname(HERE), "fg-shelf-life.json")):
+        if os.path.exists(p):
+            return json.load(open(p, encoding="utf-8"))
+    raise Stop("fg-shelf-life.json not found next to the robot")
+
+
+def paste(text):
+    import win32clipboard
+    win32clipboard.OpenClipboard()
+    try:
+        win32clipboard.EmptyClipboard()
+        win32clipboard.SetClipboardText(text, win32clipboard.CF_UNICODETEXT)
+    finally:
+        win32clipboard.CloseClipboard()
+    D.keys("^a^v")
+
+
+def open_pending_search(w, form, log):
+    """Click the form's "Pending List" link -> PACT's Search window (owner 2026-12-08)."""
+    link = next((d for d in form.descendants() if d.window_text().strip() == "Pending List"), None)
+    if link is None:
+        raise Stop("'Pending List' link not found on the FG form")
+    dlg = None
+    for attempt in (1, 2):
+        if attempt == 2:
+            # 2026-12-10 owner's PC: PACT showed the Flows tab, not the FG draft, at the click ->
+            # select the FG Receipt tab again and click Pending List once more
+            for t, title, sel in D.screen_tabs(w):
+                if title == "FG Receipt from Production" and not sel:
+                    t.select(); time.sleep(1.5)
+            log("Search window not open: FG tab re-selected, clicking Pending List again")
+        r = link.rectangle()
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        dlg = D.wait_until(lambda: D.dialogs(w), 12 if attempt == 1 else 20)
+        if dlg:
+            break
+    if not dlg:
+        raise Stop("Search window did not open after clicking Pending List")
+    time.sleep(1.0)
+    log("Pending List clicked: Search window open")
+    return dlg[0]
+
+
+def search_pick_job(w, dlg, code, job, out_dir, log):
+    """PACT's Search window (Pending List): type the job code, pick its row, press the Search
+    window's Ok (selects the job only; nothing is saved) -> Link Info opens. Returns Link Info."""
+    R = dlg.rectangle()
+    lines = D.ocr_rect(R)
+    hdr = D.find_text(lines, r"Linked")
+    if not D.find_text(lines, r"Detailed") or not hdr:
+        raise Stop("Search window not recognised: " + " | ".join(l["text"] for l in lines)[:200])
+    # search text box: right part of the filter row, ~34 px above the "Linked" column header
+    # (OCR does not read the filter combos' text; screenshot 2026-12-08 10:26)
+    box = (R.left + (R.right - R.left) * 0.80, hdr["y"] - 34 + hdr["h"] / 2)
+    D.click(*box); time.sleep(0.4)
+    # Owner 2026-12-08: "click the pending list and find and paste the name" -> paste the job name
+    paste(job); time.sleep(0.3)
+    D.keys("^f")   # PACT runs the Pending List search on Ctrl+F (web, owner 2026-12-04)
+    time.sleep(2.5)
+    lines = D.ocr_rect(R)
+    D.shot(os.path.join(out_dir, "2a-search-typed.jpg"), R)
+    wd = search_hit(lines, code, job, (hdr["y"] + hdr["h"]) if hdr else R.top + 140)
+    D.click(*D.center(wd)); time.sleep(1.0)
+    D.shot(os.path.join(out_dir, "2b-search-row-picked.jpg"), R)
+    ok = next((wd2 for l in D.ocr(R.left + (R.right - R.left) // 2, R.top, R.right, R.top + 90) for wd2 in l["words"]
+               if re.fullmatch(r"[O0]k", wd2["text"].strip(), re.I)), None)
+    if not ok:
+        raise Stop("Search window: Ok button not read")
+    log("Search: job %s picked, pressing the Search window's Ok (selection only)" % code)
+    D.click(*D.center(ok))   # not press(): this Ok only confirms the Pending List pick, it saves nothing
+
+    def link_info_open():
+        ds = D.dialogs(w)
+        if not ds:
+            return None
+        t = " ".join(l["text"] for l in D.ocr_rect(ds[0].rectangle()))
+        return ds[0] if re.search(r"Stages", t) else None
+    li = D.wait_until(link_info_open, 30, 1.0)
+    if not li:
+        raise Stop("Link Info did not open after the Search pick")
+    return li
+
+
+# ---------------------------------------------------------------- PACT steps
+def close_fg_tabs(w):
+    for t, title, _ in D.screen_tabs(w):
+        if title == "FG Receipt from Production":
+            r = t.children(control_type="Button")[0].rectangle()
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            time.sleep(1.5)
+            if D.dialogs(w):
+                R = D.dialogs(w)[0].rectangle()
+                lines = D.ocr_rect(R)
+                D.shot(os.path.join(D.SHOTS, "close-prompt-%s.jpg" % time.strftime("%H%M%S")), R)
+                no = D.find_text(lines, r"No")
+                if no and re.search(r"save|changes|discard|lost", " ".join(l["text"] for l in lines), re.I):
+                    D.click(*D.center(no)); time.sleep(1.5)   # "No" = close WITHOUT saving
+                if D.dialogs(w):
+                    raise Stop("PACT asked something when closing the FG draft; left open for a person: "
+                               + " | ".join(l["text"] for l in lines)[:200])
+
+
+def open_fg_receipt(w, log):
+    from pywinauto.uia_defines import IUIA
+    dll = IUIA().UIA_dll
+    tab = [t for t in w.descendants(control_type="TabItem") if t.element_info.class_name == "RibbonTab" and t.window_text() == "PRODUCTION"][0]
+    tab.select(); time.sleep(1.5)
+    split = [b for b in w.descendants() if b.element_info.class_name == "RibbonSplitButton"
+             and b.element_info.element.CurrentHelpText == "Receipts From Production - WIP"][0]
+    split.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(dll.IUIAutomationExpandCollapsePattern).Expand()
+    time.sleep(1.5)
+    item = D.wait_until(lambda: next((m for m in w.descendants(control_type="MenuItem") if m.window_text() == "FG Receipt from Production"), None), 10)
+    if not item:
+        raise Stop("menu item 'FG Receipt from Production' not found")
+    # 2026-12-08 run: the ribbon menu item has no Invoke pattern (NoPatternInterfaceError); click it
+    try:
+        item.invoke()
+    except Exception:
+        r = item.rectangle()
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    form = D.wait_until(lambda: next((t for t, title, sel in D.screen_tabs(w) if title == "FG Receipt from Production" and sel), None), 30)
+    if not form:
+        raise Stop("FG Receipt form did not open")
+    lst = D.wait_until(lambda: D.by_id(form, "typeslst", "List"), 30)
+    if not lst:
+        raise Stop("Pending List not found on the FG form")
+    log("FG Receipt draft open")
+    return form, lst
+
+
+def tick_pending_job(w, lst, job, log):
+    from pywinauto.uia_defines import IUIA
+    dll = IUIA().UIA_dll
+    sp = lst.element_info.element.GetCurrentPattern(dll.UIA_ScrollPatternId).QueryInterface(dll.IUIAutomationScrollPattern)
+    D.wait_until(lambda: lst.descendants(control_type="CheckBox"), 30)
+    sp.SetScrollPercent(-1, 100.0); time.sleep(0.6)
+    hit, seen = None, 0
+    for _ in range(1500):   # newest jobs are at the bottom
+        for c in lst.descendants(control_type="CheckBox"):
+            seen += 1
+            if D.norm(c.window_text()) == D.norm(job):
+                hit = c
+        if hit or sp.CurrentVerticalScrollPercent <= 0:
+            break
+        sp.Scroll(2, 1); time.sleep(0.08)
+    if not hit:
+        return False
+    r = hit.rectangle()
+    log("job found in Pending List: " + hit.window_text())
+    D.click(r.left + 8, (r.top + r.bottom) / 2)   # TogglePattern is refused by PACT; a real click works
+    dlg = D.wait_until(lambda: D.dialogs(w), 30)
+    if not dlg:
+        raise Stop("Link Info did not open after ticking the job")
+    time.sleep(2)
+    return dlg[0]
+
+
+def upper_code_header(lines, R):
+    """The word "Product" of the upper grid's "Product Code" column header (first one below the filter row)."""
+    for l in sorted(lines, key=lambda l: l["y"]):
+        if l["y"] > R.top + 150 and re.search(r"Product\s+Code", l["text"], re.I):
+            return next((wd for wd in l["words"] if wd["text"].lower() == "product"), None)
+    return None
+
+
+def extra_fields(w):
+    """Read-only: the 'Extra Fields' cost boxes (TotalCost, UnitCost, MaterialCost, ...) by label."""
+    labels = ("OverHeadCost", "TotalCost", "TotalPrecQty", "UnitCost", "TotalRecQty", "MaterialCost")
+    # 2026-12-10 speed: only Text labels and Edit/ComboBox boxes (the full tree took 6-12 s)
+    texts = list(w.descendants(control_type="Text"))
+    boxes = [(d, d.rectangle()) for k in ("Edit", "ComboBox") for d in w.descendants(control_type=k)]
+    out = {}
+    for name in labels:
+        lab = next((d for d in texts if (d.window_text() or "").strip() == name), None)
+        if lab is None:
+            continue
+        L, T, R, B = _rect(lab)
+        for d, r in boxes:
+            if abs(r.left - L) < 25 and B - 5 <= r.top <= B + 40:
+                try:
+                    v = d.iface_value.CurrentValue
+                except Exception:
+                    v = d.window_text()
+                out[name] = v
+                break
+    return out
+
+
+def click_unitcost(w, out_dir, log):
+    """Test step (owner 2026-12-08 "Yes, test UnitCost"): click the Extra Fields UnitCost box, as
+    staff do for PACT's cost calculation ("Click on the UnitCost field to proceed with cost
+    calculation"), then read the cost boxes and line 1. Saves nothing; a PACT message box that
+    opens is read (OCR + screenshot) and closed with Esc."""
+    ds = list(w.descendants())
+    lab = next((d for d in ds if (d.window_text() or "").strip() == "UnitCost" and d.element_info.control_type == "Text"), None)
+    if lab is None:
+        raise Stop("UnitCost label not found")
+    L, T, R, B = _rect(lab)
+    box = next((d for d in ds if d.element_info.control_type in ("Edit", "ComboBox")
+                and abs(d.rectangle().left - L) < 25 and B - 5 <= d.rectangle().top <= B + 40), None)
+    x, y = ((box.rectangle().left + 60, (box.rectangle().top + box.rectangle().bottom) / 2) if box else (L + 60, B + 12))
+    D.click(x, y)
+    log("UnitCost box clicked at %d,%d" % (x, y))
+    res = {"message": None}
+    end = time.time() + 10
+    while time.time() < end:
+        time.sleep(0.8)
+        if D.dialogs(w):
+            dlg = D.dialogs(w)[0]
+            D.shot(os.path.join(out_dir, "10a-unitcost-message.jpg"), dlg.rectangle())
+            res["message"] = " | ".join(l["text"] for l in D.ocr_rect(dlg.rectangle()))
+            log("PACT message after UnitCost click: " + res["message"])
+            D.keys("{ESC}"); time.sleep(1.0)
+            break
+        ef = extra_fields(w)
+        try:
+            if float(str(ef.get("UnitCost") or "0").replace(",", "")) > 0:
+                break
+        except ValueError:
+            pass
+    time.sleep(1.0)
+    res["extra_fields"] = extra_fields(w)
+    res["line"], _ = line_one(w)
+    D.shot(os.path.join(out_dir, "10-after-unitcost-click.jpg"), w.rectangle())
+    log("after UnitCost click: cost boxes %s; UnitPrice %s Gross %s" % (
+        json.dumps(res["extra_fields"]), res["line"].get("UnitPrice"), res["line"].get("Gross")))
+    if D.dialogs(w):
+        raise Stop("a PACT pop-up is still open after the UnitCost click (nothing saved)")
+    return res
+
+
+def dump_form(w):
+    """Read-only UIA dump of the FG form below the header (grid + boxes), to map Qty / Batch cells."""
+    out = []
+    for d in w.descendants():
+        try:
+            ei = d.element_info
+            r = d.rectangle()
+            if r.top < 330 or r.width() <= 0:
+                continue
+            out.append([ei.control_type, ei.class_name, (d.window_text() or "")[:40], ei.automation_id, r.left, r.top, r.width(), r.height()])
+        except Exception:
+            pass
+        if len(out) >= 400:
+            break
+    return out
+
+
+def link_info(w, dlg, out_dir, log):
+    """Read Link Info by OCR, choose the FG stage + item. Returns the chosen stage and row."""
+    R = dlg.rectangle()
+    lines = D.ocr_rect(R)
+    hdr = D.find_text(lines, r"Stages")
+    code_hdr = upper_code_header(lines, R)
+    close_btn = D.find_text(lines, r"Close")
+    if not (hdr and code_hdr and close_btn):
+        raise Stop("Link Info layout not recognised (OCR): " + " | ".join(l["text"] for l in lines)[:300])
+    stage_box = (hdr["x"] + 60, hdr["y"] + hdr["h"] + 12)            # the combo under the "Stages" label
+    grid_top = code_hdr["y"] + code_hdr["h"] + 4
+    grid_bottom = R.top + (R.bottom - R.top) * 0.38 + 120           # upper grid ends above the lower grid
+    lower = [l for l in lines if re.search(r"\bBom\b", l["text"]) and l["y"] > grid_top]
+    if lower:
+        grid_bottom = min(l["y"] for l in lower) - 6
+    log("Link Info read: stages combo at %s, grid %d..%d" % (stage_box, grid_top, grid_bottom))
+
+    # Open the Stages list and read its entries.
+    D.click(*stage_box); time.sleep(1.2)
+    pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
+    stages = []
+    for l in pop:
+        m = re.fullmatch(r"\s*(Stage\s*\d+)\s*", l["text"], re.I)
+        if m:
+            stages.append((re.sub(r"\s+", " ", m.group(1)).title(), D.center(l)))
+    if not stages:
+        # Run 2026-12-08 12:22 (Aloo Samosa): the list showed no entries. Look again, slower, and keep a picture.
+        time.sleep(2.0)
+        D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
+        pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
+        for l in pop:
+            m = re.fullmatch(r"\s*(Stage\s*\d+)\s*", l["text"], re.I)
+            if m:
+                stages.append((re.sub(r"\s+", " ", m.group(1)).title(), D.center(l)))
+    D.keys("{ESC}"); time.sleep(0.6)
+    if not stages:
+        raise Stop("no Stage entries read in Link Info: " + " | ".join(l["text"] for l in pop)[:200])
+    log("stages offered: " + ", ".join(s for s, _ in stages))
+
+    by_stage, row_pos = {}, {}
+    for name, _ in stages:
+        D.click(*stage_box); time.sleep(1.0)
+        pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
+        hit = next((l for l in pop if re.sub(r"\s+", " ", l["text"].strip()).title() == name), None)
+        if not hit:
+            D.keys("{ESC}"); raise Stop("stage %s not found when re-opening the list" % name)
+        D.click(*D.center(hit)); time.sleep(2.5)
+        g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
+        rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
+        by_stage[name] = [r["words"] for r in rows]
+        row_pos[name] = rows
+    log("rows by stage: " + json.dumps(by_stage))
+    stage = pick_fg_stage(by_stage)
+
+    # Select the FG stage again and tick its row (the "√" column sits left of Product Code).
+    D.click(*stage_box); time.sleep(1.0)
+    pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
+    hit = next((l for l in pop if re.sub(r"\s+", " ", l["text"].strip()).title() == stage), None)
+    if not hit:
+        D.keys("{ESC}"); raise Stop("stage %s not found when re-opening the list" % stage)
+    D.click(*D.center(hit)); time.sleep(2.5)
+    g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
+    rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
+    if len(rows) != 1:
+        raise Stop("FG stage %s shows %d rows on re-read" % (stage, len(rows)))
+    # The tick box column ("√") sits about 28 px left of the "Product Code" header text.
+    D.click(code_hdr["x"] - 28, rows[0]["y"]); time.sleep(1.0)
+    shot = D.shot(os.path.join(out_dir, "3-link-info-fg-item-ticked.jpg"), R)
+    log("FG stage %s, item %s ticked (screenshot %s)" % (stage, rows[0]["words"][0], shot))
+    if PAST_LINK_INFO:
+        # Owner 2026-12-08 "Yes, build next steps": the Chrome FG robot's guard log shows NO write call
+        # at FG Link Info Add Rows / Ok or at Qty (first write = Save & Add in Generate Batch Numbers),
+        # so the test may go on. The buttons are icons above their labels: click the icon.
+        add = D.find_text(lines, r"Add")
+        if not add:
+            raise Stop("Link Info: 'Add Rows' not read")
+        D.click(add["x"] + 20, add["y"] - 16); time.sleep(2.0)
+        low = D.ocr(R.left, int(grid_bottom), R.right, R.bottom - 60)
+        if not any(re.search(r"FGO?\d{3,}", l["text"], re.I) for l in low):
+            raise Stop("Link Info: no row in the lower grid after Add Rows")
+        D.shot(os.path.join(out_dir, "3b-link-info-rows-added.jpg"), R)
+        ok = next((wd for l in D.ocr(R.left, R.bottom - 80, R.right, R.bottom) for wd in l["words"]
+                   if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
+        if not ok:
+            raise Stop("Link Info: Ok not read")
+        log("Link Info: Add Rows done, pressing Ok (no write per the Chrome robot's guard log)")
+        D.click(ok["x"] + ok["w"] / 2, ok["y"] - 20)
+        if not D.wait_until(lambda: not D.dialogs(w), 15):
+            raise Stop("Link Info still open after Ok")
+        return {"stage": stage, "item": rows[0]["words"], "by_stage": by_stage, "shot": shot, "accepted": True}
+    # TEST MODE END: Add Rows / Ok would make PACT create the lot record. Press Close instead.
+    cb = D.find_text(lines, r"Close")
+    D.click(cb["x"] + cb["w"] / 2, cb["y"] - 20)   # the icon above the label (10:36 run: label click did nothing)
+    if not D.wait_until(lambda: not D.dialogs(w), 6):
+        D.keys("{ESC}")   # run 2026-12-08 10:36: Link Info stayed open after Close
+        if not D.wait_until(lambda: not D.dialogs(w), 6):
+            log("Link Info still open after Close + Esc")
+    return {"stage": stage, "item": rows[0]["words"], "by_stage": by_stage, "shot": shot}
+
+
+def _rect(d):
+    r = d.rectangle()
+    return r.left, r.top, r.right, r.bottom
+
+
+def set_batch_allocation(w, batch, out_dir, log, row_shift=0):
+    """Header 'Batch Allocation *' = "Batch N" (same as the web robot's setBatch). Picking a list
+    entry is a screen change only; PACT saves nothing here."""
+    want = "Batch %s" % int(batch)
+    lab = next((d for d in w.descendants(control_type="Text") if re.match(r"^\s*Batch Allocation", d.window_text() or "")), None) \
+        or next((d for d in w.descendants() if re.match(r"^\s*Batch Allocation", d.window_text() or "")), None)
+    if lab is None:
+        raise Stop("'Batch Allocation' label not found on the FG form")
+    L, T, Rr, B = _rect(lab)
+    combos = [c for c in w.descendants(control_type="ComboBox")
+              if abs(c.rectangle().left - L) < 25 and B - 5 <= c.rectangle().top <= B + 45]
+    if len(combos) != 1:
+        raise Stop("Batch Allocation box: %d found (expected 1)" % len(combos))
+    combo = combos[0]
+    cl, ct, cr, cb = _rect(combo)
+    # 11:06 run: a mouse click did not open the list -> open it through UIA (ExpandCollapse)
+    from pywinauto.uia_defines import IUIA
+    dll = IUIA().UIA_dll
+    try:
+        combo.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(
+            dll.IUIAutomationExpandCollapsePattern).Expand()
+    except Exception as e:
+        log("Batch Allocation: Expand failed (%s), clicking the arrow" % e)
+        D.click(cr - 8, (ct + cb) / 2)
+    time.sleep(2.0)
+    D.shot(os.path.join(out_dir, "7a-batch-allocation-list.jpg"), w.rectangle())
+    # 11:10 run: the list is a Name | Code table pop-up (screenshot 7a) whose rows UIA does not
+    # expose -> read it by OCR below the box, scroll with the wheel until "Batch N" shows.
+    # 2026-12-09 16:15 run (Veg Galouti Batch 3): the list is sorted as text (Batch 1, 10..19, 2,
+    # 20..25, 3, 30, 4 ...) and 12 small scrolls ended at "batch 22" -> scroll further, until the
+    # wanted entry shows or the list stops moving (same entries three times).
+    from pywinauto import mouse
+    hit, seen, last, still = None, [], None, 0
+    for _ in range(40):
+        pop = D.ocr(int(cl), int(cb + 2), int(cl + 405), int(cb + 190))
+        names = [l for l in pop if l["x"] < cl + 200]          # Name column only (Code column is right)
+        seen += [l["text"].strip() for l in names if l["text"].strip() not in seen]
+        hits = [l for l in names if batch_key(l["text"]) == D.norm(want)]
+        if len(hits) == 1:
+            # 2026-12-10 Lightsail (DASH-FG-144 packing): "Batch 5" was read while the list was still
+            # scrolling and the click landed on "Batch 4" (33 s retry) -> read again; click only when
+            # the entry stays at the same place
+            time.sleep(0.4)
+            pop2 = D.ocr(int(cl), int(cb + 2), int(cl + 405), int(cb + 190))
+            h2 = [l for l in pop2 if l["x"] < cl + 200 and batch_key(l["text"]) == D.norm(want)]
+            if len(h2) == 1 and abs(h2[0]["y"] - hits[0]["y"]) <= 4:
+                hit, names = h2[0], [l for l in pop2 if l["x"] < cl + 200]
+                break
+            continue
+        if len(hits) > 1:
+            break
+        snap = tuple(l["text"].strip() for l in names)
+        still = still + 1 if snap == last else 0
+        last = snap
+        if still >= 3:
+            break
+        mouse.scroll(coords=(int(cl + 150), int(cb + 100)), wheel_dist=-3); time.sleep(0.6)
+    log("Batch Allocation list (OCR): " + " | ".join(seen[:40]))
+    if not hit:
+        D.keys("{ESC}")
+        raise Stop("Batch Allocation: entry %r not found once in the list: %s" % (want, seen[:20]))
+    cx, cy = D.center(hit)
+    if row_shift:
+        # 2026-12-09 12:35 run (Packing Material Consumptions): the click on "Batch 1" selected the
+        # row above ("batch =23") -> the retry clicks one list row lower / higher.
+        ys = sorted(l["y"] for l in names)
+        steps = [b - a for a, b in zip(ys, ys[1:]) if 10 <= b - a <= 40]
+        rowh = sorted(steps)[len(steps) // 2] if steps else 20
+        cy += row_shift * rowh
+        log("Batch Allocation: retry click %+d row (%d px)" % (row_shift, row_shift * rowh))
+    D.click(cx, cy)
+    time.sleep(1.5)
+    # 11:19 run: OCR of the 18 px box read only "Batch" -> pad + upscale, and add the box's own texts
+    # 2026-12-09 08:29 run: scale 4 read "Batch 2" as "patch" (digit lost) -> try more zooms/crops
+    # until one shows the wanted entry; the check below stays as strict as before.
+    shown = ""
+    for sc, pad in ((4, 5), (3, 5), (5, 3), (2, 6), (6, 2)):
+        shown += " " + " ".join(l["text"] for l in D.ocr(int(cl) - 2, int(ct) - pad, int(cr) - 18, int(cb) + pad, scale=sc))
+        if batch_shown(shown, want):
+            break
+    if not batch_shown(shown, want):
+        # 2026-12-09 12:50 run (Packing window): the picked entry shows highlighted (white on blue)
+        # and OCR read "eatch i Batch" -> Tab moves the focus off the box, then read it again.
+        D.keys("{TAB}"); time.sleep(1.0)
+        for sc, pad in ((4, 5), (3, 5), (5, 3), (2, 6)):
+            shown += " " + " ".join(l["text"] for l in D.ocr(int(cl) - 2, int(ct) - pad, int(cr) - 18, int(cb) + pad, scale=sc))
+            if batch_shown(shown, want):
+                break
+    try:
+        shown += " " + " ".join(d.window_text() for d in combo.descendants(control_type="Text"))
+        shown += " " + (combo.window_text() or "")
+    except Exception:
+        pass
+    D.shot(os.path.join(out_dir, "7b-batch-allocation-set.jpg"), __import__("types").SimpleNamespace(
+        left=int(cl) - 260, top=int(ct) - 40, right=int(cr) + 260, bottom=int(cb) + 40))
+    try:
+        sel = combo.element_info.element.GetCurrentPattern(dll.UIA_SelectionPatternId).QueryInterface(
+            dll.IUIAutomationSelectionPattern).GetCurrentSelection()
+        if sel.Length:
+            shown += " " + (sel.GetElement(0).CurrentName or "")
+    except Exception:
+        pass
+    if not batch_shown(shown, want):
+        raise Stop("Batch Allocation shows %r, expected %r" % (shown, want))
+    log("Batch Allocation = " + want)
+    return want
+
+
+def line_one(w):
+    """Row 1 of the FG grid as {column header: cell value} (UIA, read only)."""
+    heads = [(h.rectangle().left, h.window_text()) for h in w.descendants(control_type="HeaderItem")
+             if h.element_info.class_name == "DataGridColumnHeader"]
+    rows = [r for r in w.descendants(control_type="DataItem") if r.element_info.class_name == "DataGridRow"]
+    if not rows:
+        return {}, None
+    row = min(rows, key=lambda r: r.rectangle().top)
+    out, cells = {}, {}
+    for c in row.children():
+        x = c.rectangle().left
+        name = next((t for hx, t in heads if abs(hx - x) <= 2), None)
+        if name:
+            out[name] = c.window_text()
+            cells[name] = c
+    return out, cells
+
+
+def fill_lot_dates(dlg, lines, dates, out_dir, log):
+    """Lot window: Manufactury Date = challan date, Expiry Date = + shelf life (owner 2026-12-05/07).
+    The window is not UIA-readable: each box is found under its OCR label, clicked, typed, Tab.
+    Typing a date is a screen change only; PACT writes nothing until Save & Add (never pressed)."""
+    mfg, exp = dates
+    out = {}
+    for label, want in (("Manufactury Date", mfg), ("Expiry Date", exp)):
+        lab = next((l for l in lines if re.match(r"^\s*%s" % label.replace(" ", r"\s*"), l["text"], re.I)), None)
+        if lab is None:
+            raise Stop("lot window: label %r not found by OCR" % label)
+        bx, by = lab["x"], lab["y"] + lab["h"]
+        seen = ""
+
+        def read_back():
+            # 2026-12-09 owner's PC: the date was in the box but one OCR pass read ''. Read a few
+            # ways (strips x scales, short waits) before deciding the typing failed.
+            got = []
+            for i in range(4):
+                for (t, bt, sc) in ((1, 26, 3), (-2, 34, 2), (1, 26, 1)):
+                    txt = " ".join(l["text"] for l in D.ocr(int(bx) - 4, int(by) + t, int(bx) + 700, int(by) + bt, scale=sc))
+                    got.append(txt)
+                    if date_shown(txt, want):
+                        return txt
+                time.sleep(0.5)
+                if i == 1:
+                    # 2026-12-10 Lightsail box (2540 px wide screen): the date was in the box but the
+                    # strip OCR read ''. Read the whole lot window and keep the lines just under this
+                    # label (same column, within 40 px).
+                    for l in D.ocr_rect(dlg.rectangle()):
+                        if bx - 10 <= l["x"] <= bx + 900 and by - 4 <= l["y"] <= by + 40:
+                            got.append(l["text"])
+                            if date_shown(l["text"], want):
+                                return l["text"]
+            return " | ".join(g for g in got if g.strip())
+
+        for attempt in (1, 2, 3):
+            D.click(bx + 120, by + 12); time.sleep(0.5)
+            if attempt == 1:
+                D.keys("^a"); D.keys(want); time.sleep(0.3)
+            else:
+                # clear the whole box first (try 2 on 19:15 appended to the old text)
+                D.keys("^a"); D.keys("{DEL}"); time.sleep(0.2)
+                D.keys("{END}"); D.keys("{BACKSPACE 25}"); time.sleep(0.2)
+                for ch in want:
+                    D.keys(ch); time.sleep(0.15)
+                time.sleep(0.3)
+            D.keys("{TAB}"); time.sleep(0.8)
+            seen = read_back()
+            log("lot window %s typed %s (try %d), shows %r" % (label, want, attempt, seen))
+            D.shot(os.path.join(out_dir, "8c-%s-try%d.jpg" % (label.split()[0].lower(), attempt)), dlg.rectangle())
+            if date_shown(seen, want):
+                break
+        if not date_shown(seen, want):
+            raise Stop("lot window %s shows %r, expected %s (nothing saved)" % (label, seen, want))
+        out[label] = want
+    R = dlg.rectangle()
+    D.shot(os.path.join(out_dir, "8c-lot-dates-set.jpg"), R)
+    return out
+
+
+WRITES = []   # what this run has already written in PACT (lot record, post): decides the failure note
+
+
+def _value(d):
+    try:
+        return (d.iface_value.CurrentValue or "").strip()
+    except Exception:
+        return (d.window_text() or "").strip()
+
+
+def box_by_label(w, label_rx, kinds=("Edit", "ComboBox")):
+    """UIA: the Text label matching label_rx and the input box below it or right of it."""
+    # 2026-12-10 speed: ask UIA for the needed control types only (the full tree with every grid
+    # cell took 9-13 s on the Lightsail box)
+    lab = next((d for d in w.descendants(control_type="Text") if re.match(label_rx, d.window_text() or "", re.I)), None)
+    if lab is None:
+        return None, []
+    L, T, R, B = _rect(lab)
+    near = []
+    for d in [d for k in kinds for d in w.descendants(control_type=k)]:
+        r = d.rectangle()
+        below = abs(r.left - L) < 25 and B - 5 <= r.top <= B + 40
+        right = abs(r.top - T) < 15 and R - 5 <= r.left <= R + 400
+        if below or right:
+            near.append(d)
+    return lab, near
+
+
+def set_narration(w, ref, out_dir, log):
+    """Narration = "Entered by AI - <ref>" (same text as the Chrome robot), typed before any write."""
+    want = narration_text(ref)
+    lab, boxes = box_by_label(w, r"^\s*Narration", kinds=("Edit",))
+    if lab is None or len(boxes) < 1:
+        raise Stop("Narration box not found on the FG form (nothing saved)")
+    box = boxes[0]
+    r = box.rectangle()
+    D.click(r.left + 40, (r.top + r.bottom) / 2); time.sleep(0.4)
+    paste(want); time.sleep(0.3)
+    D.keys("{TAB}"); time.sleep(0.5)
+    got = _value(box)
+    log("Narration typed, box shows %r" % got)
+    if want not in got:
+        raise Stop("Narration shows %r, expected %r (nothing saved)" % (got, want))
+    return want
+
+
+def doc_no_in(text):
+    """Pure, tested. OCR text of the form's top part -> ("26-27/", "8493") or None."""
+    import re as _re
+    m = _re.search(r"(\d{2}-\d{2}/)[^0-9]{0,40}?(\d{3,7})(?!\d)", str(text or ""))
+    return (m.group(1), m.group(2)) if m else None
+
+
+def doc_state(w):
+    """Doc No (prefix + number) and the status badge (Draft / Posted), read only."""
+    badge = ""
+    for d in (d for k in ("Text", "Button", "Custom") for d in w.descendants(control_type=k)):
+        t = (d.window_text() or "").strip()
+        m = re.fullmatch(r"\[?\s*(Draft|Posted|Approved|Saved)\s*\]?", t, re.I)
+        if m:
+            badge = m.group(1).title()
+            break
+    prefix = no = ""
+    lab, boxes = box_by_label(w, r"^\s*Doc\s*No")
+    for b in boxes:
+        v = _value(b)
+        if re.fullmatch(r"\d{2}-\d{2}/", v):
+            prefix = prefix or v
+        elif re.fullmatch(r"\d{1,7}", v):
+            no = no or v
+    if not (prefix and no):
+        # 2026-12-10 owner's PC: the Doc No boxes are not found by UIA -> OCR the form's top part:
+        # "26-27/" then the number on the same line
+        R = w.rectangle()
+        # 2026-12-10 Lightsail box: "26-27/" and "8493" are separate boxes -> join the OCR lines of the
+        # form's top part and look for the prefix followed by a number
+        txt = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 60, R.left + int((R.right - R.left) * 0.6), R.top + 260))
+        m = doc_no_in(txt)
+        if m:
+            prefix, no = prefix or m[0], no or m[1]
+    if not badge:   # not in UIA: read the form's top part by OCR
+        R = w.rectangle()
+        for l in D.ocr(R.left, R.top + 60, R.right, R.top + 360):
+            m = re.search(r"\b(Draft|Posted|Approved)\b", l["text"], re.I)
+            if m:
+                badge = m.group(1).title() + " (ocr)"
+                break
+    return {"prefix": prefix, "no": no, "badge": badge}
+
+
+def post_button(w):
+    """The form toolbar's Post (exactly one). UIA first, then OCR of the label (icon is above it)."""
+    hits = []
+    for d in w.descendants(control_type="Button"):
+        try:
+            names = {(d.window_text() or "").strip(), (d.element_info.element.CurrentHelpText or "").strip()}
+            r = d.rectangle()
+        except Exception:
+            continue
+        if "Post" in names and r.width() > 0 and r.height() > 0:
+            hits.append(("uia", (r.left + r.right) / 2, (r.top + r.bottom) / 2))
+    if len(hits) == 1:
+        return hits[0]
+    R = w.rectangle()
+    words = [wd for l in D.ocr(R.left + (R.right - R.left) // 2, R.top + 60, R.right, R.top + 330) for wd in l["words"]]
+    ocr_hits = []
+    for wd in words:
+        if wd["text"].strip() != "Post":
+            continue
+        amp = any(o is not wd and 0 < o["x"] - (wd["x"] + wd["w"]) < 25 and abs(o["y"] - wd["y"]) < 6
+                  and o["text"].strip().startswith("&") for o in words)
+        if not amp:   # not "Post & Print"
+            ocr_hits.append(("ocr", wd["x"] + wd["w"] / 2, wd["y"] - 20))
+    if len(ocr_hits) == 1:
+        return ocr_hits[0]
+    raise Stop("Post button found %d times by UIA, %d by OCR (expected 1; nothing posted)" % (len(hits), len(ocr_hits)))
+
+
+def lot_read(dlg):
+    """OCR of the lot window (Generate Batch Numbers): the new lot number in the Batch Number box,
+    the lot rows of the grid, the "Added: Batch Numbers X of Y" note and the button labels."""
+    R = dlg.rectangle()
+    lines = D.ocr_rect(R)
+    words = [wd for l in lines for wd in l["words"]]
+    text = " | ".join(l["text"] for l in lines)
+    qh = [wd for wd in words if re.fullmatch(r"Quantity", wd["text"].strip(), re.I)]
+    if not qh:
+        raise Stop("lot window: grid header 'Quantity' not read (nothing saved): " + text[:300])
+    qh = max(qh, key=lambda wd: wd["y"])
+    box_lots = sorted({lot_norm(wd["text"]) for wd in words if wd["y"] < qh["y"] - 4 and lot_norm(wd["text"])})
+    if len(box_lots) != 1:
+        # 2026-12-10 DASH-FG-151 (Chicken Patty): whole-window OCR read the lot as "FN01227/10122\u00f601"
+        # (a 6 read as o-umlaut) -> no clean lot number, stop. Re-read only the window part above the
+        # grid at larger zooms; a lot number is still accepted only when it reads cleanly (lot_norm).
+        for sc in (2, 3, 4, 1.5):
+            try:
+                more = D.ocr(int(R.left), int(R.top), int(R.right), int(qh["y"]) - 4, scale=sc)
+            except Exception:
+                continue
+            found = {lot_norm(wd["text"]) for l in more for wd in l["words"] if lot_norm(wd["text"])}
+            found |= {lot_norm(l["text"]) for l in more if lot_norm(l["text"])}
+            if len(found) == 1:
+                box_lots = sorted(found)
+                break
+    rows = [(lot_norm(wd["text"]), wd) for wd in words if wd["y"] > qh["y"] + qh["h"] and lot_norm(wd["text"])]
+    pairs = []
+    for s in words:
+        if s["text"].strip() != "Save":
+            continue
+        add = next((a for a in words if a["text"].strip() == "Add" and abs(a["y"] - s["y"]) < 6
+                    and 0 < a["x"] - (s["x"] + s["w"]) < 80), None)
+        pairs.append((s, add))
+    save_add = [(s, a) for s, a in pairs if a]
+    save = [s for s, a in pairs if not a and s["y"] < R.top + (R.bottom - R.top) * 0.3]
+    return {"R": R, "lines": lines, "text": text, "qty_header": qh, "box_lots": box_lots, "rows": rows,
+            "counts": added_counts(text),
+            "save_add": ((save_add[0][0]["x"] + save_add[0][1]["x"] + save_add[0][1]["w"]) / 2, save_add[0][0]["y"] - 20) if len(save_add) == 1 else None,
+            "save": (save[0]["x"] + save[0]["w"] / 2, save[0]["y"] - 20) if len(save) == 1 else None,
+            "saved_msg": bool(re.search(r"Saved\s*Succes", text, re.I))}
+
+
+def lot_counts(dlg, st=None):
+    """'Added: Batch Numbers X of Y' of the lot window. 2026-12-09/10 owner's PC (1920 px wide
+    window): the whole-window OCR often misses this bottom line -> re-read the bottom strip at a few
+    scales. None when still not read."""
+    if st and st.get("counts"):
+        return st["counts"]
+    R = dlg.rectangle()
+    for i in range(3):
+        for sc in (2, 3, 1):
+            t = " ".join(l["text"] for l in D.ocr(R.left, int(R.bottom - (R.bottom - R.top) * 0.18), R.right, R.bottom, scale=sc))
+            c = added_counts(t)
+            if c:
+                return c
+        time.sleep(0.5)
+    return None
+
+
+def answer_message(w, log, out_dir, name, ok_rx=r"Saved|Succes"):
+    """A second PACT pop-up over the lot window / form: a success message is closed with its Ok
+    (allowed in a save run); anything else stops the run."""
+    ds = D.dialogs(w)
+    top = ds[-1]
+    R = top.rectangle()
+    lines = D.ocr_rect(R)
+    text = " | ".join(l["text"] for l in lines)
+    D.shot(os.path.join(out_dir, name), R)
+    log("PACT message: " + text[:300])
+    if not re.search(ok_rx, text, re.I):
+        raise Stop("PACT asked: %s" % text[:200])
+    ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
+    if not ok:
+        raise Stop("PACT message without an Ok button read: %s" % text[:200])
+    press(*D.center(ok), label="Ok"); time.sleep(1.0)
+    return text
+
+
+def search_box_at(words):
+    """Pure, tested. OCR words of the lot window -> (x, y) of the search text box: right of the
+    "Contains" filter, left of the "Search" button, on the same row. None if not found once."""
+    con = [wd for wd in words if re.fullmatch(r"Contains\W*", wd["text"].strip(), re.I)]
+    sea = [wd for wd in words if re.fullmatch(r"\W*Search", wd["text"].strip(), re.I)]
+    pairs = [(c, s) for c in con for s in sea
+             if abs((c["y"] + c["h"] / 2) - (s["y"] + s["h"] / 2)) <= 25 and s["x"] > c["x"] + c["w"] + 20]
+    if len(pairs) != 1:
+        # 09:12 run: OCR missed the "Contains" combo text; the text box sits just left of the button
+        if not con and len(sea) == 1:
+            s = sea[0]
+            return (s["x"] - 70, s["y"] + s["h"] / 2)
+        return None
+    c, s = pairs[0]
+    return ((c["x"] + c["w"] + 30 + s["x"] - 10) / 2, c["y"] + c["h"] / 2)
+
+
+def search_existing_lot(dlg, lot, st, out_dir, log):
+    """Lot window after "Duplicate batch number": type the lot in the window's Search box and run the
+    search. Typing/searching is a screen change only. Returns lot_read() with the listed row(s)."""
+    words = [wd for l in st["lines"] for wd in l["words"]]
+    at = search_box_at(words)
+    if not at:
+        cand = [(wd["text"], wd["x"], wd["y"], wd["w"], wd["h"]) for wd in words
+                if re.search(r"Contains|Search|Batch", wd["text"], re.I)]
+        log("Search box not found; candidate words: %s" % cand)
+        raise Stop("lot %s exists (Duplicate batch number) but the lot window's Search box was not found; receipt NOT posted" % lot)
+    log("Duplicate batch number: searching the existing lot %s (box at %s)" % (lot, at))
+    D.click(*at); time.sleep(0.4)
+    D.keys("^a"); paste(lot); time.sleep(0.3)
+    D.keys("{ENTER}"); time.sleep(2.0)
+    s3 = lot_read(dlg)
+    if not s3["rows"]:
+        sea = next(wd for wd in words if re.fullmatch(r"Search", wd["text"].strip(), re.I))
+        press(sea["x"] + sea["w"] / 2, sea["y"] + sea["h"] / 2, label="Search")
+        time.sleep(2.5)
+        s3 = lot_read(dlg)
+    D.shot(os.path.join(out_dir, "8e-existing-lot-searched.jpg"), dlg.rectangle())
+    log("after the lot search: rows %s, %s" % ([r[0] for r in s3["rows"]], s3["counts"]))
+    return s3
+
+
+def lot_grid_cell(words, qh):
+    """Pure, tested. OCR words of the lot window + its grid header 'Quantity' -> (x, y) of grid
+    row 1's Batch Number cell: under the header word 'Batch' of the grid (same row as 'Quantity'),
+    at the height of row number '1'. None when the header is not read once."""
+    hy = qh["y"] + qh["h"] / 2
+    hdr = [wd for wd in words if re.fullmatch(r"Batch", wd["text"].strip(), re.I)
+           and abs((wd["y"] + wd["h"] / 2) - hy) <= 8 and wd["x"] < qh["x"]]
+    if len(hdr) != 1:
+        return None
+    h = hdr[0]
+    ones = [wd for wd in words if wd["text"].strip() in ("1", "l", "I", "|") and wd["x"] < h["x"]
+            and qh["y"] + qh["h"] - 2 <= wd["y"] < qh["y"] + qh["h"] + 40]
+    y = min(wd["y"] + wd["h"] / 2 for wd in ones) if ones else hy + 22
+    return (h["x"] + 30, y)
+
+
+def lot_in_list(words, lot):
+    """Pure, tested. OCR words of the opened Batch Number drop-down -> the one word that reads as
+    `lot` (lot_norm), else None (none, or more than one)."""
+    hit = [wd for wd in words if lot_norm(wd["text"]) == lot]
+    return hit[0] if len(hit) == 1 else None
+
+
+def lot_dd_arrow(words, qh, at):
+    """Pure, tested. The small drop-down arrow at the right end of grid row 1's Batch Number cell:
+    just left of the next grid header after 'Batch Number' (e.g. 'Manufactu...'), at the row's
+    height. 09:58 run (owner screenshot): clicking the middle of the cell only put it in edit mode,
+    the list did not open; the arrow opens it. None when that next header is not read."""
+    hy = qh["y"] + qh["h"] / 2
+    nxt = sorted((wd for wd in words if abs((wd["y"] + wd["h"] / 2) - hy) <= 8
+                  and at[0] + 20 < wd["x"] < qh["x"] and not re.fullmatch(r"Number", wd["text"].strip(), re.I)),
+                 key=lambda wd: wd["x"])
+    return (nxt[0]["x"] - 22, at[1]) if nxt else None
+
+
+def pick_existing_lot(dlg, lot, st, out_dir, log):
+    """Owner's video 2026-12-09 (15-45-51): for the 2nd / 3rd receipt of an item on the same day the
+    day's lot already exists. In the lot window: click grid row 1's Batch Number cell, open its
+    drop-down (the item's existing lots) with the arrow at the cell's right end, and pick the LAST
+    entry (owner 2026-12-09 "choose last batch": the newest lot = today's). save_lot() then checks
+    that the row is exactly our lot, sets the Quantity and presses Save as for a new lot.
+    Clicking / picking is a screen change only. Returns lot_read() after the pick."""
+    words = [wd for l in st["lines"] for wd in l["words"]]
+    at = lot_grid_cell(words, st["qty_header"])
+    if not at:
+        raise Stop("lot %s exists but the lot window's grid 'Batch Number' cell was not found; receipt NOT posted" % lot)
+    arrow = lot_dd_arrow(words, st["qty_header"], at)
+    R = dlg.rectangle()
+    log("lot %s already exists: opening the Batch Number drop-down of grid row 1 (cell %s, arrow %s)" % (lot, at, arrow))
+    D.click(*at); time.sleep(0.8)
+    opened, seen = False, []
+    for opener in ("arrow", "%{DOWN}", "{F4}"):
+        if opener == "arrow":
+            if not arrow:
+                continue
+            D.click(*arrow)
+        else:
+            D.keys(opener)
+        time.sleep(1.2)
+        lines = D.ocr(R.left, int(at[1]) + 6, R.right, min(R.bottom, int(at[1]) + 260))
+        seen = [lot_norm(wd["text"]) for l in lines for wd in l["words"] if lot_norm(wd["text"])]
+        if seen:
+            opened = True
+            break
+    D.shot(os.path.join(out_dir, "8e-lot-dropdown.jpg"), R)
+    log("Batch Number drop-down lists %s" % seen)
+    if not opened:
+        D.keys("{ESC}")
+        raise Stop("lot %s exists but the Batch Number drop-down did not open (no lots read); receipt NOT posted" % lot)
+    # the LAST entry of the list (owner): End + Enter also reaches it when the list scrolls
+    D.keys("{END}"); time.sleep(0.5)
+    D.keys("{ENTER}"); time.sleep(1.2)
+    D.keys("{TAB}"); time.sleep(1.0)
+    s3 = lot_read(dlg)
+    D.shot(os.path.join(out_dir, "8e-existing-lot-picked.jpg"), R)
+    log("after picking the last lot of the list: rows %s, %s" % ([r[0] for r in s3["rows"]], s3["counts"]))
+    return s3
+
+
+def save_lot(w, dlg, qty, out_dir, log, really):
+    """Lot window after the dates (same steps as lotDialog in wip_post.js for FG):
+    no lot listed yet -> Batch Number box must be an FG lot number -> Save & Add (creates the lot
+    record) -> exactly our lot listed -> its Quantity = Y of "Added: Batch Numbers X of Y"
+    (3 tries, until "Y of Y") -> the window's Save -> window closed.
+    really=False (no-save check): reads everything and locates the buttons, presses nothing."""
+    st = lot_read(dlg)
+    res = {"lot_no": st["box_lots"], "rows_before": [r[0] for r in st["rows"]], "counts_before": st["counts"],
+           "save_add_at": st["save_add"], "save_at": st["save"]}
+    log("lot window read: " + json.dumps(res))
+    if st["rows"]:
+        raise Stop("lot window already lists %d lot(s) %s; a person checks this batch (nothing saved)"
+                   % (len(st["rows"]), [r[0] for r in st["rows"]]))
+    if len(st["box_lots"]) != 1:
+        raise Stop("lot window: Batch Number box read as %s (expected one FG lot number; nothing saved)" % st["box_lots"])
+    lot = st["box_lots"][0]
+    if not st["save_add"] or not st["save"]:
+        raise Stop("lot window: Save & Add / Save buttons not read (nothing saved)")
+    if not really:
+        D.shot(os.path.join(out_dir, "8d-lot-window-checked.jpg"), st["R"])
+        res["note"] = "no-save check: would press Save & Add for lot %s here" % lot
+        return res
+    press(*st["save_add"], label="Save & Add")
+    WRITES.append("lot " + lot)
+    log("Save & Add pressed for lot " + lot)
+    got = None
+    for _ in range(30):
+        time.sleep(0.5)
+        if not D.dialogs(w):
+            # 2026-12-09 08:35 / 08:45 runs: the Quantity box of the lot window comes pre-filled with the
+            # full qty, so Save & Add allocates all of it and PACT closes the window by itself. Accept it
+            # only when FG line 1 now carries exactly this lot and the challan qty.
+            time.sleep(1.0)
+            D.shot(os.path.join(out_dir, "8e-lot-window-closed-by-pact.jpg"), w.rectangle())
+            line, _ = line_one(w)
+            log("lot window closed by PACT after Save & Add; line 1: " + json.dumps(line)[:400])
+            why = lot_on_line(line, lot, qty)
+            if why:
+                raise Stop("lot %s created, PACT closed the lot window, but %s; receipt NOT posted" % (lot, why))
+            res.update(lot=lot, qty_set=qty, saved=True, closed_by_pact=True)
+            log("lot %s on line 1 with Qty %s: going on to Post" % (lot, qty))
+            return res
+        if len(D.dialogs(w)) > 1:
+            answer_message(w, log, out_dir, "8e-lot-saved-message.jpg")
+            continue
+        s2 = lot_read(dlg)
+        if s2["rows"]:
+            got = s2
+            break
+        if re.search(r"Duplicate\s*batch", s2["text"], re.I):
+            # owner 2026-12-09: a second receipt of the item the same day reuses the day's existing lot.
+            # 09:03 run: PACT answers Save & Add with "Duplicate batch number" in the window -> find the
+            # existing lot: the Search box did not list it (09:26 run), so pick it from grid row 1's
+            # Batch Number drop-down as in the owner's video; it must then be the only row.
+            got = pick_existing_lot(dlg, lot, s2, out_dir, log)
+            res["reused_lot"] = True
+            break
+    if not got or [r[0] for r in got["rows"]] != [lot]:
+        try:   # 2026-12-09: record what PACT shows when the lot row is not read
+            ds = D.dialogs(w)
+            log("after Save & Add: %d pop-up(s) %s" % (len(ds), [(d.window_text(), str(d.rectangle())) for d in ds]))
+            D.shot(os.path.join(out_dir, "8e-after-save-add.jpg"), w.rectangle())
+            for i, d in enumerate(ds):
+                log("pop-up %d OCR: %s" % (i, " | ".join(l["text"] for l in D.ocr_rect(d.rectangle()))[:900]))
+            log("line 1 now: " + json.dumps(line_one(w)[0])[:500])
+        except Exception as e:
+            log("after Save & Add diagnostics failed: %r" % (e,))
+        raise Stop("after Save & Add the lot window lists %s, expected only %s"
+                   % ([r[0] for r in got["rows"]] if got else "nothing", lot))
+    got["counts"] = lot_counts(dlg, got)
+    need = (got["counts"] or (None, None))[1]
+    if not need or need <= 0:
+        raise Stop("lot window: 'Added: Batch Numbers X of Y' not read: " + got["text"][:200])
+    res["need"] = need
+    log("lot %s listed; %s; setting its Quantity to %g (challan qty %s)" % (lot, got["counts"], need, qty))
+    qh = got["qty_header"]
+    qx = qh["x"] + qh["w"] / 2
+    ry = got["rows"][0][1]["y"] + got["rows"][0][1]["h"] / 2
+    done = False
+    for tries in range(1, 4):
+        if tries == 2:
+            D.click(qx, ry, double=True)
+        else:
+            D.click(qx, ry)
+        time.sleep(0.5 * tries)
+        if tries == 3:
+            D.keys("{F2}"); time.sleep(0.3)
+        D.keys("^a"); D.keys("%g" % need); time.sleep(0.3)
+        D.keys("{TAB}"); time.sleep(1.0)
+        now = lot_counts(dlg)
+        log("lot Quantity try %d: note %s" % (tries, now))
+        if now and now[0] == need and now[1] == need:
+            done = True
+            break
+    D.shot(os.path.join(out_dir, "8f-lot-qty-set.jpg"), dlg.rectangle())
+    if not done:
+        raise Stop("lot %s created but its Quantity is not %g (note %s); the receipt is NOT posted" % (lot, need, now))
+    st3 = lot_read(dlg)
+    if not st3["save"]:
+        raise Stop("lot window: Save not read after the Quantity (receipt not posted)")
+    press(*st3["save"], label="Save")
+    log("lot window Save pressed")
+    for _ in range(40):
+        time.sleep(0.5)
+        ds = D.dialogs(w)
+        if not ds:
+            break
+        if len(ds) > 1:
+            answer_message(w, log, out_dir, "8g-lot-save-message.jpg")
+    if D.dialogs(w):
+        raise Stop("lot window still open after its Save (receipt not posted)")
+    res.update(lot=lot, qty_set=need, saved=True)
+    return res
+
+
+ISSUE_NOT_POSTED = r"Issue\s*voucher\s*posting\s*process\s*has\s*not"
+NOT_POSTED_ISSUE = "NOT posted: PACT says the material issue (Issue voucher) for this job is not posted yet"
+
+
+class NotPosted(Stop):
+    """PACT refused the Post; the receipt is not in PACT (the lot may have been made)."""
+
+
+def refuse_not_posted(w, lines, out_dir, log):
+    """Run 2026-12-08 12:54 (DASH-FG-109): after Post PACT said the Issue voucher is not posted.
+    Its Ok only acknowledges; PACT then opens a 'Packing Material Consumptions' draft: Cancel it
+    and close the FG draft without saving (the same steps were done by hand and saved nothing)."""
+    ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
+    if ok:
+        press(*D.center(ok), label="Ok"); time.sleep(2.0)
+    for _ in range(3):
+        ds = D.dialogs(w)
+        if not ds:
+            break
+        R = ds[-1].rectangle()
+        ls = D.ocr_rect(R)
+        t = " | ".join(l["text"] for l in ls)
+        D.shot(os.path.join(out_dir, "11b-after-issue-warning.jpg"), R)
+        log("PACT after the Issue warning: " + t[:200])
+        cancel = next((wd for l in ls for wd in l["words"] if wd["text"].strip().lower() == "cancel"), None)
+        if not (re.search(r"Packing\s*Material\s*Consumptions", t, re.I) and cancel):
+            raise NotPosted(NOT_POSTED_ISSUE + "; PACT then showed a window the robot does not know, left open: " + t[:120])
+        D.click(*D.center(cancel)); time.sleep(2.0)
+    if not D.dialogs(w):
+        close_fg_tabs(w)
+        log("FG draft closed without saving")
+    raise NotPosted(NOT_POSTED_ISSUE + ". Post the issue in PACT, then press Retry")
+
+
+def saved_doc(text):
+    """Pure, tested. PACT's banner 'Saved as FGRN-26-27/8461 [Posted]' -> 'FGRN-26-27/8461'. Only text
+    after 'Saved as' counts (the Doc No boxes of the next blank form also read like 26-27/8462)."""
+    m = re.search(r"Saved\s*as\s*(.{0,40})", str(text or ""), re.I)
+    return doc_from_text(m.group(1)) if m else None
+
+
+PACK_TEST_FILE = os.environ.get("FG_DESK_PACK_TEST_FILE", os.path.join(HERE, "PACKING_TEST"))
+PACK_CODE_RE = re.compile(r"[A-Z]{2}[0-9O]{3,5}")
+NUM_RE = re.compile(r"\(?-?[0-9][0-9,]*(\.[0-9]+)?\)?")
+
+
+def ind_num(t):
+    """Pure, tested. '1,55,796.41' -> 155796.41; '-12.5' / '(12.5)' -> -12.5; else None."""
+    t = str(t or "").strip()
+    if not NUM_RE.fullmatch(t):
+        return None
+    neg = t.startswith("-") or t.startswith("(")
+    v = float(t.strip("()-").replace(",", ""))
+    return -v if neg else v
+
+
+def packing_var_rows(words):
+    """Pure, tested. OCR words of the Packing Material Consumptions window -> [(product code, VarQty
+    number or None)] for every grid row that shows a product code (WP0105, RM0421 ...). The VarQty
+    number is the one under the 'VarQty' header on the code's row; the totals line under the grid
+    has no code, so it is not a row. [] when the header is not read once."""
+    hdr = [wd for wd in words if re.fullmatch(r"Var\s*Qty", wd["text"].strip(), re.I)]
+    if len(hdr) != 1:
+        return []
+    h = hdr[0]
+    lo, hi = h["x"] - 45, h["x"] + h["w"] + 25
+    rows = []
+    for c in sorted((wd for wd in words if PACK_CODE_RE.fullmatch(wd["text"].strip()) and wd["y"] > h["y"] + h["h"]),
+                    key=lambda wd: wd["y"]):
+        cy = c["y"] + c["h"] / 2
+        nums = [wd for wd in words if abs((wd["y"] + wd["h"] / 2) - cy) <= 8
+                and lo <= wd["x"] + wd["w"] / 2 <= hi and ind_num(wd["text"]) is not None]
+        rows.append((c["text"].strip(), ind_num(nums[0]["text"]) if len(nums) == 1 else None))
+    return rows
+
+
+def uia_grid_rows(w):
+    """All rows of a PACT DataGrid as [{column header: cell text}] (UIA, read only), top to bottom."""
+    heads = [(h.rectangle().left, h.window_text()) for h in w.descendants(control_type="HeaderItem")
+             if h.element_info.class_name == "DataGridColumnHeader"]
+    rows = sorted((r for r in w.descendants(control_type="DataItem") if r.element_info.class_name == "DataGridRow"),
+                  key=lambda r: r.rectangle().top)
+    out = []
+    for row in rows:
+        d = {}
+        for c in row.children():
+            name = next((t for hx, t in heads if abs(hx - c.rectangle().left) <= 2), None)
+            if name:
+                d[name] = c.window_text()
+        out.append(d)
+    return out
+
+
+def packing_rows_from_grid(rows):
+    """Pure, tested. uia_grid_rows() of the Packing window -> [(Product Code, VarQty number or None)]
+    for the rows that have a product code."""
+    out = []
+    for r in rows:
+        code = str(r.get("Product Code") or "").strip()
+        if code:
+            out.append((code, ind_num(str(r.get("VarQty") or "").strip())))
+    return out
+
+
+def packing_rows_uia(pk):
+    return packing_rows_from_grid(uia_grid_rows(pk))
+
+
+def packing_problem(rows):
+    """Pure, tested. Owner 2026-12-09: Ok only when every VarQty is positive. None = fine, else why."""
+    if not rows:
+        return "Packing Material Consumptions: no product rows / VarQty read"
+    bad = [(c, v) for c, v in rows if v is None or v <= 0]
+    if bad:
+        return "Packing Material Consumptions: VarQty not positive (or not read) for %s" % bad
+    return None
+
+
+def packing_ok(w, pk, batch, out_dir, log):
+    """Owner 2026-12-09: after Post PACT opens a 'Packing Material Consumptions' draft: Batch
+    Allocation = the challan's FG batch, check every VarQty is positive, then its Ok -> PACT posts
+    the FG receipt. While the test flag file (PACK_TEST_FILE) exists the robot presses Cancel
+    instead of Ok and closes the FG draft without saving (owner: "please test the scenario first")."""
+    D.shot(os.path.join(out_dir, "11c-packing-window.jpg"), pk.rectangle())
+    for shift in (0, 1, -1):
+        try:
+            set_batch_allocation(pk, batch or 1, out_dir, log, row_shift=shift)
+            break
+        except Stop as e:
+            if "Batch Allocation shows" not in str(e) or shift == -1:
+                raise
+            log("Packing Batch Allocation: %s; picking again" % e)
+            time.sleep(1.0)
+    time.sleep(1.5)
+    R = pk.rectangle()
+    ls = D.ocr_rect(R)
+    words = [wd for l in ls for wd in l["words"]]
+    D.shot(os.path.join(out_dir, "11d-packing-batch-set.jpg"), R)
+    rows = []
+    try:
+        rows = packing_rows_uia(pk)
+    except Exception as e:
+        log("Packing grid (UIA) not read: %r" % (e,))
+    how = "uia"
+    if not rows or any(v is None for _, v in rows):
+        log("Packing grid (UIA): %s; reading VarQty by OCR instead" % rows)
+        rows, how = packing_var_rows(words), "ocr"
+    log("Packing Material Consumptions after Batch %s: VarQty (%s) %s" % (batch or 1, how, rows))
+    top = R.top + (R.bottom - R.top) * 0.25
+    oks = [wd for wd in words if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I) and wd["y"] < top]
+    cancels = [wd for wd in words if wd["text"].strip().lower() == "cancel" and wd["y"] < top]
+    why = packing_problem(rows)
+    neg = [(c, v) for c, v in rows if v is not None and v <= 0]
+    if why and rows and not any(v is None for _, v in rows):
+        # owner 2026-12-10 ("i want to click the post, but currently click the cut"): a negative
+        # VarQty no longer stops the receipt -> logged as a warning, Ok and Post go ahead.
+        # Unread rows still stop (Cancel).
+        log("WARNING: VarQty not positive for %s; owner 2026-12-10: Ok and Post anyway" % neg)
+        why = None
+    test = os.path.exists(PACK_TEST_FILE)
+    if why or test:
+        if len(cancels) != 1:
+            raise Stop("check PACT: Packing Material Consumptions Cancel not read once (%d); left open. %s"
+                       % (len(cancels), why or "test run"))
+        press(cancels[0]["x"] + cancels[0]["w"] / 2, cancels[0]["y"] - 12, label="Cancel"); time.sleep(2.0)
+        if not D.dialogs(w):
+            close_fg_tabs(w)
+            log("FG draft closed without saving")
+        if why:
+            raise NotPosted("NOT posted: " + why + " (Cancel pressed, nothing saved)")
+        raise NotPosted("TEST only (packing test flag): Batch %s set, VarQty all positive %s, Ok found=%d;"
+                        " Cancel pressed, FG draft closed, nothing saved" % (batch or 1, rows, len(oks)))
+    if len(oks) != 1:
+        raise Stop("POSTED? check PACT: Packing Material Consumptions Ok not read once (%d); left open" % len(oks))
+    press(oks[0]["x"] + oks[0]["w"] / 2, oks[0]["y"] - 12, label="Ok")
+    WRITES.append("packing ok")
+    log("Packing Material Consumptions: Batch %s, VarQty %s, Ok pressed" % (batch or 1, "all positive" if not neg else "negative for %s (owner: post anyway)" % neg))
+
+
+def line_one_empty(w):
+    """True when the FG grid's line 1 has no product / qty / production order (a new blank draft)."""
+    try:
+        line, _ = line_one(w)
+    except Exception:
+        return False
+    return is_blank_line(line)
+
+
+def is_blank_line(line):
+    """Pure, tested."""
+    return not any(str(v or "").strip() for k, v in (line or {}).items()
+                   if k in ("Product Code", "Qty", "Production Order"))
+
+
+def post_receipt(w, out_dir, log, really, batch=None):
+    """Draft check -> one press of Post -> PACT's answers: a confirm question gets Yes once, a
+    'Saved as ...' message gets Ok; anything else stops with 'POSTED? check PACT'.
+    really=False: only checks Draft + finds the Post button."""
+    before = doc_state(w)
+    log("before Post: " + json.dumps(before))
+    if not before["badge"].startswith("Draft"):
+        raise Stop("form is not a Draft before Post (badge %r; nothing posted)" % before["badge"])
+    how, x, y = post_button(w)
+    log("Post button found by %s at %d,%d" % (how, x, y))
+    if not really:
+        return {"before": before, "post_at": [how, x, y], "note": "no-save check: Post not pressed"}
+    press(x, y, label="Post")
+    WRITES.append("post")
+    msgs, doc, yes_done, packed = [], None, False, False
+    reposted, packed_at, reposted_at = False, 0.0, 0.0
+    end = time.time() + 90
+    while time.time() < end:
+        time.sleep(1.0)
+        ds = D.dialogs(w)
+        if not ds:
+            if packed:
+                # video: the form shows 'Saved as FGRN-26-27/8461 [Posted]' and is cleared for the next one
+                R = w.rectangle()
+                band = " | ".join(l["text"] for l in D.ocr(R.left, R.top, R.right, R.top + int((R.bottom - R.top) * 0.4)))
+                d2 = saved_doc(band)
+                if d2:
+                    doc = d2
+                    log("PACT: " + band[:200])
+                    break
+            if reposted and time.time() - reposted_at > 3 and line_one_empty(w):
+                # 2026-12-10 Lightsail (DASH-FG-144): after the 2nd Post + Issue-warning Ok PACT saved
+                # the receipt and opened a new blank draft; the robot waited 74 s for a pop-up that
+                # never came -> an empty line 1 after the re-Post means saved: stop waiting
+                log("line 1 is empty after the re-Post: PACT saved the receipt and opened a new draft")
+                break
+            st = doc_state(w)
+            if st["badge"] and not st["badge"].startswith("Draft"):
+                break
+            if packed and not reposted and time.time() - packed_at > 8 and st["badge"].startswith("Draft"):
+                # owner 2026-12-09: "select the correct Batch in 'Batch Allocation', press OK, and then
+                # Post. Do these steps in the same order." -> the FG form is still a Draft with no
+                # pop-up after the packing Ok: press its Post once more.
+                how2, x2, y2 = post_button(w)
+                log("FG form still Draft after the packing Ok: pressing Post again (%s at %d,%d)" % (how2, x2, y2))
+                press(x2, y2, label="Post")
+                reposted, reposted_at = True, time.time()
+                end = max(end, time.time() + 60)
+            continue
+        R = ds[-1].rectangle()
+        lines = D.ocr_rect(R)
+        text = " | ".join(l["text"] for l in lines)
+        D.shot(os.path.join(out_dir, "11-%d-post-message.jpg" % len(msgs)), R)
+        msgs.append(text)
+        log("PACT after Post: " + text[:300])
+        doc = doc or doc_from_text(text)
+        if re.search(ISSUE_NOT_POSTED, text, re.I):
+            # owner 2026-12-09: Post -> this warning -> its Ok -> PACT opens Packing Material
+            # Consumptions, which completes the issue; handled by packing_ok() on the next pass.
+            ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
+            if not ok:
+                refuse_not_posted(w, lines, out_dir, log)
+            log("Issue-voucher warning: Ok pressed, expecting the Packing Material Consumptions window")
+            press(*D.center(ok), label="Ok"); time.sleep(2.0)
+            continue
+        if not packed and re.search(r"Packing\s*Material\s*Consumptions", text, re.I):
+            packing_ok(w, ds[-1], batch, out_dir, log)
+            packed, packed_at = True, time.time()
+            continue
+        if packed and re.search(r"Packing\s*Material\s*Consumptions|Saving|please\s*wait", text, re.I) \
+                and not re.search(r"Saved\s*as", text, re.I):
+            continue        # still saving after the packing Ok
+        if re.search(r"Saved\s*as|Posted|Succes", text, re.I):
+            ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
+            if not ok:
+                raise Stop("POSTED? check PACT: message without Ok: " + text[:200])
+            press(*D.center(ok), label="Ok"); time.sleep(1.5)
+            continue
+        yes = next((wd for l in lines for wd in l["words"] if wd["text"].strip().lower() == "yes"), None)
+        if not yes_done and yes and re.search(r"sure|confirm|want|\?", text, re.I):
+            press(*D.center(yes), label="Yes"); yes_done = True
+            continue
+        raise Stop("POSTED? check PACT: PACT asked %r after Post" % text[:200])
+    after = doc_state(w)
+    D.shot(os.path.join(out_dir, "12-after-post.jpg"), w.rectangle())
+    log("after Post: " + json.dumps(after))
+    if not doc and after["badge"].startswith("Posted") and after["prefix"] and after["no"]:
+        doc = after["prefix"] + after["no"]
+    if not doc and after["badge"].startswith("Draft") and before.get("no", "").isdigit()             and after.get("no", "").isdigit() and int(after["no"]) == int(before["no"]) + 1:
+        # 2026-12-10 owner's PC (DASH-FG-145): after the packing Ok + Post PACT saved the receipt and
+        # opened a NEW blank draft with the next Doc No -> the receipt is the Doc No we had
+        if line_one_empty(w):
+            doc = (before.get("prefix") or after.get("prefix") or "26-27/") + before["no"]
+            log("PACT opened a new blank draft %s%s: the receipt was saved as %s" % (after.get("prefix", ""), after["no"], doc))
+    if not doc:
+        raise Stop("POSTED? check PACT: no FG receipt number read after Post (%s)" % json.dumps(after))
+    return {"before": before, "after": after, "messages": msgs, "doc": doc}
+
+
+def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None):
+    """Line 1 Qty = challan qty; PACT then opens its lot window (Generate Batch Numbers) for a
+    lot-tracked FG item. The window is read (screenshot + OCR) and CLOSED: its Save & Add is the
+    first real write (SetQuickBatch), so it is never pressed here."""
+    q = ("%g" % float(qty))
+    _, cells = line_one(w)
+    if not cells or "Qty" not in cells:
+        raise Stop("FG grid line 1 / Qty cell not found")
+    l, t, r, b = _rect(cells["Qty"])
+    D.click((l + r) / 2, (t + b) / 2); time.sleep(0.5)
+    D.keys("{F2}"); time.sleep(0.3)
+    D.keys("^a"); D.keys(q); time.sleep(0.3)
+    D.keys("{TAB}")
+    log("Qty typed: " + q)
+    dlg = D.wait_until(lambda: D.dialogs(w), 10)
+    if not dlg:
+        # 10:40 run: the typing did not reach the Qty cell (line kept 143). Type once more with a
+        # double-click into the cell; pre_post_problem() still blocks Post if it does not take.
+        now = (line_one(w)[0] or {}).get("Qty")
+        same = qty_same(now, q)
+        if same:
+            # 11:10 run: Link Info had already put the challan qty (= job balance 104) on line 1, so
+            # typing 104 changed nothing and PACT opened no lot window. Owner 2026-12-09 "Try 0 then
+            # 104": type 0 first (any warning it raises is only closed), then the qty again.
+            log("no lot window after Qty; line 1 already shows %r: typing 0, then %s" % (now, q))
+            _, cells = line_one(w)
+            l, t, r, b = _rect(cells["Qty"])
+            D.click((l + r) / 2, (t + b) / 2, double=True); time.sleep(0.6)
+            D.keys("^a"); D.keys("0"); time.sleep(0.3)
+            D.keys("{TAB}")
+            pop = D.wait_until(lambda: D.dialogs(w), 6)
+            if pop:
+                R = pop[0].rectangle()
+                lines = D.ocr_rect(R)
+                D.shot(os.path.join(out_dir, "8z-after-qty-0.jpg"), R)
+                log("PACT pop-up after Qty 0: " + " | ".join(l["text"] for l in lines)[:300])
+                if any(re.search(r"Generate|Batch Number|Manufactury", l["text"], re.I) for l in lines):
+                    raise Stop("PACT opened the lot window for Qty 0; closed nothing saved, check PACT")
+                ok = D.find_text(lines, r"OK|Ok|Close|No")
+                if ok:
+                    D.click(*D.center(ok)); time.sleep(1.0)
+                if D.dialogs(w):
+                    D.keys("{ESC}"); time.sleep(1.0)
+                if D.dialogs(w):
+                    raise Stop("PACT pop-up after Qty 0 did not close: " + " | ".join(l["text"] for l in lines)[:150])
+        else:
+            log("no lot window after Qty; line 1 Qty shows %r: typing it again" % now)
+        _, cells = line_one(w)
+        l, t, r, b = _rect(cells["Qty"])
+        D.click((l + r) / 2, (t + b) / 2, double=True); time.sleep(0.6)
+        D.keys("^a"); D.keys(q); time.sleep(0.3)
+        D.keys("{TAB}")
+        dlg = D.wait_until(lambda: D.dialogs(w), 10)
+    res = {"qty_typed": q}
+    if not dlg:
+        D.shot(os.path.join(out_dir, "8-after-qty-no-lot-window.jpg"), w.rectangle())
+        res["lot_window"] = None
+        res["line"], _ = line_one(w)
+        log("no PACT pop-up after Qty; line: " + json.dumps(res["line"])[:400])
+        return res
+    time.sleep(1.5)
+    R = dlg[0].rectangle()
+    D.shot(os.path.join(out_dir, "8-lot-window.jpg"), w.rectangle())
+    D.shot(os.path.join(out_dir, "8b-lot-window-close-up.jpg"), R)
+    lines = D.ocr_rect(R)
+    res["lot_window"] = [l["text"] for l in lines]
+    log("PACT pop-up after Qty: " + " | ".join(res["lot_window"])[:600])
+    if dates:
+        res["lot_dates"] = fill_lot_dates(dlg[0], lines, dates, out_dir, log)
+    if save is not None:
+        res["lot_save"] = save_lot(w, dlg[0], qty, out_dir, log, really=save)
+        if save:
+            time.sleep(1.0)
+            D.shot(os.path.join(out_dir, "9-form-after-lot-saved.jpg"), w.rectangle())
+            res["line"], _ = line_one(w)
+            res["extra_fields"] = extra_fields(w)
+            log("line 1 after the lot: " + json.dumps(res["line"])[:400])
+            return res
+    # Close it WITHOUT saving: the icon above "Close"/"Cancel", then the label, then Esc.
+    c = next((l for l in lines if re.fullmatch(r"\s*(Close|Cancel)\s*", l["text"], re.I)), None)
+    tries = ([(c["x"] + c["w"] / 2, c["y"] - 20), D.center(c)] if c else [])
+    for x, y in tries:
+        D.click(x, y)
+        if D.wait_until(lambda: not D.dialogs(w), 5):
+            break
+    if D.dialogs(w):
+        D.keys("{ESC}")
+        D.wait_until(lambda: not D.dialogs(w), 5)
+    if D.dialogs(w):
+        raise Stop("lot window did not close (nothing saved; left for a person)")
+    time.sleep(1.0)
+    log("lot window closed without saving")
+    D.shot(os.path.join(out_dir, "9-form-after-lot-window.jpg"), w.rectangle())
+    res["line"], _ = line_one(w)
+    res["extra_fields"] = extra_fields(w)
+    log("cost boxes now: " + json.dumps(res["extra_fields"]))
+    log("line 1 now: " + json.dumps(res["line"])[:400])
+    return res
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ref")
+    ap.add_argument("--job")
+    ap.add_argument("--past-link-info", action="store_true")
+    ap.add_argument("--to-lot", action="store_true", help="also Batch Allocation + Qty, open/read/close the lot window")
+    ap.add_argument("--qty", type=float, help="test only: type this Qty instead of the challan's (rate check)")
+    ap.add_argument("--unitcost", action="store_true", help="test only: click UnitCost after the lot window, read the rate")
+    ap.add_argument("--check-save", action="store_true", help="no-save check of the save steps: rate, narration, lot window, Post button; presses nothing")
+    ap.add_argument("--save", action="store_true", help="REAL: claim the queue row and post the FG receipt (needs the arm file)")
+    a = ap.parse_args(argv)
+    if a.save and a.check_save:
+        ap.error("--save and --check-save together")
+    if a.save and (a.qty or a.unitcost or a.job or not a.ref):
+        ap.error("--save takes only --ref (the challan's own qty, no test options)")
+    global PAST_LINK_INFO
+    if a.save:
+        PAST_LINK_INFO = True   # run 2026-12-08 12:49: without this Link Info was closed and nothing posted
+        return save_main(a)
+    PAST_LINK_INFO = a.past_link_info or a.to_lot or a.check_save
+    if a.check_save:
+        a.to_lot = True
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out_dir, log, notes = new_run_dir(stamp)
+    res = {"ok": False, "mode": "check" if a.check_save else "test", "saved": False}
+    try:
+        row = queue_row(a.ref) if a.ref else {"ref": None, "job_name": a.job}
+        res.update(run_pact(row, "check" if a.check_save else "test", out_dir, log,
+                            qty=a.qty, unitcost=a.unitcost, to_lot=a.to_lot))
+    except Stop as e:
+        res["error"] = str(e)
+    return finish_run(res, notes, out_dir)
+
+
+def new_run_dir(stamp):
+    out_dir = os.path.join(D.SHOTS, "run-" + stamp)
+    os.makedirs(out_dir, exist_ok=True)
+    notes = []
+
+    def log(m):
+        notes.append(time.strftime("%H:%M:%S ") + m)
+        open(os.path.join(out_dir, "log.txt"), "a", encoding="utf-8").write(notes[-1] + "\n")
+    return out_dir, log, notes
+
+
+REPORT_BUCKET = "fg-robot"   # private Supabase Storage bucket, one folder per challan ref
+REPORT_SHOTS = (("batch-list.jpg", "7a-batch-allocation-list.jpg"),)
+
+
+def batch_list_seen(notes):
+    """Pure, tested. The Batch Allocation names the robot read (OCR) in this run, from its log."""
+    seen = None
+    for n in notes:
+        m = re.search(r"Batch Allocation list \(OCR\): (.*)$", n)
+        if m:
+            seen = [x.strip() for x in m.group(1).split("|") if x.strip()]
+    return seen
+
+
+def last_step_shot(names):
+    """Pure, tested. The newest step screenshot of a run (the screen when it stopped), not the
+    clean-up shots 4-end / 5-draft-closed / close-prompt taken afterwards."""
+    skip = re.compile(r"^(4-end|5-draft-closed|close-prompt)")
+    steps = sorted(n for n in names if n.endswith(".jpg") and re.match(r"^\d", n) and not skip.match(n))
+    def key(n):
+        m = re.match(r"^(\d+)([a-z]?)", n)
+        return (int(m.group(1)), m.group(2), n)
+    return max(steps, key=key) if steps else None
+
+
+def run_report(res, notes, held):
+    """Pure, tested. What the dashboard shows under a challan: why it stopped, the batch names
+    PACT offered, the last steps of the log. No passwords / keys are in the log."""
+    seen = batch_list_seen(notes)
+    want = "Batch %s" % held.get("batch")
+    err = res.get("queue_note") or res.get("error") or ""
+    return {
+        "ref": held.get("ref"),
+        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "ok": bool(res.get("ok")),
+        "doc": res.get("doc"),
+        "reason": err,
+        "job_name": held.get("job_name"),
+        "batch_wanted": want,
+        "batch_list_seen": seen,
+        "batch_found": (None if seen is None else any(D_norm(x) == D_norm(want) for x in seen)),
+        "link_info_row": res.get("item"),
+        "line_before_post": res.get("line_before_post"),
+        "writes": res.get("writes") or [],
+        "log": notes[-40:],
+    }
+
+
+def D_norm(s):
+    return re.sub(r"\s+", " ", str(s)).strip().lower()
+
+
+def upload_report(js, held, res, notes, out_dir, log):
+    """Best effort: never changes the run's outcome. Uploads report.json + screenshots to the
+    private bucket at <ref>/; the dashboard signs short-lived links to them."""
+    import urllib.request
+    ref = held.get("ref") or ""
+    if not re.fullmatch(r"DASH-FG-\d+", ref):
+        return
+    def put(name, data, ctype):
+        req = urllib.request.Request("%s/storage/v1/object/%s/%s/%s" % (js.SB_URL, REPORT_BUCKET, ref, name),
+                                     data=data, method="POST",
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY,
+                                              "Content-Type": ctype, "x-upsert": "true"})
+        urllib.request.urlopen(req, timeout=30).read()
+    try:
+        rep = run_report(res, notes, held)
+        names = os.listdir(out_dir)
+        shots = [(dst, src) for dst, src in REPORT_SHOTS if src in names]
+        last = last_step_shot(names)
+        if last:
+            shots.append(("last-step.jpg", last))
+        if "4-end.jpg" in names:
+            shots.append(("end.jpg", "4-end.jpg"))
+        rep["images"] = []
+        for dst, src in shots:
+            from PIL import Image
+            import io as _io
+            im = Image.open(os.path.join(out_dir, src)).convert("RGB")
+            im.thumbnail((1600, 1600))
+            b = _io.BytesIO(); im.save(b, "JPEG", quality=72)
+            put(dst, b.getvalue(), "image/jpeg")
+            rep["images"].append({"name": dst, "from": src})
+        put("report.json", json.dumps(rep, default=str).encode("utf-8"), "application/json")
+        log("robot report uploaded for the dashboard (%d screenshots)" % len(rep["images"]))
+    except Exception as e:
+        log("robot report upload failed (run result unchanged): %s" % e)
+
+
+def finish_run(res, notes, out_dir):
+    res["log"] = notes
+    res["dir"] = out_dir
+    open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8").write(json.dumps(res, indent=1, default=str))
+    print(json.dumps(res, default=str))
+    return 0 if res.get("ok") else 1
+
+
+def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False):
+    """The PACT screens for one challan. mode: "test" (old test steps), "check" (every save step
+    located and checked, nothing pressed) or "save" (armed: lot Save & Add + Save, Post).
+    Returns a result dict; Stop / errors are put in it as "error"."""
+    res = {}
+    w = None
+    really = mode == "save"
+    if really and not ARMED:
+        raise Stop("save mode without arm()")
+    try:
+        if not row.get("job_name"):
+            raise Stop("no job name")
+        res["row"] = {k: row.get(k) for k in ("ref", "job_name", "batch", "qty", "production_date")}
+        log(("SAVE RUN: this run posts the FG receipt in PACT." if really else
+             "TEST MODE (%s): nothing will be saved in PACT." % mode) + " Challan %s, job %s" % (row.get("ref"), row["job_name"]))
+        w = D.pact_window(); w.set_focus(); time.sleep(0.5)
+        if D.dialogs(w):
+            # left from an earlier test run: only Link Info / Search are closed (Esc = cancel, no save)
+            t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
+            if re.search(r"Stages|Detailed", t):
+                D.keys("{ESC}"); time.sleep(1.5)
+        if D.dialogs(w):
+            raise Stop("a PACT pop-up is already open; close it first")
+        close_fg_tabs(w)
+        D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
+        form, lst = open_fg_receipt(w, log)
+        D.shot(os.path.join(out_dir, "1-fg-receipt-draft.jpg"), w.rectangle())
+        code = job_code(row["job_name"])
+        log("PACT job code " + code)
+        # Owner 2026-12-08: Pending List -> paste the job name -> pick it (no scrolling the list)
+        dlg = open_pending_search(w, form, log)
+        D.shot(os.path.join(out_dir, "2-search-open.jpg"), dlg.rectangle())
+        dlg = search_pick_job(w, dlg, code, row["job_name"], out_dir, log)
+        D.shot(os.path.join(out_dir, "2-link-info-open.jpg"), dlg.rectangle())
+        li = link_info(w, dlg, out_dir, log)
+        res.update(stage=li["stage"], item=li["item"], by_stage=li["by_stage"])
+        if not li.get("accepted") and mode != "test":
+            raise Stop("Link Info was closed, not accepted (nothing saved)")
+        if not li.get("accepted"):
+            res.update(ok=True, status="dry", note="test mode: stopped before Link Info Add Rows; nothing saved")
+            return res
+        time.sleep(2.0)
+        D.shot(os.path.join(out_dir, "6-form-after-link-info.jpg"), w.rectangle())
+        if mode == "test":
+            res["form_dump"] = dump_form(w)
+            log("form after Link Info dumped (%d elements)" % len(res["form_dump"]))
+        res["line_after_link_info"], _ = line_one(w)
+        if not to_lot:
+            res.update(ok=True, status="dry", note="test mode: Link Info Ok pressed, FG line on the form; stopped before Qty/lot; nothing saved")
+            return res
+        # owner 2026-12-08 "Yes, build it": Batch Allocation + Qty + lot window
+        # owner 2026-12-08 "Yes, build dates": lot Mfg = challan date, Expiry = + shelf life
+        line = res["line_after_link_info"] or {}
+        fg_code = line.get("Product Code", "").strip()
+        # owner 2026-12-09 (screenshot FG0889: Mfg 09/12/2026, Expiry 08/12/2027): every FG item
+        # Expiry = Manufactury Date + 364 days; the per-item fg-shelf-life.json list is not used.
+        days = FG_EXPIRY_DAYS
+        dates = lot_dates(row.get("production_date"), days)
+        log("lot dates for %s: Mfg %s, Expiry %s (%d days)" % (fg_code, dates[0], dates[1], days))
+        if mode != "test":
+            # Rate first: a wrong / empty FG rate stops the run before anything is written.
+            try:
+                res["rate"] = rate_check(fg_code, line.get("UnitPrice"), load_rates())
+                log(rate_note(fg_code, res["rate"], load_rates()))
+            except Stop as e:
+                if really:
+                    raise
+                res["rate_problem"] = str(e)   # check run: report it and keep checking the other steps
+                log("RATE CHECK WOULD STOP A SAVE: %s" % e)
+        res["batch_allocation"] = set_batch_allocation(w, row.get("batch") or 1, out_dir, log)
+        if mode != "test":
+            res["narration"] = set_narration(w, row.get("ref") or "TEST", out_dir, log)
+        res["extra_fields_before_qty"] = extra_fields(w)
+        log("cost boxes before Qty: " + json.dumps(res["extra_fields_before_qty"]))
+        res.update(set_qty_and_lot(w, qty if (qty and mode == "test") else row.get("qty"), out_dir, log, dates=dates,
+                                   save=None if mode == "test" else really))
+        if unitcost and mode == "test":
+            res["unitcost"] = click_unitcost(w, out_dir, log)
+        if mode == "test":
+            res.update(ok=True, status="dry", note="test mode: Batch Allocation + Qty set, lot dates typed, lot window closed (no Save & Add); nothing saved")
+            return res
+        # Rate again on the final line (PACT may re-price after the lot), then Post.
+        final = res.get("line") or {}
+        if really:
+            final, _ = line_one(w)
+            res["line_before_post"] = final
+            no_lot_window = "lot_window" in res and res["lot_window"] is None
+            why = pre_post_problem(final, res.get("lot_save"), row.get("qty"), no_lot_window=no_lot_window)
+            if not why and no_lot_window:
+                log("PACT opened no lot window for line 1; posting without a lot (owner 2026-12-09)")
+            if why:
+                close_fg_tabs(w)
+                log("NOT posting: %s; FG draft closed without saving" % why)
+                raise Stop("NOT posted: %s (nothing saved for the receipt)" % why)
+            res["rate_final"] = rate_check(fg_code, final.get("UnitPrice"), load_rates())
+        res["post"] = post_receipt(w, out_dir, log, really, batch=row.get("batch") or 1)
+        if really:
+            res.update(ok=True, status="posted", saved=True, doc=res["post"]["doc"],
+                       note="posted by the desktop robot as %s" % res["post"]["doc"])
+        else:
+            res.update(ok=not res.get("rate_problem"), status="checked",
+                       note="no-save check: rate, narration, lot window and Post button checked; nothing saved"
+                       + ("; BUT " + res["rate_problem"] if res.get("rate_problem") else ""))
+        return res
+    except Stop as e:
+        res["error"] = str(e)
+    except Exception:
+        res["error"] = traceback.format_exc().strip().splitlines()[-1]
+        log(traceback.format_exc())
+    finally:
+        res["writes"] = list(WRITES)
+        try:
+            if w is not None:
+                if D.dialogs(w):
+                    lines = D.ocr_rect(D.dialogs(w)[0].rectangle())
+                    c = D.find_text(lines, r"Close|Cancel")
+                    if c:
+                        press(*D.center(c), label=c["text"]); time.sleep(1.5)
+                D.shot(os.path.join(out_dir, "4-end.jpg"), w.rectangle())
+                if not D.dialogs(w):
+                    close_fg_tabs(w)
+                    D.shot(os.path.join(out_dir, "5-draft-closed.jpg"), w.rectangle())
+                else:
+                    res["note"] = (res.get("note") or "") + "; a PACT pop-up is still open, draft left for a person"
+        except Exception as e:
+            log("cleanup: %s" % e)
+    return res
+
+
+def load_rates():
+    for p in (os.path.join(HERE, "fg-last-rates.json"), os.path.join(os.path.dirname(HERE), "fg-last-rates.json")):
+        if os.path.exists(p):
+            return json.load(open(p, encoding="utf-8"))
+    raise Stop("fg-last-rates.json not found next to the robot (nothing saved)")
+
+
+def save_main(a):
+    """REAL run for one challan (owner 2026-12-08 "build the save steps in desktop robot").
+    Needs the arm file. Same queue rules as the Chrome robot (wip_agent.py, WIP_KIND=fg):
+    pending -> processing (claim, only if still pending) -> hand-entered batch = done without
+    posting -> post -> done "saved as ..." / failed with the reason. Never retried by itself."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out_dir, log, notes = new_run_dir(stamp)
+    res = {"ok": False, "mode": "save", "saved": False}
+    held = None
+    try:
+        if not os.path.exists(ARM_FILE):
+            raise Stop("not armed: %s does not exist (nothing done)" % ARM_FILE)
+        os.environ["WIP_KIND"] = "fg"
+        os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, ".env.local"))
+        import wip_agent as A
+        if not A.FG or A.QUEUE != "fg_pact_queue":
+            raise Stop("wip_agent is not in FG mode")
+        rows = A.js.sb("GET", "fg_pact_queue?select=*&ref=eq.%s" % a.ref) or []
+        if len(rows) != 1:
+            raise Stop("queue row %s: %d found" % (a.ref, len(rows)))
+        row = rows[0]
+        if row.get("status") != "pending":
+            raise Stop("queue row %s is %s, not pending (nothing done)" % (a.ref, row.get("status")))
+        if row.get("pact_doc"):
+            raise Stop("queue row %s already has PACT doc %s (nothing done)" % (a.ref, row["pact_doc"]))
+        held = A.claim(row)
+        if not held:
+            raise Stop("queue row %s was taken by someone else" % a.ref)
+        log("claimed %s (id %s): %s batch %s qty %s" % (a.ref, held["id"], held.get("job_name"), held.get("batch"), held.get("qty")))
+        manual = A.hand_entered(held)
+        if manual:
+            note = "%s in PACT as %s; not posted by the robot" % (A.BY_HAND, ", ".join(manual))
+            A.finish(held, "done", note, manual[0], None)
+            res.update(ok=True, status="by_hand", note=note)
+            return finish_run(res, notes, out_dir)
+        arm()
+        r = run_pact(held, "save", out_dir, log, to_lot=True)
+        res.update(r)
+        if r.get("ok") and r.get("doc"):
+            A.finish(held, "done", "saved as %s (desktop robot)" % r["doc"], r["doc"], float(held["qty"]))
+        else:
+            err = r.get("error") or "stopped"
+            if NOT_POSTED_ISSUE in err:
+                lots = [x for x in r.get("writes", []) if x.startswith("lot ")]
+                note = err + ((" (%s was made in PACT)" % ", ".join(lots)) if lots else "")
+            elif "post" in r.get("writes", []):
+                note = err if err.startswith("POSTED?") else "POSTED? check PACT: " + err
+            elif r.get("writes"):
+                note = "%s written in PACT, receipt NOT posted: %s" % (", ".join(r["writes"]), err)
+            else:
+                note = A.manual_note(err) if hasattr(A, "manual_note") else err
+            A.finish(held, "failed", note)
+            res["queue_note"] = note
+    except Stop as e:
+        res["error"] = str(e)
+        if held is not None and not res.get("queue_note"):
+            A.finish(held, "failed", str(e))
+    except Exception:
+        res["error"] = traceback.format_exc().strip().splitlines()[-1]
+        log(traceback.format_exc())
+        if held is not None and not res.get("queue_note"):
+            try:
+                A.finish(held, "failed", ("POSTED? check PACT: " if WRITES else "") + res["error"])
+            except Exception as e:
+                log("queue finish failed: %s" % e)
+    if held is not None:
+        # owner 2026-12-09: show on the dashboard what the robot saw (batch list, screenshots, log)
+        upload_report(A.js, held, res, notes, out_dir, log)
+    return finish_run(res, notes, out_dir)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

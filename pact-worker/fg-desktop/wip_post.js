@@ -204,7 +204,8 @@ async function pickPendingJob(page, jobName) {
 // FG stage = the one stage whose single Link Info row is an FG item ("1 FG0069 Pizza Base ...").
 // Pure, tested. Throws (never guesses) when that is not exactly one stage.
 function pickFgStage(byStage) {
-  const fg = Object.keys(byStage).filter((k) => byStage[k].length === 1 && /^\d+\s+FG\d+\b/.test(byStage[k][0]));
+  // PACT FG codes are "FG0069" or "FGO827" (letter O; 86 of 140 FG codes, owner 2026-12-07 "Yes, change robot").
+  const fg = Object.keys(byStage).filter((k) => byStage[k].length === 1 && /^\d+\s+FGO?\d+\b/.test(byStage[k][0]));
   if (fg.length !== 1) throw new Error('Link Info: ' + fg.length + ' stages with one FG item (expected 1): ' + JSON.stringify(byStage).slice(0, 300));
   return fg[0];
 }
@@ -443,10 +444,35 @@ function fgLotDates(isoDate, code, name, list) {
   return lotDates(isoDate, days);
 }
 
+// FG lots the robot has made (owner 2026-12-08 "fix the lot"). PACT offers <alias>/<ddmmyy>01 every
+// time and never reuses a lot, and a lot is saved (SetQuickBatch) BEFORE PACT checks the receipt, so a
+// try that fails later (rate 0, issue voucher not posted) leaves a lot behind (FN0024/07122601,
+// FNO827/08122601, FN0049/08122601, FN0056/08122601). The robot keeps its own list and never makes a
+// second lot for the same challan or the same lot number: such a challan is entered by hand.
+// File: { "<lot no>": { ref, job, at } }. Pure helpers take the list, tested.
+const FG_LOTS_FILE = () => process.env.FG_LOTS_FILE || path.join(__dirname, 'fg-lots-made.json');
+function readFgLots() { try { const j = JSON.parse(fs.readFileSync(FG_LOTS_FILE(), 'utf8')); return j && typeof j === 'object' ? j : {}; } catch (e) { return {}; } }
+function fgLotConflict(lots, ref, lotNo) {
+  const list = lots || {};
+  if (lotNo && list[lotNo]) return { lot: lotNo, ...list[lotNo], why: 'same-lot' };
+  const hit = Object.entries(list).find(([, v]) => v && ref && v.ref === ref);
+  return hit ? { lot: hit[0], ...hit[1], why: 'same-challan' } : null;
+}
+function fgLotStopText(c) {
+  return c.why === 'same-challan'
+    ? `an earlier robot try for this challan already made lot ${c.lot} in PACT (${c.at || '?'}); the robot does not try again. Enter this challan by hand in PACT using lot ${c.lot} (nothing saved)`
+    : `lot ${c.lot} already exists in PACT (made by the robot for ${c.ref || '?'} at ${c.at || '?'}) and PACT offers the same number again. Enter this challan by hand in PACT using lot ${c.lot} (nothing saved)`;
+}
+function recordFgLot(lotNo, ref, job) {
+  const lots = readFgLots();
+  lots[lotNo] = { ref: ref || '', job: job || '', at: new Date().toISOString() };
+  fs.writeFileSync(FG_LOTS_FILE(), JSON.stringify(lots, null, 2));
+}
+
 // Steps copied from the owner's hand entry (recording 2026-12-04, RFP 26-27/10129):
 // dates -> Save & Add ("Saved Succesfully", PACT adds the lot row with Quantity 1.0000) ->
 // type the full received qty into that row's Quantity ("Added: Batch Numbers X of X") -> Save.
-async function lotDialog(page, isoDate, sess) {
+async function lotDialog(page, isoDate, sess, ref) {
   const dlg = page.locator('modal-container').filter({ hasText: 'Generate Batch Numbers' }).first();
   // Not every WIP item is lot-tracked (PACT Batches list 2026-12-04: only 2 WIP lots that day).
   const shown = await dlg.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false);
@@ -499,15 +525,26 @@ async function lotDialog(page, isoDate, sess) {
   } else {
     // WIP lots are numbers (59, 60); FG lots look like FN0069/05122601 (dry run 2026-12-05)
     if (!(FG ? /^[A-Z][A-Z0-9]{0,11}\/\d{6,10}$/ : /^\d{1,7}$/).test(batchNo)) throw new Error('lot dialog: Batch Number box shows "' + batchNo + '" (nothing posted)');
+    if (FG) {
+      // Checks that used to come AFTER the lot was saved now come BEFORE it (owner 2026-12-08), so a
+      // failed try leaves no lot. PACT fills the line rate when Qty is typed (robot log 2026-12-08:
+      // same UnitPrice before and after the lot), so a rate of 0 is known here already.
+      const now = await gridLine(page);
+      log('  FG checks before Save & Add: rate ' + now.UnitPrice + ', lot ' + batchNo);
+      if (!(num(now.UnitPrice) > 0)) throw new Error(`FG line rate is 0 (UnitPrice "${now.UnitPrice}"); no lot was made, nothing saved`);
+      const c = fgLotConflict(readFgLots(), ref, batchNo);
+      if (c) { const e = new Error(fgLotStopText(c)); e.manual = true; throw e; }
+    }
     if (!ARMED) {   // test run: Save & Add would create lot record <batchNo>; stop here, dates already checked
       const e = new Error('test run stops at Save & Add: lot ' + batchNo + ' (' + mfg + ' to ' + exp + ') would be created here; that write is allowed only on a real post, so nothing was saved');
       e.dryStop = 'lot-add';
       throw e;
     }
     // Save & Add creates the lot record (SetQuickBatch [0,true,"<lot no>",mfg,exp,...]): armed runs only.
-    // FG (owner 2026-12-07 "Change number to ...02"): PACT always offers <alias>/<ddmmyy>01; when that lot
-    // already exists it answers "Duplicate batch number" and staff type the next number (...02, ...03).
-    if (sess && ARMED) sess.guard.lotWindow = { open: true, kind: 'batch', fg: FG, max: FG ? 9 : 1, allowed: [], date: pactDate(isoDate), exp: pactDate(exp) };
+    // FG: PACT always offers <alias>/<ddmmyy>01; when that lot already exists it answers "Duplicate
+    // batch number" (nothing made). The Batch Number is a read-only label, so "...02" cannot be typed
+    // (2026-12-07) and the box cannot pick an existing lot (probe 2026-12-08): one try, then by hand.
+    if (sess && ARMED) sess.guard.lotWindow = { open: true, kind: 'batch', fg: FG, max: 1, allowed: [], date: pactDate(isoDate), exp: pactDate(exp) };
     let lotNo = batchNo;
     try {
       for (let attempt = 1; ; attempt++) {
@@ -530,9 +567,19 @@ async function lotDialog(page, isoDate, sess) {
         // "Save & Add" is a <span class="primary-btn-wicon">, not a <button> (owner recording 2026-12-04).
         await dlg.locator('button, span.primary-btn-wicon, [role=button]').filter({ hasText: /^\s*Save\s*&\s*Add\s*$/ }).filter({ visible: true }).first().click();
         const saved = await dlg.getByText(/Saved Succes/i).first().waitFor({ state: 'visible', timeout: 15000 }).then(() => true, () => false);
-        if (saved) break;
+        if (saved) {
+          if (FG) {   // remember it at once: any later stop must say which lot now exists
+            if (sess) sess.fgLotMade = lotNo;
+            try { recordFgLot(lotNo, ref, fgLine && fgLine['Production Order']); } catch (er) { log('  could not write ' + FG_LOTS_FILE() + ': ' + er.message); }
+          }
+          break;
+        }
         const ans = (sess && sess.guard.lotWindow && sess.guard.lotWindow.lastAnswer) || '';
-        if (FG && /Duplicate batch number/i.test(ans)) continue;
+        if (FG && /Duplicate batch number/i.test(ans)) {
+          const e = new Error(`lot ${lotNo} already exists in PACT (another receipt of this item today, or an earlier try). The robot cannot pick an existing lot: enter this challan by hand in PACT using lot ${lotNo} (nothing saved)`);
+          e.manual = true;
+          throw e;
+        }
         log('  lot dialog text after Save & Add: ' + JSON.stringify(((await dlg.innerText().catch(() => '')) || '').slice(0, 600)) + ' answer: ' + ans.slice(0, 200));
         throw new Error('lot dialog: no "Saved Succesfully" after Save & Add (' + (ans ? 'PACT: ' + ans.slice(0, 120) : sess && sess.guard.blocked.length ? 'guard blocked ' + sess.guard.blocked[sess.guard.blocked.length - 1].path : 'no blocked call') + ')');
       }
@@ -892,6 +939,10 @@ async function main() {
     if (FG) page.on('response', async (r) => { if (/QueryCode=DOC020/i.test(r.url())) log('  FG DOC020 answer: ' + (await r.text().catch(() => '')).slice(0, 1500)); });
     if (FG) page.on('requestfailed', (r) => { if (/\/api\/Common\/GetDataSet\b/i.test(r.url())) log('  FG blocked GetDataSet: ' + decodeURIComponent(r.url().split('?')[1] || '').slice(0, 300)); });
     if (row.edit) return await runEdit(sess, row, outDir);
+    if (FG) {   // one lot per challan (owner 2026-12-08): a Retry after a lot was made goes by hand
+      const c = fgLotConflict(readFgLots(), row.ref, null);
+      if (c) { const e = new Error(fgLotStopText(c)); e.manual = true; throw e; }
+    }
     const pending = await openNewRfp(page, sess);
     const hit = findPendingJob(pending, row.job_name);
     if (!hit) {
@@ -912,7 +963,7 @@ async function main() {
     let mc = FG ? '1' : '';   // FG: no MaterialCost box on the form; the line rate is checked instead
     for (let i = 0; i < 20 && !(num(mc) > 0); i++) { mc = (await costFields(page)).MaterialCost; if (!(num(mc) > 0)) await page.waitForTimeout(500); }
     if (!(num(mc) > 0)) { process.stderr.write("PACT cost answer (SpExt_ConsumtionCost): " + (sess.costAnswer || "none seen") + "\n"); throw new Error(`PACT shows no MaterialCost for this batch ("${mc || ""}"): material issue not posted yet? (nothing saved)`); }
-    const lot = await lotDialog(page, row.production_date, sess);
+    const lot = await lotDialog(page, row.production_date, sess, row.ref);
     log('  lot dialog: ' + (lot ? 'filled and saved' : 'not shown'));
     if (lot) log('  grid line after lot: ' + JSON.stringify(await gridLine(page)));
     await setNarration(page, row.ref, row.note);
@@ -940,7 +991,10 @@ async function main() {
     }
     // before_login: the stop came before PACT's form was opened (Chrome connect / login), so
     // nothing can have been saved; wip_agent.py may reopen Chrome and run once more.
-    process.stdout.write(JSON.stringify({ ok: false, error: String(e && e.message ? e.message : e).split('\n')[0], shot, before_login: !loggedIn }));
+    let msg = String(e && e.message ? e.message : e).split('\n')[0];
+    // FG: a lot was saved by this try but the receipt was not: say so, the challan goes by hand.
+    if (FG && sess && sess.fgLotMade && !msg.includes(sess.fgLotMade)) msg = msg.replace(/\s*\(?nothing (saved|posted)\)?\s*$/i, '') + `. Lot ${sess.fgLotMade} WAS made in PACT by this try: enter this challan by hand using lot ${sess.fgLotMade}`;
+    process.stdout.write(JSON.stringify({ ok: false, error: msg, shot, before_login: !loggedIn }));
     if (sess) await J.closeSession(sess, { failed: true }).catch(() => {});
     return 1;
   }
@@ -948,4 +1002,4 @@ async function main() {
 
 if (require.main === module) main().then((c) => process.exit(c));
 
-module.exports = { pickPendingJob, fgLotDates, fgShelfLife, pickFgStage, findPendingJob, validRow, lotDates, rowMatches, findRfpNo, narrationText, saveHeadNew, saveHeadEdit, pactDate };
+module.exports = { fgLotConflict, fgLotStopText, pickPendingJob, fgLotDates, fgShelfLife, pickFgStage, findPendingJob, validRow, lotDates, rowMatches, findRfpNo, narrationText, saveHeadNew, saveHeadEdit, pactDate };
