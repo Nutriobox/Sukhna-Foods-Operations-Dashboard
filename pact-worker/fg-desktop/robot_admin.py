@@ -169,6 +169,35 @@ def get_json(path):
         raise
 
 
+# ---------------- downloads ----------------
+
+def fetch(url, timeout=60):
+    """GET url -> bytes. 2026-12-10 Lightsail box: Python's SSL check failed for api.github.com
+    (CERTIFICATE_VERIFY_FAILED: that Windows had not fetched GitHub's root certificate yet). Then
+    Windows' own downloader (PowerShell Invoke-WebRequest) is used; it gets missing roots by itself."""
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "pact-fg-robot"})
+    try:
+        return urllib.request.urlopen(req, timeout=timeout).read()
+    except urllib.error.URLError as e:
+        if "CERTIFICATE_VERIFY_FAILED" not in str(e) or os.name != "nt":
+            raise
+    tmp = os.path.join(HERE, "dl-%d.tmp" % os.getpid())
+    try:
+        ps = ("$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol='Tls12'; "
+              "Invoke-WebRequest -UseBasicParsing -Headers @{'User-Agent'='pact-fg-robot'} -Uri '%s' -OutFile '%s'"
+              % (url.replace("'", "''"), tmp))
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+                           text=True, timeout=timeout + 30, creationflags=0x08000000)
+        if r.returncode != 0 or not os.path.exists(tmp):
+            raise RuntimeError("download failed: %s %s" % (url, (r.stderr or r.stdout or "")[-300:]))
+        return open(tmp, "rb").read()
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 # ---------------- version / status ----------------
 
 def branch():
@@ -200,9 +229,7 @@ def version():
 
 
 def latest_sha():
-    req = urllib.request.Request("https://api.github.com/repos/%s/commits/%s" % (REPO, branch()),
-                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "pact-fg-robot"})
-    d = json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
+    d = json.loads(fetch("https://api.github.com/repos/%s/commits/%s" % (REPO, branch()), timeout=30).decode("utf-8"))
     return d["sha"], ((d.get("commit") or {}).get("committer") or {}).get("date")
 
 
@@ -221,8 +248,7 @@ def stage_files(sha, log):
         shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
     for name, rp in FILES.items():
-        data = urllib.request.urlopen(urllib.request.Request(raw_url(sha, rp), headers={"User-Agent": "pact-fg-robot"}),
-                                      timeout=60).read()
+        data = fetch(raw_url(sha, rp))
         if len(data) < 20:
             raise RuntimeError("%s from GitHub is empty" % name)
         open(os.path.join(d, name), "wb").write(data)
