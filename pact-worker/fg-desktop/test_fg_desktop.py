@@ -369,6 +369,14 @@ class Packing(unittest.TestCase):
         self.assertIsNone(F.ind_num("Pcs"))
 
 
+class FgGridHeads(unittest.TestCase):
+    def test_heads(self):
+        self.assertTrue(F.is_fg_grid_heads(["Product Alias Code", "Product Code", "Stages", "Product Name", "Units", "Qty"]))
+        self.assertFalse(F.is_fg_grid_heads(["Product Code", "VarQty"]))   # packing window grid
+        self.assertFalse(F.is_fg_grid_heads([]))
+        self.assertFalse(F.is_fg_grid_heads(None))
+
+
 class AfterPost(unittest.TestCase):
     def test_doc_no_across_boxes(self):
         self.assertEqual(F.doc_no_in("Doc Date * | Doc No * | 10/12/2026 | 26-27/ | 8493 | Narration"), ("26-27/", "8493"))

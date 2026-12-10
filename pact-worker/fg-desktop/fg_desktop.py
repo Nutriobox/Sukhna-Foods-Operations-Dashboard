@@ -795,14 +795,48 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0):
     return want
 
 
+FG_GRID_COLS = ("Product Code", "Qty", "Stages")
+_FG_GRID = {}   # id(window) -> the FG lines DataGrid (owner 2026-12-10 "make it faster"): a search of the
+                # whole PACT window took ~8 s on the Lightsail box; the grid itself is searched in well under 1 s
+
+
+def is_fg_grid_heads(names):
+    """Pure, tested. Header names of a DataGrid -> True when it is the FG receipt's lines grid."""
+    return all(c in set(names or ()) for c in FG_GRID_COLS)
+
+
+def _grid_parts(scope):
+    heads = [(h.rectangle().left, h.window_text()) for h in scope.descendants(control_type="HeaderItem")
+             if h.element_info.class_name == "DataGridColumnHeader"]
+    rows = [r for r in scope.descendants(control_type="DataItem") if r.element_info.class_name == "DataGridRow"]
+    return heads, rows
+
+
 def line_one(w):
     """Row 1 of the FG grid as {column header: cell value} (UIA, read only)."""
-    heads = [(h.rectangle().left, h.window_text()) for h in w.descendants(control_type="HeaderItem")
-             if h.element_info.class_name == "DataGridColumnHeader"]
-    rows = [r for r in w.descendants(control_type="DataItem") if r.element_info.class_name == "DataGridRow"]
+    heads = rows = None
+    g = _FG_GRID.get(id(w))
+    if g is not None:
+        try:
+            heads, rows = _grid_parts(g)
+            if not is_fg_grid_heads([t for _, t in heads]):
+                heads = rows = None
+        except Exception:
+            heads = rows = None
+        if heads is None:
+            _FG_GRID.pop(id(w), None)
+    if heads is None:
+        heads, rows = _grid_parts(w)
     if not rows:
         return {}, None
     row = min(rows, key=lambda r: r.rectangle().top)
+    if id(w) not in _FG_GRID:
+        try:   # remember the grid of row 1 only when its own headers are the FG grid's
+            par = row.parent()
+            if par is not None and is_fg_grid_heads([t for _, t in _grid_parts(par)[0]]):
+                _FG_GRID[id(w)] = par
+        except Exception:
+            pass
     out, cells = {}, {}
     for c in row.children():
         x = c.rectangle().left
@@ -926,15 +960,30 @@ def doc_no_in(text):
     return (m.group(1), m.group(2)) if m else None
 
 
+_BADGE = {}
+
+
 def doc_state(w):
     """Doc No (prefix + number) and the status badge (Draft / Posted), read only."""
     badge = ""
-    for d in (d for k in ("Text", "Button", "Custom") for d in w.descendants(control_type=k)):
-        t = (d.window_text() or "").strip()
-        m = re.fullmatch(r"\[?\s*(Draft|Posted|Approved|Saved)\s*\]?", t, re.I)
-        if m:
-            badge = m.group(1).title()
-            break
+    rx = r"\[?\s*(Draft|Posted|Approved|Saved)\s*\]?"
+    b = _BADGE.get(id(w))
+    if b is not None:   # the badge element found last time (its text changes, the element stays)
+        try:
+            m = re.fullmatch(rx, (b.window_text() or "").strip(), re.I)
+            badge = m.group(1).title() if m else ""
+        except Exception:
+            badge = ""
+        if not badge:
+            _BADGE.pop(id(w), None)
+    if not badge:
+        for d in (d for k in ("Text", "Button", "Custom") for d in w.descendants(control_type=k)):
+            t = (d.window_text() or "").strip()
+            m = re.fullmatch(rx, t, re.I)
+            if m:
+                badge = m.group(1).title()
+                _BADGE[id(w)] = d
+                break
     prefix = no = ""
     lab, boxes = box_by_label(w, r"^\s*Doc\s*No")
     for b in boxes:
@@ -1444,15 +1493,15 @@ def packing_ok(w, pk, batch, out_dir, log):
     ls = D.ocr_rect(R)
     words = [wd for l in ls for wd in l["words"]]
     D.shot(os.path.join(out_dir, "11d-packing-batch-set.jpg"), R)
-    rows = []
-    try:
-        rows = packing_rows_uia(pk)
-    except Exception as e:
-        log("Packing grid (UIA) not read: %r" % (e,))
-    how = "uia"
+    # owner 2026-12-10 "make it faster": the UIA read of this grid took ~37 s on the Lightsail box; the
+    # OCR words are already read above -> OCR first, UIA only when OCR misses a VarQty
+    rows, how = packing_var_rows(words), "ocr"
     if not rows or any(v is None for _, v in rows):
-        log("Packing grid (UIA): %s; reading VarQty by OCR instead" % rows)
-        rows, how = packing_var_rows(words), "ocr"
+        log("Packing grid (OCR): %s; reading VarQty by UIA instead" % rows)
+        try:
+            rows, how = packing_rows_uia(pk), "uia"
+        except Exception as e:
+            log("Packing grid (UIA) not read: %r" % (e,))
     log("Packing Material Consumptions after Batch %s: VarQty (%s) %s" % (batch or 1, how, rows))
     top = R.top + (R.bottom - R.top) * 0.25
     oks = [wd for wd in words if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I) and wd["y"] < top]
@@ -1500,6 +1549,9 @@ def is_blank_line(line):
                    if k in ("Product Code", "Qty", "Production Order"))
 
 
+PACKED_WAIT = 3   # s with no pop-up and a Draft form after the packing Ok before the 2nd Post (was 8)
+
+
 def post_receipt(w, out_dir, log, really, batch=None):
     """Draft check -> one press of Post -> PACT's answers: a confirm question gets Yes once, a
     'Saved as ...' message gets Ok; anything else stops with 'POSTED? check PACT'.
@@ -1514,7 +1566,7 @@ def post_receipt(w, out_dir, log, really, batch=None):
         return {"before": before, "post_at": [how, x, y], "note": "no-save check: Post not pressed"}
     press(x, y, label="Post")
     WRITES.append("post")
-    msgs, doc, yes_done, packed = [], None, False, False
+    msgs, doc, yes_done, packed, blank_seen = [], None, False, False, False
     reposted, packed_at, reposted_at = False, 0.0, 0.0
     end = time.time() + 90
     while time.time() < end:
@@ -1535,11 +1587,12 @@ def post_receipt(w, out_dir, log, really, batch=None):
                 # the receipt and opened a new blank draft; the robot waited 74 s for a pop-up that
                 # never came -> an empty line 1 after the re-Post means saved: stop waiting
                 log("line 1 is empty after the re-Post: PACT saved the receipt and opened a new draft")
+                blank_seen = True
                 break
             st = doc_state(w)
             if st["badge"] and not st["badge"].startswith("Draft"):
                 break
-            if packed and not reposted and time.time() - packed_at > 8 and st["badge"].startswith("Draft"):
+            if packed and not reposted and time.time() - packed_at > PACKED_WAIT and st["badge"].startswith("Draft"):
                 # owner 2026-12-09: "select the correct Batch in 'Batch Allocation', press OK, and then
                 # Post. Do these steps in the same order." -> the FG form is still a Draft with no
                 # pop-up after the packing Ok: press its Post once more.
@@ -1591,7 +1644,7 @@ def post_receipt(w, out_dir, log, really, batch=None):
     if not doc and after["badge"].startswith("Draft") and before.get("no", "").isdigit()             and after.get("no", "").isdigit() and int(after["no"]) == int(before["no"]) + 1:
         # 2026-12-10 owner's PC (DASH-FG-145): after the packing Ok + Post PACT saved the receipt and
         # opened a NEW blank draft with the next Doc No -> the receipt is the Doc No we had
-        if line_one_empty(w):
+        if blank_seen or line_one_empty(w):
             doc = (before.get("prefix") or after.get("prefix") or "26-27/") + before["no"]
             log("PACT opened a new blank draft %s%s: the receipt was saved as %s" % (after.get("prefix", ""), after["no"], doc))
     if not doc:
