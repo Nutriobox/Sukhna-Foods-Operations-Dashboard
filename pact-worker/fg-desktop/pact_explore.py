@@ -1,0 +1,253 @@
+"""Read-only walk of a PACT desktop screen, to build a module's robot without anyone driving PACT
+(owner 2026-12-10: Material Return robot, walked "on a new MR box"; Claude has no RDP / Chrome there).
+
+Started by the dashboard bar's "Explore PACT" button (watcher command "explore"), or by hand:
+    python pact_explore.py --module mr
+It:
+  1. maps the PACT ribbon: every tab, its buttons and the menu items under each drop-down button;
+  2. opens the module's screen from that map (mr: "Material Return to Store", sp: Secondary Packing);
+  3. records the open form: every UI element (type, name, id, position), the OCR text and screenshots;
+  4. closes the form WITHOUT saving ("No" to a save question; anything else -> stops and says so);
+  5. uploads report.json + screenshots to the private bucket fg-robot at _robot/<module>/explore/<time>/.
+It never types into a field, never presses Save / Post / Ok / Delete, and reads no queue.
+"""
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import traceback
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+TARGETS = {   # module -> menu item text to open (first match wins)
+    "mr": [r"^Material\s*Return\s*to\s*Store", r"Material\s*Return"],
+    "sp": [r"Secondary\s*Packing", r"Stock\s*Secondary"],
+    "fg": [r"^FG\s*Receipt\s*from\s*Production$"],
+}
+MAX_ELEMENTS = 3000
+BUCKET = "fg-robot"
+
+
+def pick_target(names, patterns):
+    """Pure, tested. Menu item names -> the first name matching the first pattern that matches any."""
+    for p in patterns:
+        for n in names:
+            if re.search(p, str(n or "").strip(), re.I):
+                return n
+    return None
+
+
+def element_row(d):
+    try:
+        r = d.rectangle()
+        ei = d.element_info
+        try:
+            help_ = ei.element.CurrentHelpText or ""
+        except Exception:
+            help_ = ""
+        return {"type": ei.control_type, "name": (d.window_text() or "")[:120], "id": ei.automation_id or "",
+                "class": ei.class_name or "", "help": help_[:120], "rect": [r.left, r.top, r.right, r.bottom]}
+    except Exception as e:
+        return {"error": repr(e)[:120]}
+
+
+def ribbon_map(w, D, log, deadline):
+    from pywinauto.uia_defines import IUIA
+    dll = IUIA().UIA_dll
+    out = []
+    tabs = [t for t in w.descendants(control_type="TabItem") if t.element_info.class_name == "RibbonTab"]
+    for t in tabs:
+        if time.time() > deadline:
+            log("ribbon map: time limit reached")
+            break
+        name = t.window_text()
+        try:
+            t.select(); time.sleep(1.2)
+        except Exception as e:
+            out.append({"tab": name, "error": repr(e)[:200]})
+            continue
+        entry = {"tab": name, "buttons": [], "menus": {}}
+        for b in w.descendants():
+            cls = b.element_info.class_name or ""
+            if not cls.startswith("Ribbon") or cls in ("RibbonTab", "RibbonTabHeader"):
+                continue
+            try:
+                help_ = b.element_info.element.CurrentHelpText or ""
+            except Exception:
+                help_ = ""
+            label = (b.window_text() or help_ or "").strip()
+            if cls in ("RibbonButton", "RibbonSplitButton", "RibbonMenuButton") and label:
+                entry["buttons"].append({"class": cls, "label": label})
+            if cls in ("RibbonSplitButton", "RibbonMenuButton") and label:
+                try:
+                    b.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(
+                        dll.IUIAutomationExpandCollapsePattern).Expand()
+                    time.sleep(0.8)
+                    items = [m.window_text() for m in w.descendants(control_type="MenuItem") if m.window_text()]
+                    entry["menus"][label] = items
+                    D.keys("{ESC}"); time.sleep(0.4)
+                except Exception as e:
+                    entry["menus"][label] = ["(not opened: %r)" % (e,)]
+        log("ribbon tab %s: %d buttons, %d drop-downs" % (name, len(entry["buttons"]), len(entry["menus"])))
+        out.append(entry)
+    return out
+
+
+def open_from_ribbon(w, D, rmap, target, log):
+    from pywinauto.uia_defines import IUIA
+    dll = IUIA().UIA_dll
+    for e in rmap:
+        for label, items in (e.get("menus") or {}).items():
+            if target in items:
+                tab = next(t for t in w.descendants(control_type="TabItem")
+                           if t.element_info.class_name == "RibbonTab" and t.window_text() == e["tab"])
+                tab.select(); time.sleep(1.2)
+                btn = next(b for b in w.descendants() if (b.element_info.class_name or "") in ("RibbonSplitButton", "RibbonMenuButton")
+                           and ((b.window_text() or "").strip() == label
+                                or (b.element_info.element.CurrentHelpText or "").strip() == label))
+                btn.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(
+                    dll.IUIAutomationExpandCollapsePattern).Expand()
+                time.sleep(1.0)
+                item = D.wait_until(lambda: next((m for m in w.descendants(control_type="MenuItem") if m.window_text() == target), None), 10)
+                if not item:
+                    return None
+                log("opening %r (ribbon %s > %s)" % (target, e["tab"], label))
+                try:
+                    item.invoke()
+                except Exception:
+                    r = item.rectangle()
+                    D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+                return e["tab"], label
+    for e in rmap:   # a plain ribbon button with that label
+        if any(b["label"] == target for b in e.get("buttons") or []):
+            tab = next(t for t in w.descendants(control_type="TabItem")
+                       if t.element_info.class_name == "RibbonTab" and t.window_text() == e["tab"])
+            tab.select(); time.sleep(1.2)
+            b = next(b for b in w.descendants() if (b.window_text() or "").strip() == target
+                     and (b.element_info.class_name or "").startswith("Ribbon"))
+            log("opening %r (ribbon %s button)" % (target, e["tab"]))
+            r = b.rectangle()
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            return e["tab"], target
+    return None
+
+
+def close_tab(w, D, title, out_dir, log):
+    for t, tt, _ in D.screen_tabs(w):
+        if tt == title:
+            r = t.children(control_type="Button")[0].rectangle()
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            time.sleep(1.5)
+            if D.dialogs(w):
+                R = D.dialogs(w)[0].rectangle()
+                lines = D.ocr_rect(R)
+                D.shot(os.path.join(out_dir, "close-question.jpg"), R)
+                text = " | ".join(l["text"] for l in lines)
+                no = D.find_text(lines, r"No")
+                if no and re.search(r"save|changes|discard|lost", text, re.I):
+                    D.click(*D.center(no)); time.sleep(1.5)   # "No" = close WITHOUT saving
+                    log("close question answered No (nothing saved): " + text[:200])
+                if D.dialogs(w):
+                    return "PACT asked something when closing; left open for a person: " + text[:200]
+            return None
+    return "form tab %r not found to close" % title
+
+
+def upload(out_dir, module, stamp, report, log):
+    import jobs_sync as js
+    from PIL import Image
+    import io as _io
+
+    def put(name, data, ctype):
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/%s/explore/%s/%s" % (js.SB_URL, BUCKET, module, stamp, name),
+                                     data=data, method="POST",
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY,
+                                              "Content-Type": ctype, "x-upsert": "true"})
+        urllib.request.urlopen(req, timeout=60).read()
+    report["images"] = []
+    for n in sorted(os.listdir(out_dir)):
+        if n.endswith(".jpg"):
+            im = Image.open(os.path.join(out_dir, n)).convert("RGB")
+            im.thumbnail((1900, 1900))
+            b = _io.BytesIO(); im.save(b, "JPEG", quality=80)
+            put(n, b.getvalue(), "image/jpeg")
+            report["images"].append(n)
+    put("report.json", json.dumps(report, default=str).encode("utf-8"), "application/json")
+    log("uploaded to %s/_robot/%s/explore/%s/ (%d screenshots)" % (BUCKET, module, stamp, len(report["images"])))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--module", default="mr", choices=sorted(TARGETS))
+    ap.add_argument("--no-upload", action="store_true")
+    a = ap.parse_args()
+    os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, ".env.local"))
+    import desk_lib as D
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out_dir = os.path.join(D.SHOTS, "explore-%s-%s" % (a.module, stamp))
+    os.makedirs(out_dir, exist_ok=True)
+    notes = []
+
+    def log(m):
+        notes.append(time.strftime("%H:%M:%S ") + m)
+
+    report = {"module": a.module, "stamp": stamp, "ok": False, "log": notes}
+    try:
+        w = D.pact_window(); w.set_focus(); time.sleep(0.5)
+        D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
+        if D.dialogs(w):
+            raise RuntimeError("a PACT pop-up is already open; nothing explored")
+        report["open_tabs_before"] = [tt for _, tt, _ in D.screen_tabs(w)]
+        rmap = ribbon_map(w, D, log, time.time() + 300)
+        report["ribbon"] = rmap
+        names = [i for e in rmap for items in (e.get("menus") or {}).values() for i in items] + \
+                [b["label"] for e in rmap for b in e.get("buttons") or []]
+        target = pick_target(names, TARGETS[a.module])
+        report["target"] = target
+        if not target:
+            raise RuntimeError("no menu item matches %s; see the ribbon map" % TARGETS[a.module])
+        where = open_from_ribbon(w, D, rmap, target, log)
+        report["opened_from"] = where
+        before = set(report["open_tabs_before"])
+        tab = D.wait_until(lambda: next((tt for _, tt, sel in D.screen_tabs(w) if sel and tt not in before), None), 30)
+        if not tab:
+            raise RuntimeError("the %r screen did not open" % target)
+        report["form_title"] = tab
+        time.sleep(3)
+        R = w.rectangle()
+        D.shot(os.path.join(out_dir, "1-form.jpg"), R)
+        report["form_ocr"] = [{"text": l["text"], "x": l["x"], "y": l["y"]} for l in D.ocr_rect(R)]
+        els = []
+        for d in w.descendants():
+            els.append(element_row(d))
+            if len(els) >= MAX_ELEMENTS:
+                break
+        report["elements"] = els
+        log("form %r: %d elements, %d OCR lines" % (tab, len(els), len(report["form_ocr"])))
+        why = close_tab(w, D, tab, out_dir, log)
+        D.shot(os.path.join(out_dir, "2-end.jpg"), w.rectangle())
+        if why:
+            report["error"] = why
+        else:
+            report["ok"] = True
+            log("form closed without saving")
+    except Exception as e:
+        report["error"] = "%s: %s" % (type(e).__name__, e)
+        report["trace"] = traceback.format_exc()[-1500:]
+    if not a.no_upload:
+        try:
+            upload(out_dir, a.module, stamp, report, log)
+        except Exception as e:
+            log("upload failed: %r" % (e,))
+    summary = {"ok": report["ok"], "module": a.module, "stamp": stamp, "target": report.get("target"),
+               "form": report.get("form_title"), "error": report.get("error")}
+    print(json.dumps(summary))
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

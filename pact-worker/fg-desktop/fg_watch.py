@@ -34,7 +34,7 @@ import robot_admin as RA
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARM_FILE = os.environ.get("FG_DESK_ARM_FILE", os.path.join(HERE, "ARM_FG_DESKTOP"))
-POLL = 15
+POLL = 3   # owner 2026-12-10 "starts working as soon as a challan arrives" (was 15 s)
 RUN_TIMEOUT = 420
 LOG = os.path.join(HERE, "fg-watch.log")
 LAST = os.path.join(HERE, "desktop-shots", "last.json")
@@ -169,7 +169,7 @@ def after_run(ref):
 
 def status_doc():
     return {
-        "robot": "lightsail", "pid": os.getpid(), "started_at": STATE["started_at"], "last_seen": now_iso(),
+        "robot": "lightsail", "module": RA.MODULE, "host": os.environ.get("COMPUTERNAME", ""), "pid": os.getpid(), "started_at": STATE["started_at"], "last_seen": now_iso(),
         "armed": os.path.exists(ARM_FILE), "pact_open": pact_running(),
         "busy_ref": STATE["busy_ref"], "busy_since": STATE["busy_since"],
         "version": RA.version(), "latest": STATE["latest"],
@@ -243,6 +243,13 @@ def handle_command(mutex):
             again, msg = RA.do_update(PY, log)
         elif cmd == "rollback":
             again, msg = RA.do_rollback(PY, log)
+        elif cmd == "explore":
+            # read-only walk of this module's PACT screen (pact_explore.py): nothing typed or saved
+            p = subprocess.run([PY, os.path.join(HERE, "pact_explore.py"), "--module", RA.MODULE], cwd=HERE,
+                               capture_output=True, text=True, timeout=900, creationflags=0x08000000)
+            out = (p.stdout or "").strip().splitlines()
+            msg = out[-1] if out else "explore ended without a result: " + (p.stderr or "")[-300:]
+            ok = p.returncode == 0
     except Exception as e:
         ok, msg = False, "%s failed, old code kept: %s" % (cmd, str(e)[:500])
     log("dashboard command %s: %s" % (cmd, msg))
@@ -294,6 +301,14 @@ def main():
         except Exception as e:
             log("command error: %r" % (e,))
         try:
+            if RA.MODULE != "fg":
+                # owner 2026-12-10 "one box per module": a Secondary Packing / Material Return box
+                # (module.txt) reports status and takes dashboard commands, but never takes FG challans
+                if not idle_said:
+                    log("module %s: no robot for this module yet, FG queue not read" % RA.MODULE)
+                    idle_said = True
+                time.sleep(POLL)
+                continue
             if not os.path.exists(ARM_FILE):
                 if not idle_said:
                     log("arm file missing: paused (nothing posted)")

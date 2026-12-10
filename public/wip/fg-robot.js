@@ -27,14 +27,19 @@
   }
   function when(iso){ var t = new Date(iso || ''); return isNaN(t) ? '' : t.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }); }
   function short(sha){ return String(sha || '').slice(0, 7); }
-  function onFg(){ return /^#fg(&|$)/.test(location.hash) && document.getElementById('view-wip'); }
+  // one Lightsail box (Windows user + PACT login) per module (owner 2026-12-10):
+  // FG receipts #fg, Secondary Packing #sp, Material Return to Store #mr
+  var NAMES = { fg: 'FG robot', sp: 'Secondary Packing robot', mr: 'Material Return robot' };
+  function mod(){ var m = /^#(fg|sp|mr)(&|$)/.exec(location.hash); return m ? m[1] : null; }
+  function onFg(){ var m = mod(); return m ? document.getElementById(m === 'mr' ? 'view-matreturn' : 'view-wip') : null; }
 
   function bar(){
     var el = document.getElementById(BAR_ID);
     if (!el){
-      var host = document.getElementById('view-wip'); if (!host) return null;
-      el = document.createElement('div'); el.id = BAR_ID; host.insertBefore(el, host.firstChild);
+      el = document.createElement('div'); el.id = BAR_ID;
     }
+    var host = onFg();
+    if (host && el.parentNode !== host) host.insertBefore(el, host.firstChild);
     return el;
   }
 
@@ -42,13 +47,13 @@
     var el = bar(); if (!el) return;
     if (!onFg()){ el.style.display = 'none'; return; }
     el.style.display = '';
-    var d = last;
-    if (!d){ el.innerHTML = '<span class="mut">FG robot: checking…</span>'; return; }
-    if (!d.ok){ el.innerHTML = '<span class="mut">FG robot status not available (' + esc(d.error || 'error') + ').</span>'; return; }
+    var d = last && last.module === mod() ? last : null;
+    if (!d){ el.innerHTML = '<span class="mut">' + NAMES[mod()] + ': checking…</span>'; return; }
+    if (!d.ok){ el.innerHTML = '<span class="mut">' + NAMES[mod()] + ' status not available (' + esc(d.error || 'error') + ').</span>'; return; }
     var st = d.status || {}, v = st.version || {}, lt = st.latest || {}, lc = st.last_command || null, cmd = d.command || null;
     var online = !!d.online;
     var parts = [];
-    parts.push('<span><span class="dot" style="background:' + (online ? '#16a34a' : '#dc2626') + '"></span><b>FG robot (AWS Lightsail): ' + (online ? 'Online' : 'Offline') + '</b></span>');
+    parts.push('<span><span class="dot" style="background:' + (online ? '#16a34a' : '#dc2626') + '"></span><b>' + NAMES[mod()] + ' (AWS Lightsail): ' + (online ? 'Online' : 'Offline') + '</b></span>');
     parts.push('<span class="mut">last seen ' + (st.last_seen ? esc(ago(st.last_seen)) + ' (' + esc(when(st.last_seen)) + ')' : 'never') + '</span>');
     var ver = v.sha ? short(v.sha) : 'not installed by Update yet';
     parts.push('<span>version <b>' + esc(ver) + '</b>' + (v.installed_at ? ' <span class="mut">installed ' + esc(when(v.installed_at)) + '</span>' : '') + '</span>');
@@ -64,6 +69,7 @@
     parts.push('<span class="btns">'
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'restart\')" title="Stop and start the robot\'s watcher on the box (between challans)">Restart robot</button>'
       + '<button type="button" class="main"' + dis + ' onclick="fgRobotCmd(\'update\')" title="Robot downloads the latest robot code from GitHub, checks it with its tests, installs it and restarts. If any check fails it keeps the old code.">Update robot</button>'
+      + (mod() !== 'fg' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'explore\')" title="Robot opens this module\'s PACT screen, records every field and button with screenshots, and closes it without saving">Explore PACT (read-only)</button>' : '')
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'rollback\')" title="Put back the robot code from before the last Update, then restart">Roll back</button>'
       + '</span>');
     var lines = [];
@@ -83,19 +89,20 @@
 
   function load(){
     if (!onFg()){ paint(); return; }
-    fetch('/api/fg-robot', { cache: 'no-store' }).then(function(r){ return r.json(); }).catch(function(){ return { ok: false, error: 'network' }; })
+    fetch('/api/fg-robot?module=' + mod(), { cache: 'no-store' }).then(function(r){ return r.json(); }).catch(function(){ return { ok: false, error: 'network' }; })
       .then(function(d){ last = d; paint(); });
   }
 
   window.fgRobotCmd = function(cmd){
     var ask = {
-      restart: 'Restart the FG robot on the AWS box?\n\nIt restarts between challans; nothing is posted or changed in PACT.',
-      update: 'Update the FG robot from GitHub?\n\nThe robot downloads the latest code, runs its tests, installs it and restarts. If any check fails it keeps the old code. It never updates in the middle of a challan.',
-      rollback: 'Roll the FG robot back to the code it had before the last Update, and restart it?'
+      restart: 'Restart the ' + NAMES[mod()] + ' on the AWS box?\n\nIt restarts between challans; nothing is posted or changed in PACT.',
+      update: 'Update the ' + NAMES[mod()] + ' from GitHub?\n\nThe robot downloads the latest code, runs its tests, installs it and restarts. If any check fails it keeps the old code. It never updates in the middle of a challan.',
+      explore: 'Let the robot read this module\'s PACT screen?\n\nIt opens the screen, records every field and button with screenshots, and closes it WITHOUT saving. Nothing is typed or posted. Takes a few minutes; do not use PACT on that box meanwhile.',
+      rollback: 'Roll the ' + NAMES[mod()] + ' back to the code it had before the last Update, and restart it?'
     }[cmd];
     if (!ask || busy || !window.confirm(ask)) return;
     busy = true; msg = 'Sending ' + cmd + '…'; paint();
-    fetch('/api/fg-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cmd: cmd }) })
+    fetch('/api/fg-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cmd: cmd, module: mod() }) })
       .then(function(r){ return r.json(); }).catch(function(){ return null; })
       .then(function(d){
         busy = false;

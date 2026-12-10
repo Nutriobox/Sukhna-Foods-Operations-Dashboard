@@ -36,6 +36,15 @@ class AutoRetry(unittest.TestCase):
         self.assertTrue(RA.auto_note(1, "Link Info: Ok not read").startswith("auto-retry 1 of 2"))
 
 
+class Module(unittest.TestCase):
+    def test_module(self):
+        self.assertEqual(RA.module_name("sp\n"), "sp")
+        self.assertEqual(RA.module_name("MR"), "mr")
+        self.assertEqual(RA.module_name(""), "fg")
+        self.assertEqual(RA.module_name("../x"), "fg")
+        self.assertTrue(RA.STATUS_PATH.startswith("_robot/"))
+
+
 class Commands(unittest.TestCase):
     def test_new_command(self):
         self.assertEqual(RA.new_command({"id": "a1", "cmd": "restart"}, ""), ("a1", "restart"))

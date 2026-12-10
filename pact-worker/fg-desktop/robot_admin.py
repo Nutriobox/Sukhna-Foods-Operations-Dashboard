@@ -4,8 +4,9 @@ version, Restart, Update from GitHub, auto-fix for common problems).
 
 Everything goes through the private Storage bucket "fg-robot" (the robot already uses it for run
 reports), folder _robot/:
-    _robot/status.json   written by the watcher every ~20 s (also while a challan runs)
-    _robot/command.json  written by the dashboard (/api/fg-robot): {id, cmd, at}
+    _robot/<module>/status.json   written by the watcher every ~20 s (also while a challan runs)
+    _robot/<module>/command.json  written by the dashboard (/api/fg-robot?module=..): {id, cmd, at}
+    <module> = fg | sp | mr from module.txt next to the robot (default fg); one box per module.
                          cmd = restart | update | rollback
 The watcher runs a command only between challans, and each command id only once (last-command.txt).
 
@@ -34,8 +35,25 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUCKET = "fg-robot"
-STATUS_PATH = "_robot/status.json"
-COMMAND_PATH = "_robot/command.json"
+MODULES = ("fg", "sp", "mr")   # owner 2026-12-10 "one box per module": FG, Secondary Packing, Material Return
+
+
+def module_name(text):
+    """Pure, tested. Content of module.txt -> module id (default fg)."""
+    m = str(text or "").strip().lower()
+    return m if m in MODULES else "fg"
+
+
+def _read_module():
+    try:
+        return module_name(open(os.path.join(HERE, "module.txt"), encoding="utf-8").read())
+    except OSError:
+        return "fg"
+
+
+MODULE = _read_module()
+STATUS_PATH = "_robot/%s/status.json" % MODULE
+COMMAND_PATH = "_robot/%s/command.json" % MODULE
 REPO = "Nutriobox/Sukhna-Foods-Operations-Dashboard"
 DEFAULT_BRANCH = "feat/wip-daily-entry"
 VERSION_FILE = os.path.join(HERE, "VERSION.json")
@@ -44,7 +62,7 @@ AUTO_FILE = os.path.join(HERE, "auto-retry.json")
 BACKUP_DIR = os.path.join(HERE, "backup")
 STAGE_DIR = os.path.join(HERE, "update")
 AUTO_MAX = 2
-COMMANDS = ("restart", "update", "rollback")
+COMMANDS = ("restart", "update", "rollback", "explore")
 
 # box file name -> path in the repo. Only the robot's own files.
 FILES = {
@@ -53,13 +71,15 @@ FILES = {
     "fg_watch.py": "pact-worker/fg-desktop/fg_watch.py",
     "fg_post.py": "pact-worker/fg-desktop/fg_post.py",
     "robot_admin.py": "pact-worker/fg-desktop/robot_admin.py",
+    "pact_explore.py": "pact-worker/fg-desktop/pact_explore.py",
+    "test_pact_explore.py": "pact-worker/fg-desktop/test_pact_explore.py",
     "test_fg_desktop.py": "pact-worker/fg-desktop/test_fg_desktop.py",
     "test_fg_watch.py": "pact-worker/fg-desktop/test_fg_watch.py",
     "test_robot_admin.py": "pact-worker/fg-desktop/test_robot_admin.py",
     "fg-last-rates.json": "pact-worker/fg-desktop/fg-last-rates.json",
     "fg-shelf-life.json": "pact-worker/fg-shelf-life.json",
 }
-TESTS = ["test_fg_desktop", "test_fg_watch", "test_robot_admin"]
+TESTS = ["test_fg_desktop", "test_fg_watch", "test_robot_admin", "test_pact_explore"]
 
 # Auto-fix: failures that happen while READING PACT's screen, before the lot window's Save & Add.
 # Only these note starts are retried, and only when the note does not hit NEVER_RETRY.
