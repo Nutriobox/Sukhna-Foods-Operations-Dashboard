@@ -388,5 +388,15 @@ class AfterPost(unittest.TestCase):
         self.assertFalse(F.is_blank_line({"Product Code": "FGO911", "Qty": "10.0000"}))
 
 
+class WaitScale(unittest.TestCase):
+    def test_scale(self):
+        import fg_desktop as F
+        self.assertEqual(F.wait_scale("1"), 1.0)
+        self.assertEqual(F.wait_scale(" 0.6\n"), 0.6)
+        self.assertEqual(F.wait_scale("0"), 0.2)
+        self.assertEqual(F.wait_scale("9"), 1.5)
+        self.assertEqual(F.wait_scale("x"), 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

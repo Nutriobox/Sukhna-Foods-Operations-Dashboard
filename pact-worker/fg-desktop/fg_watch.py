@@ -262,6 +262,12 @@ def handle_command(mutex):
         pass
 
 
+def mutex_name(module):
+    """Pure, tested. One watcher per module per box (owner 2026-12-10: a Windows user per module);
+    fg keeps its old name so an old FG watcher and a new one still exclude each other."""
+    return r"Global\PactFgDesktopWatcher" if module == "fg" else r"Global\PactDesktopWatcher-" + module
+
+
 def single_instance(wait=0):
     """2026-12-10 Lightsail box: an old watcher from the EC2 copy and the new task ran together; both
     took the same challan and one marked it failed. A named Windows mutex allows only one watcher."""
@@ -269,14 +275,14 @@ def single_instance(wait=0):
     k = ctypes.windll.kernel32
     t0 = time.time()
     while True:
-        h = k.CreateMutexW(None, False, r"Global\PactFgDesktopWatcher")
+        h = k.CreateMutexW(None, False, mutex_name(RA.MODULE))
         err = k.GetLastError()
         if err != 183 or time.time() - t0 > wait:
             break
         k.CloseHandle(h)   # --wait-mutex (restart): the old watcher is still exiting
         time.sleep(1)
     if err == 183:   # ERROR_ALREADY_EXISTS
-        log("another FG watcher is already running: this one exits (pid %s)" % os.getpid())
+        log("another watcher for this module is already running: this one exits (pid %s)" % os.getpid())
         sys.exit(0)
     return h
 

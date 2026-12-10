@@ -17,7 +17,7 @@ import time
 from PIL import Image, ImageGrab
 from pywinauto import Desktop, mouse, keyboard
 
-SHOTS = os.environ.get("FG_DESK_SHOTS", r"C:\pact-fg\desktop-shots")
+SHOTS = os.environ.get("FG_DESK_SHOTS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "desktop-shots"))   # C:\pact-<module>\desktop-shots
 WIN_TITLE = r"PACT RevenU.*"
 
 
@@ -190,7 +190,7 @@ def click(x, y, double=False):
 
 def keys(seq):
     ensure_front()
-    keyboard.send_keys(seq, pause=0.05)
+    keyboard.send_keys(seq, pause=0.02)   # 2026-12-10 speed (was 0.05)
 
 
 def wait_until(fn, timeout=20, step=0.4):

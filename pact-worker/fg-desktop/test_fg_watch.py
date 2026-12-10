@@ -26,5 +26,13 @@ class SessionState(unittest.TestCase):
         self.assertEqual(W.session_state(" rdp-tcp#0         Administrator             2  Active", 2), "Active")
 
 
+class MutexName(unittest.TestCase):
+    def test_per_module(self):
+        import fg_watch as W
+        self.assertEqual(W.mutex_name("fg"), r"Global\PactFgDesktopWatcher")
+        self.assertEqual(W.mutex_name("mr"), r"Global\PactDesktopWatcher-mr")
+        self.assertNotEqual(W.mutex_name("sp"), W.mutex_name("mr"))
+
+
 if __name__ == "__main__":
     unittest.main()

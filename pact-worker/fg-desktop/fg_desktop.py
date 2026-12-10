@@ -340,6 +340,28 @@ def load_shelf_life():
     raise Stop("fg-shelf-life.json not found next to the robot")
 
 
+def wait_scale(text):
+    """Pure, tested. Content of wait-scale.txt -> factor for the fixed waits (default 0.5, 0.2..1.5)."""
+    try:
+        v = float(str(text).strip())
+    except (TypeError, ValueError):
+        return 0.5
+    return min(1.5, max(0.2, v))
+
+
+# owner 2026-12-10 "2x to 3x faster ... removing fixed waits": every fixed wait of 0.5 s or more is
+# scaled by this factor. Every step is still read back and checked after it, as before. To slow the
+# robot down again put 1 (old speed) in wait-scale.txt next to this file.
+try:
+    WAIT_SCALE = wait_scale(open(os.path.join(HERE, "wait-scale.txt")).read())
+except OSError:
+    WAIT_SCALE = 0.5
+
+
+def nap(sec):
+    time.sleep(sec * WAIT_SCALE)
+
+
 def paste(text):
     import win32clipboard
     win32clipboard.OpenClipboard()
@@ -363,7 +385,7 @@ def open_pending_search(w, form, log):
             # select the FG Receipt tab again and click Pending List once more
             for t, title, sel in D.screen_tabs(w):
                 if title == "FG Receipt from Production" and not sel:
-                    t.select(); time.sleep(1.5)
+                    t.select(); nap(1.5)
             log("Search window not open: FG tab re-selected, clicking Pending List again")
         r = link.rectangle()
         D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
@@ -372,7 +394,7 @@ def open_pending_search(w, form, log):
             break
     if not dlg:
         raise Stop("Search window did not open after clicking Pending List")
-    time.sleep(1.0)
+    nap(1.0)
     log("Pending List clicked: Search window open")
     return dlg[0]
 
@@ -392,11 +414,11 @@ def search_pick_job(w, dlg, code, job, out_dir, log):
     # Owner 2026-12-08: "click the pending list and find and paste the name" -> paste the job name
     paste(job); time.sleep(0.3)
     D.keys("^f")   # PACT runs the Pending List search on Ctrl+F (web, owner 2026-12-04)
-    time.sleep(2.5)
+    nap(2.5)
     lines = D.ocr_rect(R)
     D.shot(os.path.join(out_dir, "2a-search-typed.jpg"), R)
     wd = search_hit(lines, code, job, (hdr["y"] + hdr["h"]) if hdr else R.top + 140)
-    D.click(*D.center(wd)); time.sleep(1.0)
+    D.click(*D.center(wd)); nap(1.0)
     D.shot(os.path.join(out_dir, "2b-search-row-picked.jpg"), R)
     ok = next((wd2 for l in D.ocr(R.left + (R.right - R.left) // 2, R.top, R.right, R.top + 90) for wd2 in l["words"]
                if re.fullmatch(r"[O0]k", wd2["text"].strip(), re.I)), None)
@@ -423,14 +445,14 @@ def close_fg_tabs(w):
         if title == "FG Receipt from Production":
             r = t.children(control_type="Button")[0].rectangle()
             D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-            time.sleep(1.5)
+            nap(1.5)
             if D.dialogs(w):
                 R = D.dialogs(w)[0].rectangle()
                 lines = D.ocr_rect(R)
                 D.shot(os.path.join(D.SHOTS, "close-prompt-%s.jpg" % time.strftime("%H%M%S")), R)
                 no = D.find_text(lines, r"No")
                 if no and re.search(r"save|changes|discard|lost", " ".join(l["text"] for l in lines), re.I):
-                    D.click(*D.center(no)); time.sleep(1.5)   # "No" = close WITHOUT saving
+                    D.click(*D.center(no)); nap(1.5)   # "No" = close WITHOUT saving
                 if D.dialogs(w):
                     raise Stop("PACT asked something when closing the FG draft; left open for a person: "
                                + " | ".join(l["text"] for l in lines)[:200])
@@ -440,11 +462,11 @@ def open_fg_receipt(w, log):
     from pywinauto.uia_defines import IUIA
     dll = IUIA().UIA_dll
     tab = [t for t in w.descendants(control_type="TabItem") if t.element_info.class_name == "RibbonTab" and t.window_text() == "PRODUCTION"][0]
-    tab.select(); time.sleep(1.5)
+    tab.select(); nap(1.5)
     split = [b for b in w.descendants() if b.element_info.class_name == "RibbonSplitButton"
              and b.element_info.element.CurrentHelpText == "Receipts From Production - WIP"][0]
     split.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(dll.IUIAutomationExpandCollapsePattern).Expand()
-    time.sleep(1.5)
+    nap(1.5)
     item = D.wait_until(lambda: next((m for m in w.descendants(control_type="MenuItem") if m.window_text() == "FG Receipt from Production"), None), 10)
     if not item:
         raise Stop("menu item 'FG Receipt from Production' not found")
@@ -469,7 +491,7 @@ def tick_pending_job(w, lst, job, log):
     dll = IUIA().UIA_dll
     sp = lst.element_info.element.GetCurrentPattern(dll.UIA_ScrollPatternId).QueryInterface(dll.IUIAutomationScrollPattern)
     D.wait_until(lambda: lst.descendants(control_type="CheckBox"), 30)
-    sp.SetScrollPercent(-1, 100.0); time.sleep(0.6)
+    sp.SetScrollPercent(-1, 100.0); nap(0.6)
     hit, seen = None, 0
     for _ in range(1500):   # newest jobs are at the bottom
         for c in lst.descendants(control_type="CheckBox"):
@@ -487,7 +509,7 @@ def tick_pending_job(w, lst, job, log):
     dlg = D.wait_until(lambda: D.dialogs(w), 30)
     if not dlg:
         raise Stop("Link Info did not open after ticking the job")
-    time.sleep(2)
+    nap(2)
     return dlg[0]
 
 
@@ -540,13 +562,13 @@ def click_unitcost(w, out_dir, log):
     res = {"message": None}
     end = time.time() + 10
     while time.time() < end:
-        time.sleep(0.8)
+        nap(0.8)
         if D.dialogs(w):
             dlg = D.dialogs(w)[0]
             D.shot(os.path.join(out_dir, "10a-unitcost-message.jpg"), dlg.rectangle())
             res["message"] = " | ".join(l["text"] for l in D.ocr_rect(dlg.rectangle()))
             log("PACT message after UnitCost click: " + res["message"])
-            D.keys("{ESC}"); time.sleep(1.0)
+            D.keys("{ESC}"); nap(1.0)
             break
         ef = extra_fields(w)
         try:
@@ -554,7 +576,7 @@ def click_unitcost(w, out_dir, log):
                 break
         except ValueError:
             pass
-    time.sleep(1.0)
+    nap(1.0)
     res["extra_fields"] = extra_fields(w)
     res["line"], _ = line_one(w)
     D.shot(os.path.join(out_dir, "10-after-unitcost-click.jpg"), w.rectangle())
@@ -600,7 +622,7 @@ def link_info(w, dlg, out_dir, log):
     log("Link Info read: stages combo at %s, grid %d..%d" % (stage_box, grid_top, grid_bottom))
 
     # Open the Stages list and read its entries.
-    D.click(*stage_box); time.sleep(1.2)
+    D.click(*stage_box); nap(1.2)
     pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
     stages = []
     for l in pop:
@@ -609,26 +631,26 @@ def link_info(w, dlg, out_dir, log):
             stages.append((re.sub(r"\s+", " ", m.group(1)).title(), D.center(l)))
     if not stages:
         # Run 2026-12-08 12:22 (Aloo Samosa): the list showed no entries. Look again, slower, and keep a picture.
-        time.sleep(2.0)
+        nap(2.0)
         D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
         pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
         for l in pop:
             m = re.fullmatch(r"\s*(Stage\s*\d+)\s*", l["text"], re.I)
             if m:
                 stages.append((re.sub(r"\s+", " ", m.group(1)).title(), D.center(l)))
-    D.keys("{ESC}"); time.sleep(0.6)
+    D.keys("{ESC}"); nap(0.6)
     if not stages:
         raise Stop("no Stage entries read in Link Info: " + " | ".join(l["text"] for l in pop)[:200])
     log("stages offered: " + ", ".join(s for s, _ in stages))
 
     by_stage, row_pos = {}, {}
     for name, _ in stages:
-        D.click(*stage_box); time.sleep(1.0)
+        D.click(*stage_box); nap(1.0)
         pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
         hit = next((l for l in pop if re.sub(r"\s+", " ", l["text"].strip()).title() == name), None)
         if not hit:
             D.keys("{ESC}"); raise Stop("stage %s not found when re-opening the list" % name)
-        D.click(*D.center(hit)); time.sleep(2.5)
+        D.click(*D.center(hit)); nap(2.5)
         g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
         rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
         by_stage[name] = [r["words"] for r in rows]
@@ -637,18 +659,18 @@ def link_info(w, dlg, out_dir, log):
     stage = pick_fg_stage(by_stage)
 
     # Select the FG stage again and tick its row (the "√" column sits left of Product Code).
-    D.click(*stage_box); time.sleep(1.0)
+    D.click(*stage_box); nap(1.0)
     pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
     hit = next((l for l in pop if re.sub(r"\s+", " ", l["text"].strip()).title() == stage), None)
     if not hit:
         D.keys("{ESC}"); raise Stop("stage %s not found when re-opening the list" % stage)
-    D.click(*D.center(hit)); time.sleep(2.5)
+    D.click(*D.center(hit)); nap(2.5)
     g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
     rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
     if len(rows) != 1:
         raise Stop("FG stage %s shows %d rows on re-read" % (stage, len(rows)))
     # The tick box column ("√") sits about 28 px left of the "Product Code" header text.
-    D.click(code_hdr["x"] - 28, rows[0]["y"]); time.sleep(1.0)
+    D.click(code_hdr["x"] - 28, rows[0]["y"]); nap(1.0)
     shot = D.shot(os.path.join(out_dir, "3-link-info-fg-item-ticked.jpg"), R)
     log("FG stage %s, item %s ticked (screenshot %s)" % (stage, rows[0]["words"][0], shot))
     if PAST_LINK_INFO:
@@ -658,7 +680,7 @@ def link_info(w, dlg, out_dir, log):
         add = D.find_text(lines, r"Add")
         if not add:
             raise Stop("Link Info: 'Add Rows' not read")
-        D.click(add["x"] + 20, add["y"] - 16); time.sleep(2.0)
+        D.click(add["x"] + 20, add["y"] - 16); nap(2.0)
         low = D.ocr(R.left, int(grid_bottom), R.right, R.bottom - 60)
         if not any(re.search(r"FGO?\d{3,}", l["text"], re.I) for l in low):
             raise Stop("Link Info: no row in the lower grid after Add Rows")
@@ -711,7 +733,7 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0):
     except Exception as e:
         log("Batch Allocation: Expand failed (%s), clicking the arrow" % e)
         D.click(cr - 8, (ct + cb) / 2)
-    time.sleep(2.0)
+    nap(2.0)
     D.shot(os.path.join(out_dir, "7a-batch-allocation-list.jpg"), w.rectangle())
     # 11:10 run: the list is a Name | Code table pop-up (screenshot 7a) whose rows UIA does not
     # expose -> read it by OCR below the box, scroll with the wheel until "Batch N" shows.
@@ -743,7 +765,7 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0):
         last = snap
         if still >= 3:
             break
-        mouse.scroll(coords=(int(cl + 150), int(cb + 100)), wheel_dist=-3); time.sleep(0.6)
+        mouse.scroll(coords=(int(cl + 150), int(cb + 100)), wheel_dist=-3); nap(0.6)
     log("Batch Allocation list (OCR): " + " | ".join(seen[:40]))
     if not hit:
         D.keys("{ESC}")
@@ -758,7 +780,7 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0):
         cy += row_shift * rowh
         log("Batch Allocation: retry click %+d row (%d px)" % (row_shift, row_shift * rowh))
     D.click(cx, cy)
-    time.sleep(1.5)
+    nap(1.5)
     # 11:19 run: OCR of the 18 px box read only "Batch" -> pad + upscale, and add the box's own texts
     # 2026-12-09 08:29 run: scale 4 read "Batch 2" as "patch" (digit lost) -> try more zooms/crops
     # until one shows the wanted entry; the check below stays as strict as before.
@@ -770,7 +792,7 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0):
     if not batch_shown(shown, want):
         # 2026-12-09 12:50 run (Packing window): the picked entry shows highlighted (white on blue)
         # and OCR read "eatch i Batch" -> Tab moves the focus off the box, then read it again.
-        D.keys("{TAB}"); time.sleep(1.0)
+        D.keys("{TAB}"); nap(1.0)
         for sc, pad in ((4, 5), (3, 5), (5, 3), (2, 6)):
             shown += " " + " ".join(l["text"] for l in D.ocr(int(cl) - 2, int(ct) - pad, int(cr) - 18, int(cb) + pad, scale=sc))
             if batch_shown(shown, want):
@@ -870,7 +892,7 @@ def fill_lot_dates(dlg, lines, dates, out_dir, log):
                     got.append(txt)
                     if date_shown(txt, want):
                         return txt
-                time.sleep(0.5)
+                nap(0.5)
                 if i == 1:
                     # 2026-12-10 Lightsail box (2540 px wide screen): the date was in the box but the
                     # strip OCR read ''. Read the whole lot window and keep the lines just under this
@@ -883,9 +905,9 @@ def fill_lot_dates(dlg, lines, dates, out_dir, log):
             return " | ".join(g for g in got if g.strip())
 
         for attempt in (1, 2, 3):
-            D.click(bx + 120, by + 12); time.sleep(0.5)
+            D.click(bx + 120, by + 12); nap(0.5)
             if attempt == 1:
-                D.keys("^a"); D.keys(want); time.sleep(0.3)
+                paste(want); time.sleep(0.2)   # 2026-12-10 speed: paste, read back below as before
             else:
                 # clear the whole box first (try 2 on 19:15 appended to the old text)
                 D.keys("^a"); D.keys("{DEL}"); time.sleep(0.2)
@@ -893,7 +915,7 @@ def fill_lot_dates(dlg, lines, dates, out_dir, log):
                 for ch in want:
                     D.keys(ch); time.sleep(0.15)
                 time.sleep(0.3)
-            D.keys("{TAB}"); time.sleep(0.8)
+            D.keys("{TAB}"); nap(0.8)
             seen = read_back()
             log("lot window %s typed %s (try %d), shows %r" % (label, want, attempt, seen))
             D.shot(os.path.join(out_dir, "8c-%s-try%d.jpg" % (label.split()[0].lower(), attempt)), dlg.rectangle())
@@ -945,7 +967,7 @@ def set_narration(w, ref, out_dir, log):
     r = box.rectangle()
     D.click(r.left + 40, (r.top + r.bottom) / 2); time.sleep(0.4)
     paste(want); time.sleep(0.3)
-    D.keys("{TAB}"); time.sleep(0.5)
+    D.keys("{TAB}"); nap(0.5)
     got = _value(box)
     log("Narration typed, box shows %r" % got)
     if want not in got:
@@ -1096,7 +1118,7 @@ def lot_counts(dlg, st=None):
             c = added_counts(t)
             if c:
                 return c
-        time.sleep(0.5)
+        nap(0.5)
     return None
 
 
@@ -1115,7 +1137,7 @@ def answer_message(w, log, out_dir, name, ok_rx=r"Saved|Succes"):
     ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
     if not ok:
         raise Stop("PACT message without an Ok button read: %s" % text[:200])
-    press(*D.center(ok), label="Ok"); time.sleep(1.0)
+    press(*D.center(ok), label="Ok"); nap(1.0)
     return text
 
 
@@ -1149,12 +1171,12 @@ def search_existing_lot(dlg, lot, st, out_dir, log):
     log("Duplicate batch number: searching the existing lot %s (box at %s)" % (lot, at))
     D.click(*at); time.sleep(0.4)
     D.keys("^a"); paste(lot); time.sleep(0.3)
-    D.keys("{ENTER}"); time.sleep(2.0)
+    D.keys("{ENTER}"); nap(2.0)
     s3 = lot_read(dlg)
     if not s3["rows"]:
         sea = next(wd for wd in words if re.fullmatch(r"Search", wd["text"].strip(), re.I))
         press(sea["x"] + sea["w"] / 2, sea["y"] + sea["h"] / 2, label="Search")
-        time.sleep(2.5)
+        nap(2.5)
         s3 = lot_read(dlg)
     D.shot(os.path.join(out_dir, "8e-existing-lot-searched.jpg"), dlg.rectangle())
     log("after the lot search: rows %s, %s" % ([r[0] for r in s3["rows"]], s3["counts"]))
@@ -1210,7 +1232,7 @@ def pick_existing_lot(dlg, lot, st, out_dir, log):
     arrow = lot_dd_arrow(words, st["qty_header"], at)
     R = dlg.rectangle()
     log("lot %s already exists: opening the Batch Number drop-down of grid row 1 (cell %s, arrow %s)" % (lot, at, arrow))
-    D.click(*at); time.sleep(0.8)
+    D.click(*at); nap(0.8)
     opened, seen = False, []
     for opener in ("arrow", "%{DOWN}", "{F4}"):
         if opener == "arrow":
@@ -1219,7 +1241,7 @@ def pick_existing_lot(dlg, lot, st, out_dir, log):
             D.click(*arrow)
         else:
             D.keys(opener)
-        time.sleep(1.2)
+        nap(1.2)
         lines = D.ocr(R.left, int(at[1]) + 6, R.right, min(R.bottom, int(at[1]) + 260))
         seen = [lot_norm(wd["text"]) for l in lines for wd in l["words"] if lot_norm(wd["text"])]
         if seen:
@@ -1231,9 +1253,9 @@ def pick_existing_lot(dlg, lot, st, out_dir, log):
         D.keys("{ESC}")
         raise Stop("lot %s exists but the Batch Number drop-down did not open (no lots read); receipt NOT posted" % lot)
     # the LAST entry of the list (owner): End + Enter also reaches it when the list scrolls
-    D.keys("{END}"); time.sleep(0.5)
-    D.keys("{ENTER}"); time.sleep(1.2)
-    D.keys("{TAB}"); time.sleep(1.0)
+    D.keys("{END}"); nap(0.5)
+    D.keys("{ENTER}"); nap(1.2)
+    D.keys("{TAB}"); nap(1.0)
     s3 = lot_read(dlg)
     D.shot(os.path.join(out_dir, "8e-existing-lot-picked.jpg"), R)
     log("after picking the last lot of the list: rows %s, %s" % ([r[0] for r in s3["rows"]], s3["counts"]))
@@ -1267,12 +1289,12 @@ def save_lot(w, dlg, qty, out_dir, log, really):
     log("Save & Add pressed for lot " + lot)
     got = None
     for _ in range(30):
-        time.sleep(0.5)
+        nap(0.5)
         if not D.dialogs(w):
             # 2026-12-09 08:35 / 08:45 runs: the Quantity box of the lot window comes pre-filled with the
             # full qty, so Save & Add allocates all of it and PACT closes the window by itself. Accept it
             # only when FG line 1 now carries exactly this lot and the challan qty.
-            time.sleep(1.0)
+            nap(1.0)
             D.shot(os.path.join(out_dir, "8e-lot-window-closed-by-pact.jpg"), w.rectangle())
             line, _ = line_one(w)
             log("lot window closed by PACT after Save & Add; line 1: " + json.dumps(line)[:400])
@@ -1327,8 +1349,9 @@ def save_lot(w, dlg, qty, out_dir, log, really):
         time.sleep(0.5 * tries)
         if tries == 3:
             D.keys("{F2}"); time.sleep(0.3)
-        D.keys("^a"); D.keys("%g" % need); time.sleep(0.3)
-        D.keys("{TAB}"); time.sleep(1.0)
+        paste("%g" % need) if tries == 1 else D.keys("^a" + "%g" % need)
+        time.sleep(0.2)
+        D.keys("{TAB}"); nap(1.0)
         now = lot_counts(dlg)
         log("lot Quantity try %d: note %s" % (tries, now))
         if now and now[0] == need and now[1] == need:
@@ -1343,7 +1366,7 @@ def save_lot(w, dlg, qty, out_dir, log, really):
     press(*st3["save"], label="Save")
     log("lot window Save pressed")
     for _ in range(40):
-        time.sleep(0.5)
+        nap(0.5)
         ds = D.dialogs(w)
         if not ds:
             break
@@ -1369,7 +1392,7 @@ def refuse_not_posted(w, lines, out_dir, log):
     and close the FG draft without saving (the same steps were done by hand and saved nothing)."""
     ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
     if ok:
-        press(*D.center(ok), label="Ok"); time.sleep(2.0)
+        press(*D.center(ok), label="Ok"); nap(2.0)
     for _ in range(3):
         ds = D.dialogs(w)
         if not ds:
@@ -1382,7 +1405,7 @@ def refuse_not_posted(w, lines, out_dir, log):
         cancel = next((wd for l in ls for wd in l["words"] if wd["text"].strip().lower() == "cancel"), None)
         if not (re.search(r"Packing\s*Material\s*Consumptions", t, re.I) and cancel):
             raise NotPosted(NOT_POSTED_ISSUE + "; PACT then showed a window the robot does not know, left open: " + t[:120])
-        D.click(*D.center(cancel)); time.sleep(2.0)
+        D.click(*D.center(cancel)); nap(2.0)
     if not D.dialogs(w):
         close_fg_tabs(w)
         log("FG draft closed without saving")
@@ -1487,8 +1510,8 @@ def packing_ok(w, pk, batch, out_dir, log):
             if "Batch Allocation shows" not in str(e) or shift == -1:
                 raise
             log("Packing Batch Allocation: %s; picking again" % e)
-            time.sleep(1.0)
-    time.sleep(1.5)
+            nap(1.0)
+    nap(1.5)
     R = pk.rectangle()
     ls = D.ocr_rect(R)
     words = [wd for l in ls for wd in l["words"]]
@@ -1519,7 +1542,7 @@ def packing_ok(w, pk, batch, out_dir, log):
         if len(cancels) != 1:
             raise Stop("check PACT: Packing Material Consumptions Cancel not read once (%d); left open. %s"
                        % (len(cancels), why or "test run"))
-        press(cancels[0]["x"] + cancels[0]["w"] / 2, cancels[0]["y"] - 12, label="Cancel"); time.sleep(2.0)
+        press(cancels[0]["x"] + cancels[0]["w"] / 2, cancels[0]["y"] - 12, label="Cancel"); nap(2.0)
         if not D.dialogs(w):
             close_fg_tabs(w)
             log("FG draft closed without saving")
@@ -1570,7 +1593,7 @@ def post_receipt(w, out_dir, log, really, batch=None):
     reposted, packed_at, reposted_at = False, 0.0, 0.0
     end = time.time() + 90
     while time.time() < end:
-        time.sleep(1.0)
+        nap(1.0)
         ds = D.dialogs(w)
         if not ds:
             if packed:
@@ -1616,7 +1639,7 @@ def post_receipt(w, out_dir, log, really, batch=None):
             if not ok:
                 refuse_not_posted(w, lines, out_dir, log)
             log("Issue-voucher warning: Ok pressed, expecting the Packing Material Consumptions window")
-            press(*D.center(ok), label="Ok"); time.sleep(2.0)
+            press(*D.center(ok), label="Ok"); nap(2.0)
             continue
         if not packed and re.search(r"Packing\s*Material\s*Consumptions", text, re.I):
             packing_ok(w, ds[-1], batch, out_dir, log)
@@ -1629,7 +1652,7 @@ def post_receipt(w, out_dir, log, really, batch=None):
             ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
             if not ok:
                 raise Stop("POSTED? check PACT: message without Ok: " + text[:200])
-            press(*D.center(ok), label="Ok"); time.sleep(1.5)
+            press(*D.center(ok), label="Ok"); nap(1.5)
             continue
         yes = next((wd for l in lines for wd in l["words"] if wd["text"].strip().lower() == "yes"), None)
         if not yes_done and yes and re.search(r"sure|confirm|want|\?", text, re.I):
@@ -1661,9 +1684,9 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None):
     if not cells or "Qty" not in cells:
         raise Stop("FG grid line 1 / Qty cell not found")
     l, t, r, b = _rect(cells["Qty"])
-    D.click((l + r) / 2, (t + b) / 2); time.sleep(0.5)
+    D.click((l + r) / 2, (t + b) / 2); nap(0.5)
     D.keys("{F2}"); time.sleep(0.3)
-    D.keys("^a"); D.keys(q); time.sleep(0.3)
+    paste(q); time.sleep(0.2)   # 2026-12-10 speed: pasted; line 1 Qty is read back before any save
     D.keys("{TAB}")
     log("Qty typed: " + q)
     dlg = D.wait_until(lambda: D.dialogs(w), 10)
@@ -1679,7 +1702,7 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None):
             log("no lot window after Qty; line 1 already shows %r: typing 0, then %s" % (now, q))
             _, cells = line_one(w)
             l, t, r, b = _rect(cells["Qty"])
-            D.click((l + r) / 2, (t + b) / 2, double=True); time.sleep(0.6)
+            D.click((l + r) / 2, (t + b) / 2, double=True); nap(0.6)
             D.keys("^a"); D.keys("0"); time.sleep(0.3)
             D.keys("{TAB}")
             pop = D.wait_until(lambda: D.dialogs(w), 6)
@@ -1692,16 +1715,16 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None):
                     raise Stop("PACT opened the lot window for Qty 0; closed nothing saved, check PACT")
                 ok = D.find_text(lines, r"OK|Ok|Close|No")
                 if ok:
-                    D.click(*D.center(ok)); time.sleep(1.0)
+                    D.click(*D.center(ok)); nap(1.0)
                 if D.dialogs(w):
-                    D.keys("{ESC}"); time.sleep(1.0)
+                    D.keys("{ESC}"); nap(1.0)
                 if D.dialogs(w):
                     raise Stop("PACT pop-up after Qty 0 did not close: " + " | ".join(l["text"] for l in lines)[:150])
         else:
             log("no lot window after Qty; line 1 Qty shows %r: typing it again" % now)
         _, cells = line_one(w)
         l, t, r, b = _rect(cells["Qty"])
-        D.click((l + r) / 2, (t + b) / 2, double=True); time.sleep(0.6)
+        D.click((l + r) / 2, (t + b) / 2, double=True); nap(0.6)
         D.keys("^a"); D.keys(q); time.sleep(0.3)
         D.keys("{TAB}")
         dlg = D.wait_until(lambda: D.dialogs(w), 10)
@@ -1712,7 +1735,7 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None):
         res["line"], _ = line_one(w)
         log("no PACT pop-up after Qty; line: " + json.dumps(res["line"])[:400])
         return res
-    time.sleep(1.5)
+    nap(1.5)
     R = dlg[0].rectangle()
     D.shot(os.path.join(out_dir, "8-lot-window.jpg"), w.rectangle())
     D.shot(os.path.join(out_dir, "8b-lot-window-close-up.jpg"), R)
@@ -1724,7 +1747,7 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None):
     if save is not None:
         res["lot_save"] = save_lot(w, dlg[0], qty, out_dir, log, really=save)
         if save:
-            time.sleep(1.0)
+            nap(1.0)
             D.shot(os.path.join(out_dir, "9-form-after-lot-saved.jpg"), w.rectangle())
             res["line"], _ = line_one(w)
             res["extra_fields"] = extra_fields(w)
@@ -1742,7 +1765,7 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None):
         D.wait_until(lambda: not D.dialogs(w), 5)
     if D.dialogs(w):
         raise Stop("lot window did not close (nothing saved; left for a person)")
-    time.sleep(1.0)
+    nap(1.0)
     log("lot window closed without saving")
     D.shot(os.path.join(out_dir, "9-form-after-lot-window.jpg"), w.rectangle())
     res["line"], _ = line_one(w)
@@ -1909,12 +1932,12 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False):
         res["row"] = {k: row.get(k) for k in ("ref", "job_name", "batch", "qty", "production_date")}
         log(("SAVE RUN: this run posts the FG receipt in PACT." if really else
              "TEST MODE (%s): nothing will be saved in PACT." % mode) + " Challan %s, job %s" % (row.get("ref"), row["job_name"]))
-        w = D.pact_window(); w.set_focus(); time.sleep(0.5)
+        w = D.pact_window(); w.set_focus(); nap(0.5)
         if D.dialogs(w):
             # left from an earlier test run: only Link Info / Search are closed (Esc = cancel, no save)
             t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
             if re.search(r"Stages|Detailed", t):
-                D.keys("{ESC}"); time.sleep(1.5)
+                D.keys("{ESC}"); nap(1.5)
         if D.dialogs(w):
             raise Stop("a PACT pop-up is already open; close it first")
         close_fg_tabs(w)
@@ -1935,7 +1958,7 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False):
         if not li.get("accepted"):
             res.update(ok=True, status="dry", note="test mode: stopped before Link Info Add Rows; nothing saved")
             return res
-        time.sleep(2.0)
+        nap(2.0)
         D.shot(os.path.join(out_dir, "6-form-after-link-info.jpg"), w.rectangle())
         if mode == "test":
             res["form_dump"] = dump_form(w)
@@ -2011,7 +2034,7 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False):
                     lines = D.ocr_rect(D.dialogs(w)[0].rectangle())
                     c = D.find_text(lines, r"Close|Cancel")
                     if c:
-                        press(*D.center(c), label=c["text"]); time.sleep(1.5)
+                        press(*D.center(c), label=c["text"]); nap(1.5)
                 D.shot(os.path.join(out_dir, "4-end.jpg"), w.rectangle())
                 if not D.dialogs(w):
                     close_fg_tabs(w)

@@ -35,7 +35,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUCKET = "fg-robot"
-MODULES = ("fg", "sp", "mr")   # owner 2026-12-10 "one box per module": FG, Secondary Packing, Material Return
+MODULES = ("fg", "sp", "mr")   # owner 2026-12-10: one Windows user + robot per module: FG, Secondary Packing, Material Return (WIP unchanged: Chrome robot)
 
 
 def module_name(text):
