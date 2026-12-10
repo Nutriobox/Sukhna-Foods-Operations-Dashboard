@@ -1,0 +1,333 @@
+"""Dashboard control of the FG desktop robot (owner 2026-12-10: "add these to the Sukhna dashboard,
+so I don't need Claude's CloudShell or RDP for normal work": online status with last-seen time and
+version, Restart, Update from GitHub, auto-fix for common problems).
+
+Everything goes through the private Storage bucket "fg-robot" (the robot already uses it for run
+reports), folder _robot/:
+    _robot/status.json   written by the watcher every ~20 s (also while a challan runs)
+    _robot/command.json  written by the dashboard (/api/fg-robot): {id, cmd, at}
+                         cmd = restart | update | rollback
+The watcher runs a command only between challans, and each command id only once (last-command.txt).
+
+Update = download the robot's own files from GitHub (public repo, no token) at the latest commit of
+UPDATE_BRANCH (update-branch.txt next to the robot, else the default below) -> check them (compile,
+JSON, the robot's unit tests) -> back up the current files -> install -> "fg_watch.py --check" ->
+restart. Any failed step keeps (or puts back) the old files. Never touched: .env.local, the arm file,
+jobs_sync.py, wip_agent.py, logs, screenshots.
+
+Auto-fix: a challan that failed on a screen-reading step BEFORE any lot was made in PACT (the note says
+nothing was saved) is put back to pending by the watcher, at most AUTO_MAX times per challan.
+Anything that may have saved something (lot made, Post pressed, "POSTED?") is never retried by itself.
+"""
+import datetime
+import hashlib
+import json
+import os
+import py_compile
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BUCKET = "fg-robot"
+STATUS_PATH = "_robot/status.json"
+COMMAND_PATH = "_robot/command.json"
+REPO = "Nutriobox/Sukhna-Foods-Operations-Dashboard"
+DEFAULT_BRANCH = "feat/wip-daily-entry"
+VERSION_FILE = os.path.join(HERE, "VERSION.json")
+LAST_CMD_FILE = os.path.join(HERE, "last-command.txt")
+AUTO_FILE = os.path.join(HERE, "auto-retry.json")
+BACKUP_DIR = os.path.join(HERE, "backup")
+STAGE_DIR = os.path.join(HERE, "update")
+AUTO_MAX = 2
+COMMANDS = ("restart", "update", "rollback")
+
+# box file name -> path in the repo. Only the robot's own files.
+FILES = {
+    "fg_desktop.py": "pact-worker/fg-desktop/fg_desktop.py",
+    "desk_lib.py": "pact-worker/fg-desktop/desk_lib.py",
+    "fg_watch.py": "pact-worker/fg-desktop/fg_watch.py",
+    "fg_post.py": "pact-worker/fg-desktop/fg_post.py",
+    "robot_admin.py": "pact-worker/fg-desktop/robot_admin.py",
+    "test_fg_desktop.py": "pact-worker/fg-desktop/test_fg_desktop.py",
+    "test_fg_watch.py": "pact-worker/fg-desktop/test_fg_watch.py",
+    "test_robot_admin.py": "pact-worker/fg-desktop/test_robot_admin.py",
+    "fg-last-rates.json": "pact-worker/fg-desktop/fg-last-rates.json",
+    "fg-shelf-life.json": "pact-worker/fg-shelf-life.json",
+}
+TESTS = ["test_fg_desktop", "test_fg_watch", "test_robot_admin"]
+
+# Auto-fix: failures that happen while READING PACT's screen, before the lot window's Save & Add.
+# Only these note starts are retried, and only when the note does not hit NEVER_RETRY.
+AUTO_RETRY_STARTS = (
+    "lot window: Batch Number box read as",
+    "lot window: Save & Add / Save buttons not read",
+    "lot window: grid header 'Quantity' not read",
+    "lot window: label ",
+    "lot window Manufactury Date shows",
+    "lot window Expiry Date shows",
+    "Search window did not open",
+    "Search window not recognised",
+    "Search window: Ok button not read",
+    "'Pending List' link not found",
+    "Pending List not found",
+    "Link Info did not open",
+    "Link Info layout not recognised",
+    "no Stage entries read in Link Info",
+    "Link Info: 'Add Rows' not read",
+    "Link Info: no row in the lower grid",
+    "Link Info: Ok not read",
+    "Link Info still open after Ok",
+    "FG Receipt form did not open",
+    "menu item 'FG Receipt from Production' not found",
+    "'Batch Allocation' label not found",
+    "Batch Allocation box:",
+    "Batch Allocation: entry",
+    "Batch Allocation shows",
+    "Narration box not found",
+    "Narration shows",
+    "UnitCost label not found",
+    "FG grid line 1 / Qty cell not found",
+)
+NEVER_RETRY = ("POSTED?", "by hand", "NOT posted", "not posted", "created", "already", "Stock becomes negative",
+               "rate is", "not the challan qty", "Post button", "left open", "stopped mid-run", "app is not open",
+               "not armed", "a person")
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+# ---------------- pure helpers (tested) ----------------
+
+def auto_retryable(note):
+    """Pure, tested. True when a failed challan's note is a screen-reading slip before any lot was made."""
+    n = str(note or "").strip()
+    if n.lower().startswith("auto-retry"):
+        n = n.split(":", 1)[1].strip() if ":" in n else ""
+    if not n or any(w in n for w in NEVER_RETRY):
+        return False
+    return any(n.startswith(s) for s in AUTO_RETRY_STARTS)
+
+
+def auto_note(n, note):
+    """Pure, tested. Note the watcher writes when it puts a challan back to pending by itself."""
+    return "auto-retry %d of %d (robot tries again by itself) after: %s" % (n, AUTO_MAX, str(note or "")[:300])
+
+
+def new_command(cmd_doc, last_id):
+    """Pure, tested. Dashboard command doc -> (id, cmd) to run now, else None (none / already run / unknown)."""
+    if not isinstance(cmd_doc, dict):
+        return None
+    cid, cmd = str(cmd_doc.get("id") or ""), str(cmd_doc.get("cmd") or "")
+    if not cid or cid == (last_id or "") or cmd not in COMMANDS:
+        return None
+    return cid, cmd
+
+
+def raw_url(sha, repo_path):
+    """Pure, tested."""
+    return "https://raw.githubusercontent.com/%s/%s/%s" % (REPO, sha, repo_path)
+
+
+def short(sha):
+    return str(sha or "")[:7]
+
+
+# ---------------- storage ----------------
+
+def _js():
+    os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, ".env.local"))
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import jobs_sync as js   # reads the env file when imported
+    return js
+
+
+def put_json(path, doc):
+    js = _js()
+    req = urllib.request.Request(
+        "%s/storage/v1/object/%s/%s" % (js.SB_URL, BUCKET, path), data=json.dumps(doc).encode("utf-8"),
+        method="POST", headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY,
+                                "Content-Type": "application/json", "x-upsert": "true", "Cache-Control": "no-cache"})
+    urllib.request.urlopen(req, timeout=20).read()
+
+
+def get_json(path):
+    js = _js()
+    req = urllib.request.Request("%s/storage/v1/object/%s/%s?t=%d" % (js.SB_URL, BUCKET, path, time.time()),
+                                 headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+    try:
+        return json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 404):
+            return None
+        raise
+
+
+# ---------------- version / status ----------------
+
+def branch():
+    try:
+        b = open(os.path.join(HERE, "update-branch.txt"), encoding="utf-8").read().strip()
+        if re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", b):
+            return b
+    except OSError:
+        pass
+    return DEFAULT_BRANCH
+
+
+def md5_of(name):
+    try:
+        return hashlib.md5(open(os.path.join(HERE, name), "rb").read()).hexdigest()
+    except OSError:
+        return ""
+
+
+def version():
+    try:
+        v = json.load(open(VERSION_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        v = {}
+    v["fg_desktop_md5"] = md5_of("fg_desktop.py")[:8]
+    v.setdefault("sha", "")
+    v.setdefault("branch", branch())
+    return v
+
+
+def latest_sha():
+    req = urllib.request.Request("https://api.github.com/repos/%s/commits/%s" % (REPO, branch()),
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "pact-fg-robot"})
+    d = json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
+    return d["sha"], ((d.get("commit") or {}).get("committer") or {}).get("date")
+
+
+# ---------------- update ----------------
+
+def _say(log, m):
+    try:
+        log(m)
+    except Exception:
+        pass
+
+
+def stage_files(sha, log):
+    d = os.path.join(STAGE_DIR, short(sha))
+    if os.path.isdir(d):
+        shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    for name, rp in FILES.items():
+        data = urllib.request.urlopen(urllib.request.Request(raw_url(sha, rp), headers={"User-Agent": "pact-fg-robot"}),
+                                      timeout=60).read()
+        if len(data) < 20:
+            raise RuntimeError("%s from GitHub is empty" % name)
+        open(os.path.join(d, name), "wb").write(data)
+    # the tests import these from the robot folder; copy them in so the staged copy is complete
+    for extra in ("jobs_sync.py", "wip_agent.py"):
+        if os.path.exists(os.path.join(HERE, extra)):
+            shutil.copy2(os.path.join(HERE, extra), os.path.join(d, extra))
+    _say(log, "update: %d files downloaded for %s" % (len(FILES), short(sha)))
+    return d
+
+
+def check_stage(d, py, log):
+    for name in FILES:
+        p = os.path.join(d, name)
+        if name.endswith(".py"):
+            py_compile.compile(p, doraise=True, cfile=os.path.join(d, "__chk__.pyc"))
+        elif name.endswith(".json"):
+            json.load(open(p, encoding="utf-8"))
+    r = subprocess.run([py, "-m", "unittest"] + TESTS, cwd=d, capture_output=True, text=True, timeout=300,
+                       creationflags=0x08000000)
+    tail = (r.stderr or r.stdout or "").strip().splitlines()[-1:] or [""]
+    if r.returncode != 0:
+        raise RuntimeError("robot tests failed on the new code: %s" % (r.stderr or r.stdout or "")[-600:])
+    _say(log, "update: checks passed (%s)" % tail[0])
+
+
+def backup(label):
+    d = os.path.join(BACKUP_DIR, time.strftime("%Y%m%d-%H%M%S") + "-" + label)
+    os.makedirs(d, exist_ok=True)
+    for name in list(FILES) + ["VERSION.json"]:
+        p = os.path.join(HERE, name)
+        if os.path.exists(p):
+            shutil.copy2(p, os.path.join(d, name))
+    return d
+
+
+def restore(d):
+    for name in os.listdir(d):
+        shutil.copy2(os.path.join(d, name), os.path.join(HERE, name))
+    if not os.path.exists(os.path.join(d, "VERSION.json")) and os.path.exists(VERSION_FILE):
+        os.remove(VERSION_FILE)
+
+
+def latest_backup():
+    if not os.path.isdir(BACKUP_DIR):
+        return None
+    ds = sorted(x for x in os.listdir(BACKUP_DIR) if os.path.isdir(os.path.join(BACKUP_DIR, x)))
+    return os.path.join(BACKUP_DIR, ds[-1]) if ds else None
+
+
+def self_check(py):
+    r = subprocess.run([py, os.path.join(HERE, "fg_watch.py"), "--check"], cwd=HERE, capture_output=True,
+                       text=True, timeout=120, creationflags=0x08000000)
+    if r.returncode != 0 or '"ok": true' not in (r.stdout or ""):
+        raise RuntimeError("new watcher does not start: %s" % (r.stderr or r.stdout or "no answer to --check")[-400:])
+
+
+def do_update(py, log):
+    """-> (ok, message). On ok the caller restarts the watcher."""
+    sha, when = latest_sha()
+    cur = version().get("sha") or ""
+    if cur == sha:
+        return False, "already up to date (%s)" % short(sha)
+    d = stage_files(sha, log)
+    try:
+        check_stage(d, py, log)
+        bk = backup(short(cur) or "before-" + short(sha))
+        try:
+            for name in FILES:
+                shutil.copy2(os.path.join(d, name), os.path.join(HERE, name))
+            json.dump({"sha": sha, "branch": branch(), "commit_date": when, "installed_at": now_iso()},
+                      open(VERSION_FILE, "w", encoding="utf-8"))
+            self_check(py)
+        except Exception:
+            restore(bk)
+            shutil.rmtree(bk, ignore_errors=True)   # same files as now: not a roll-back point
+            raise
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return True, "updated %s -> %s (backup %s)" % (short(cur) or "?", short(sha), os.path.basename(bk))
+
+
+def do_rollback(py, log):
+    bk = latest_backup()
+    if not bk:
+        return False, "no backup to roll back to"
+    restore(bk)
+    self_check(py)
+    shutil.move(bk, bk + "-used")
+    return True, "rolled back to %s" % (version().get("sha", "")[:7] or os.path.basename(bk))
+
+
+# ---------------- auto-retry bookkeeping ----------------
+
+def auto_counts():
+    try:
+        return json.load(open(AUTO_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def auto_bump(ref):
+    c = auto_counts()
+    c[ref] = int(c.get(ref) or 0) + 1
+    if len(c) > 300:   # keep the file small
+        c = dict(list(c.items())[-200:])
+    json.dump(c, open(AUTO_FILE, "w", encoding="utf-8"))
+    return c[ref]

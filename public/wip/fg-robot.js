@@ -1,0 +1,114 @@
+/* FG robot status bar on the FG receipts page (owner 2026-12-10: "add these to the Sukhna dashboard, so I
+   don't need Claude's CloudShell or RDP for normal work": online status with last-seen time and version,
+   Restart, Update from GitHub, auto-fix). Reads /api/fg-robot every 15 s while #fg is open.
+   Buttons only leave a command for the robot on the Lightsail box; it runs it between challans. */
+(function(){
+  var BAR_ID = 'fgRobotBar', timer = null, last = null, busy = false, msg = '';
+
+  function css(){
+    if (document.getElementById('fgRobotCss')) return;
+    var s = document.createElement('style'); s.id = 'fgRobotCss';
+    s.textContent = '#fgRobotBar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;background:#fff;border:1px solid #e6e9e6;border-radius:12px;padding:8px 12px;margin:0 0 12px;font-size:12px;color:#334155}'
+      + '#fgRobotBar .dot{width:9px;height:9px;border-radius:50%;display:inline-block;margin-right:5px;vertical-align:middle}'
+      + '#fgRobotBar b{color:#161a17}#fgRobotBar .mut{color:#6b746d}#fgRobotBar .warn{color:#b45309;font-weight:700}#fgRobotBar .bad{color:#b91c1c;font-weight:700}#fgRobotBar .good{color:#15803d;font-weight:700}'
+      + '#fgRobotBar .btns{margin-left:auto;display:flex;gap:6px}'
+      + '#fgRobotBar button{font:inherit;font-size:11.5px;font-weight:800;border:1px solid #cfd8d1;background:#fff;color:#075c2c;border-radius:7px;padding:3px 10px;cursor:pointer}'
+      + '#fgRobotBar button.main{background:#075c2c;border-color:#075c2c;color:#fff}#fgRobotBar button:disabled{opacity:.5;cursor:default}'
+      + '#fgRobotBar .line{flex-basis:100%;font-size:11.5px}'
+      + '@media print{#fgRobotBar{display:none!important}}';
+    document.head.appendChild(s);
+  }
+  function esc(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function ago(iso){
+    var t = Date.parse(iso || ''); if (!isFinite(t)) return '?';
+    var s = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (s < 60) return s + ' s ago'; if (s < 3600) return Math.round(s / 60) + ' min ago';
+    if (s < 86400) return Math.round(s / 3600) + ' h ago'; return Math.round(s / 86400) + ' days ago';
+  }
+  function when(iso){ var t = new Date(iso || ''); return isNaN(t) ? '' : t.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }); }
+  function short(sha){ return String(sha || '').slice(0, 7); }
+  function onFg(){ return /^#fg(&|$)/.test(location.hash) && document.getElementById('view-wip'); }
+
+  function bar(){
+    var el = document.getElementById(BAR_ID);
+    if (!el){
+      var host = document.getElementById('view-wip'); if (!host) return null;
+      el = document.createElement('div'); el.id = BAR_ID; host.insertBefore(el, host.firstChild);
+    }
+    return el;
+  }
+
+  function paint(){
+    var el = bar(); if (!el) return;
+    if (!onFg()){ el.style.display = 'none'; return; }
+    el.style.display = '';
+    var d = last;
+    if (!d){ el.innerHTML = '<span class="mut">FG robot: checking…</span>'; return; }
+    if (!d.ok){ el.innerHTML = '<span class="mut">FG robot status not available (' + esc(d.error || 'error') + ').</span>'; return; }
+    var st = d.status || {}, v = st.version || {}, lt = st.latest || {}, lc = st.last_command || null, cmd = d.command || null;
+    var online = !!d.online;
+    var parts = [];
+    parts.push('<span><span class="dot" style="background:' + (online ? '#16a34a' : '#dc2626') + '"></span><b>FG robot (AWS Lightsail): ' + (online ? 'Online' : 'Offline') + '</b></span>');
+    parts.push('<span class="mut">last seen ' + (st.last_seen ? esc(ago(st.last_seen)) + ' (' + esc(when(st.last_seen)) + ')' : 'never') + '</span>');
+    var ver = v.sha ? short(v.sha) : 'not installed by Update yet';
+    parts.push('<span>version <b>' + esc(ver) + '</b>' + (v.installed_at ? ' <span class="mut">installed ' + esc(when(v.installed_at)) + '</span>' : '') + '</span>');
+    if (lt.sha && v.sha !== lt.sha) parts.push('<span class="warn">update available: ' + esc(short(lt.sha)) + (lt.date ? ' (' + esc(when(lt.date)) + ')' : '') + '</span>');
+    else if (lt.sha) parts.push('<span class="good">up to date</span>');
+    if (online){
+      parts.push(st.armed ? '<span class="good">posting ON</span>' : '<span class="warn">posting paused (arm file off)</span>');
+      parts.push(st.pact_open ? '<span>PACT open</span>' : '<span class="bad">PACT is not open on the box</span>');
+      if (st.busy_ref) parts.push('<span>working on <b>' + esc(st.busy_ref) + '</b> since ' + esc(ago(st.busy_since)) + '</span>');
+      else parts.push('<span class="mut">idle, waiting for challans</span>');
+    }
+    var dis = busy ? ' disabled' : '';
+    parts.push('<span class="btns">'
+      + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'restart\')" title="Stop and start the robot\'s watcher on the box (between challans)">Restart robot</button>'
+      + '<button type="button" class="main"' + dis + ' onclick="fgRobotCmd(\'update\')" title="Robot downloads the latest robot code from GitHub, checks it with its tests, installs it and restarts. If any check fails it keeps the old code.">Update robot</button>'
+      + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'rollback\')" title="Put back the robot code from before the last Update, then restart">Roll back</button>'
+      + '</span>');
+    var lines = [];
+    if (cmd && cmd.id && (!lc || lc.id !== cmd.id))
+      lines.push('<span class="warn">' + esc(cmd.cmd) + ' sent ' + esc(ago(cmd.at)) + ': waiting for the robot' + (online ? ' (it runs it between challans)' : ' (robot is offline)') + '…</span>');
+    if (lc && lc.id){
+      var res = lc.result === 'running' ? 'running…' : (lc.ok === false ? '<span class="bad">' + esc(lc.result) + '</span>' : esc(lc.result));
+      lines.push('Last command: <b>' + esc(lc.cmd) + '</b> ' + esc(ago(lc.at)) + ' &rarr; ' + res);
+    }
+    if (st.last_auto && st.last_auto.ref)
+      lines.push('Auto-fix: ' + esc(st.last_auto.ref) + ' tried again by itself (' + esc(st.last_auto.n) + ' of 2) ' + esc(ago(st.last_auto.at)) + ' <span class="mut">after: ' + esc(st.last_auto.why) + '</span>');
+    if (!online)
+      lines.push('<span class="mut">The box starts the robot again by itself within 10 minutes. If the box was restarted, someone must sign in to it once by Remote Desktop and open PACT.</span>');
+    if (msg) lines.push(msg);
+    el.innerHTML = parts.join('') + lines.map(function(l){ return '<span class="line">' + l + '</span>'; }).join('');
+  }
+
+  function load(){
+    if (!onFg()){ paint(); return; }
+    fetch('/api/fg-robot', { cache: 'no-store' }).then(function(r){ return r.json(); }).catch(function(){ return { ok: false, error: 'network' }; })
+      .then(function(d){ last = d; paint(); });
+  }
+
+  window.fgRobotCmd = function(cmd){
+    var ask = {
+      restart: 'Restart the FG robot on the AWS box?\n\nIt restarts between challans; nothing is posted or changed in PACT.',
+      update: 'Update the FG robot from GitHub?\n\nThe robot downloads the latest code, runs its tests, installs it and restarts. If any check fails it keeps the old code. It never updates in the middle of a challan.',
+      rollback: 'Roll the FG robot back to the code it had before the last Update, and restart it?'
+    }[cmd];
+    if (!ask || busy || !window.confirm(ask)) return;
+    busy = true; msg = 'Sending ' + cmd + '…'; paint();
+    fetch('/api/fg-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cmd: cmd }) })
+      .then(function(r){ return r.json(); }).catch(function(){ return null; })
+      .then(function(d){
+        busy = false;
+        msg = d && d.ok ? '' : '<span class="bad">Could not send ' + esc(cmd) + '; try again.</span>';
+        load();
+      });
+  };
+
+  function start(){
+    css(); load();
+    if (timer) clearInterval(timer);
+    timer = setInterval(function(){ if (!document.hidden) load(); }, 15000);
+    window.addEventListener('hashchange', function(){ setTimeout(load, 50); });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();

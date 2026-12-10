@@ -14,14 +14,23 @@ Safety:
   then press Retry" (nothing claimed or typed).
 - a robot run is killed after RUN_TIMEOUT; a row left "processing" by a crashed/killed run is
   failed with a note, so it never sits forever and is never posted twice by the watcher.
-- the watcher never retries a failed row by itself; only the website Retry puts it back.
+- the watcher retries a failed row by itself only for screen-reading slips before any lot was made
+  (robot_admin.auto_retryable, at most robot_admin.AUTO_MAX times); everything else waits for the
+  website Retry.
+
+Dashboard control (owner 2026-12-10, robot_admin.py): a status heartbeat every HEARTBEAT seconds
+(also during a run), and Restart / Update / Roll back commands from the dashboard, run between challans.
+`fg_watch.py --check` only imports everything and exits 0 (used after an update).
 """
 import datetime
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
+
+import robot_admin as RA
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ARM_FILE = os.environ.get("FG_DESK_ARM_FILE", os.path.join(HERE, "ARM_FG_DESKTOP"))
@@ -30,6 +39,12 @@ RUN_TIMEOUT = 420
 LOG = os.path.join(HERE, "fg-watch.log")
 LAST = os.path.join(HERE, "desktop-shots", "last.json")
 PY = sys.executable.replace("pythonw.exe", "python.exe")
+HEARTBEAT = 20
+LATEST_EVERY = 600
+AUTO_WAIT = 20
+
+STATE = {"started_at": None, "busy_ref": None, "busy_since": None, "last_command": None, "last_auto": None,
+         "latest": None, "latest_checked": 0, "last_job": None}
 
 
 def log(m):
@@ -133,23 +148,151 @@ def run_one(row):
         fail(ref, "PACT robot stopped mid-run: check PACT on the AWS box (an unsaved draft may be open), then press Retry", "processing")
 
 
-def single_instance():
+def after_run(ref):
+    """Auto-fix: a screen-reading slip before any lot was made -> back to pending (at most AUTO_MAX times)."""
+    row = (sb("GET", "fg_pact_queue?select=status,note,pact_doc&ref=eq.%s" % ref) or [{}])[0]
+    STATE["last_job"] = {"ref": ref, "status": row.get("status"), "doc": row.get("pact_doc"), "at": now_iso()}
+    if row.get("status") != "failed" or not RA.auto_retryable(row.get("note")):
+        return
+    n = int(RA.auto_counts().get(ref) or 0)
+    if n >= RA.AUTO_MAX:
+        log("%s: auto-retry limit reached (%d); waits for Retry on the website" % (ref, n))
+        return
+    time.sleep(AUTO_WAIT)
+    n = RA.auto_bump(ref)
+    note = RA.auto_note(n, row.get("note"))
+    sb("PATCH", "fg_pact_queue?ref=eq.%s&status=eq.failed" % ref,
+       {"status": "pending", "note": note, "updated_at": now_iso()})
+    STATE["last_auto"] = {"ref": ref, "n": n, "at": now_iso(), "why": (row.get("note") or "")[:200]}
+    log("%s: %s" % (ref, note))
+
+
+def status_doc():
+    return {
+        "robot": "lightsail", "pid": os.getpid(), "started_at": STATE["started_at"], "last_seen": now_iso(),
+        "armed": os.path.exists(ARM_FILE), "pact_open": pact_running(),
+        "busy_ref": STATE["busy_ref"], "busy_since": STATE["busy_since"],
+        "version": RA.version(), "latest": STATE["latest"],
+        "last_command": STATE["last_command"], "last_auto": STATE["last_auto"], "last_job": STATE["last_job"],
+    }
+
+
+def heartbeat_loop():
+    while True:
+        try:
+            if time.time() - STATE["latest_checked"] > LATEST_EVERY:
+                STATE["latest_checked"] = time.time()
+                try:
+                    sha, when = RA.latest_sha()
+                    STATE["latest"] = {"sha": sha, "date": when, "checked_at": now_iso()}
+                except Exception as e:
+                    log("GitHub latest check failed: %r" % (e,))
+            RA.put_json(RA.STATUS_PATH, status_doc())
+        except Exception as e:
+            log("heartbeat error: %r" % (e,))
+        time.sleep(HEARTBEAT)
+
+
+def restart(mutex):
+    """Start a fresh watcher (same Python, same session) and exit. The mutex is released first."""
+    import ctypes
+    log("restart: starting a new watcher, this one (pid %s) exits" % os.getpid())
+    try:
+        RA.put_json(RA.STATUS_PATH, dict(status_doc(), restarting=True))
+    except Exception:
+        pass
+    ctypes.windll.kernel32.CloseHandle(mutex)
+    subprocess.Popen([sys.executable, os.path.join(HERE, "fg_watch.py"), "--wait-mutex"], cwd=HERE,
+                     creationflags=0x00000008 | 0x00000200, close_fds=True)   # DETACHED | NEW_GROUP
+    os._exit(0)
+
+
+CMD_RESULT = os.path.join(HERE, "last-command-result.json")
+
+
+def set_command(doc):
+    """Keep the last dashboard command's result on disk, so it is still reported after a restart."""
+    STATE["last_command"] = doc
+    try:
+        json.dump(doc, open(CMD_RESULT, "w", encoding="utf-8"))
+    except OSError:
+        pass
+
+
+def handle_command(mutex):
+    try:
+        last = open(RA.LAST_CMD_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        last = ""
+    got = RA.new_command(RA.get_json(RA.COMMAND_PATH), last)
+    if not got:
+        return
+    cid, cmd = got
+    open(RA.LAST_CMD_FILE, "w", encoding="utf-8").write(cid)   # each command runs once, even across restarts
+    log("dashboard command %s (%s)" % (cmd, cid))
+    set_command({"id": cid, "cmd": cmd, "at": now_iso(), "result": "running"})
+    try:
+        RA.put_json(RA.STATUS_PATH, status_doc())
+    except Exception:
+        pass
+    ok, msg, again = True, "", False
+    try:
+        if cmd == "restart":
+            msg, again = "restarted", True
+        elif cmd == "update":
+            again, msg = RA.do_update(PY, log)
+        elif cmd == "rollback":
+            again, msg = RA.do_rollback(PY, log)
+    except Exception as e:
+        ok, msg = False, "%s failed, old code kept: %s" % (cmd, str(e)[:500])
+    log("dashboard command %s: %s" % (cmd, msg))
+    set_command({"id": cid, "cmd": cmd, "at": now_iso(), "ok": ok, "result": msg})
+    if again:
+        restart(mutex)
+    try:
+        RA.put_json(RA.STATUS_PATH, status_doc())
+    except Exception:
+        pass
+
+
+def single_instance(wait=0):
     """2026-12-10 Lightsail box: an old watcher from the EC2 copy and the new task ran together; both
     took the same challan and one marked it failed. A named Windows mutex allows only one watcher."""
     import ctypes
     k = ctypes.windll.kernel32
-    h = k.CreateMutexW(None, False, r"Global\PactFgDesktopWatcher")
-    if k.GetLastError() == 183:   # ERROR_ALREADY_EXISTS
+    t0 = time.time()
+    while True:
+        h = k.CreateMutexW(None, False, r"Global\PactFgDesktopWatcher")
+        err = k.GetLastError()
+        if err != 183 or time.time() - t0 > wait:
+            break
+        k.CloseHandle(h)   # --wait-mutex (restart): the old watcher is still exiting
+        time.sleep(1)
+    if err == 183:   # ERROR_ALREADY_EXISTS
         log("another FG watcher is already running: this one exits (pid %s)" % os.getpid())
         sys.exit(0)
     return h
 
 
 def main():
-    _mutex = single_instance()
-    log("watcher start (pid %s, poll %ss, arm file %s)" % (os.getpid(), POLL, ARM_FILE))
+    if "--check" in sys.argv:
+        print(json.dumps({"ok": True, "version": RA.version()}))
+        return
+    mutex = single_instance(wait=30 if "--wait-mutex" in sys.argv else 0)
+    STATE["started_at"] = now_iso()
+    try:
+        STATE["last_command"] = json.load(open(CMD_RESULT, encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    log("watcher start (pid %s, poll %ss, arm file %s, version %s)" % (os.getpid(), POLL, ARM_FILE,
+                                                                        RA.short(RA.version().get("sha")) or "?"))
+    threading.Thread(target=heartbeat_loop, daemon=True).start()
     idle_said = False
     while True:
+        try:
+            handle_command(mutex)
+        except Exception as e:
+            log("command error: %r" % (e,))
         try:
             if not os.path.exists(ARM_FILE):
                 if not idle_said:
@@ -162,7 +305,12 @@ def main():
                 idle_said = False
             row = pick(sb("GET", "fg_pact_queue?select=id,ref,status,job_name,batch,qty&status=eq.pending&order=id.asc&limit=5"))
             if row:
-                run_one(row)
+                STATE["busy_ref"], STATE["busy_since"] = row["ref"], now_iso()
+                try:
+                    run_one(row)
+                finally:
+                    STATE["busy_ref"] = STATE["busy_since"] = None
+                after_run(row["ref"])
                 continue
         except Exception as e:  # network blip etc.: log and keep watching
             log("error: %r" % (e,))
