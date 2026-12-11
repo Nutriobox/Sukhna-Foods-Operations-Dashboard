@@ -364,6 +364,45 @@ def nap(sec):
     time.sleep(sec * WAIT_SCALE)
 
 
+def clip_has(text):
+    """True when the clipboard already holds exactly `text`."""
+    import win32clipboard
+    try:
+        win32clipboard.OpenClipboard()
+        try:
+            return win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT) == text
+        finally:
+            win32clipboard.CloseClipboard()
+    except Exception:
+        return False
+
+
+def paste_once(text):
+    """Owner 2026-12-11: copy the batch name once and paste it wherever it is searched. The clipboard
+    is set only when it does not hold the text already; then Ctrl+A, Ctrl+V."""
+    if clip_has(text):
+        D.keys("^a^v")
+        return "pasted (already copied)"
+    paste(text)
+    return "copied and pasted"
+
+
+def selected_texts(sel_el):
+    """Texts inside PACT's selected list row (its Name/Code cells); [] when UIA does not show them."""
+    out = []
+    try:
+        from pywinauto.uia_defines import IUIA
+        u = IUIA()
+        arr = sel_el.FindAll(u.tree_scope["descendants"], u.true_condition)
+        for i in range(arr.Length):
+            t = (arr.GetElement(i).CurrentName or "").strip()
+            if t:
+                out.append(t)
+    except Exception:
+        pass
+    return out
+
+
 def paste(text):
     import win32clipboard
     win32clipboard.OpenClipboard()
@@ -759,12 +798,13 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False):
         log("Batch Allocation: Expand failed (%s), clicking the arrow" % e)
         D.click(cr - 8, (ct + cb) / 2)
     nap(2.0)
+    sel_before = None
     if search:
-        # 2026-12-11 speed (option 4, opt-in; owner watches the first run): type the entry into the open
-        # list so it is filtered to it, instead of scrolling. The entry is still clicked in the list and
-        # the result must show in PACT's own selection (not only the typed text) -> checked below.
-        paste(want); nap(1.0)
-        log("Batch Allocation: typed %r into the list (search mode)" % want)
+        # 2026-12-11 (option 4, opt-in): the batch name is pasted into the open list so it is filtered
+        # to it, instead of scrolling. The entry is still clicked in the list and checked after.
+        sel_before = _selection(combo, dll)
+        how = paste_once(want); nap(1.0)
+        log("Batch Allocation: %r %s into the list (search mode)" % (want, how))
     D.shot(os.path.join(out_dir, "7a-batch-allocation-list.jpg"), w.rectangle())
     # 11:10 run: the list is a Name | Code table pop-up (screenshot 7a) whose rows UIA does not
     # expose -> read it by OCR below the box, scroll with the wheel until "Batch N" shows.
@@ -835,22 +875,54 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False):
         pass
     D.shot(os.path.join(out_dir, "7b-batch-allocation-set.jpg"), __import__("types").SimpleNamespace(
         left=int(cl) - 260, top=int(ct) - 40, right=int(cr) + 260, bottom=int(cb) + 40))
-    picked = ""
-    try:
-        sel = combo.element_info.element.GetCurrentPattern(dll.UIA_SelectionPatternId).QueryInterface(
-            dll.IUIAutomationSelectionPattern).GetCurrentSelection()
-        if sel.Length:
-            picked = sel.GetElement(0).CurrentName or ""
-            shown += " " + picked
-    except Exception:
-        pass
-    if search and not batch_shown(picked, want):
-        # typed text in the box would pass the OCR check by itself: in search mode PACT's selection must say it
-        raise Stop("Batch Allocation (search mode): PACT's selection is %r, expected %r (nothing saved)" % (picked, want))
+    after = _selection(combo, dll)
+    picked = after[0] if after else ""
+    shown += " " + picked
+    if search:
+        # The pasted text in the box would pass the OCR check by itself, so PACT's own selection must
+        # confirm it too (DASH-FG-162/163: the selected row's name is only "System.Data.DataRowView"):
+        #   a) the selected row's own cells say "Batch N", or
+        #   b) a row is selected, it is a different row than before the paste, and the box shows "Batch N"
+        how = search_pick_confirmed(after, sel_before, want, shown)
+        if not how:
+            raise Stop("Batch Allocation (search mode): PACT's selection %r does not confirm %r (nothing saved)"
+                       % ((after or ("", "", []))[2] or picked, want))
+        log("Batch Allocation (search mode) checked after the paste: %s" % how)
     if not batch_shown(shown, want):
         raise Stop("Batch Allocation shows %r, expected %r" % (shown, want))
     log("Batch Allocation = " + want)
     return want
+
+
+def _selection(combo, dll):
+    """PACT's selected row of a list box: (name, runtime id, texts inside it) or None."""
+    try:
+        sel = combo.element_info.element.GetCurrentPattern(dll.UIA_SelectionPatternId).QueryInterface(
+            dll.IUIAutomationSelectionPattern).GetCurrentSelection()
+        if not sel.Length:
+            return None
+        el = sel.GetElement(0)
+        try:
+            rid = tuple(el.GetRuntimeId())
+        except Exception:
+            rid = ()
+        return (el.CurrentName or "", rid, selected_texts(el))
+    except Exception:
+        return None
+
+
+def search_pick_confirmed(after, before, want, shown):
+    """Pure, tested. How PACT's selection confirms `want` after a pasted search, or "" (not confirmed).
+    after/before = (name, runtime id, texts) or None."""
+    if not after:
+        return ""
+    texts = list(after[2] or []) + [after[0] or ""]
+    if any(batch_key(t) == " ".join(want.upper().split()) for t in texts):
+        return "the selected row says %r" % want
+    changed = before is None or (after[1] and before[1] and after[1] != before[1])
+    if changed and batch_shown(shown, want):
+        return "a new row is selected and the box shows %r" % want
+    return ""
 
 
 FG_GRID_COLS = ("Product Code", "Qty", "Stages")
@@ -2023,7 +2095,24 @@ def run_report(res, notes, held):
         "link_info_row": res.get("item"),
         "line_before_post": res.get("line_before_post"),
         "writes": res.get("writes") or [],
+        "slip": slip_fields(res, held),
         "log": notes[-40:],
+    }
+
+
+def slip_fields(res, held):
+    """Pure, tested. Owner 2026-12-11: the printed FG receipt slip (office PC print program) uses what
+    PACT showed on line 1 before Post: product name, unit, lot number. None when nothing was posted."""
+    if not (res.get("saved") or res.get("ok")):
+        return None
+    line = res.get("line_before_post") or {}
+    lot = next((x[4:].strip() for x in (res.get("writes") or []) if str(x).startswith("lot ")), "")
+    return {
+        "product": (line.get("Product Name") or "").strip(),
+        "uom": (line.get("Units") or "").strip(),
+        "batch_alloc": "Batch %s" % held.get("batch"),
+        "batch_no": lot or (line.get("BatchNo") or "").strip(),
+        "qty": held.get("qty"),
     }
 
 

@@ -436,5 +436,45 @@ class VarCell(unittest.TestCase):
         self.assertEqual(F.var_cell([W("RM0441", 100), W("12.00", 760, 40), W("45.50", 912, 38)], h), 45.5)
 
 
+
+class SearchPickConfirmed(unittest.TestCase):
+    """2026-12-11: after the pasted search, PACT's selection must confirm the batch."""
+    def test_selected_row_text(self):
+        after = ("System.Data.DataRowView", (1, 2), ["Batch 1", "B1"])
+        self.assertTrue(F.search_pick_confirmed(after, None, "Batch 1", ""))
+
+    def test_batch_10_is_not_batch_1(self):
+        after = ("System.Data.DataRowView", (1, 2), ["Batch 10"])
+        self.assertEqual(F.search_pick_confirmed(after, (1, 2), "Batch 1", ""), "")
+
+    def test_new_row_and_box_shows(self):
+        after = ("System.Data.DataRowView", (7, 9), [])
+        self.assertTrue(F.search_pick_confirmed(after, None, "Batch 2", "Batch 2"))
+        self.assertTrue(F.search_pick_confirmed(after, ("x", (7, 8), []), "Batch 2", "Batch 2"))
+
+    def test_no_selection_or_same_row(self):
+        self.assertEqual(F.search_pick_confirmed(None, None, "Batch 1", "Batch 1"), "")
+        same = ("System.Data.DataRowView", (7, 9), [])
+        self.assertEqual(F.search_pick_confirmed(same, same, "Batch 1", "Batch 1"), "")
+        self.assertEqual(F.search_pick_confirmed(("x", (), []), ("x", (), []), "Batch 1", "Batch 1"), "")
+
+    def test_box_must_show_it(self):
+        after = ("System.Data.DataRowView", (7, 9), [])
+        self.assertEqual(F.search_pick_confirmed(after, None, "Batch 1", "Batch 12"), "")
+
+
+
+class SlipFields(unittest.TestCase):
+    def test_posted(self):
+        res = {"ok": True, "saved": True, "writes": ["lot FG0911/11122601", "post"],
+               "line_before_post": {"Product Name": "Lal Mirch Parantha (150 Gms) ", "Units": "Pkt", "BatchNo": "FGO911/11122601"}}
+        self.assertEqual(F.slip_fields(res, {"batch": 1, "qty": 10}),
+                         {"product": "Lal Mirch Parantha (150 Gms)", "uom": "Pkt", "batch_alloc": "Batch 1",
+                          "batch_no": "FG0911/11122601", "qty": 10})
+
+    def test_not_posted(self):
+        self.assertIsNone(F.slip_fields({"ok": False}, {"batch": 1, "qty": 10}))
+
+
 if __name__ == "__main__":
     unittest.main()
