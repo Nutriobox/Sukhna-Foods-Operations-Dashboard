@@ -51,12 +51,12 @@ async function rows<T>(path: string): Promise<T[] | null> {
   return (await r.json()) as T[];
 }
 const agentOk = (req: Request) => {
-  const k = process.env.FG_PRINT_AGENT_KEY || "";
-  return k.length >= 16 && req.headers.get("x-print-agent-key") === k;
+  const k = (process.env.FG_PRINT_AGENT_KEY || "").trim();
+  return k.length >= 16 && (req.headers.get("x-print-agent-key") || "").trim() === k;
 };
 // Tells the print program apart "the key is not set on this deployment" from "the key does not
 // match" (owner setup 2026-12-11); never says anything about the key itself.
-const agentDeny = () => (process.env.FG_PRINT_AGENT_KEY || "").length >= 16
+const agentDeny = () => (process.env.FG_PRINT_AGENT_KEY || "").trim().length >= 16
   ? json({ ok: false, error: "forbidden" }, 403)
   : json({ ok: false, error: "agent_key_not_set_on_server" }, 503);
 async function dataFor(entryId: number, s: PrintSettings) {
