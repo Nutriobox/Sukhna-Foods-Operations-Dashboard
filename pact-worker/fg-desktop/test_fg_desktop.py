@@ -508,5 +508,25 @@ class PackingReread20261211(unittest.TestCase):
         self.assertEqual(cells, [("RM0441", (620, 29, 930, 61))])
 
 
+
+class LinkInfoUsedUp(unittest.TestCase):
+    def test_used_up(self):
+        f = F.link_info_used_up
+        self.assertEqual(f(["FG0024", "Chilli", "Garlic", "Soy", "Sauce", "(10", "Pkt/Bt-", "204", "234", "Bunch"]), ("204", "234"))
+        self.assertEqual(f(["FG0006", "Vanilla", "Avocado", "(300ML)", "582,900.0000", "72", "76", "Bottle"]), ("72", "76"))
+        self.assertEqual(f(["FG0021", "Tomato", "Concasse", "(20", "Pkt/Bunch)", "694,000.0000", "61", "61", "Bunch"]), ("61", "61"))
+
+    def test_left(self):
+        f = F.link_info_used_up
+        self.assertIsNone(f(["FG0911", "Lal", "Mirch", "Parantha-Apni", "Mandi", "(", "174,749.0000", "703", "666", "37.0000", "37.0000", "Pkt"]))
+        self.assertIsNone(f(["FG0006", "Vanilla", "Avocado", "(300ML)", "579,900.0000", "72", "66", "6.0000", "6.0000", "Bottle"]))
+        self.assertIsNone(f(["FG0628", "Aloo", "Tikki", "42,500.0000", "120", "68", "52.0000", "52.0000", "Container"]))
+
+    def test_unreadable_goes_on(self):
+        self.assertIsNone(F.link_info_used_up(["FG0037", "Paneer", "Tikka", "Container"]))
+        self.assertIsNone(F.link_info_used_up([]))
+        self.assertEqual(F.link_info_used_up(["FG1", "x", "50", "38", "0.0000", "0.0000", "Pkt"]), ("50", "38"))
+
+
 if __name__ == "__main__":
     unittest.main()

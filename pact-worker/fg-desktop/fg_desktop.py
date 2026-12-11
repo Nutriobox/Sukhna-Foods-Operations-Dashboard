@@ -734,6 +734,18 @@ def link_info(w, dlg, out_dir, log):
     D.click(code_hdr["x"] - 28, rows[0]["y"]); nap(1.0)
     shot = D.shot(os.path.join(out_dir, "3-link-info-fg-item-ticked.jpg"), R)
     log("FG stage %s, item %s ticked (screenshot %s)" % (stage, rows[0]["words"][0], shot))
+    used = link_info_used_up(rows[0]["words"])
+    if used:
+        # owner 2026-12-11: DASH-FG-170/173/174 went on to the rate step and stopped there with
+        # "rate NaN" (PACT has no FG left on the batch) -> stop here, sooner and with the real reason.
+        # Nothing is written: Link Info is closed with Close, not Ok.
+        cb = D.find_text(lines, r"Close")
+        if cb:
+            D.click(cb["x"] + cb["w"] / 2, cb["y"] - 20)
+            if not D.wait_until(lambda: not D.dialogs(w), 6):
+                D.keys("{ESC}")
+        raise Stop("PACT already has %s of %s received for this batch (item %s): nothing left to receive; "
+                   "nothing saved. Press Sync from PACT; do not Retry" % (used[1], used[0], rows[0]["words"][0]))
     if PAST_LINK_INFO:
         # Owner 2026-12-08 "Yes, build next steps": the Chrome FG robot's guard log shows NO write call
         # at FG Link Info Add Rows / Ok or at Qty (first write = Save & Add in Generate Batch Numbers),
@@ -971,6 +983,25 @@ def search_pick_confirmed(after, before, want, shown):
     if changed and batch_shown(shown, want):
         return "a new row is selected and the box shows %r" % want
     return ""
+
+
+def link_info_used_up(words):
+    """Pure, tested. Link Info row words (code, name..., [amount], ideal, received, [pending, pending], unit)
+    -> (ideal, received) when PACT has nothing left to receive on the batch, else None (also when the
+    row cannot be read: then the run goes on and the rate check still stops a NaN rate)."""
+    nums = []
+    for t in reversed(list(words or [])[:-1]):
+        if not re.fullmatch(r"-?[\d,]+(\.\d+)?", str(t).strip()):
+            break
+        nums.insert(0, str(t).strip())
+    val = lambda t: float(t.replace(",", ""))
+    if len(nums) >= 4 and "." in nums[-1] and nums[-1] == nums[-2] and "." not in nums[-3] + nums[-4]:
+        ideal, got, left = val(nums[-4]), val(nums[-3]), val(nums[-1])
+        return (nums[-4], nums[-3]) if left <= 0 else None
+    if len(nums) >= 2 and "." not in nums[-1] + nums[-2]:
+        ideal, got = val(nums[-2]), val(nums[-1])
+        return (nums[-2], nums[-1]) if ideal > 0 and got >= ideal else None
+    return None
 
 
 FG_GRID_COLS = ("Product Code", "Qty", "Stages")
