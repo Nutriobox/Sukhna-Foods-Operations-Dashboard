@@ -120,6 +120,12 @@ async function printSet(job, settings) {
   const st = target(settings, 'sticker'), sl = target(settings, 'slip');
   if (st.error) return { ok: false, error: st.error };
   if (sl.error) return { ok: false, error: sl.error };
+  // Owner 2026-12-11: stickers will come from PACT's own sticker print; until that is built the
+  // program's own stickers are switched off on this PC with FG_PRINT_STICKERS=0 (slip only).
+  if (envVal('FG_PRINT_STICKERS') === '0') {
+    const b = await send(sl, slipEscPos(job.slip));
+    return b.ok ? { ok: true, slipOnly: true } : { ok: false, error: 'slip NOT printed (stickers are off): ' + b.error };
+  }
   const a = await send(st, stickerTspl(job.sticker, settings, job.count));
   if (!a.ok) return { ok: false, error: 'stickers: ' + a.error };
   const b = await send(sl, slipEscPos(job.slip));
@@ -141,7 +147,7 @@ async function tick() {
   if (!d || !d.ok) { log('jobs not read: ' + ((d && d.error) || 'no answer')); return; }
   for (const job of d.jobs || []) {
     const r = await printSet(job, d.settings || {});
-    log(job.ref + ' ' + (r.ok ? 'printed ' + job.count + ' stickers + slip' : 'FAILED ' + r.error));
+    log(job.ref + ' ' + (r.ok ? (r.slipOnly ? 'printed slip only (stickers off)' : 'printed ' + job.count + ' stickers + slip') : 'FAILED ' + r.error));
     await api('POST', '', { action: 'result', entry_id: job.entry_id, ok: r.ok, error: r.error || null });
   }
 }
