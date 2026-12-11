@@ -1065,7 +1065,7 @@
       + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready (more than Ideal is allowed as excess), then <b>Submit &amp; Print</b>. '
       + 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. '
       + (WK === 'sp'
-        ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = the total of Challan entries here (PACT &ldquo;Stock Secondary Packing&rdquo; is not read yet); <b>Pending Packing</b> = Ideal &minus; Punched. Challans stay on the dashboard; nothing is sent to PACT.'
+        ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = the total of Challan entries here (in PACT a Secondary Packing challan is a &ldquo;Receipt From Production&rdquo; on the carton job; not read back yet); <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
         : WK === 'fg'
         ? '<b>Punched WIP</b> = the batch&rsquo;s WIP in PACT, converted to the FG unit with the BOM ratio (Ideal FG &divide; Ideal WIP); &ldquo;FG left&rdquo; = that minus Punched FG and the Challan being typed. <b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending FG</b> = Ideal &minus; Punched.'
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
@@ -1263,7 +1263,8 @@
       var c = chunks[n];
       // WIP: /api/wip-inbox saves AND queues the challan for PACT (owner 2026-12-04); FG: save only.
       // FG (owner 2026-12-07): /api/fg-inbox saves and, when FG_PACT_QUEUE is on, queues for the FG robot.
-      fetch(kind === 'wip' ? '/api/wip-inbox' : kind === 'fg' ? '/api/fg-inbox' : '/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
+      // Secondary Packing (owner 2026-12-10): /api/sp-inbox saves and, when SP_PACT_QUEUE is on, queues for its robot.
+      fetch(kind === 'wip' ? '/api/wip-inbox' : kind === 'fg' ? '/api/fg-inbox' : kind === 'sp' ? '/api/sp-inbox' : '/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ date: date, kind: kind, entries: c.map(function(x){
           var p = x.k.lastIndexOf('|');
           return { item_code: x.k.slice(0, p), item_name: x.name || null, batch: Number(x.k.slice(p + 1)), challan_wip: Number(x.qty), at: x.at,
@@ -1345,8 +1346,10 @@
      then edits the SAME PACT voucher. Shown only when the queue is switched on (WIP only). */
   // FG has its own queue (owner 2026-12-07, /api/fg-inbox, table fg_pact_queue); keyed per kind.
   var wipQueueAll = {};   // kind|date -> { enabled, items: { entry_id: {status, pact_doc, note, qty, attempts} } }
-  function wkQueued(){ return WK === 'wip' || WK === 'fg'; }
-  function wkInbox(){ return WK === 'fg' ? '/api/fg-inbox' : '/api/wip-inbox'; }
+  // Secondary Packing has its own queue too (owner 2026-12-10, /api/sp-inbox, table sp_pact_queue).
+  function wkQueued(){ return WK === 'wip' || WK === 'fg' || WK === 'sp'; }
+  function wkInboxOf(k){ return k === 'fg' ? '/api/fg-inbox' : k === 'sp' ? '/api/sp-inbox' : '/api/wip-inbox'; }
+  function wkInbox(){ return wkInboxOf(WK); }
   function wipQd(date){ return wipQueueAll[WK + '|' + date]; }
   function wipQ(e){
     var d = wipQd(wipCurrentDate);
@@ -1358,7 +1361,7 @@
   function wipQueueLoad(date, cb){
     if (!wkQueued()){ if (cb) cb(); return; }
     var kind = WK;
-    fetch((kind === 'fg' ? '/api/fg-inbox' : '/api/wip-inbox') + '?date=' + encodeURIComponent(date), { cache: 'no-store' })
+    fetch(wkInboxOf(kind) + '?date=' + encodeURIComponent(date), { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); })
       .catch(function(){ return null; })
       .then(function(d){
@@ -1389,7 +1392,7 @@
     var doc = (q.pact_doc && !onRfp) ? ' &middot; ' + wipRfpShort(q.pact_doc) : '';
     if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + doc + ' (not posted again)</span>';
     // FG: the robot does not edit a saved FG receipt, so no Edit once it is in PACT.
-    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: ' + (WK === 'fg' ? 'Posted' : 'Done') + doc + '</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : edit);
+    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: ' + (WK === 'fg' ? 'Posted' : 'Done') + doc + '</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : WK === 'wip' ? edit : '');
     // Owner 2026-12-05: manual Retry only (the robot never tries a Failed challan again by itself).
     return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit;
   }

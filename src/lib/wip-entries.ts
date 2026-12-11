@@ -145,3 +145,27 @@ export async function addFgPrintJobs(saved: (EntryRow & { id: number })[], stick
     return false;
   }
 }
+
+/* ---- Secondary Packing queue (owner 2026-12-10: one robot per module): its own table, so neither
+   the WIP nor the FG robot ever sees a Secondary Packing row. ---- */
+export const SP_QUEUE = "sp_pact_queue";
+/** Sending Secondary Packing challans to PACT is switched on by env SP_PACT_QUEUE=on (Vercel), apart from WIP and FG. */
+export const spQueueOn = () => process.env.SP_PACT_QUEUE === "on";
+export const spRefFor = (entryId: number) => `DASH-SP-${entryId}`;
+
+/** Queue rows for saved Secondary Packing entries (one per entry; a repeat is ignored thanks to unique entry_id). */
+export async function queueSpEntries(saved: (EntryRow & { id: number })[]): Promise<boolean> {
+  const q = saved.filter((r) => r.kind === "sp").map((r) => ({
+    entry_id: r.id, ref: spRefFor(r.id), kind: "sp", production_date: r.production_date,
+    job_key: r.job_key, job_name: r.job_name, batch: r.batch, qty: r.qty, status: "pending",
+  }));
+  if (!q.length) return true;
+  try {
+    const res = await sb(`${SP_QUEUE}?on_conflict=entry_id`, {
+      method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify(q),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}

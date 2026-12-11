@@ -1,4 +1,8 @@
-"""FG queue watcher for the PACT desktop robot (AWS box, C:\\pact-fg).
+"""Queue watcher for the PACT desktop robots (AWS boxes, C:\\pact-<module>).
+
+Module (module.txt, see ROBOTS): fg reads fg_pact_queue and runs fg_desktop.py; sp (Secondary Packing,
+owner 2026-12-10) reads sp_pact_queue and runs sp_desktop.py with its own arm file ARM_SP_DESKTOP.
+The text below describes FG; SP works the same way (no receipt-number confirm step).
 
 Owner 2026-12-09: "yes build the watcher and turn it on". Every POLL seconds it takes the oldest
 pending row of fg_pact_queue (website "Submit & Print" / Retry) and runs
@@ -33,7 +37,24 @@ import time
 import robot_admin as RA
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ARM_FILE = os.environ.get("FG_DESK_ARM_FILE", os.path.join(HERE, "ARM_FG_DESKTOP"))
+
+# module (module.txt) -> its own queue, robot script and arm file (owner 2026-12-10: one box + robot per
+# module). A module not listed here (mr until its robot is built) reads no queue.
+ROBOTS = {
+    "fg": {"queue": "fg_pact_queue", "script": "fg_desktop.py", "arm": "ARM_FG_DESKTOP"},
+    "sp": {"queue": "sp_pact_queue", "script": "sp_desktop.py", "arm": "ARM_SP_DESKTOP"},
+}
+
+
+def robot_for(module):
+    """Pure, tested. Module id -> {queue, script, arm} of its robot, or None (no robot: read no queue)."""
+    return ROBOTS.get(module)
+
+
+ROBOT = robot_for(RA.MODULE) or {}
+QUEUE = ROBOT.get("queue")
+SCRIPT = ROBOT.get("script")
+ARM_FILE = os.environ.get("FG_DESK_ARM_FILE", os.path.join(HERE, ROBOT.get("arm") or "ARM_FG_DESKTOP"))
 POLL = 3   # owner 2026-12-10 "starts working as soon as a challan arrives" (was 15 s)
 RUN_TIMEOUT = 420
 LOG = os.path.join(HERE, "fg-watch.log")
@@ -173,7 +194,7 @@ def ensure_desktop():
 
 
 def fail(ref, note, only_status):
-    sb("PATCH", "fg_pact_queue?ref=eq.%s&status=eq.%s" % (ref, only_status),
+    sb("PATCH", "%s?ref=eq.%s&status=eq.%s" % (QUEUE, ref, only_status),
        {"status": "failed", "note": note, "finished_at": now_iso()})
 
 
@@ -190,7 +211,7 @@ def run_one(row):
     log("%s: start (%s batch %s qty %s)" % (ref, row.get("job_name"), row.get("batch"), row.get("qty")))
     t0 = time.time()
     try:
-        p = subprocess.run([PY, os.path.join(HERE, "fg_desktop.py"), "--save", "--ref", ref], cwd=HERE,
+        p = subprocess.run([PY, os.path.join(HERE, SCRIPT), "--save", "--ref", ref], cwd=HERE,
                            capture_output=True, text=True, timeout=RUN_TIMEOUT, creationflags=0x08000000)
         out = (p.stdout or "").strip().splitlines()
         last = out[-1] if out else ""
@@ -208,7 +229,7 @@ def run_one(row):
     except subprocess.TimeoutExpired:
         log("%s: robot killed after %ss" % (ref, RUN_TIMEOUT))
     # a row still "processing" here means the robot died or was killed mid-run
-    st = (sb("GET", "fg_pact_queue?select=status&ref=eq.%s" % ref) or [{}])[0].get("status")
+    st = (sb("GET", "%s?select=status&ref=eq.%s" % (QUEUE, ref)) or [{}])[0].get("status")
     if st == "processing":
         log("%s: left processing -> failed" % ref)
         fail(ref, "PACT robot stopped mid-run: check PACT on the AWS box (an unsaved draft may be open), then press Retry", "processing")
@@ -216,7 +237,7 @@ def run_one(row):
 
 def after_run(ref):
     """Auto-fix: a screen-reading slip before any lot was made -> back to pending (at most AUTO_MAX times)."""
-    row = (sb("GET", "fg_pact_queue?select=status,note,pact_doc&ref=eq.%s" % ref) or [{}])[0]
+    row = (sb("GET", "%s?select=status,note,pact_doc&ref=eq.%s" % (QUEUE, ref)) or [{}])[0]
     STATE["last_job"] = {"ref": ref, "status": row.get("status"), "doc": row.get("pact_doc"), "at": now_iso()}
     if row.get("status") != "failed" or not RA.auto_retryable(row.get("note")):
         return
@@ -227,7 +248,7 @@ def after_run(ref):
     time.sleep(AUTO_WAIT)
     n = RA.auto_bump(ref)
     note = RA.auto_note(n, row.get("note"))
-    sb("PATCH", "fg_pact_queue?ref=eq.%s&status=eq.failed" % ref,
+    sb("PATCH", "%s?ref=eq.%s&status=eq.failed" % (QUEUE, ref),
        {"status": "pending", "note": note, "updated_at": now_iso()})
     STATE["last_auto"] = {"ref": ref, "n": n, "at": now_iso(), "why": (row.get("note") or "")[:200]}
     log("%s: %s" % (ref, note))
@@ -363,7 +384,7 @@ def main():
         STATE["last_command"] = json.load(open(CMD_RESULT, encoding="utf-8"))
     except (OSError, ValueError):
         pass
-    log("watcher start (pid %s, poll %ss, arm file %s, version %s)" % (os.getpid(), POLL, ARM_FILE,
+    log("watcher start (module %s, queue %s, pid %s, poll %ss, arm file %s, version %s)" % (RA.MODULE, QUEUE, os.getpid(), POLL, ARM_FILE,
                                                                         RA.short(RA.version().get("sha")) or "?"))
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     idle_said = False
@@ -373,11 +394,11 @@ def main():
         except Exception as e:
             log("command error: %r" % (e,))
         try:
-            if RA.MODULE != "fg":
-                # owner 2026-12-10 "one box per module": a Secondary Packing / Material Return box
-                # (module.txt) reports status and takes dashboard commands, but never takes FG challans
+            if not QUEUE or not os.path.exists(os.path.join(HERE, SCRIPT)):
+                # owner 2026-12-10 "one box per module": a module without a robot (yet) reports status
+                # and takes dashboard commands, but reads no queue (and never another module's queue)
                 if not idle_said:
-                    log("module %s: no robot for this module yet, FG queue not read" % RA.MODULE)
+                    log("module %s: no robot for this module yet, no queue read" % RA.MODULE)
                     idle_said = True
                 time.sleep(POLL)
                 continue
@@ -390,14 +411,14 @@ def main():
             if idle_said:
                 log("arm file present: running")
                 idle_said = False
-            if time.time() - STATE.get("confirmed_at", 0) > CONFIRM_EVERY:
+            if RA.MODULE == "fg" and time.time() - STATE.get("confirmed_at", 0) > CONFIRM_EVERY:
                 STATE["confirmed_at"] = time.time()
                 try:
                     confirm_numbers()
                 except Exception as e:
                     log("receipt number check: %r" % (e,))
-            held = held_keys(unconfirmed())
-            pend = sb("GET", "fg_pact_queue?select=id,ref,status,job_name,batch,qty&status=eq.pending&order=id.asc&limit=20")
+            held = held_keys(unconfirmed()) if RA.MODULE == "fg" else set()
+            pend = sb("GET", "%s?select=id,ref,status,job_name,batch,qty&status=eq.pending&order=id.asc&limit=20" % QUEUE)
             row = pick_free(pend, held)
             if not row and pick(pend) and not STATE.get("held_said"):
                 log("pending challan waits: its job + batch has a saved receipt whose number is not confirmed yet")
