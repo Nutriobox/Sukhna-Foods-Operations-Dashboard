@@ -476,5 +476,26 @@ class SlipFields(unittest.TestCase):
         self.assertIsNone(F.slip_fields({"ok": False}, {"batch": 1, "qty": 10}))
 
 
+
+class PackingReread20261211(unittest.TestCase):
+    def test_split_number_joined(self):
+        ws = F.join_close([{"text": "-1,344,", "x": 800, "y": 5, "w": 50, "h": 10},
+                           {"text": "717.06", "x": 853, "y": 5, "w": 45, "h": 10}])
+        self.assertEqual([w["text"] for w in ws], ["-1,344,717.06"])
+        h = {"text": "VarQty", "x": 850, "y": 0, "w": 50, "h": 10}
+        self.assertEqual(F.var_cell(ws, h), -1344717.06)
+
+    def test_far_words_stay_apart(self):
+        ws = F.join_close([{"text": "RM0441", "x": 100, "y": 5, "w": 50, "h": 10},
+                           {"text": "12.5", "x": 300, "y": 5, "w": 30, "h": 10}])
+        self.assertEqual(len(ws), 2)
+
+    def test_code_o_zero(self):
+        words = [{"text": "VarQty", "x": 850, "y": 0, "w": 50, "h": 10},
+                 {"text": "RMO441", "x": 100, "y": 40, "w": 50, "h": 10}]
+        cells = F.packing_cells(words, [("RM0441", None)], 230, 16)
+        self.assertEqual(cells, [("RM0441", (620, 29, 930, 61))])
+
+
 if __name__ == "__main__":
     unittest.main()

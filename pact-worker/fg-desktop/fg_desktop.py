@@ -1599,39 +1599,64 @@ def var_cell(line_words, h):
     return ind_num(old[0]["text"]) if len(old) == 1 else None
 
 
-def packing_cells(words, rows):
+def join_close(words, gap=10):
+    """Pure, tested. Words on one line whose gap is under `gap` px are joined into one word, so a number
+    OCR split in two ("-1,344," + "717.06") is read whole, never as its last piece."""
+    out = []
+    for wd in sorted(words, key=lambda w: w["x"]):
+        if out and wd["x"] - (out[-1]["x"] + out[-1]["w"]) < gap:
+            p = out[-1]
+            out[-1] = dict(p, text=p["text"] + wd["text"], w=wd["x"] + wd["w"] - p["x"])
+        else:
+            out.append(dict(wd))
+    return out
+
+
+def code_key(t):
+    """Pure. A product code as OCR may read it: O and 0 (and I and 1) count as the same."""
+    return str(t or "").strip().upper().replace("O", "0").replace("I", "1")
+
+
+def packing_cells(words, rows, left=140, half=12):
     """Pure, tested. For each row whose VarQty is None: (code, (left, top, right, bottom)) of its VarQty
     cell, from the 'VarQty' header column and the code's line."""
     hdr = [wd for wd in words if re.fullmatch(r"Var\s*Qty", wd["text"].strip(), re.I)]
     if len(hdr) != 1:
         return []
     h = hdr[0]
-    lo, hi = h["x"] - 140, h["x"] + h["w"] + 30   # wide enough for a long number (right-aligned)
+    lo, hi = h["x"] - left, h["x"] + h["w"] + 30   # wide enough for a long number (right-aligned)
     out = []
     for code, v in rows:
         if v is not None:
             continue
-        c = next((wd for wd in words if wd["text"].strip() == code and wd["y"] > h["y"] + h["h"]), None)
+        # 2026-12-11 DASH-FG-165: RM0441 was not re-read (43 s full UIA read) -> OCR's O/0 mix-up allowed
+        c = next((wd for wd in words if code_key(wd["text"]) == code_key(code) and wd["y"] > h["y"] + h["h"]), None)
         if c is not None:
             cy = c["y"] + c["h"] / 2
-            out.append((code, (int(lo), int(cy - 12), int(hi), int(cy + 12))))
+            out.append((code, (int(lo), int(cy - half), int(hi), int(cy + half))))
     return out
 
 
 def packing_reread_missing(words, rows, log):
     got = dict(rows)
-    for code, (l, t, r, b) in packing_cells(words, rows):
-        for sc in (3, 4, 2):
-            try:
-                ws = [wd for ln in D.ocr(l, t, r, b, scale=sc) for wd in ln["words"]]
-            except Exception:
-                continue
-            hdr = [wd for wd in words if re.fullmatch(r"Var\s*Qty", wd["text"].strip(), re.I)][0]
-            n = var_cell(ws, hdr)
-            if n is not None:
-                got[code] = n
-                log("Packing VarQty of %s re-read (zoom %s): %s" % (code, sc, n))
-                break
+    hdrs = [wd for wd in words if re.fullmatch(r"Var\s*Qty", wd["text"].strip(), re.I)]
+    # 2026-12-11 DASH-FG-165: a 7-digit VarQty (1,344,717.06) was missed by every zoom of the normal crop
+    # -> then a wider, taller crop and two more zooms, still before the slow full UIA read
+    for left, half, zooms in ((140, 12, (3, 4, 2)), (230, 16, (3, 5, 4, 2))):
+        for code, (l, t, r, b) in packing_cells(words, [(c, got.get(c)) for c, _ in rows], left, half):
+            for sc in zooms:
+                try:
+                    ws = join_close([wd for ln in D.ocr(l, t, r, b, scale=sc) for wd in ln["words"]])
+                except Exception:
+                    continue
+                n = var_cell(ws, hdrs[0])
+                if n is not None:
+                    got[code] = n
+                    log("Packing VarQty of %s re-read (zoom %s%s): %s" % (code, sc, "" if left == 140 else ", wide", n))
+                    break
+    missing = [c for c, _ in rows if got.get(c) is None]
+    if missing:
+        log("Packing VarQty still not read for %s after the zoomed re-reads" % missing)
     return [(c, got.get(c)) for c, _ in rows]
 
 
