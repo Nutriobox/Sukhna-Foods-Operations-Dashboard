@@ -120,17 +120,44 @@ async function printSet(job, settings) {
   const st = target(settings, 'sticker'), sl = target(settings, 'slip');
   if (st.error) return { ok: false, error: st.error };
   if (sl.error) return { ok: false, error: sl.error };
-  // Owner 2026-12-11: stickers will come from PACT's own sticker print; until that is built the
-  // program's own stickers are switched off on this PC with FG_PRINT_STICKERS=0 (slip only).
+  // FG_PRINT_STICKERS=0 on this PC: slip only.
   if (envVal('FG_PRINT_STICKERS') === '0') {
     const b = await send(sl, slipEscPos(job.slip));
     return b.ok ? { ok: true, slipOnly: true } : { ok: false, error: 'slip NOT printed (stickers are off): ' + b.error };
   }
-  const a = await send(st, stickerTspl(job.sticker, settings, job.count));
+  // Owner 2026-12-11 "print sticker through PACT, same as PACT; do not recreate the sticker": the stickers
+  // are PACT's own FG Label, which the robot saved as a PDF right after the post. No PDF = nothing printed.
+  if (!job.pact_label) return { ok: false, error: 'stickers: PACT sticker not made (' + (job.pact_label_error || 'no PDF') + '); nothing printed' };
+  const prn = await pactLabelTspl(job, settings);
+  if (prn.error) return { ok: false, error: 'stickers: ' + prn.error + '; nothing printed' };
+  const a = await send(st, prn.bytes);
   if (!a.ok) return { ok: false, error: 'stickers: ' + a.error };
   const b = await send(sl, slipEscPos(job.slip));
   if (!b.ok) return { ok: false, error: job.count + ' stickers printed, slip NOT printed: ' + b.error };
   return { ok: true };
+}
+
+/** PACT's FG Label PDF from the dashboard -> TSPL bytes, `job.count` copies (pdf2tspl.py, pyenv). */
+async function pactLabelTspl(job, settings) {
+  const base = (envVal('DASHBOARD_URL') || 'https://opsdashboard.sukhnafoods.com').replace(/\/$/, '');
+  let r;
+  try {
+    r = await fetch(base + '/api/fg-print?agent=label&entry_id=' + job.entry_id, { headers: { 'x-print-agent-key': envVal('FG_PRINT_AGENT_KEY') } });
+  } catch (e) { return { error: 'PACT sticker PDF not downloaded (' + e.message + ')' }; }
+  if (!r.ok || !/pdf/.test(r.headers.get('content-type') || '')) return { error: 'PACT sticker PDF not available (' + r.status + ')' };
+  const stamp = process.pid + '-' + Date.now();
+  const pdf = path.join(os.tmpdir(), 'fg-label-' + stamp + '.pdf'), prn = path.join(os.tmpdir(), 'fg-label-' + stamp + '.prn');
+  fs.writeFileSync(pdf, Buffer.from(await r.arrayBuffer()));
+  const py = path.join(HERE, 'pyenv', 'Scripts', 'python.exe');
+  return new Promise((resolve) => {
+    execFile(py, [path.join(HERE, 'pdf2tspl.py'), pdf, String(job.count), String(settings.sticker_w_mm || 101.6), String(settings.sticker_h_mm || 101.6), prn],
+      { timeout: 120000, windowsHide: true }, (err, out, errOut) => {
+        let bytes = null;
+        try { if (/^OK/m.test(String(out || ''))) bytes = fs.readFileSync(prn); } catch (e) { /* below */ }
+        for (const f of [pdf, prn]) { try { fs.unlinkSync(f); } catch (e) { /* ignore */ } }
+        resolve(bytes ? { bytes } : { error: 'PACT sticker PDF not converted: ' + String(errOut || (err && err.message) || out || 'failed').trim().split('\n').pop() });
+      });
+  });
 }
 
 async function api(method, query, body) {
@@ -162,4 +189,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { stickerTspl, slipEscPos, target, printSet };
+module.exports = { stickerTspl, slipEscPos, target, printSet, pactLabelTspl };

@@ -42,3 +42,11 @@ test('values that do not match what was posted are never printed', async () => {
   assert.equal(r.ok, false);
   assert.match(r.error, /quantity differs/);
 });
+
+test('no PACT sticker PDF = nothing printed (stickers are never recreated)', async () => {
+  delete process.env.FG_PRINT_STICKERS;
+  const r = await A.printSet({ ready: true, count: 2, sticker: items, slip: [], pact_label: false, pact_label_error: 'Barcode button not found' },
+    { sticker_printer_ip: '127.0.0.1', slip_printer_ip: '127.0.0.1' });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /PACT sticker not made \(Barcode button not found\); nothing printed/);
+});

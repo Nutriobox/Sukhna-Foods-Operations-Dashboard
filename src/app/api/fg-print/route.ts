@@ -9,6 +9,7 @@
  *   GET  ?entry_id=N&file=data                    -> the checked values and layouts (JSON)
  *   GET  ?settings=1                              -> { ok, settings }
  *   GET  ?agent=jobs   (header x-print-agent-key)  -> jobs ready to print, for the print program
+ *   GET  ?agent=label&entry_id=N (agent key)        -> PACT's own sticker PDF (FG Label) the robot saved after the post
  *   POST { action:"reprint", entry_id }           -> posted challan back to print "pending" (never posts again)
  *   POST { action:"stickers", entry_id, stickers } -> change the sticker count before it is printed
  *   POST { action:"settings", settings }          -> save printer names / IPs, offsets, net weights, QR text
@@ -40,10 +41,14 @@ async function storageJson(path: string): Promise<unknown> {
 async function loadSettings(): Promise<PrintSettings> {
   return cleanSettings(await storageJson(SETTINGS_PATH)).settings;
 }
+type Sticker = { ok?: boolean; pages?: number; error?: string } | null;
+async function robotReport(ref: string): Promise<{ slip: RobotSlip; sticker: Sticker }> {
+  if (!/^DASH-FG-\d+$/.test(ref)) return { slip: null, sticker: null };
+  const j = (await storageJson(`${ref}/report.json`)) as { slip?: RobotSlip; sticker?: Sticker } | null;
+  return { slip: j && j.slip ? j.slip : null, sticker: j && j.sticker ? j.sticker : null };
+}
 async function robotSlip(ref: string): Promise<RobotSlip> {
-  if (!/^DASH-FG-\d+$/.test(ref)) return null;
-  const j = (await storageJson(`${ref}/report.json`)) as { slip?: RobotSlip } | null;
-  return j && j.slip ? j.slip : null;
+  return (await robotReport(ref)).slip;
 }
 async function rows<T>(path: string): Promise<T[] | null> {
   const r = await sb(path);
@@ -82,10 +87,25 @@ export async function GET(req: Request) {
       for (const j of jobs) {
         const d = await dataFor(j.entry_id, s);
         if (!d || !d.data.posted) continue;                      // not posted yet: nothing is printed
+        // Owner 2026-12-11: the stickers are PACT's own FG Label (PDF the robot saved after the post)
+        const st = (await robotReport(d.q.ref)).sticker;
         out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.data.ready, problems: d.data.problems, count: d.data.count,
-          values: d.data.values, sticker: stickerLayout(d.data.values, s), slip: slipLines(d.data.values) });
+          values: d.data.values, sticker: stickerLayout(d.data.values, s), slip: slipLines(d.data.values),
+          pact_label: !!(st && st.ok), pact_label_pages: st && st.ok ? st.pages || null : null,
+          pact_label_error: st && !st.ok ? st.error || "not made" : st ? null : "the robot made no PACT sticker for this receipt" });
       }
       return json({ ok: true, settings: s, jobs: out });
+    }
+
+    if (sp.get("agent") === "label") {
+      if (!agentOk(req)) return agentDeny();
+      const id = Number(sp.get("entry_id"));
+      if (!Number.isInteger(id) || id < 1) return json({ ok: false, error: "bad_input" }, 400);
+      const [q] = (await rows<QueueRow>(`${FG_QUEUE}?select=${QCOLS}&entry_id=eq.${id}`)) || [];
+      if (!q || q.status !== "done" || !q.pact_doc) return json({ ok: false, error: "not_posted" }, 409);
+      const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${q.ref}/fg-label.pdf`, { headers: sh(), cache: "no-store" });
+      if (!r.ok) return json({ ok: false, error: "no_pact_label" }, 404);
+      return new Response(Buffer.from(await r.arrayBuffer()), { headers: { "content-type": "application/pdf", "cache-control": "no-store" } });
     }
 
     const entryId = Number(sp.get("entry_id"));
