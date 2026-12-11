@@ -528,5 +528,16 @@ class LinkInfoUsedUp(unittest.TestCase):
         self.assertEqual(F.link_info_used_up(["FG1", "x", "50", "38", "0.0000", "0.0000", "Pkt"]), ("50", "38"))
 
 
+
+class StageKey(unittest.TestCase):
+    def test_ocr_forms(self):
+        for t in ("Stage 1", "stage l", "Stage I", "STAGE 1.", "Stage|1"):
+            self.assertEqual(F.stage_key(t), "STAGE 1", t)
+        self.assertEqual(F.stage_key("Stage 2"), "STAGE 2")
+        self.assertEqual(F.stage_key("Stage 12"), "STAGE 12")
+        self.assertIsNone(F.stage_key("Stages"))
+        self.assertNotEqual(F.stage_key("Stage 2"), F.stage_key("Stage 1"))
+
+
 if __name__ == "__main__":
     unittest.main()

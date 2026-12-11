@@ -705,13 +705,22 @@ def link_info(w, dlg, out_dir, log):
     log("stages offered: " + ", ".join(s for s, _ in stages))
 
     by_stage, row_pos = {}, {}
+    def open_stage(name):
+        # 2026-12-11 DASH-FG-176 (Aloo Samosa, Stage 1 + Stage 2): "Stage 1" was not read when the list
+        # was opened again -> OCR digit mix-ups (l / I / |) allowed, and one more try after a longer wait
+        for wait in (1.0, 2.0):
+            D.click(*stage_box); nap(wait)
+            pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
+            hits = [l for l in pop if stage_key(l["text"]) == stage_key(name)]
+            if len(hits) == 1:
+                D.click(*D.center(hits[0])); nap(2.5)
+                return
+            if any(re.search(r"stage", l["text"], re.I) for l in pop):
+                D.keys("{ESC}"); nap(0.8)   # the list is open: close it (Esc only then, not on Link Info)
+        raise Stop("stage %s not found when re-opening the list (read: %s)" % (name, [l["text"] for l in pop][:6]))
+
     for name, _ in stages:
-        D.click(*stage_box); nap(1.0)
-        pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
-        hit = next((l for l in pop if re.sub(r"\s+", " ", l["text"].strip()).title() == name), None)
-        if not hit:
-            D.keys("{ESC}"); raise Stop("stage %s not found when re-opening the list" % name)
-        D.click(*D.center(hit)); nap(2.5)
+        open_stage(name)
         g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
         rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
         by_stage[name] = [r["words"] for r in rows]
@@ -720,12 +729,7 @@ def link_info(w, dlg, out_dir, log):
     stage = pick_fg_stage(by_stage)
 
     # Select the FG stage again and tick its row (the "√" column sits left of Product Code).
-    D.click(*stage_box); nap(1.0)
-    pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
-    hit = next((l for l in pop if re.sub(r"\s+", " ", l["text"].strip()).title() == stage), None)
-    if not hit:
-        D.keys("{ESC}"); raise Stop("stage %s not found when re-opening the list" % stage)
-    D.click(*D.center(hit)); nap(2.5)
+    open_stage(stage)
     g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
     rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
     if len(rows) != 1:
@@ -983,6 +987,14 @@ def search_pick_confirmed(after, before, want, shown):
     if changed and batch_shown(shown, want):
         return "a new row is selected and the box shows %r" % want
     return ""
+
+
+def stage_key(t):
+    """Pure, tested. 'Stage 1' as OCR may read it ('stage l', 'Stage I', 'Stage|1') -> 'STAGE 1'; else None."""
+    m = re.fullmatch(r"\s*stage\s*\|?\s*([0-9IiLlOo|]{1,2})\s*\.?\s*", str(t or ""), re.I)
+    if not m:
+        return None
+    return "STAGE " + str(int(m.group(1).upper().translate(str.maketrans("ILO|", "1101"))))
 
 
 def link_info_used_up(words):
