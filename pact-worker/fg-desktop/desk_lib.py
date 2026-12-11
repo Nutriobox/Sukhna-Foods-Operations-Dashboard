@@ -98,8 +98,20 @@ def _to_bitmap(img):
                                                   img.width, img.height, BitmapAlphaMode.PREMULTIPLIED)
 
 
+OCR_STATS = {"n": 0, "s": 0.0}   # 2026-12-11 speed: screen-read count and seconds per run (report only)
+
+
 def ocr(left, top, right, bottom, scale=2):
     """OCR a screen box. Returns [{text, x, y, w, h, words:[{text,x,y,w,h}]}] in SCREEN pixels."""
+    t0 = time.time()
+    try:
+        return _ocr(left, top, right, bottom, scale)
+    finally:
+        OCR_STATS["n"] += 1
+        OCR_STATS["s"] += time.time() - t0
+
+
+def _ocr(left, top, right, bottom, scale):
     try:
         ensure_front()   # read PACT, not a window that covers it
     except Exception:

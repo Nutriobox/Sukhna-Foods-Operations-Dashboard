@@ -709,7 +709,10 @@ def _rect(d):
     return r.left, r.top, r.right, r.bottom
 
 
-def set_batch_allocation(w, batch, out_dir, log, row_shift=0):
+BATCH_SEARCH_FILE = os.path.join(HERE, "batch-search.txt")   # option 4 switch (off unless the file exists)
+
+
+def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False):
     """Header 'Batch Allocation *' = "Batch N" (same as the web robot's setBatch). Picking a list
     entry is a screen change only; PACT saves nothing here."""
     want = "Batch %s" % int(batch)
@@ -734,6 +737,12 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0):
         log("Batch Allocation: Expand failed (%s), clicking the arrow" % e)
         D.click(cr - 8, (ct + cb) / 2)
     nap(2.0)
+    if search:
+        # 2026-12-11 speed (option 4, opt-in; owner watches the first run): type the entry into the open
+        # list so it is filtered to it, instead of scrolling. The entry is still clicked in the list and
+        # the result must show in PACT's own selection (not only the typed text) -> checked below.
+        paste(want); nap(1.0)
+        log("Batch Allocation: typed %r into the list (search mode)" % want)
     D.shot(os.path.join(out_dir, "7a-batch-allocation-list.jpg"), w.rectangle())
     # 11:10 run: the list is a Name | Code table pop-up (screenshot 7a) whose rows UIA does not
     # expose -> read it by OCR below the box, scroll with the wheel until "Batch N" shows.
@@ -804,13 +813,18 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0):
         pass
     D.shot(os.path.join(out_dir, "7b-batch-allocation-set.jpg"), __import__("types").SimpleNamespace(
         left=int(cl) - 260, top=int(ct) - 40, right=int(cr) + 260, bottom=int(cb) + 40))
+    picked = ""
     try:
         sel = combo.element_info.element.GetCurrentPattern(dll.UIA_SelectionPatternId).QueryInterface(
             dll.IUIAutomationSelectionPattern).GetCurrentSelection()
         if sel.Length:
-            shown += " " + (sel.GetElement(0).CurrentName or "")
+            picked = sel.GetElement(0).CurrentName or ""
+            shown += " " + picked
     except Exception:
         pass
+    if search and not batch_shown(picked, want):
+        # typed text in the box would pass the OCR check by itself: in search mode PACT's selection must say it
+        raise Stop("Batch Allocation (search mode): PACT's selection is %r, expected %r (nothing saved)" % (picked, want))
     if not batch_shown(shown, want):
         raise Stop("Batch Allocation shows %r, expected %r" % (shown, want))
     log("Batch Allocation = " + want)
@@ -1750,7 +1764,6 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None):
             nap(1.0)
             D.shot(os.path.join(out_dir, "9-form-after-lot-saved.jpg"), w.rectangle())
             res["line"], _ = line_one(w)
-            res["extra_fields"] = extra_fields(w)
             log("line 1 after the lot: " + json.dumps(res["line"])[:400])
             return res
     # Close it WITHOUT saving: the icon above "Close"/"Cancel", then the label, then Esc.
@@ -1917,7 +1930,7 @@ def finish_run(res, notes, out_dir):
     return 0 if res.get("ok") else 1
 
 
-def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False):
+def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on_posted=None):
     """The PACT screens for one challan. mode: "test" (old test steps), "check" (every save step
     located and checked, nothing pressed) or "save" (armed: lot Save & Add + Save, Post).
     Returns a result dict; Stop / errors are put in it as "error"."""
@@ -1933,6 +1946,13 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False):
         log(("SAVE RUN: this run posts the FG receipt in PACT." if really else
              "TEST MODE (%s): nothing will be saved in PACT." % mode) + " Challan %s, job %s" % (row.get("ref"), row["job_name"]))
         w = D.pact_window(); w.set_focus(); nap(0.5)
+        try:   # 2026-12-11 speed (option 3): which screen size the run had (1920 = RDP tab closed)
+            import ctypes
+            u = ctypes.windll.user32
+            res["screen"] = "%dx%d" % (u.GetSystemMetrics(0), u.GetSystemMetrics(1))
+            log("screen %s, waits x%s" % (res["screen"], WAIT_SCALE))
+        except Exception:
+            pass
         if D.dialogs(w):
             # left from an earlier test run: only Link Info / Search are closed (Esc = cancel, no save)
             t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
@@ -1986,11 +2006,13 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False):
                     raise
                 res["rate_problem"] = str(e)   # check run: report it and keep checking the other steps
                 log("RATE CHECK WOULD STOP A SAVE: %s" % e)
-        res["batch_allocation"] = set_batch_allocation(w, row.get("batch") or 1, out_dir, log)
+        res["batch_allocation"] = set_batch_allocation(w, row.get("batch") or 1, out_dir, log,
+                                                       search=os.path.exists(BATCH_SEARCH_FILE))
         if mode != "test":
             res["narration"] = set_narration(w, row.get("ref") or "TEST", out_dir, log)
-        res["extra_fields_before_qty"] = extra_fields(w)
-        log("cost boxes before Qty: " + json.dumps(res["extra_fields_before_qty"]))
+        if not really:   # 2026-12-11 speed (option 8): logged only, never checked -> skipped in a real save
+            res["extra_fields_before_qty"] = extra_fields(w)
+            log("cost boxes before Qty: " + json.dumps(res["extra_fields_before_qty"]))
         res.update(set_qty_and_lot(w, qty if (qty and mode == "test") else row.get("qty"), out_dir, log, dates=dates,
                                    save=None if mode == "test" else really))
         if unitcost and mode == "test":
@@ -2001,7 +2023,11 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False):
         # Rate again on the final line (PACT may re-price after the lot), then Post.
         final = res.get("line") or {}
         if really:
-            final, _ = line_one(w)
+            # 2026-12-11 speed (option 2): the line read just after the lot (nothing typed since) is the
+            # final line; read again only when that read is missing. Same checks below.
+            final = res.get("line") if (res.get("line") or {}).get("Product Code") else None
+            if final is None:
+                final, _ = line_one(w)
             res["line_before_post"] = final
             no_lot_window = "lot_window" in res and res["lot_window"] is None
             why = pre_post_problem(final, res.get("lot_save"), row.get("qty"), no_lot_window=no_lot_window)
@@ -2016,6 +2042,13 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False):
         if really:
             res.update(ok=True, status="posted", saved=True, doc=res["post"]["doc"],
                        note="posted by the desktop robot as %s" % res["post"]["doc"])
+            if on_posted:
+                # 2026-12-11 speed (option 7): dashboard shows Posted now; clean-up and report come after
+                try:
+                    on_posted(res["doc"])
+                    res["queue_done"] = True
+                except Exception as e:
+                    log("queue update right after Post failed (done again at the end): %r" % (e,))
         else:
             res.update(ok=not res.get("rate_problem"), status="checked",
                        note="no-save check: rate, narration, lot window and Post button checked; nothing saved"
@@ -2028,6 +2061,8 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False):
         log(traceback.format_exc())
     finally:
         res["writes"] = list(WRITES)
+        res["ocr"] = {"reads": D.OCR_STATS["n"], "seconds": round(D.OCR_STATS["s"], 1)}
+        log("screen reads (OCR): %d, %.1f s" % (D.OCR_STATS["n"], D.OCR_STATS["s"]))
         try:
             if w is not None:
                 if D.dialogs(w):
@@ -2089,10 +2124,13 @@ def save_main(a):
             res.update(ok=True, status="by_hand", note=note)
             return finish_run(res, notes, out_dir)
         arm()
-        r = run_pact(held, "save", out_dir, log, to_lot=True)
+        def posted(doc):
+            A.finish(held, "done", "saved as %s (desktop robot)" % doc, doc, float(held["qty"]))
+        r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted)
         res.update(r)
         if r.get("ok") and r.get("doc"):
-            A.finish(held, "done", "saved as %s (desktop robot)" % r["doc"], r["doc"], float(held["qty"]))
+            if not r.get("queue_done"):
+                posted(r["doc"])
         else:
             err = r.get("error") or "stopped"
             if NOT_POSTED_ISSUE in err:
