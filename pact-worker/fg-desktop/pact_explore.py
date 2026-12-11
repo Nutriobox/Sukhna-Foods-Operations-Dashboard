@@ -282,6 +282,36 @@ def print_to_pdf(w, lay, D, out_dir, log):
             except Exception:
                 pass
         return None
+    def print_dialog():   # Windows' own Print window (printer, Number of copies) comes first
+        for x in list(D.dialogs(w)) + [x for h, x in _top_windows().items() if h not in before]:
+            try:
+                if any(c.element_info.automation_id == "1139" for c in x.descendants(control_type="ComboBox")):
+                    return x
+            except Exception:
+                pass
+        return None
+    pd = D.wait_until(lambda: print_dialog() or save_window(), 60, 1.0)
+    if pd is not None and not isinstance(pd, tuple):
+        res["print_window"] = _record_window(pd, D, out_dir, "6-print-window", log)
+        printer = next((c.window_text() for c in pd.descendants(control_type="ComboBox")
+                        if c.element_info.automation_id == "1139"), "")
+        try:
+            printer = printer or pd.child_window(auto_id="1139", control_type="ComboBox").selected_text()
+        except Exception:
+            pass
+        ocr = " | ".join(l["text"] for l in res["print_window"]["ocr"])
+        if PDF_PRINTER.lower() not in (str(printer) + " " + ocr).lower():
+            res["error"] = "Windows Print window shows printer %r, not %s: closed with Cancel, nothing printed" % (printer, PDF_PRINTER)
+            _close_window(pd, D, log)
+            return res
+        pb, pn = _buttons(pd)
+        j = next((k for k, (n, h) in enumerate(pn) if n.strip().lower() == "ok"), None)
+        if j is None:
+            res["error"] = "OK not found in the Windows Print window"
+            _close_window(pd, D, log)
+            return res
+        log("Windows Print window: printer %s, copies as PACT set them; OK pressed" % PDF_PRINTER)
+        _press(pb[j], D)
     got = D.wait_until(save_window, 60, 1.0)
     if not got:
         res["error"] = "no 'Save Print Output As' window within 60 s after OK"
