@@ -1001,8 +1001,10 @@ def doc_no_in(text):
 _BADGE = {}
 
 
-def doc_state(w):
-    """Doc No (prefix + number) and the status badge (Draft / Posted), read only."""
+def doc_state(w, badge_only=False):
+    """Doc No (prefix + number) and the status badge (Draft / Posted), read only.
+    badge_only (2026-12-11 speed): the wait loop after Post only needs the badge; the Doc No read
+    (UIA search of the form + OCR) took several seconds per pass."""
     badge = ""
     rx = r"\[?\s*(Draft|Posted|Approved|Saved)\s*\]?"
     b = _BADGE.get(id(w))
@@ -1023,6 +1025,8 @@ def doc_state(w):
                 _BADGE[id(w)] = d
                 break
     prefix = no = ""
+    if badge_only and badge:
+        return {"prefix": prefix, "no": no, "badge": badge}
     lab, boxes = box_by_label(w, r"^\s*Doc\s*No")
     for b in boxes:
         v = _value(b)
@@ -1459,15 +1463,29 @@ def packing_var_rows(words):
     if len(hdr) != 1:
         return []
     h = hdr[0]
-    lo, hi = h["x"] - 45, h["x"] + h["w"] + 25
     rows = []
     for c in sorted((wd for wd in words if PACK_CODE_RE.fullmatch(wd["text"].strip()) and wd["y"] > h["y"] + h["h"]),
                     key=lambda wd: wd["y"]):
         cy = c["y"] + c["h"] / 2
-        nums = [wd for wd in words if abs((wd["y"] + wd["h"] / 2) - cy) <= 8
-                and lo <= wd["x"] + wd["w"] / 2 <= hi and ind_num(wd["text"]) is not None]
-        rows.append((c["text"].strip(), ind_num(nums[0]["text"]) if len(nums) == 1 else None))
+        line = [wd for wd in words if abs((wd["y"] + wd["h"] / 2) - cy) <= 8]
+        n = var_cell(line, h)
+        rows.append((c["text"].strip(), n))
     return rows
+
+
+def var_cell(line_words, h):
+    """Pure, tested. Words of one grid row + the 'VarQty' header word -> the VarQty number, else None.
+    2026-12-11 DASH-FG-154: a long number (1,344,926.25) sticks out left of the header, so the old
+    narrow band missed it. Numbers are right-aligned: the cell is the number whose right edge is
+    nearest the header's right edge (within 40 px) and whose left part overlaps the column."""
+    right = h["x"] + h["w"]
+    nums = [wd for wd in line_words if ind_num(wd["text"]) is not None
+            and abs((wd["x"] + wd["w"]) - right) <= 40 and wd["x"] + wd["w"] >= h["x"] - 10]
+    if len(nums) == 1:
+        return ind_num(nums[0]["text"])
+    lo, hi = h["x"] - 45, h["x"] + h["w"] + 25   # the old rule, when the new one finds none / more than one
+    old = [wd for wd in line_words if lo <= wd["x"] + wd["w"] / 2 <= hi and ind_num(wd["text"]) is not None]
+    return ind_num(old[0]["text"]) if len(old) == 1 else None
 
 
 def packing_cells(words, rows):
@@ -1477,7 +1495,7 @@ def packing_cells(words, rows):
     if len(hdr) != 1:
         return []
     h = hdr[0]
-    lo, hi = h["x"] - 45, h["x"] + h["w"] + 25
+    lo, hi = h["x"] - 140, h["x"] + h["w"] + 30   # wide enough for a long number (right-aligned)
     out = []
     for code, v in rows:
         if v is not None:
@@ -1494,13 +1512,14 @@ def packing_reread_missing(words, rows, log):
     for code, (l, t, r, b) in packing_cells(words, rows):
         for sc in (3, 4, 2):
             try:
-                txt = [wd["text"] for ln in D.ocr(l, t, r, b, scale=sc) for wd in ln["words"]]
+                ws = [wd for ln in D.ocr(l, t, r, b, scale=sc) for wd in ln["words"]]
             except Exception:
                 continue
-            nums = [ind_num(x) for x in txt if ind_num(x) is not None]
-            if len(nums) == 1:
-                got[code] = nums[0]
-                log("Packing VarQty of %s re-read (zoom %s): %s" % (code, sc, nums[0]))
+            hdr = [wd for wd in words if re.fullmatch(r"Var\s*Qty", wd["text"].strip(), re.I)][0]
+            n = var_cell(ws, hdr)
+            if n is not None:
+                got[code] = n
+                log("Packing VarQty of %s re-read (zoom %s): %s" % (code, sc, n))
                 break
     return [(c, got.get(c)) for c, _ in rows]
 
@@ -1668,7 +1687,7 @@ def post_receipt(w, out_dir, log, really, batch=None):
                 log("line 1 is empty after the re-Post: PACT saved the receipt and opened a new draft")
                 blank_seen = True
                 break
-            st = doc_state(w)
+            st = doc_state(w, badge_only=True)
             if st["badge"] and not st["badge"].startswith("Draft"):
                 break
             if packed and not reposted and time.time() - packed_at > PACKED_WAIT and st["badge"].startswith("Draft"):

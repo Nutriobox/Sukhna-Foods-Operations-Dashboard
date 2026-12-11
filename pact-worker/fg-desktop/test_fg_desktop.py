@@ -425,5 +425,16 @@ class Fixes20261211(unittest.TestCase):
         self.assertTrue(l < 900 < r and t < 147 < b)
 
 
+class VarCell(unittest.TestCase):
+    def test_long_number(self):
+        W = lambda t, x, w=40: {"text": t, "x": x, "y": 170, "w": w, "h": 14}
+        h = {"text": "VarQty", "x": 900, "y": 100, "w": 50, "h": 14}
+        # long right-aligned number sticking out left of the header
+        self.assertEqual(F.var_cell([W("RM0441", 100), W("1,344,926.25", 862, 90)], h), 1344926.25)
+        # the neighbour column (right edge far from VarQty's) is not taken
+        self.assertIsNone(F.var_cell([W("RM0441", 100), W("12.00", 760, 40)], h))
+        self.assertEqual(F.var_cell([W("RM0441", 100), W("12.00", 760, 40), W("45.50", 912, 38)], h), 45.5)
+
+
 if __name__ == "__main__":
     unittest.main()
