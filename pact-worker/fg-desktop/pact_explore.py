@@ -342,9 +342,38 @@ def print_to_pdf(w, lay, D, out_dir, log):
     return res
 
 
+def explore_target():
+    """Owner 2026-12-11 "give one Apni Mandi": the receipt to look at can be named in the private bucket,
+    _robot/fg/explore-target.json {"doc": "8582"}; none = the latest saved receipt."""
+    try:
+        import jobs_sync as js
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/explore-target.json" % (js.SB_URL, BUCKET),
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+        d = json.loads(urllib.request.urlopen(req, timeout=20).read())
+        doc = str(d.get("doc") or "").strip()
+        return doc if re.fullmatch(r"\d{1,7}", doc) else None
+    except Exception:
+        return None
+
+
+def target_step(doc, target, badge):
+    """Pure, tested. After a Previous press: "stop" (this is the receipt), "on" (keep pressing) or "past"."""
+    if not target:
+        return "stop" if badge and badge != "Draft" else "on"
+    try:
+        n, t = int(doc), int(target)
+    except ValueError:
+        return "on"
+    if n == t:
+        return "stop" if badge and badge != "Draft" else "past"
+    return "past" if n < t else "on"
+
+
 def barcode_look(w, D, out_dir, log):
     """See module doc: latest saved FG receipt -> Barcode -> record -> close without printing."""
     out = {"steps": []}
+    target = explore_target()
+    out["target_doc"] = target
     try:
         import win32print
         out["default_printer"] = win32print.GetDefaultPrinter()
@@ -355,7 +384,7 @@ def barcode_look(w, D, out_dir, log):
     if not vno or not prev:
         raise RuntimeError("Doc No box / Previous arrow not found")
     R = w.rectangle()
-    for n in range(6):   # Previous: the latest saved receipt (drafts are skipped by reading the badge)
+    for n in range(40 if target else 6):   # Previous: the latest saved receipt, or the named one
         r = prev.rectangle()
         D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
         time.sleep(3)
@@ -374,10 +403,13 @@ def barcode_look(w, D, out_dir, log):
         badge = badge_of(head)
         out["steps"].append({"doc": doc, "badge": badge})
         log("Previous %d: doc %s, badge %r" % (n + 1, doc, badge))
-        if badge and badge != "Draft":
+        step = target_step(doc, target, badge)
+        if step == "stop":
             break
+        if step == "past":
+            raise RuntimeError("receipt %s not reached (now at %s %s); Barcode not pressed" % (target, doc, badge))
     else:
-        raise RuntimeError("no saved (non-draft) receipt within 6 Previous presses; Barcode not pressed")
+        raise RuntimeError("receipt %s not reached with Previous; Barcode not pressed" % (target or "(saved)"))
     out["doc"], out["badge"] = doc, badge
     D.shot(os.path.join(out_dir, "3-receipt.jpg"), R)
     bc = next((b for b in w.descendants(control_type="Button")

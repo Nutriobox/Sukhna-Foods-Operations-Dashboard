@@ -35,6 +35,14 @@ class BarcodeLook(unittest.TestCase):
         self.assertEqual(X.pdf_pages(b"<</Type /Pages /Count 2>> <</Type /Page>> <</Type/Page /X 1>>"), 2)
         self.assertEqual(X.pdf_pages(b""), 0)
 
+    def test_target_step(self):
+        self.assertEqual(X.target_step("8586", None, "Posted"), "stop")
+        self.assertEqual(X.target_step("8587", None, "Draft"), "on")
+        self.assertEqual(X.target_step("8585", "8582", "Posted"), "on")
+        self.assertEqual(X.target_step("8582", "8582", "Posted"), "stop")
+        self.assertEqual(X.target_step("8582", "8582", "Draft"), "past")
+        self.assertEqual(X.target_step("8580", "8582", "Posted"), "past")
+
     def test_badge(self):
         self.assertEqual(X.badge_of("FG Receipt from Production [Draft]"), "Draft")
         self.assertEqual(X.badge_of("FG Receipt from Production [Posted] | Doc Date"), "Posted")
