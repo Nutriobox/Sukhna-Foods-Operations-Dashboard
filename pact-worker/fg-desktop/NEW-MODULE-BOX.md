@@ -7,7 +7,7 @@ the same time and a problem in one does not stop the others.
 | Module | Code | Folder | Scheduled task | Dashboard page | Robot |
 |---|---|---|---|---|---|
 | FG receipts | `fg` | `C:\pact-fg` | PACT FG desktop watcher | FG receipts | working |
-| Secondary Packing | `sp` | `C:\pact-sp` | PACT SP desktop watcher | Stock Secondary Packing | not built yet |
+| Secondary Packing | `sp` | `C:\pact-sp` | PACT SP desktop watcher | Stock Secondary Packing (PACT: Receipt From Production on the carton job, owner 2026-12-11) | being built (2nd user `pact-sp` on the FG box) |
 | Material Return to Store | `mr` | `C:\pact-mr` | PACT MR desktop watcher | Material Return to Store | not built yet |
 
 Every module runs the same watcher from its own folder. It reports to its own robot bar on the dashboard

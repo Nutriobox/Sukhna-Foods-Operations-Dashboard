@@ -25,7 +25,8 @@ sys.path.insert(0, HERE)
 
 TARGETS = {   # module -> menu item text to open (first match wins)
     "mr": [r"^Material\s*Return\s*to\s*Store", r"Material\s*Return"],
-    "sp": [r"Secondary\s*Packing", r"Stock\s*Secondary"],
+    # owner 2026-12-11: a Secondary Packing challan is a Receipt From Production on the carton job
+    "sp": [r"^Receipts?\s*From\s*Production\s*-\s*WIP$", r"^Receipts?\s*From\s*Production$"],
     "fg": [r"^FG\s*Receipt\s*from\s*Production$"],
 }
 MAX_ELEMENTS = 3000
