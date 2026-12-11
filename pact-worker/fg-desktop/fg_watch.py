@@ -1,0 +1,420 @@
+"""FG queue watcher for the PACT desktop robot (AWS box, C:\\pact-fg).
+
+Owner 2026-12-09: "yes build the watcher and turn it on". Every POLL seconds it takes the oldest
+pending row of fg_pact_queue (website "Submit & Print" / Retry) and runs
+    fg_desktop.py --save --ref <ref>
+one challan at a time. fg_desktop.py claims the row, posts in PACT and marks it done / failed with
+a note the website shows.
+
+Kill switch: rename or delete C:\\pact-fg\\ARM_FG_DESKTOP -> the watcher idles (posts nothing) and
+fg_desktop.py refuses to save. Put the file back to resume.
+
+Safety:
+- PACT desktop (PACT.VIEW.exe) not running -> the row is failed with "open PACT on the AWS box,
+  then press Retry" (nothing claimed or typed).
+- a robot run is killed after RUN_TIMEOUT; a row left "processing" by a crashed/killed run is
+  failed with a note, so it never sits forever and is never posted twice by the watcher.
+- the watcher retries a failed row by itself only for screen-reading slips before any lot was made
+  (robot_admin.auto_retryable, at most robot_admin.AUTO_MAX times); everything else waits for the
+  website Retry.
+
+Dashboard control (owner 2026-12-10, robot_admin.py): a status heartbeat every HEARTBEAT seconds
+(also during a run), and Restart / Update / Roll back commands from the dashboard, run between challans.
+`fg_watch.py --check` only imports everything and exits 0 (used after an update).
+"""
+import datetime
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+import robot_admin as RA
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ARM_FILE = os.environ.get("FG_DESK_ARM_FILE", os.path.join(HERE, "ARM_FG_DESKTOP"))
+POLL = 3   # owner 2026-12-10 "starts working as soon as a challan arrives" (was 15 s)
+RUN_TIMEOUT = 420
+LOG = os.path.join(HERE, "fg-watch.log")
+LAST = os.path.join(HERE, "desktop-shots", "last.json")
+PY = sys.executable.replace("pythonw.exe", "python.exe")
+HEARTBEAT = 20
+LATEST_EVERY = 600
+AUTO_WAIT = 20
+
+STATE = {"started_at": None, "busy_ref": None, "busy_since": None, "last_command": None, "last_auto": None,
+         "latest": None, "latest_checked": 0, "last_job": None}
+
+
+def log(m):
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + m
+    try:
+        if os.path.exists(LOG) and os.path.getsize(LOG) > 2_000_000:
+            os.replace(LOG, LOG + ".1")
+        open(LOG, "a", encoding="utf-8").write(line + "\n")
+    except OSError:
+        pass
+
+
+def sb(method, path, body=None):
+    os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, ".env.local"))
+    sys.path.insert(0, HERE)
+    import jobs_sync as js
+    return js.sb(method, path, body)
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def pick(rows):
+    """Pure, tested. Oldest pending row (lowest id) from a list of queue rows, else None."""
+    p = [r for r in rows or [] if r.get("status") == "pending" and r.get("ref")]
+    return min(p, key=lambda r: r.get("id") or 0) if p else None
+
+
+CONFIRM_TAG = "receipt number to confirm:"   # same text as fg_desktop.CONFIRM_TAG
+CONFIRM_EVERY = 120   # s between checks of PACT's FG receipt list (synced from PACT every ~30 min)
+
+
+def confirm_range(note):
+    """Pure, tested. Queue note '... receipt number to confirm: 26-27/8553-8554 ...' -> (prefix, 8553, 8554)."""
+    import re
+    m = re.search(re.escape(CONFIRM_TAG) + r"\s*(\d{2}-\d{2}/)(\d+)(?:-(\d+))?", str(note or ""))
+    if not m:
+        return None
+    lo = int(m.group(2))
+    return m.group(1), lo, int(m.group(3) or lo)
+
+
+def doc_num(doc):
+    import re
+    m = re.search(r"(\d+)\s*$", str(doc or ""))
+    return int(m.group(1)) if m else None
+
+
+def pick_confirmed(rng, qty, entries, taken):
+    """Pure, tested. PACT FG receipt entries of the job + batch -> the one doc in the range with the
+    challan qty that no other challan has; None when not exactly one."""
+    _, lo, hi = rng
+    hits = [e.get("doc") for e in entries or []
+            if doc_num(e.get("doc")) is not None and lo <= doc_num(e.get("doc")) <= hi
+            and abs(float(e.get("qty") or 0) - float(qty or 0)) < 1e-6 and doc_num(e.get("doc")) not in taken]
+    return hits[0] if len(hits) == 1 else None
+
+
+def held_keys(rows):
+    """Pure, tested. Unconfirmed saved rows -> {(job name upper, batch)}: new challans of these wait."""
+    return {((r.get("job_name") or "").strip().upper(), int(r.get("batch") or 0)) for r in rows or []}
+
+
+def pick_free(rows, held):
+    """Pure, tested. Oldest pending row whose job + batch is not waiting for a receipt number."""
+    return pick([r for r in rows or [] if ((r.get("job_name") or "").strip().upper(), int(r.get("batch") or 0)) not in held])
+
+
+def unconfirmed():
+    return sb("GET", "fg_pact_queue?select=id,ref,job_name,batch,qty,note&status=eq.done&pact_doc=is.null"
+                     "&note=like.*%s*" % CONFIRM_TAG.replace(" ", "%20").replace(":", "")) or []
+
+
+def confirm_numbers():
+    """2026-12-11 (DASH-FG-153 / 155): a receipt the robot saved whose number was not read for sure is
+    'done' with a number range; fill in the exact number from PACT's FG receipt list (pact_fg_receipts)."""
+    import urllib.parse
+    for r in unconfirmed():
+        rng = confirm_range(r.get("note"))
+        if not rng:
+            continue
+        recs = sb("GET", "pact_fg_receipts?select=entries&batch_no=eq.%d&job_name=eq.%s"
+                  % (int(r["batch"]), urllib.parse.quote(r["job_name"].strip()))) or []
+        entries = [e for x in recs for e in (x.get("entries") or [])]
+        taken = {doc_num(q.get("pact_doc")) for q in sb("GET", "fg_pact_queue?select=pact_doc&pact_doc=not.is.null&batch=eq.%d"
+                                                         % int(r["batch"])) or []}
+        doc = pick_confirmed(rng, r.get("qty"), entries, taken)
+        if doc:
+            note = r["note"].replace(CONFIRM_TAG, "receipt number confirmed from PACT:") + " -> " + doc
+            sb("PATCH", "fg_pact_queue?id=eq.%d&status=eq.done&pact_doc=is.null" % int(r["id"]),
+               {"pact_doc": doc, "note": note[:900], "updated_at": now_iso()})
+            log("%s: receipt number confirmed from PACT: %s" % (r["ref"], doc))
+
+
+def pact_running():
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq PACT.VIEW.exe", "/NH"],
+                         capture_output=True, text=True, creationflags=0x08000000).stdout
+    return "PACT.VIEW" in out
+
+
+def session_state(text, sid):
+    """Pure, tested. `query session` output -> STATE word ("Active", "Disc", "Conn") of session id `sid`."""
+    for line in (text or "").splitlines():
+        parts = line.lstrip(">").split()
+        for i, p in enumerate(parts):
+            if p == str(sid) and i + 1 < len(parts):
+                return parts[i + 1]
+    return None
+
+
+def ensure_desktop():
+    """2026-12-09 08:52 run: closing the Remote Desktop tab disconnects this session and pywinauto then has
+    "no active desktop". A disconnected session is moved to the box's console (tscon), which keeps it
+    live and unlocked with nobody connected. An Active session (someone watching) is left alone."""
+    import ctypes
+    sid = ctypes.c_ulong()
+    ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid))
+    out = subprocess.run(["query", "session"], capture_output=True, text=True, creationflags=0x08000000).stdout
+    st = session_state(out, sid.value)
+    if st and st.lower().startswith("disc"):
+        r = subprocess.run(["tscon", str(sid.value), "/dest:console"], capture_output=True, text=True,
+                           creationflags=0x08000000)
+        log("session %s was %s -> tscon to console (rc %s %s)" % (sid.value, st, r.returncode, (r.stderr or r.stdout).strip()[:200]))
+        time.sleep(4)
+
+
+def fail(ref, note, only_status):
+    sb("PATCH", "fg_pact_queue?ref=eq.%s&status=eq.%s" % (ref, only_status),
+       {"status": "failed", "note": note, "finished_at": now_iso()})
+
+
+def run_one(row):
+    ref = row["ref"]
+    if not pact_running():
+        log("%s: PACT desktop not open -> failed (nothing done)" % ref)
+        fail(ref, "PACT desktop app is not open on the AWS box: open and log in to PACT there, then press Retry (nothing done)", "pending")
+        return
+    try:
+        ensure_desktop()
+    except Exception as e:
+        log("ensure_desktop error: %r" % (e,))
+    log("%s: start (%s batch %s qty %s)" % (ref, row.get("job_name"), row.get("batch"), row.get("qty")))
+    t0 = time.time()
+    try:
+        p = subprocess.run([PY, os.path.join(HERE, "fg_desktop.py"), "--save", "--ref", ref], cwd=HERE,
+                           capture_output=True, text=True, timeout=RUN_TIMEOUT, creationflags=0x08000000)
+        out = (p.stdout or "").strip().splitlines()
+        last = out[-1] if out else ""
+        try:
+            os.makedirs(os.path.dirname(LAST), exist_ok=True)
+            open(LAST, "w", encoding="utf-8").write(last or (p.stderr or "")[-4000:])
+        except OSError:
+            pass
+        try:
+            res = json.loads(last)
+            log("%s: end in %.0fs ok=%s saved=%s %s" % (ref, time.time() - t0, res.get("ok"), res.get("saved"),
+                                                         res.get("doc") or res.get("error") or ""))
+        except ValueError:
+            log("%s: end in %.0fs, no result line; stderr: %s" % (ref, time.time() - t0, (p.stderr or "")[-500:]))
+    except subprocess.TimeoutExpired:
+        log("%s: robot killed after %ss" % (ref, RUN_TIMEOUT))
+    # a row still "processing" here means the robot died or was killed mid-run
+    st = (sb("GET", "fg_pact_queue?select=status&ref=eq.%s" % ref) or [{}])[0].get("status")
+    if st == "processing":
+        log("%s: left processing -> failed" % ref)
+        fail(ref, "PACT robot stopped mid-run: check PACT on the AWS box (an unsaved draft may be open), then press Retry", "processing")
+
+
+def after_run(ref):
+    """Auto-fix: a screen-reading slip before any lot was made -> back to pending (at most AUTO_MAX times)."""
+    row = (sb("GET", "fg_pact_queue?select=status,note,pact_doc&ref=eq.%s" % ref) or [{}])[0]
+    STATE["last_job"] = {"ref": ref, "status": row.get("status"), "doc": row.get("pact_doc"), "at": now_iso()}
+    if row.get("status") != "failed" or not RA.auto_retryable(row.get("note")):
+        return
+    n = int(RA.auto_counts().get(ref) or 0)
+    if n >= RA.AUTO_MAX:
+        log("%s: auto-retry limit reached (%d); waits for Retry on the website" % (ref, n))
+        return
+    time.sleep(AUTO_WAIT)
+    n = RA.auto_bump(ref)
+    note = RA.auto_note(n, row.get("note"))
+    sb("PATCH", "fg_pact_queue?ref=eq.%s&status=eq.failed" % ref,
+       {"status": "pending", "note": note, "updated_at": now_iso()})
+    STATE["last_auto"] = {"ref": ref, "n": n, "at": now_iso(), "why": (row.get("note") or "")[:200]}
+    log("%s: %s" % (ref, note))
+
+
+def status_doc():
+    return {
+        "robot": "lightsail", "module": RA.MODULE, "host": os.environ.get("COMPUTERNAME", ""), "pid": os.getpid(), "started_at": STATE["started_at"], "last_seen": now_iso(),
+        "armed": os.path.exists(ARM_FILE), "pact_open": pact_running(),
+        "busy_ref": STATE["busy_ref"], "busy_since": STATE["busy_since"],
+        "version": RA.version(), "latest": STATE["latest"],
+        "last_command": STATE["last_command"], "last_auto": STATE["last_auto"], "last_job": STATE["last_job"],
+    }
+
+
+def heartbeat_loop():
+    while True:
+        try:
+            if time.time() - STATE["latest_checked"] > LATEST_EVERY:
+                STATE["latest_checked"] = time.time()
+                try:
+                    sha, when = RA.latest_sha()
+                    STATE["latest"] = {"sha": sha, "date": when, "checked_at": now_iso()}
+                except Exception as e:
+                    log("GitHub latest check failed: %r" % (e,))
+            RA.put_json(RA.STATUS_PATH, status_doc())
+        except Exception as e:
+            log("heartbeat error: %r" % (e,))
+        time.sleep(HEARTBEAT)
+
+
+def restart(mutex):
+    """Start a fresh watcher (same Python, same session) and exit. The mutex is released first."""
+    import ctypes
+    log("restart: starting a new watcher, this one (pid %s) exits" % os.getpid())
+    try:
+        RA.put_json(RA.STATUS_PATH, dict(status_doc(), restarting=True))
+    except Exception:
+        pass
+    ctypes.windll.kernel32.CloseHandle(mutex)
+    subprocess.Popen([sys.executable, os.path.join(HERE, "fg_watch.py"), "--wait-mutex"], cwd=HERE,
+                     creationflags=0x00000008 | 0x00000200, close_fds=True)   # DETACHED | NEW_GROUP
+    os._exit(0)
+
+
+CMD_RESULT = os.path.join(HERE, "last-command-result.json")
+
+
+def set_command(doc):
+    """Keep the last dashboard command's result on disk, so it is still reported after a restart."""
+    STATE["last_command"] = doc
+    try:
+        json.dump(doc, open(CMD_RESULT, "w", encoding="utf-8"))
+    except OSError:
+        pass
+
+
+def handle_command(mutex):
+    try:
+        last = open(RA.LAST_CMD_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        last = ""
+    got = RA.new_command(RA.get_json(RA.COMMAND_PATH), last)
+    if not got:
+        return
+    cid, cmd = got
+    open(RA.LAST_CMD_FILE, "w", encoding="utf-8").write(cid)   # each command runs once, even across restarts
+    log("dashboard command %s (%s)" % (cmd, cid))
+    set_command({"id": cid, "cmd": cmd, "at": now_iso(), "result": "running"})
+    try:
+        RA.put_json(RA.STATUS_PATH, status_doc())
+    except Exception:
+        pass
+    ok, msg, again = True, "", False
+    try:
+        if cmd == "restart":
+            msg, again = "restarted", True
+        elif cmd == "update":
+            again, msg = RA.do_update(PY, log)
+        elif cmd == "rollback":
+            again, msg = RA.do_rollback(PY, log)
+        elif cmd == "explore":
+            # read-only walk of this module's PACT screen (pact_explore.py): nothing typed or saved
+            p = subprocess.run([PY, os.path.join(HERE, "pact_explore.py"), "--module", RA.MODULE], cwd=HERE,
+                               capture_output=True, text=True, timeout=900, creationflags=0x08000000)
+            out = (p.stdout or "").strip().splitlines()
+            msg = out[-1] if out else "explore ended without a result: " + (p.stderr or "")[-300:]
+            ok = p.returncode == 0
+    except Exception as e:
+        ok, msg = False, "%s failed, old code kept: %s" % (cmd, str(e)[:500])
+    log("dashboard command %s: %s" % (cmd, msg))
+    set_command({"id": cid, "cmd": cmd, "at": now_iso(), "ok": ok, "result": msg})
+    if again:
+        restart(mutex)
+    try:
+        RA.put_json(RA.STATUS_PATH, status_doc())
+    except Exception:
+        pass
+
+
+def mutex_name(module):
+    """Pure, tested. One watcher per module per box (owner 2026-12-10: a Windows user per module);
+    fg keeps its old name so an old FG watcher and a new one still exclude each other."""
+    return r"Global\PactFgDesktopWatcher" if module == "fg" else r"Global\PactDesktopWatcher-" + module
+
+
+def single_instance(wait=0):
+    """2026-12-10 Lightsail box: an old watcher from the EC2 copy and the new task ran together; both
+    took the same challan and one marked it failed. A named Windows mutex allows only one watcher."""
+    import ctypes
+    k = ctypes.windll.kernel32
+    t0 = time.time()
+    while True:
+        h = k.CreateMutexW(None, False, mutex_name(RA.MODULE))
+        err = k.GetLastError()
+        if err != 183 or time.time() - t0 > wait:
+            break
+        k.CloseHandle(h)   # --wait-mutex (restart): the old watcher is still exiting
+        time.sleep(1)
+    if err == 183:   # ERROR_ALREADY_EXISTS
+        log("another watcher for this module is already running: this one exits (pid %s)" % os.getpid())
+        sys.exit(0)
+    return h
+
+
+def main():
+    if "--check" in sys.argv:
+        print(json.dumps({"ok": True, "version": RA.version()}))
+        return
+    mutex = single_instance(wait=30 if "--wait-mutex" in sys.argv else 0)
+    STATE["started_at"] = now_iso()
+    try:
+        STATE["last_command"] = json.load(open(CMD_RESULT, encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    log("watcher start (pid %s, poll %ss, arm file %s, version %s)" % (os.getpid(), POLL, ARM_FILE,
+                                                                        RA.short(RA.version().get("sha")) or "?"))
+    threading.Thread(target=heartbeat_loop, daemon=True).start()
+    idle_said = False
+    while True:
+        try:
+            handle_command(mutex)
+        except Exception as e:
+            log("command error: %r" % (e,))
+        try:
+            if RA.MODULE != "fg":
+                # owner 2026-12-10 "one box per module": a Secondary Packing / Material Return box
+                # (module.txt) reports status and takes dashboard commands, but never takes FG challans
+                if not idle_said:
+                    log("module %s: no robot for this module yet, FG queue not read" % RA.MODULE)
+                    idle_said = True
+                time.sleep(POLL)
+                continue
+            if not os.path.exists(ARM_FILE):
+                if not idle_said:
+                    log("arm file missing: paused (nothing posted)")
+                    idle_said = True
+                time.sleep(POLL)
+                continue
+            if idle_said:
+                log("arm file present: running")
+                idle_said = False
+            if time.time() - STATE.get("confirmed_at", 0) > CONFIRM_EVERY:
+                STATE["confirmed_at"] = time.time()
+                try:
+                    confirm_numbers()
+                except Exception as e:
+                    log("receipt number check: %r" % (e,))
+            held = held_keys(unconfirmed())
+            pend = sb("GET", "fg_pact_queue?select=id,ref,status,job_name,batch,qty&status=eq.pending&order=id.asc&limit=20")
+            row = pick_free(pend, held)
+            if not row and pick(pend) and not STATE.get("held_said"):
+                log("pending challan waits: its job + batch has a saved receipt whose number is not confirmed yet")
+                STATE["held_said"] = True
+            if row:
+                STATE["held_said"] = False
+                STATE["busy_ref"], STATE["busy_since"] = row["ref"], now_iso()
+                try:
+                    run_one(row)
+                finally:
+                    STATE["busy_ref"] = STATE["busy_since"] = None
+                after_run(row["ref"])
+                continue
+        except Exception as e:  # network blip etc.: log and keep watching
+            log("error: %r" % (e,))
+        time.sleep(POLL)
+
+
+if __name__ == "__main__":
+    main()

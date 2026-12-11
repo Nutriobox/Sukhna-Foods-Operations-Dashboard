@@ -1,0 +1,70 @@
+import os, sys, unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import robot_admin as RA
+
+
+class AutoRetry(unittest.TestCase):
+    def test_retry_reading_slips(self):
+        for n in [
+            "lot window: Batch Number box read as [] (expected one FG lot number; nothing saved)",   # DASH-FG-151
+            "lot window: Save & Add / Save buttons not read (nothing saved)",
+            "lot window Manufactury Date shows '1012/2026', expected 10/12/2026 (nothing saved)",
+            "Search window did not open after clicking Pending List",
+            "Link Info did not open after the Search pick",
+            "Batch Allocation shows 'Batch 10', expected 'Batch 1'",
+            "Narration shows '', expected 'Entered by AI - DASH-FG-9' (nothing saved)",
+            "auto-retry 1 of 2 (robot tries again by itself) after: Link Info: Ok not read",
+        ]:
+            self.assertTrue(RA.auto_retryable(n), n)
+
+    def test_never_retry(self):
+        for n in [
+            None, "", "retry requested",
+            "POSTED? check PACT: PACT asked 'Warning | Stock becomes negative ...' after Post",   # DASH-FG-146
+            "NOT posted: line 1 Qty is 22, not the challan qty 2 (nothing saved for the receipt)",   # DASH-FG-147
+            "lot FN0024/07122601 created, PACT closed the lot window, but x; receipt NOT posted",
+            "lot window already lists 1 lot(s) ['FN0024/07122601']; a person checks this batch (nothing saved)",
+            "Post button found 2 times by UIA, 0 by OCR (expected 1; nothing posted)",
+            "FG line rate is '0' for FG0069: PACT has no cost yet (material issue posted?); nothing saved",
+            "PACT desktop app is not open on the AWS box: open and log in to PACT there, then press Retry (nothing done)",
+            "PACT robot stopped mid-run: check PACT on the AWS box (an unsaved draft may be open), then press Retry",
+            "entered by hand in PACT as FGRN-26-27/8463; not posted by the robot",
+        ]:
+            self.assertFalse(RA.auto_retryable(n), n)
+
+    def test_note(self):
+        self.assertTrue(RA.auto_note(1, "Link Info: Ok not read").startswith("auto-retry 1 of 2"))
+
+
+class Module(unittest.TestCase):
+    def test_module(self):
+        self.assertEqual(RA.module_name("sp\n"), "sp")
+        self.assertEqual(RA.module_name("MR"), "mr")
+        self.assertEqual(RA.module_name(""), "fg")
+        self.assertEqual(RA.module_name("../x"), "fg")
+        self.assertTrue(RA.STATUS_PATH.startswith("_robot/"))
+
+
+class Commands(unittest.TestCase):
+    def test_new_command(self):
+        self.assertEqual(RA.new_command({"id": "a1", "cmd": "restart"}, ""), ("a1", "restart"))
+        self.assertEqual(RA.new_command({"id": "a2", "cmd": "update"}, "a1"), ("a2", "update"))
+        self.assertIsNone(RA.new_command({"id": "a1", "cmd": "restart"}, "a1"))   # already run
+        self.assertIsNone(RA.new_command({"id": "a3", "cmd": "format c:"}, ""))
+        self.assertIsNone(RA.new_command(None, ""))
+        self.assertIsNone(RA.new_command({"cmd": "restart"}, ""))
+
+    def test_files(self):
+        self.assertEqual(RA.raw_url("abc", "pact-worker/x.py"),
+                         "https://raw.githubusercontent.com/Nutriobox/Sukhna-Foods-Operations-Dashboard/abc/pact-worker/x.py")
+        self.assertNotIn(".env.local", RA.FILES)
+        self.assertNotIn("jobs_sync.py", RA.FILES)
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        if not os.path.isdir(os.path.join(root, "pact-worker")):
+            return   # on the robot box (no repo checkout): nothing to compare
+        for name, rp in RA.FILES.items():   # every file the update downloads exists in this repo
+            self.assertTrue(os.path.exists(os.path.join(root, rp)), rp)
+
+
+if __name__ == "__main__":
+    unittest.main()

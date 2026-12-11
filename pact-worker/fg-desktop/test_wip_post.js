@@ -301,4 +301,14 @@ t('FG lot window (batch): FN0024/07122601 lot only when win.fg', () => {
   assert.strictEqual(G.lotWindowAllows(req('GET', u([0, false, 'FN0024/07122601', '05/Dec/2026', '04/Jun/2027'])), HOST, w(true)), false); // other expiry
 });
 
+t('FG lot list: same lot no. or same challan -> stop (by hand); otherwise go on', () => {
+  const lots = { 'FN0056/08122601': { ref: 'DASH-FG-90', job: 'CHILLI LIME', at: '2026-12-08T05:25:41Z' } };
+  assert.strictEqual(W.fgLotConflict(lots, 'DASH-FG-90', null).why, 'same-challan');
+  assert.strictEqual(W.fgLotConflict(lots, 'DASH-FG-91', 'FN0056/08122601').why, 'same-lot');
+  assert.strictEqual(W.fgLotConflict(lots, 'DASH-FG-91', 'FN0056/09122601'), null);
+  assert.strictEqual(W.fgLotConflict({}, 'DASH-FG-90', 'FN0056/08122601'), null);
+  assert.strictEqual(W.fgLotConflict(lots, '', null), null);
+  assert.match(W.fgLotStopText(W.fgLotConflict(lots, 'DASH-FG-91', 'FN0056/08122601')), /by hand.*FN0056\/08122601.*nothing saved/);
+});
+
 console.log(n + ' passed');

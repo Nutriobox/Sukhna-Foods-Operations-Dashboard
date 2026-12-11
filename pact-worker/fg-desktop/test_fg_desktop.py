@@ -1,0 +1,543 @@
+"""Tests for the pure parts of fg_desktop.py (no PACT, no screen). Run: python -m unittest test_fg_desktop"""
+import sys
+import types
+import unittest
+
+# fg_desktop imports desk_lib (pywinauto/Pillow, Windows only): stub it for these pure tests.
+sys.modules.setdefault("desk_lib", types.SimpleNamespace(SHOTS="."))
+import fg_desktop as F  # noqa: E402
+
+
+def line(text, x, y, words=None):
+    ws = words or [{"text": t, "x": x + i * 60, "y": y, "w": 50, "h": 12} for i, t in enumerate(text.split())]
+    return {"text": text, "x": x, "y": y, "w": 300, "h": 12, "words": ws}
+
+
+class PickStage(unittest.TestCase):
+    def test_one_fg_stage(self):
+        self.assertEqual(F.pick_fg_stage({"Stage 1": [["WP0047", "Aloo"]], "Stage 2": [["FG0069", "Pizza"]]}), "Stage 2")
+
+    def test_fgo_code(self):
+        self.assertEqual(F.pick_fg_stage({"Stage 1": [["FGO827", "x"]]}), "Stage 1")
+
+    def test_none_or_two_stops(self):
+        with self.assertRaises(F.Stop):
+            F.pick_fg_stage({"Stage 1": [["WP0047"]]})
+        with self.assertRaises(F.Stop):
+            F.pick_fg_stage({"Stage 1": [["FG0001"]], "Stage 2": [["FG0002"]]})
+
+    def test_fg_stage_with_two_rows_stops(self):
+        with self.assertRaises(F.Stop):
+            F.pick_fg_stage({"Stage 3": [["FG0001"], ["FG0002"]]})
+
+
+class GridRows(unittest.TestCase):
+    def test_rows_by_code_column(self):
+        lines = [line("1 FG0069 Pizza Base 10 Pkt", 40, 200,
+                      [{"text": "1", "x": 40, "y": 200, "w": 8, "h": 12}, {"text": "FG0069", "x": 100, "y": 200, "w": 50, "h": 12},
+                       {"text": "Pizza", "x": 220, "y": 200, "w": 40, "h": 12}]),
+                 line("Product Code", 100, 150)]
+        rows = F.grid_rows(lines, 180, 300, 80, 190)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["words"][0], "FG0069")
+
+    def test_outside_band_ignored(self):
+        lines = [line("FG0069 x", 100, 400)]
+        self.assertEqual(F.grid_rows(lines, 180, 300, 80, 190), [])
+
+
+class Forbidden(unittest.TestCase):
+    def test_never_presses_writing_buttons(self):
+        for b in ("Post", "Post & Print", "Submit", "Approve", "Save", "Save & Barcode", "Delete", "Add Rows", "Ok", "0k"):
+            with self.assertRaises(F.Stop, msg=b):
+                F.press(1, 1, b)
+
+
+class SearchHit(unittest.TestCase):
+    def setUp(self):
+        F.D.norm = lambda s: " ".join(str(s or "").upper().split())
+
+    def row(self, y, code, name):
+        ws = [{"text": "NO", "x": 60, "y": y, "w": 20, "h": 12}, {"text": code, "x": 110, "y": y, "w": 60, "h": 12}]
+        ws += [{"text": t, "x": 300 + i * 50, "y": y, "w": 45, "h": 12} for i, t in enumerate(name.split())]
+        return {"text": " ".join(w["text"] for w in ws), "x": 60, "y": y, "w": 500, "h": 12, "words": ws}
+
+    def test_one_row_by_code_and_name(self):
+        lines = [self.row(200, "A003711", "SHAHI PANEER GRAVY - APNI..."), self.row(220, "A003712", "PIZZA BASE")]
+        self.assertEqual(F.search_hit(lines, "A003711", "SHAHI PANEER GRAVY - APNI MANDI (1 KG) 07-12-2026 2-BATCH", 150)["text"], "A003711")
+
+    def test_ocr_ai_as_a1(self):
+        lines = [self.row(200, "A003781", "Created by A1 - WHOLE WHEAT R...")]
+        F.search_hit(lines, "A003781", "Created by AI - WHOLE WHEAT ROTI 07-12-2026 2BATCH", 150)
+
+    def test_wrong_name_or_count_stops(self):
+        with self.assertRaises(F.Stop):
+            F.search_hit([self.row(200, "A003711", "PIZZA BASE")], "A003711", "SHAHI PANEER GRAVY", 150)
+        with self.assertRaises(F.Stop):
+            F.search_hit([self.row(200, "A003712", "SHAHI PANEER")], "A003711", "SHAHI PANEER GRAVY", 150)
+        with self.assertRaises(F.Stop):
+            F.search_hit([self.row(200, "A003711", "SHAHI PANEER GRAVY"), self.row(220, "A003711", "SHAHI PANEER GRAVY")], "A003711", "SHAHI PANEER GRAVY", 150)
+
+    def test_name_in_separate_ocr_line(self):
+        code = {"text": "A003711", "x": 110, "y": 200, "w": 60, "h": 12}
+        name = [{"text": t, "x": 300 + i * 50, "y": 201, "w": 45, "h": 12} for i, t in enumerate("SHAHI PANEER GRAVY".split())]
+        other = [{"text": "PIZZA", "x": 300, "y": 230, "w": 45, "h": 12}]
+        lines = [{"text": "A003711", "x": 110, "y": 200, "w": 60, "h": 12, "words": [code]},
+                 {"text": "SHAHI PANEER GRAVY", "x": 300, "y": 201, "w": 150, "h": 12, "words": name},
+                 {"text": "PIZZA", "x": 300, "y": 230, "w": 45, "h": 12, "words": other}]
+        self.assertIs(F.search_hit(lines, "A003711", "SHAHI PANEER GRAVY - APNI MANDI", 150), code)
+
+    def test_header_row_ignored(self):
+        with self.assertRaises(F.Stop):
+            F.search_hit([self.row(100, "A003711", "SHAHI PANEER GRAVY")], "A003711", "SHAHI PANEER GRAVY", 150)
+
+
+class BatchKey(unittest.TestCase):
+    def test_ocr_digits(self):
+        self.assertEqual(F.batch_key("Batch I"), "BATCH 1")
+        self.assertEqual(F.batch_key("Batch II"), "BATCH 11")
+        self.assertEqual(F.batch_key("Batch 13."), "BATCH 13")
+        self.assertEqual(F.batch_key("batch 2"), "BATCH 2")
+        self.assertEqual(F.batch_key("Batch 10"), "BATCH 10")
+
+    def test_not_a_batch(self):
+        self.assertIsNone(F.batch_key("batch -23"))
+        self.assertIsNone(F.batch_key("21."))
+        self.assertIsNone(F.batch_key("Name"))
+
+
+class BatchShown(unittest.TestCase):
+    def test_batch_shown(self):
+        self.assertTrue(F.batch_shown(" Batch 2 System.Data.DataRowView", "Batch 2"))
+        self.assertTrue(F.batch_shown("patch 2", "Batch 2"))
+        self.assertTrue(F.batch_shown("Batch I", "Batch 1"))
+        self.assertFalse(F.batch_shown("patch   System.Data.DataRowView", "Batch 2"))   # 08:29 run: digit lost
+        self.assertFalse(F.batch_shown("Batch 10", "Batch 1"))
+        self.assertFalse(F.batch_shown("Batch 12", "Batch 2"))
+        self.assertFalse(F.batch_shown("Batch 2", "Batch 12"))
+
+
+class LotOnLine(unittest.TestCase):
+    def test_lot_on_line(self):
+        self.assertIsNone(F.lot_on_line({"BatchNo": "FN0628/09122601", "Qty": "1.0000"}, "FN0628/09122601", 1))
+        self.assertIsNone(F.lot_on_line({"BatchNo": "FNO628/09122601", "Qty": "4"}, "FN0628/09122601", 4))
+        self.assertIn("BatchNo", F.lot_on_line({"BatchNo": "", "Qty": "1"}, "FN0628/09122601", 1))
+        self.assertIn("BatchNo", F.lot_on_line({}, "FN0628/09122601", 1))
+        self.assertIn("Qty", F.lot_on_line({"BatchNo": "FN0628/09122601", "Qty": "2"}, "FN0628/09122601", 1))
+
+
+class SearchBox(unittest.TestCase):
+    def test_search_box_at(self):
+        wd = lambda t, x, y: {"text": t, "x": x, "y": y, "w": 50, "h": 14}
+        at = F.search_box_at([wd("Batch", 100, 300), wd("Contains", 200, 300), wd("Search", 500, 302)])
+        self.assertTrue(at and 250 < at[0] < 500 and 300 <= at[1] <= 314)
+        self.assertIsNone(F.search_box_at([wd("Contains", 200, 300)]))
+        self.assertEqual(F.search_box_at([wd("Search", 764, 334)]), (694, 341))
+        self.assertIsNone(F.search_box_at([wd("Contains", 200, 300), wd("Search", 500, 400)]))
+
+
+class ExistingLot(unittest.TestCase):
+    wd = staticmethod(lambda t, x, y, w=40, h=10: {"text": t, "x": x, "y": y, "w": w, "h": h})
+
+    def test_grid_cell(self):
+        W = self.wd
+        qh = W("Quantity", 390, 291)
+        words = [W("Batch", 200, 270), W("Number", 245, 270), W("Batch", 245, 291), W("Number", 280, 291),
+                 qh, W("1", 210, 301, 5, 9), W("2", 210, 312, 5, 9)]
+        self.assertEqual(F.lot_grid_cell(words, qh), (275, 305.5))
+        self.assertIsNone(F.lot_grid_cell([qh], qh))
+
+    def test_lot_in_list(self):
+        W = self.wd
+        ws = [W("FG0889/18072601", 230, 313), W("FGO889/20072601", 230, 324), W("FGC889/09122601", 230, 335)]
+        self.assertIs(F.lot_in_list(ws, "FG0889/09122601"), ws[2])
+        self.assertIsNone(F.lot_in_list(ws, "FG0889/10122601"))
+
+    def test_saved_doc(self):
+        self.assertEqual(F.saved_doc("x | Saved as FGRN-26-27/8461 [Posted] | 26-27/ 8462"), "FGRN-26-27/8461")
+        self.assertIsNone(F.saved_doc("FG Receipt | 26-27/ 8462 | Draft"))
+
+
+class PrePost(unittest.TestCase):
+    def test_pre_post(self):
+        ok = {"lot": "FG0889/09122601", "saved": True}
+        self.assertIsNone(F.pre_post_problem({"Qty": "2"}, ok, 2))
+        self.assertIsNone(F.pre_post_problem({"Qty": "2.000", "BatchNo": "FG0889/09122601"}, ok, "2"))
+        self.assertIn("not the challan qty", F.pre_post_problem({"Qty": "143"}, ok, 2))
+        self.assertIn("no lot", F.pre_post_problem({"Qty": "2"}, None, 2))
+        self.assertIn("BatchNo", F.pre_post_problem({"Qty": "2", "BatchNo": "FG0889/10122601"}, ok, 2))
+        self.assertIn("not a number", F.pre_post_problem({"Qty": ""}, ok, 2))
+
+
+class LotDates(unittest.TestCase):
+    def test_shelf_life(self):
+        t = {"FGO611": 180, "FG0069": 90, "BAD": "x", "NEG": -1}
+        self.assertEqual(F.shelf_life("FGO611", t), 180)
+        self.assertEqual(F.shelf_life(" FG0069 ", t), 90)
+        for c in ("FG0001", "BAD", "NEG", "", None):
+            self.assertIsNone(F.shelf_life(c, t))
+
+    def test_dates(self):
+        self.assertEqual(F.lot_dates("2026-12-07", 180), ("07/12/2026", "05/06/2027"))
+        self.assertEqual(F.lot_dates("2026-12-07T00:00:00", 0), ("07/12/2026", "07/12/2026"))
+        with self.assertRaises(F.Stop):
+            F.lot_dates(None, 180)
+
+    def test_date_shown(self):
+        self.assertTrue(F.date_shown("07/12/2026", "07/12/2026"))
+        self.assertTrue(F.date_shown("O7-I2-2O26 15", "07/12/2026"))
+        self.assertFalse(F.date_shown("Show Calendar 15", "07/12/2026"))
+        self.assertFalse(F.date_shown("08/12/2026", "07/12/2026"))
+
+
+class SaveSteps(unittest.TestCase):
+    def tearDown(self):
+        F.ARMED = False
+        F.ALLOWED.clear()
+
+    def test_armed_allows_each_button_once(self):
+        clicks = []
+        F.D.click = lambda x, y, double=False: clicks.append((x, y))
+        F.arm()
+        F.press(1, 1, "Save & Add")
+        F.press(1, 1, "Save")
+        F.press(1, 1, "Post")
+        F.press(1, 1, "Post")      # owner 2026-12-09: Post again after the packing Ok (at most twice)
+        self.assertEqual(len(clicks), 4)
+        for b in ("Save & Add", "Save", "Post"):
+            with self.assertRaises(F.Stop, msg=b):
+                F.press(1, 1, b)
+        for b in ("Delete", "Revise", "Submit", "Approve", "Post & Print", "Add Rows"):
+            with self.assertRaises(F.Stop, msg=b):
+                F.press(1, 1, b)
+        self.assertEqual(len(clicks), 4)
+
+    def test_lot_norm(self):
+        self.assertEqual(F.lot_norm("FN0069/05122601"), "FN0069/05122601")
+        self.assertEqual(F.lot_norm("FNOO69/O512260I"), "FN0069/05122601")
+        self.assertEqual(F.lot_norm("FN0069 / 05122601"), "FN0069/05122601")
+        # run 2026-12-08 12:24: OCR read FG01158/08122601 as below; the same lot read correctly matches
+        self.assertEqual(F.lot_norm("FGC1158/081226C1"), "FG01158/08122601")
+        self.assertEqual(F.lot_norm("FGO1158/08122601"), F.lot_norm("FGC1158/081226C1"))
+        for s in ("FN0069", "Batch Number", "07/12/2026", "", None):
+            self.assertIsNone(F.lot_norm(s), s)
+
+    def test_added_counts(self):
+        self.assertEqual(F.added_counts("Added: Batch Numbers 0 of 10"), (0.0, 10.0))
+        self.assertEqual(F.added_counts("Added : Batch Numbers 2.5 of 2.5"), (2.5, 2.5))
+        self.assertEqual(F.added_counts("Added: Batch Numbers O of 1,200"), (0.0, 1200.0))
+        self.assertIsNone(F.added_counts("Generate Batch Numbers"))
+
+    def test_rate_check(self):
+        rates = {"FG0042": {"last": 820.2951, "doc": "FGRN-26-27/8001"}, "FGO611": {"last": 122.5676}}
+        self.assertEqual(F.rate_check("FGO611", "130.5", rates), 130.5)
+        self.assertEqual(F.rate_check("FG0042", "1,000.00", rates), 1000.0)
+        for code, p in (("FG0042", "NaN"), ("FG0042", "0.00000000"), ("FG0042", ""), ("FG0042", None)):
+            with self.assertRaises(F.Stop, msg=(code, p)):
+                F.rate_check(code, p, rates)
+        # owner 2026-12-09: a jump from the last rate, or no last rate, is info only
+        self.assertEqual(F.rate_check("FGO611", "82235.73", rates), 82235.73)
+        self.assertEqual(F.rate_check("FG9999", "50", rates), 50.0)
+        self.assertIn("OUTSIDE", F.rate_note("FGO611", 10.0, rates))
+        self.assertIn("within", F.rate_note("FGO611", 130.5, rates))
+        self.assertIn("no past", F.rate_note("FG9999", 50.0, rates))
+
+    def test_doc_from_text(self):
+        self.assertEqual(F.doc_from_text("Saved as FGRN-26-27/8423 [Posted]"), "FGRN-26-27/8423")
+        self.assertEqual(F.doc_from_text("Saved as 26-27/8423"), "26-27/8423")
+        self.assertIsNone(F.doc_from_text("Saved Succesfully"))
+        self.assertIsNone(F.doc_from_text("07/12/2026"))
+
+    def test_issue_not_posted_text(self):
+        import re
+        seen = "Warning | The Issue voucher posting process has not been | completed. | 0K"   # run 2026-12-08 12:54
+        self.assertRegex(seen, re.compile(F.ISSUE_NOT_POSTED, re.I))
+        self.assertNotRegex("Saved as FGRN-26-27/8424 [Posted]", re.compile(F.ISSUE_NOT_POSTED, re.I))
+        self.assertTrue(issubclass(F.NotPosted, F.Stop))
+
+    def test_narration(self):
+        self.assertEqual(F.narration_text("DASH-FG-124"), "Entered by AI - DASH-FG-124")
+
+
+class QtySame(unittest.TestCase):
+    def test_same(self):
+        self.assertTrue(F.qty_same("104.0000", "104"))
+        self.assertTrue(F.qty_same("104", "104"))
+        self.assertFalse(F.qty_same("143", "104"))
+        self.assertFalse(F.qty_same("", "104"))
+        self.assertFalse(F.qty_same(None, "104"))
+
+    def test_expiry_364(self):
+        self.assertEqual(F.lot_dates("2026-12-09", F.FG_EXPIRY_DAYS), ("09/12/2026", "08/12/2027"))
+
+
+class RobotReport(unittest.TestCase):
+    NOTES = ["11:21:51 Batch Allocation list (OCR): Name | Batch 10 | Batch 2 | batch 25 | Batch 3",
+             "11:21:53 Batch Allocation = Batch 3", "11:23:47 NOT posting: no lot"]
+
+    def test_batch_list_seen(self):
+        self.assertEqual(F.batch_list_seen(self.NOTES), ["Name", "Batch 10", "Batch 2", "batch 25", "Batch 3"])
+        self.assertIsNone(F.batch_list_seen(["nothing"]))
+
+    def test_last_step_shot(self):
+        names = ["0-start.jpg", "7a-batch-allocation-list.jpg", "7b-batch-allocation-set.jpg",
+                 "8-after-qty-no-lot-window.jpg", "4-end.jpg", "5-draft-closed.jpg", "log.txt", "10-x.jpg"]
+        self.assertEqual(F.last_step_shot(names), "10-x.jpg")
+        self.assertEqual(F.last_step_shot(names[:4]), "8-after-qty-no-lot-window.jpg")
+        self.assertIsNone(F.last_step_shot(["4-end.jpg", "log.txt"]))
+
+    def test_run_report(self):
+        rep = F.run_report({"error": "NOT posted: no lot", "item": ["FG0154"]}, self.NOTES,
+                           {"ref": "DASH-FG-146", "batch": 3, "job_name": "J"})
+        self.assertEqual(rep["batch_wanted"], "Batch 3")
+        self.assertTrue(rep["batch_found"])
+        self.assertEqual(rep["reason"], "NOT posted: no lot")
+        rep = F.run_report({}, self.NOTES, {"ref": "DASH-FG-1", "batch": 5})
+        self.assertFalse(rep["batch_found"])
+
+
+class PostWithoutLotWindow(unittest.TestCase):
+    def test_no_lot_window_allowed(self):
+        self.assertIsNone(F.pre_post_problem({"Qty": "104"}, None, 104, no_lot_window=True))
+
+    def test_no_lot_window_still_checks_qty(self):
+        self.assertIn("not the challan qty", F.pre_post_problem({"Qty": "104"}, None, 185, no_lot_window=True))
+
+    def test_lot_window_opened_but_not_saved_blocks(self):
+        self.assertIn("no lot", F.pre_post_problem({"Qty": "104"}, {"saved": False}, 104, no_lot_window=False))
+        self.assertIn("no lot", F.pre_post_problem({"Qty": "104"}, None, 104))
+
+
+class LotDropDownArrow(unittest.TestCase):
+    def w(self, t, x, y=284, h=12, wd=40):
+        return {"text": t, "x": x, "y": y - h / 2, "w": wd, "h": h}
+
+    def test_arrow_left_of_next_header(self):
+        qh = self.w("Quantity", 422)
+        words = [self.w("#", 37), self.w("Batch", 101), self.w("Number", 140), self.w("Manufactu...", 227),
+                 self.w("Expiry", 319), qh]
+        self.assertEqual(F.lot_dd_arrow(words, qh, (131, 308)), (205, 308))
+
+    def test_no_next_header(self):
+        qh = self.w("Quantity", 422)
+        self.assertIsNone(F.lot_dd_arrow([self.w("Batch", 101), qh], qh, (131, 308)))
+
+
+class LotKey(unittest.TestCase):
+    def test_alias_with_digit_one(self):
+        self.assertIsNone(F.lot_on_line({"BatchNo": "F1B041/09122601", "Qty": "194"}, "FIB041/09122601", 194))
+
+    def test_other_lot_still_refused(self):
+        self.assertIsNotNone(F.lot_on_line({"BatchNo": "F1B041/08122601", "Qty": "194"}, "FIB041/09122601", 194))
+
+
+class Packing(unittest.TestCase):
+    def w(self, t, x, y, wd=40, h=12):
+        return {"text": t, "x": x, "y": y, "w": wd, "h": h}
+
+    def words(self, var4="34,855.09"):
+        W = self.w
+        return [W("Product", 145, 278), W("Code", 195, 278), W("QtyonHand", 690, 278), W("Qty", 820, 278),
+                W("VarQty", 885, 278, 45),
+                W("WP0105", 107, 305), W("25,065.6997", 680, 305), W("60.567010", 790, 305), W("22,643.02", 885, 305),
+                W("RM0421", 107, 330), W("5.000000", 790, 330), W("11,409.44", 885, 330),
+                W("RM0393", 107, 355), W("1,55,796.41", 880, 355),
+                W("RM0270", 107, 380), W(var4, 885, 380),
+                W("2,24,703.96", 880, 541)]
+
+    def test_rows(self):
+        rows = F.packing_var_rows(self.words())
+        self.assertEqual(rows, [("WP0105", 22643.02), ("RM0421", 11409.44), ("RM0393", 155796.41), ("RM0270", 34855.09)])
+        self.assertIsNone(F.packing_problem(rows))
+
+    def test_negative_refused(self):
+        rows = F.packing_var_rows(self.words("-12.50"))
+        self.assertEqual(rows[-1], ("RM0270", -12.5))
+        self.assertIn("RM0270", F.packing_problem(rows))
+
+    def test_unread_refused(self):
+        self.assertIsNotNone(F.packing_problem([]))
+        self.assertIsNotNone(F.packing_problem([("RM0270", None)]))
+
+    def test_grid_rows(self):
+        g = [{"Product Code": "WP0105", "VarQty": "22643.02"}, {"Product Code": "RM0393", "VarQty": "155796.41"},
+             {"Product Code": "", "VarQty": ""}]
+        self.assertEqual(F.packing_rows_from_grid(g), [("WP0105", 22643.02), ("RM0393", 155796.41)])
+
+    def test_ind_num(self):
+        self.assertEqual(F.ind_num("(1,200.5)"), -1200.5)
+        self.assertIsNone(F.ind_num("Pcs"))
+
+
+class FgGridHeads(unittest.TestCase):
+    def test_heads(self):
+        self.assertTrue(F.is_fg_grid_heads(["Product Alias Code", "Product Code", "Stages", "Product Name", "Units", "Qty"]))
+        self.assertFalse(F.is_fg_grid_heads(["Product Code", "VarQty"]))   # packing window grid
+        self.assertFalse(F.is_fg_grid_heads([]))
+        self.assertFalse(F.is_fg_grid_heads(None))
+
+
+class AfterPost(unittest.TestCase):
+    def test_doc_no_across_boxes(self):
+        self.assertEqual(F.doc_no_in("Doc Date * | Doc No * | 10/12/2026 | 26-27/ | 8493 | Narration"), ("26-27/", "8493"))
+        self.assertIsNone(F.doc_no_in("Doc No *"))
+
+    def test_blank_line(self):
+        self.assertTrue(F.is_blank_line({"Product Code": "", "Qty": " ", "Production Order": None, "Units": "Pkt"}))
+        self.assertTrue(F.is_blank_line({}))
+        self.assertFalse(F.is_blank_line({"Product Code": "FGO911", "Qty": "10.0000"}))
+
+
+class WaitScale(unittest.TestCase):
+    def test_scale(self):
+        import fg_desktop as F
+        self.assertEqual(F.wait_scale("1"), 1.0)
+        self.assertEqual(F.wait_scale(" 0.6\n"), 0.6)
+        self.assertEqual(F.wait_scale("0"), 0.2)
+        self.assertEqual(F.wait_scale("9"), 1.5)
+        self.assertEqual(F.wait_scale("x"), 0.5)
+
+
+class Fixes20261211(unittest.TestCase):
+    def test_lot_digit_in_prefix(self):
+        self.assertEqual(F.lot_norm("F2B042/11122601"), "F2B042/11122601")
+        self.assertEqual(F.lot_norm("FN01227/10122601"), "FN01227/10122601")
+        self.assertEqual(F.lot_norm("FNOO69/O512260I"), "FN0069/05122601")
+        self.assertIsNone(F.lot_norm("Show Calendar"))
+
+    def test_saved_range(self):
+        b = {"prefix": "26-27/", "no": "8553", "badge": "Draft"}
+        a = {"prefix": "26-27/", "no": "8555", "badge": "Draft"}
+        self.assertEqual(F.saved_range(b, a, True), ["26-27/", 8553, 8554])
+        self.assertIsNone(F.saved_range(b, a, False))            # line 1 not empty: not proof of a save
+        self.assertIsNone(F.saved_range(b, b, True))             # same number: nothing saved
+        self.assertIsNone(F.saved_range(b, dict(a, no="8599"), True))   # too far
+        self.assertIsNone(F.saved_range(b, dict(a, badge="Posted"), True))
+        self.assertEqual(F.range_text(["26-27/", 8553, 8554]), "26-27/8553-8554")
+        self.assertEqual(F.range_text(["26-27/", 8553, 8553]), "26-27/8553")
+
+    def test_packing_cells(self):
+        W = lambda t, x, y: {"text": t, "x": x, "y": y, "w": 40, "h": 14}
+        words = [W("VarQty", 900, 100), W("WP0047", 100, 140), W("RM0450", 100, 170), W("45,446.19", 890, 170)]
+        cells = F.packing_cells(words, [("WP0047", None), ("RM0450", 45446.19)])
+        self.assertEqual([c for c, _ in cells], ["WP0047"])
+        l, t, r, b = cells[0][1]
+        self.assertTrue(l < 900 < r and t < 147 < b)
+
+
+class VarCell(unittest.TestCase):
+    def test_long_number(self):
+        W = lambda t, x, w=40: {"text": t, "x": x, "y": 170, "w": w, "h": 14}
+        h = {"text": "VarQty", "x": 900, "y": 100, "w": 50, "h": 14}
+        # long right-aligned number sticking out left of the header
+        self.assertEqual(F.var_cell([W("RM0441", 100), W("1,344,926.25", 862, 90)], h), 1344926.25)
+        # the neighbour column (right edge far from VarQty's) is not taken
+        self.assertIsNone(F.var_cell([W("RM0441", 100), W("12.00", 760, 40)], h))
+        self.assertEqual(F.var_cell([W("RM0441", 100), W("12.00", 760, 40), W("45.50", 912, 38)], h), 45.5)
+
+
+
+class SearchPickConfirmed(unittest.TestCase):
+    """2026-12-11: after the pasted search, PACT's selection must confirm the batch."""
+    def test_selected_row_text(self):
+        after = ("System.Data.DataRowView", (1, 2), ["Batch 1", "B1"])
+        self.assertTrue(F.search_pick_confirmed(after, None, "Batch 1", ""))
+
+    def test_batch_10_is_not_batch_1(self):
+        after = ("System.Data.DataRowView", (1, 2), ["Batch 10"])
+        self.assertEqual(F.search_pick_confirmed(after, (1, 2), "Batch 1", ""), "")
+
+    def test_new_row_and_box_shows(self):
+        after = ("System.Data.DataRowView", (7, 9), [])
+        self.assertTrue(F.search_pick_confirmed(after, None, "Batch 2", "Batch 2"))
+        self.assertTrue(F.search_pick_confirmed(after, ("x", (7, 8), []), "Batch 2", "Batch 2"))
+
+    def test_no_selection_or_same_row(self):
+        self.assertEqual(F.search_pick_confirmed(None, None, "Batch 1", "Batch 1"), "")
+        same = ("System.Data.DataRowView", (7, 9), [])
+        self.assertEqual(F.search_pick_confirmed(same, same, "Batch 1", "Batch 1"), "")
+        self.assertEqual(F.search_pick_confirmed(("x", (), []), ("x", (), []), "Batch 1", "Batch 1"), "")
+
+    def test_box_must_show_it(self):
+        after = ("System.Data.DataRowView", (7, 9), [])
+        self.assertEqual(F.search_pick_confirmed(after, None, "Batch 1", "Batch 12"), "")
+
+
+
+class SlipFields(unittest.TestCase):
+    def test_posted(self):
+        res = {"ok": True, "saved": True, "writes": ["lot FG0911/11122601", "post"],
+               "line_before_post": {"Product Name": "Lal Mirch Parantha (150 Gms) ", "Units": "Pkt", "BatchNo": "FGO911/11122601"}}
+        self.assertEqual(F.slip_fields(res, {"batch": 1, "qty": 10}),
+                         {"product": "Lal Mirch Parantha (150 Gms)", "uom": "Pkt", "batch_alloc": "Batch 1",
+                          "batch_no": "FG0911/11122601", "qty": 10})
+
+    def test_not_posted(self):
+        self.assertIsNone(F.slip_fields({"ok": False}, {"batch": 1, "qty": 10}))
+
+
+
+class PackingReread20261211(unittest.TestCase):
+    def test_split_number_joined(self):
+        ws = F.join_close([{"text": "-1,344,", "x": 800, "y": 5, "w": 50, "h": 10},
+                           {"text": "717.06", "x": 853, "y": 5, "w": 45, "h": 10}])
+        self.assertEqual([w["text"] for w in ws], ["-1,344,717.06"])
+        h = {"text": "VarQty", "x": 850, "y": 0, "w": 50, "h": 10}
+        self.assertEqual(F.var_cell(ws, h), -1344717.06)
+
+    def test_reread_value(self):
+        h = {"text": "VarQty", "x": 850, "y": 0, "w": 50, "h": 10}
+        split_neg = [{"text": "-1,344,", "x": 800, "y": 5, "w": 50, "h": 10},
+                     {"text": "717.06", "x": 853, "y": 5, "w": 45, "h": 10}]
+        self.assertEqual(F.reread_value(split_neg, h), -1344717.06)
+        # Qty cell close on the left: joining breaks it, the reading as given still works
+        near = [{"text": "10.000000", "x": 700, "y": 5, "w": 80, "h": 10},
+                {"text": "1,344,717.06", "x": 785, "y": 5, "w": 113, "h": 10}]
+        self.assertEqual(F.reread_value(near, h), 1344717.06)
+        self.assertIsNone(F.reread_value([], h))
+
+    def test_far_words_stay_apart(self):
+        ws = F.join_close([{"text": "RM0441", "x": 100, "y": 5, "w": 50, "h": 10},
+                           {"text": "12.5", "x": 300, "y": 5, "w": 30, "h": 10}])
+        self.assertEqual(len(ws), 2)
+
+    def test_code_o_zero(self):
+        words = [{"text": "VarQty", "x": 850, "y": 0, "w": 50, "h": 10},
+                 {"text": "RMO441", "x": 100, "y": 40, "w": 50, "h": 10}]
+        cells = F.packing_cells(words, [("RM0441", None)], 230, 16)
+        self.assertEqual(cells, [("RM0441", (620, 29, 930, 61))])
+
+
+
+class LinkInfoUsedUp(unittest.TestCase):
+    def test_used_up(self):
+        f = F.link_info_used_up
+        self.assertEqual(f(["FG0024", "Chilli", "Garlic", "Soy", "Sauce", "(10", "Pkt/Bt-", "204", "234", "Bunch"]), ("204", "234"))
+        self.assertEqual(f(["FG0006", "Vanilla", "Avocado", "(300ML)", "582,900.0000", "72", "76", "Bottle"]), ("72", "76"))
+        self.assertEqual(f(["FG0021", "Tomato", "Concasse", "(20", "Pkt/Bunch)", "694,000.0000", "61", "61", "Bunch"]), ("61", "61"))
+
+    def test_left(self):
+        f = F.link_info_used_up
+        self.assertIsNone(f(["FG0911", "Lal", "Mirch", "Parantha-Apni", "Mandi", "(", "174,749.0000", "703", "666", "37.0000", "37.0000", "Pkt"]))
+        self.assertIsNone(f(["FG0006", "Vanilla", "Avocado", "(300ML)", "579,900.0000", "72", "66", "6.0000", "6.0000", "Bottle"]))
+        self.assertIsNone(f(["FG0628", "Aloo", "Tikki", "42,500.0000", "120", "68", "52.0000", "52.0000", "Container"]))
+
+    def test_unreadable_goes_on(self):
+        self.assertIsNone(F.link_info_used_up(["FG0037", "Paneer", "Tikka", "Container"]))
+        self.assertIsNone(F.link_info_used_up([]))
+        self.assertEqual(F.link_info_used_up(["FG1", "x", "50", "38", "0.0000", "0.0000", "Pkt"]), ("50", "38"))
+
+
+
+class StageKey(unittest.TestCase):
+    def test_ocr_forms(self):
+        for t in ("Stage 1", "stage l", "Stage I", "STAGE 1.", "Stage|1"):
+            self.assertEqual(F.stage_key(t), "STAGE 1", t)
+        self.assertEqual(F.stage_key("Stage 2"), "STAGE 2")
+        self.assertEqual(F.stage_key("Stage 12"), "STAGE 12")
+        self.assertIsNone(F.stage_key("Stages"))
+        self.assertNotEqual(F.stage_key("Stage 2"), F.stage_key("Stage 1"))
+
+
+if __name__ == "__main__":
+    unittest.main()

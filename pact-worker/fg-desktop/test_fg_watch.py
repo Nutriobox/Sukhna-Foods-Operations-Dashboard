@@ -1,0 +1,62 @@
+import os, sys, unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fg_watch as W
+
+
+class Pick(unittest.TestCase):
+    def test_pick(self):
+        self.assertIsNone(W.pick([]))
+        self.assertIsNone(W.pick([{"id": 1, "ref": "A", "status": "failed"}]))
+        rows = [{"id": 9, "ref": "B", "status": "pending"}, {"id": 3, "ref": "A", "status": "pending"},
+                {"id": 1, "ref": "C", "status": "processing"}]
+        self.assertEqual(W.pick(rows)["ref"], "A")
+
+
+class SessionState(unittest.TestCase):
+    def test_state(self):
+        q = "\n".join([
+            " SESSIONNAME       USERNAME                 ID  STATE   TYPE        DEVICE",
+            ">services                                    0  Disc",
+            " console                                     1  Conn",
+            "                   Administrator             2  Disc",
+            " rdp-tcp                                 65537  Listen"])
+        self.assertEqual(W.session_state(q, 2), "Disc")
+        self.assertEqual(W.session_state(q, 1), "Conn")
+        self.assertIsNone(W.session_state(q, 7))
+        self.assertEqual(W.session_state(" rdp-tcp#0         Administrator             2  Active", 2), "Active")
+
+
+class MutexName(unittest.TestCase):
+    def test_per_module(self):
+        import fg_watch as W
+        self.assertEqual(W.mutex_name("fg"), r"Global\PactFgDesktopWatcher")
+        self.assertEqual(W.mutex_name("mr"), r"Global\PactDesktopWatcher-mr")
+        self.assertNotEqual(W.mutex_name("sp"), W.mutex_name("mr"))
+
+
+class ConfirmNumbers(unittest.TestCase):
+    def test_range_and_pick(self):
+        import fg_watch as W
+        note = "SAVED in PACT; receipt number to confirm: 26-27/8553-8554 (desktop robot)"
+        self.assertEqual(W.confirm_range(note), ("26-27/", 8553, 8554))
+        self.assertEqual(W.confirm_range("receipt number to confirm: 26-27/8553 x"), ("26-27/", 8553, 8553))
+        self.assertIsNone(W.confirm_range("saved as 26-27/8498"))
+        rng = ("26-27/", 8553, 8554)
+        e = [{"doc": "FGRN-26-27/8488", "qty": 1}, {"doc": "FGRN-26-27/8554", "qty": 10}]
+        self.assertEqual(W.pick_confirmed(rng, 10, e, set()), "FGRN-26-27/8554")
+        self.assertIsNone(W.pick_confirmed(rng, 10, e, {8554}))          # another challan has it
+        self.assertIsNone(W.pick_confirmed(rng, 12, e, set()))           # qty differs
+        two = e + [{"doc": "FGRN-26-27/8553", "qty": 10}]
+        self.assertIsNone(W.pick_confirmed(rng, 10, two, set()))         # not exactly one -> left for a person
+
+    def test_hold(self):
+        import fg_watch as W
+        held = W.held_keys([{"job_name": "PIZZA BASE x ", "batch": 2}])
+        pend = [{"id": 5, "ref": "A", "status": "pending", "job_name": "Pizza Base x", "batch": 2},
+                {"id": 6, "ref": "B", "status": "pending", "job_name": "Pizza Base x", "batch": 1}]
+        self.assertEqual(W.pick_free(pend, held)["ref"], "B")
+        self.assertIsNone(W.pick_free(pend[:1], held))
+
+
+if __name__ == "__main__":
+    unittest.main()

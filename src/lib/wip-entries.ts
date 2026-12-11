@@ -118,3 +118,30 @@ export async function queueEntries(saved: (EntryRow & { id: number })[]): Promis
     return false;
   }
 }
+
+/* ---- FG print jobs (owner 2026-12-11, sql/fg_print_jobs.sql): one per FG challan, with the
+   "Stickers" count typed before Submit & Print (null = the challan qty). Printed only after the
+   robot posts; see /api/fg-print. A missing table is ignored (the challan is still saved). ---- */
+export const FG_PRINT_JOBS = "fg_print_jobs";
+
+/** "Stickers" box value -> whole number 1..5000, null when empty, "bad" otherwise. */
+export function stickersOf(v: unknown): number | null | "bad" {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 5000 ? n : "bad";
+}
+
+export async function addFgPrintJobs(saved: (EntryRow & { id: number })[], stickers: (number | null)[]): Promise<boolean> {
+  const rows = saved.filter((r) => r.kind === "fg").map((r) => ({
+    entry_id: r.id, ref: fgRefFor(r.id), stickers: stickers[saved.indexOf(r)] ?? null, status: "pending",
+  }));
+  if (!rows.length) return true;
+  try {
+    const res = await sb(`${FG_PRINT_JOBS}?on_conflict=entry_id`, {
+      method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify(rows),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}

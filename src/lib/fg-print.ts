@@ -1,0 +1,277 @@
+/**
+ * FG print files (owner 2026-12-11): after the FG robot posts a receipt in PACT, two print files are
+ * made for that challan, in this order:
+ *   (a) the product stickers, 4 x 4 in, on the pre-printed "PRIMARY STICKER" stock: Batch no,
+ *       Date of Manufacturing, Date of Expiry (+364 days), Net Weight, QR code. Count = the "Stickers"
+ *       box typed on the FG page before Submit & Print, or the challan qty when it was left empty.
+ *   (b) the receipt slip, 80 mm roll, PACT voucher slip layout (FGRN, product, batch, lot, qty, UOM,
+ *       MIS / Production sign-off), printed last.
+ * Pure functions only (no network): used by /api/fg-print (PDF preview + data for the print program)
+ * and by tests/fg-print.test.mjs. Every value is checked against what the robot posted; a problem
+ * blocks printing and is shown on the dashboard. Nothing here touches PACT or posts anything.
+ */
+
+export type PrintSettings = {
+  sticker_printer: string;      // Windows printer name on the print PC (empty = use sticker_printer_ip)
+  sticker_printer_ip: string;   // network label printer, raw port 9100 (TSPL)
+  slip_printer: string;         // Windows printer name for the 80 mm slip (empty = use slip_printer_ip)
+  slip_printer_ip: string;      // network receipt printer, raw port 9100 (ESC/POS)
+  sticker_w_mm: number;
+  sticker_h_mm: number;
+  offset_x_mm: number;          // moves every sticker field, to line up with the pre-printed stock
+  offset_y_mm: number;
+  sticker_captions: boolean;    // print "Batch no", "Date of Manufacturing", ... before the values
+  max_stickers: number;         // safety limit per challan
+  net_weights: Record<string, string>;   // PACT product name or FG code (upper case) -> "750 Gms"
+  qr_template: string;          // {fgrn} {batch_no} {mfg} {exp} {net_weight} {product} {qty} {uom}
+};
+
+export const DEFAULT_SETTINGS: PrintSettings = {
+  sticker_printer: "",
+  sticker_printer_ip: "",
+  slip_printer: "",
+  slip_printer_ip: "",
+  sticker_w_mm: 101.6,
+  sticker_h_mm: 101.6,
+  offset_x_mm: 0,
+  offset_y_mm: 0,
+  sticker_captions: true,
+  max_stickers: 500,
+  net_weights: {},
+  qr_template: "{batch_no}|{mfg}|{exp}|{net_weight}",
+};
+
+const IP_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const num = (v: unknown, lo: number, hi: number, d: number) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= lo && n <= hi ? n : d;
+};
+const str = (v: unknown, max = 120) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+
+/** Settings from the store / a POST -> a clean settings object; bad values fall back to the defaults. */
+export function cleanSettings(raw: unknown): { settings: PrintSettings; errors: string[] } {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const errors: string[] = [];
+  const ip = (k: string) => {
+    const v = str(r[k], 40);
+    if (v && !(IP_RE.test(v) && v.split(".").every((p) => Number(p) <= 255))) { errors.push(`${k}: not an IP address (like 192.168.1.17)`); return ""; }
+    return v;
+  };
+  const nw: Record<string, string> = {};
+  if (r.net_weights && typeof r.net_weights === "object") {
+    for (const [k, v] of Object.entries(r.net_weights as Record<string, unknown>).slice(0, 2000)) {
+      const key = str(k, 300).toUpperCase(), val = str(v, 40);
+      if (key && val) nw[key] = val;
+    }
+  }
+  const tpl = str(r.qr_template, 300) || DEFAULT_SETTINGS.qr_template;
+  return {
+    errors,
+    settings: {
+      sticker_printer: str(r.sticker_printer),
+      sticker_printer_ip: ip("sticker_printer_ip"),
+      slip_printer: str(r.slip_printer),
+      slip_printer_ip: ip("slip_printer_ip"),
+      sticker_w_mm: num(r.sticker_w_mm, 20, 200, DEFAULT_SETTINGS.sticker_w_mm),
+      sticker_h_mm: num(r.sticker_h_mm, 20, 200, DEFAULT_SETTINGS.sticker_h_mm),
+      offset_x_mm: num(r.offset_x_mm, -30, 30, 0),
+      offset_y_mm: num(r.offset_y_mm, -30, 30, 0),
+      sticker_captions: r.sticker_captions === undefined ? true : r.sticker_captions === true || r.sticker_captions === "true",
+      max_stickers: Math.round(num(r.max_stickers, 1, 5000, DEFAULT_SETTINGS.max_stickers)),
+      net_weights: nw,
+      qr_template: tpl,
+    },
+  };
+}
+
+/* ---------------- values ---------------- */
+
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/** "2026-12-10" -> "10-Dec-2026" (the sticker's date format). */
+export function stickerDate(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!m) return "";
+  return `${m[3]}-${MON[Number(m[2]) - 1]}-${m[1]}`;
+}
+
+/** "2026-12-10" + n days -> "YYYY-MM-DD" (calendar days, no time zone shift). */
+export function addDays(iso: string, n: number): string {
+  const t = Date.parse(iso + "T00:00:00Z");
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t + n * 86400000);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+}
+
+/** FG expiry rule (owner 2026-12-09): Expiry = Mfg + 364 days, every item. */
+export const SHELF_DAYS = 364;
+
+/** Lot "FN0668/11122601" -> "2026-12-11" (the ddmmyy in it), or null. */
+export function lotDate(lot: string): string | null {
+  const m = /\/(\d{2})(\d{2})(\d{2})\d{2}$/.exec(String(lot || "").trim());
+  return m ? `20${m[3]}-${m[2]}-${m[1]}` : null;
+}
+
+/** PACT product name "Aloo Samosa - Apni Mandi (125 Gms/500 Gms)" -> "500 Gms" (the pack weight =
+ *  the last weight in the last bracket), or "" when the name has none. */
+export function netWeightFromName(name: string): string {
+  const groups = String(name || "").match(/\(([^()]*)\)/g);
+  if (!groups) return "";
+  const inner = groups[groups.length - 1];
+  const ws = Array.from(inner.matchAll(/(\d+(?:\.\d+)?)\s*(kgs?|gms?|grams?|g|ml|ltrs?|l)\b/gi));
+  if (!ws.length) return "";
+  const [, n, u0] = ws[ws.length - 1];
+  const u = u0.toLowerCase();
+  const unit = /^k/.test(u) ? "Kg" : /^g/.test(u) ? "Gms" : u === "ml" ? "ml" : "Ltr";
+  return `${n} ${unit}`;
+}
+
+export const fgrnOf = (doc: string | null | undefined) => (!doc ? "" : /^FGRN-/i.test(doc) ? doc : "FGRN-" + doc);
+
+/** India time "10/12/2026 13:34:40" (as on PACT's slip). */
+export function slipDateTime(iso: string | null | undefined): string {
+  const t = Date.parse(String(iso || ""));
+  if (!Number.isFinite(t)) return "";
+  const d = new Date(t + 330 * 60000);
+  return `${pad2(d.getUTCDate())}/${pad2(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
+}
+
+/* ---------------- one challan -> print data + checks ---------------- */
+
+export type QueueRow = {
+  ref: string; entry_id: number; production_date: string; job_name: string | null; job_key?: string;
+  batch: number; qty: number; status: string; pact_doc: string | null; finished_at: string | null; note?: string | null;
+};
+/** What the robot read in PACT for the slip (fg-robot/<ref>/report.json "slip"). */
+export type RobotSlip = { product?: string; uom?: string; batch_alloc?: string; batch_no?: string; qty?: number | string } | null;
+
+export type Values = {
+  fgrn: string; product: string; batch_alloc: string; batch_no: string; mfg: string; exp: string;
+  mfg_iso: string; exp_iso: string; net_weight: string; qty: string; uom: string; date_time: string; qr: string;
+};
+export type PrintData = {
+  ref: string; entry_id: number;
+  posted: boolean;            // the receipt is posted in PACT (only then is anything printed)
+  ready: boolean;             // posted and no problems -> the print program may print it
+  problems: string[];         // why it may not print (shown on the dashboard)
+  count: number;              // stickers to print
+  count_from: "box" | "qty";
+  values: Values;
+};
+
+export const COMPANY = ["Allsure Services Pvt. Ltd.", "Plot A-181, Sector 63, Gautam Buddha", "Nagar, Noida, Uttar Pradesh - 201301"];
+export const VOUCHER_TYPE = "FG Receipt from Production";
+
+const qty3 = (q: unknown) => { const n = Number(String(q ?? "").replace(/,/g, "")); return Number.isFinite(n) ? n.toFixed(3) : String(q ?? ""); };
+
+export function buildPrintData(q: QueueRow, slip: RobotSlip, stickers: number | null, s: PrintSettings): PrintData {
+  const problems: string[] = [];
+  const posted = q.status === "done" && !!q.pact_doc && !/entered by hand|skipped/i.test(q.note || "");
+  if (!posted) problems.push(q.status === "done" ? "not posted by the robot (entered by hand / skipped): print it from PACT" : "waiting for the robot to post the receipt in PACT");
+  const product = String(slip?.product || "").trim();
+  const batchNo = String(slip?.batch_no || "").trim();
+  const uom = String(slip?.uom || "").trim();
+  const batchAlloc = String(slip?.batch_alloc || "").trim() || `Batch ${q.batch}`;
+  const mfgIso = q.production_date;
+  const expIso = addDays(mfgIso, SHELF_DAYS);
+  if (posted && !slip) problems.push("the robot's PACT read-back (report.json) is missing, so the posted values cannot be checked");
+  if (slip) {
+    if (!product) problems.push("product name not read from PACT");
+    if (!uom) problems.push("UOM not read from PACT");
+    if (!batchNo) problems.push("batch no (lot) not read from PACT");
+    const sq = Number(slip.qty);
+    if (slip.qty !== undefined && slip.qty !== null && !(Math.abs(sq - Number(q.qty)) < 1e-6)) problems.push(`quantity differs: challan ${q.qty}, PACT ${slip.qty}`);
+    if (slip.batch_alloc && slip.batch_alloc.replace(/\s+/g, " ").trim().toLowerCase() !== `batch ${q.batch}`) problems.push(`batch differs: challan Batch ${q.batch}, PACT ${slip.batch_alloc}`);
+    const ld = lotDate(batchNo);
+    if (batchNo && !ld) problems.push(`batch no ${batchNo} has no ddmmyy date in it`);
+    if (ld && ld !== mfgIso) problems.push(`batch no ${batchNo} is dated ${stickerDate(ld)}, but the manufacturing date is ${stickerDate(mfgIso)}`);
+  }
+  if (!stickerDate(mfgIso)) problems.push("manufacturing (challan) date missing");
+  const nwKey = [product.toUpperCase(), String(q.job_key || "").toUpperCase()].find((k) => k && s.net_weights[k]);
+  const netWeight = (nwKey && s.net_weights[nwKey]) || netWeightFromName(product);
+  if (slip && !netWeight) problems.push("net weight not found in the product name: add it under Print settings > Net weights");
+  let count: number, countFrom: "box" | "qty";
+  if (stickers !== null && stickers !== undefined) { count = Number(stickers); countFrom = "box"; }
+  else { count = Number(q.qty); countFrom = "qty"; }
+  if (!Number.isInteger(count) || count < 1) problems.push(countFrom === "qty"
+    ? `challan qty ${q.qty} is not a whole number of stickers: type the Stickers number`
+    : `Stickers ${stickers} is not a whole number above 0`);
+  else if (count > s.max_stickers) problems.push(`${count} stickers is over the limit of ${s.max_stickers} (Print settings)`);
+  const v: Values = {
+    fgrn: fgrnOf(q.pact_doc), product, batch_alloc: batchAlloc, batch_no: batchNo,
+    mfg: stickerDate(mfgIso), exp: stickerDate(expIso), mfg_iso: mfgIso, exp_iso: expIso,
+    net_weight: netWeight, qty: qty3(q.qty), uom, date_time: slipDateTime(q.finished_at), qr: "",
+  };
+  v.qr = s.qr_template.replace(/\{(\w+)\}/g, (_, k) => (k in v ? String((v as Record<string, string>)[k]) : ""));
+  if (!v.qr.replace(/\|/g, "").trim()) problems.push("QR code text is empty (Print settings > QR template)");
+  return { ref: q.ref, entry_id: q.entry_id, posted, ready: posted && problems.length === 0, problems, count: Number.isInteger(count) && count > 0 ? count : 0, count_from: countFrom, values: v };
+}
+
+/* ---------------- layouts (shared by the PDF preview and the print program) ---------------- */
+
+export type StickerItem =
+  | { kind: "text"; x: number; y: number; pt: number; bold: boolean; text: string }   // y = baseline, mm
+  | { kind: "qr"; x: number; y: number; size: number; value: string };             // y = top, mm
+/** One sticker (all stickers of a challan are the same). Only the variable fields: the stock is
+ *  pre-printed (green border, logo, ingredients, address). Positions in mm from the top-left. */
+export function stickerLayout(v: Values, s: PrintSettings): StickerItem[] {
+  const X = 56 + s.offset_x_mm, dy = s.offset_y_mm;
+  const out: StickerItem[] = [];
+  const pair = (y: number, cap: string, val: string) => {
+    if (s.sticker_captions) out.push({ kind: "text", x: X, y: y + dy, pt: 7, bold: false, text: cap });
+    out.push({ kind: "text", x: X, y: y + 4.2 + dy, pt: 9, bold: true, text: val });
+  };
+  pair(36, "Batch no", v.batch_no);
+  pair(45, "Date of Manufacturing :", v.mfg);
+  pair(54, "Date of Expiry", v.exp);
+  pair(63, "Net Weight :", v.net_weight);
+  // beside Expiry / Net Weight, below the long "Date of Manufacturing" caption (as on the owner's sticker photo)
+  out.push({ kind: "qr", x: 80 + s.offset_x_mm, y: 50 + dy, size: 17, value: v.qr });
+  return out;
+}
+
+export const SLIP_COLS = 48;   // 80 mm roll, Font A
+export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean };
+function wrap(text: string, width: number): string[] {
+  const out: string[] = []; let line = "";
+  for (const w0 of String(text ?? "").split(/\s+/).filter(Boolean)) {
+    let w = w0;
+    while (w.length > width) { if (line) { out.push(line); line = ""; } out.push(w.slice(0, width)); w = w.slice(width); }
+    if (!line) line = w; else if (line.length + 1 + w.length <= width) line += " " + w; else { out.push(line); line = w; }
+  }
+  if (line) out.push(line);
+  return out.length ? out : [""];
+}
+/** The receipt slip as 48-column lines (same layout as the photo of PACT's slip, 2026-12-10). */
+export function slipLines(v: Values): SlipLine[] {
+  const L: SlipLine[] = [];
+  const rule = () => L.push({ text: "-".repeat(SLIP_COLS) });
+  const field = (label: string, value: string, bold = false) => {
+    const lab = label.padEnd(16) + ": ";
+    wrap(value, SLIP_COLS - lab.length).forEach((l, i) => L.push({ text: (i ? " ".repeat(lab.length) : lab) + l, bold }));
+  };
+  wrap(COMPANY[0], 32).forEach((t) => L.push({ text: t, bold: true, center: true, big: true }));
+  COMPANY.slice(1).forEach((c) => wrap(c, SLIP_COLS).forEach((t) => L.push({ text: t, center: true })));
+  rule();
+  field("Voucher No", v.fgrn);
+  field("Voucher Type", VOUCHER_TYPE);
+  field("Date & Time", v.date_time);
+  rule();
+  field("Product Name", v.product, true);
+  field("Batch Allocation", v.batch_alloc);
+  field("Batch No", v.batch_no);
+  field("Quantity", v.qty, true);
+  field("UOM", v.uom);
+  rule();
+  L.push({ text: "" }, { text: "" }, { text: "" });
+  L.push({ text: "  " + "-".repeat(16) + "        " + "-".repeat(16) });
+  L.push({ text: "  " + "MIS".padStart(9).padEnd(16) + "        " + "Production".padStart(13).padEnd(16) });
+  L.push({ text: "" });
+  L.push({ text: "*** verify before sign-off ***", center: true });
+  return L;
+}
+
+/** Print status shown on the dashboard. */
+export type PrintStatus = "pending" | "printed" | "failed";
+export const PRINT_STATUSES: PrintStatus[] = ["pending", "printed", "failed"];
