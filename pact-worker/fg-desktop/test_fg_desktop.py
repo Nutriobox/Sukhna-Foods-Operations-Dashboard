@@ -13,6 +13,15 @@ def line(text, x, y, words=None):
     return {"text": text, "x": x, "y": y, "w": 300, "h": 12, "words": ws}
 
 
+class PickOffset(unittest.TestCase):
+    def test_dash_fg_183(self):
+        seen = ["Name", "Batch 3", "BAtch 30", "Batch 4", "Batch 5"]
+        self.assertEqual(F.pick_offset("Batch Allocation shows '  Atch 3  PAtch 30  BAtch 30 BAtch 30  BAtch 30   System.Data.DataRowView', expected 'Batch 3'", seen, "Batch 3"), 1)
+        self.assertEqual(F.pick_offset("shows '    Batch 4 Batch 4  Batch 4', expected 'Batch 3'", seen, "Batch 3"), 2)
+        self.assertEqual(F.pick_offset("shows 'Name', expected 'Batch 3'", seen, "Batch 3"), None)
+        self.assertEqual(F.pick_offset("shows 'Batch 4'", ["Batch 4"], "Batch 3"), None)
+
+
 class PickStage(unittest.TestCase):
     def test_one_fg_stage(self):
         self.assertEqual(F.pick_fg_stage({"Stage 1": [["WP0047", "Aloo"]], "Stage 2": [["FG0069", "Pizza"]]}), "Stage 2")

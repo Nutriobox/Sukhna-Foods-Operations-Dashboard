@@ -803,6 +803,24 @@ def _rect(d):
     return r.left, r.top, r.right, r.bottom
 
 
+def pick_offset(shown, seen, want):
+    """Pure, tested. After a wrong Batch Allocation pick: how many list rows below (+) / above (-) the
+    wanted entry the click landed, from the entry the box now shows and the list as read (OCR).
+    DASH-FG-183 (11 Dec 2026): list "Batch 3 | BAtch 30 | Batch 4", the click on Batch 3 gave BAtch 30
+    (+1); the blind +1 retry then gave Batch 4. None when it cannot be told."""
+    keys = [batch_key(x) for x in (seen or [])]
+    w = D_norm(want).upper()
+    if w not in keys:
+        return None
+    got = [batch_key("B" + x[1:]) for x in re.findall(r"[BP8]ATCH\s*[0-9ILO|]+", " ".join(str(shown or "").upper().split()))]
+    got = [g for g in got if g and g != w and g in keys]
+    if not got:
+        return None
+    picked = max(set(got), key=got.count)
+    return keys.index(picked) - keys.index(w)
+
+
+LAST_BATCH_LIST = []   # the Batch Allocation list as last read (OCR), for pick_offset
 BATCH_SEARCH_FILE = os.path.join(HERE, "batch-search.txt")   # option 4 switch (off unless the file exists)
 
 
@@ -887,6 +905,7 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False):
             break
         mouse.scroll(coords=(int(cl + 150), int(cb + 100)), wheel_dist=-3); nap(0.6)
     log("Batch Allocation list (OCR): " + " | ".join(seen[:40]))
+    LAST_BATCH_LIST[:] = seen
     if not hit:
         D.keys("{ESC}")
         raise Stop("Batch Allocation: entry %r not found once in the list: %s" % (want, seen[:20]))
@@ -1831,7 +1850,12 @@ def packing_ok(w, pk, batch, out_dir, log):
     instead of Ok and closes the FG draft without saving (owner: "please test the scenario first")."""
     D.shot(os.path.join(out_dir, "11c-packing-window.jpg"), pk.rectangle())
     tries = [("search", 0)] if os.path.exists(BATCH_SEARCH_FILE) else []
-    for how, shift in tries + [("list", 0), ("list", 1), ("list", -1)]:
+    tries += [("list", 0)]
+    blind = [1, -1]
+    n = 0
+    while n < len(tries):
+        how, shift = tries[n]
+        n += 1
         try:
             set_batch_allocation(pk, batch or 1, out_dir, log, row_shift=shift, search=(how == "search"))
             break
@@ -1841,9 +1865,21 @@ def packing_ok(w, pk, batch, out_dir, log):
                 log("Packing Batch Allocation (search): %s; picking from the list instead" % e)
                 nap(0.6)   # no Esc here: in this window Esc could close Packing Material Consumptions
                 continue
-            if "Batch Allocation shows" not in str(e) or shift == -1:
+            if "Batch Allocation shows" not in str(e) or n >= 5:
                 raise
-            log("Packing Batch Allocation: %s; picking again" % e)
+            # DASH-FG-183: correct by the rows the click was off (read from what the box shows), not blindly
+            off = pick_offset(str(e), LAST_BATCH_LIST, "Batch %s" % int(batch or 1))
+            if off and abs(shift - off) <= 3:
+                nxt = shift - off
+                log("Packing Batch Allocation: %s; the click landed %+d row(s) off, picking again %+d" % (e, off, nxt))
+            elif blind:
+                nxt = blind.pop(0)
+                log("Packing Batch Allocation: %s; picking again (%+d)" % (e, nxt))
+            else:
+                raise
+            if ("list", nxt) in tries:
+                raise
+            tries.append(("list", nxt))
             nap(1.0)
     nap(1.5)
     R = pk.rectangle()
