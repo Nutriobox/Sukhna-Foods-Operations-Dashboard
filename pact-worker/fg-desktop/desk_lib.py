@@ -74,12 +74,31 @@ def by_help(root, help_text, control_type=None):
 
 
 # ---------------------------------------------------------------- screenshots / OCR
+DEFER = None   # 2026-12-11 speed (option 2): a list -> screenshots are taken now, written to disk at the end
+
+
 def shot(name, rect=None):
-    os.makedirs(SHOTS, exist_ok=True)
     p = os.path.join(SHOTS, name)
     bbox = (rect.left, rect.top, rect.right, rect.bottom) if rect is not None else None
-    ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB").save(p, quality=70)
+    img = ImageGrab.grab(bbox=bbox, all_screens=True)
+    if DEFER is not None:
+        DEFER.append((p, img))   # same picture, same moment; JPEG writing (~0.3 s each) after the run
+        return p
+    os.makedirs(os.path.dirname(p) or SHOTS, exist_ok=True)
+    img.convert("RGB").save(p, quality=70)
     return p
+
+
+def flush_shots():
+    """Write the screenshots kept by DEFER (then stop keeping them)."""
+    global DEFER
+    keep, DEFER = DEFER or [], None
+    for p, img in keep:
+        try:
+            os.makedirs(os.path.dirname(p) or SHOTS, exist_ok=True)
+            img.convert("RGB").save(p, quality=70)
+        except Exception:
+            pass
 
 
 def _ocr_engine():

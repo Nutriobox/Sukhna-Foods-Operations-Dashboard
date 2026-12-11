@@ -1001,6 +1001,9 @@ def doc_no_in(text):
 _BADGE = {}
 
 
+_DOCNO = {}   # id(window) -> the Doc No boxes
+
+
 def doc_state(w, badge_only=False):
     """Doc No (prefix + number) and the status badge (Draft / Posted), read only.
     badge_only (2026-12-11 speed): the wait loop after Post only needs the badge; the Doc No read
@@ -1027,13 +1030,29 @@ def doc_state(w, badge_only=False):
     prefix = no = ""
     if badge_only and badge:
         return {"prefix": prefix, "no": no, "badge": badge}
-    lab, boxes = box_by_label(w, r"^\s*Doc\s*No")
-    for b in boxes:
-        v = _value(b)
-        if re.fullmatch(r"\d{2}-\d{2}/", v):
-            prefix = prefix or v
-        elif re.fullmatch(r"\d{1,7}", v):
-            no = no or v
+
+    def read(boxes):
+        p = n = ""
+        for b in boxes:
+            v = _value(b)
+            if re.fullmatch(r"\d{2}-\d{2}/", v):
+                p = p or v
+            elif re.fullmatch(r"\d{1,7}", v):
+                n = n or v
+        return p, n
+    cached = _DOCNO.get(id(w))
+    if cached:   # 2026-12-11 speed (option 3): the Doc No boxes found last time (their text changes, they stay)
+        try:
+            prefix, no = read(cached)
+        except Exception:
+            prefix = no = ""
+        if not (prefix and no):
+            _DOCNO.pop(id(w), None)
+    if not (prefix and no):
+        lab, boxes = box_by_label(w, r"^\s*Doc\s*No")
+        prefix, no = read(boxes)
+        if prefix and no:
+            _DOCNO[id(w)] = boxes
     if not (prefix and no):
         # 2026-12-10 owner's PC: the Doc No boxes are not found by UIA -> OCR the form's top part:
         # "26-27/" then the number on the same line
@@ -1735,6 +1754,9 @@ def post_receipt(w, out_dir, log, really, batch=None):
             continue
         raise Stop("POSTED? check PACT: PACT asked %r after Post" % text[:200])
     after = doc_state(w)
+    if after.get("no") and after.get("no") == before.get("no"):
+        _DOCNO.pop(id(w), None)   # same number as before Post: read the Doc No boxes afresh to be sure
+        after = doc_state(w)
     D.shot(os.path.join(out_dir, "12-after-post.jpg"), w.rectangle())
     log("after Post: " + json.dumps(after))
     if not doc and after["badge"].startswith("Posted") and after["prefix"] and after["no"]:
@@ -1781,12 +1803,18 @@ def range_text(rng):
 CONFIRM_TAG = "receipt number to confirm:"
 
 
-def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None):
+def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None, cells=None):
     """Line 1 Qty = challan qty; PACT then opens its lot window (Generate Batch Numbers) for a
     lot-tracked FG item. The window is read (screenshot + OCR) and CLOSED: its Save & Add is the
     first real write (SetQuickBatch), so it is never pressed here."""
     q = ("%g" % float(qty))
-    _, cells = line_one(w)
+    try:   # 2026-12-11 speed (option 3): the Qty cell read after Link Info, if PACT still shows it there
+        if not (cells and "Qty" in cells and cells["Qty"].rectangle().width() > 0):
+            cells = None
+    except Exception:
+        cells = None
+    if cells is None:
+        _, cells = line_one(w)
     if not cells or "Qty" not in cells:
         raise Stop("FG grid line 1 / Qty cell not found")
     l, t, r, b = _rect(cells["Qty"])
@@ -2015,6 +2043,7 @@ def upload_report(js, held, res, notes, out_dir, log):
 
 
 def finish_run(res, notes, out_dir):
+    D.flush_shots()
     res["log"] = notes
     res["dir"] = out_dir
     open(os.path.join(out_dir, "result.json"), "w", encoding="utf-8").write(json.dumps(res, indent=1, default=str))
@@ -2075,7 +2104,7 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         if mode == "test":
             res["form_dump"] = dump_form(w)
             log("form after Link Info dumped (%d elements)" % len(res["form_dump"]))
-        res["line_after_link_info"], _ = line_one(w)
+        res["line_after_link_info"], li_cells = line_one(w)
         if not to_lot:
             res.update(ok=True, status="dry", note="test mode: Link Info Ok pressed, FG line on the form; stopped before Qty/lot; nothing saved")
             return res
@@ -2106,7 +2135,7 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
             res["extra_fields_before_qty"] = extra_fields(w)
             log("cost boxes before Qty: " + json.dumps(res["extra_fields_before_qty"]))
         res.update(set_qty_and_lot(w, qty if (qty and mode == "test") else row.get("qty"), out_dir, log, dates=dates,
-                                   save=None if mode == "test" else really))
+                                   save=None if mode == "test" else really, cells=li_cells))
         if unitcost and mode == "test":
             res["unitcost"] = click_unitcost(w, out_dir, log)
         if mode == "test":
@@ -2235,6 +2264,7 @@ def save_main(a):
                 A.finish(held, "done", "saved as %s (desktop robot)" % doc, doc, float(held["qty"]))
             else:   # saved; number filled in later by fg_watch.confirm_numbers (never "failed" -> no Retry)
                 A.finish(held, "done", "%s (desktop robot)" % note, None, float(held["qty"]))
+        D.DEFER = []   # 2026-12-11 speed (option 2): screenshots written after the receipt is done
         r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted)
         res.update(r)
         if r.get("ok") and (r.get("doc") or r.get("doc_range")):
@@ -2265,6 +2295,7 @@ def save_main(a):
                 A.finish(held, "failed", ("POSTED? check PACT: " if WRITES else "") + res["error"])
             except Exception as e:
                 log("queue finish failed: %s" % e)
+    D.flush_shots()
     if held is not None:
         # owner 2026-12-09: show on the dashboard what the robot saw (batch list, screenshots, log)
         upload_report(A.js, held, res, notes, out_dir, log)
