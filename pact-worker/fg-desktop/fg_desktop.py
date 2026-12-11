@@ -729,7 +729,12 @@ def link_info(w, dlg, out_dir, log):
     stage = pick_fg_stage(by_stage)
 
     # Select the FG stage again and tick its row (the "√" column sits left of Product Code).
-    open_stage(stage)
+    # 2026-12-11 DASH-FG-176: with one stage (or the FG stage read last) the grid already shows it;
+    # re-opening the list only to pick it again failed to read it -> skip that re-open.
+    if stage != stages[-1][0]:
+        open_stage(stage)
+    else:
+        log("FG stage %s is already selected in Link Info: list not re-opened" % stage)
     g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
     rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
     if len(rows) != 1:
