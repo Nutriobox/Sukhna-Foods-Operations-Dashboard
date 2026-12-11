@@ -68,8 +68,10 @@ Explore PACT), the same as FG.
 1. Owner agrees this plan + answers A-C.
 2. Code + tests (this branch `feat/wip-desktop-robot`, built on `feat/sp-robot`). Office robot keeps
    running unchanged; `poster` stays `office`.
-3. Push the branch (owner OK) -> WIP user on the box installs with `install-watcher.ps1 wip`
-   (`update-branch.txt` = this branch). No arm file.
+3. Push the branch (owner OK). The FG watcher must run this code first (PACT turn lock, section 5):
+   FG robot bar **Update** with `C:\pact-fg\update-branch.txt` = this branch (or after a merge). Then, signed
+   in as the FG Windows user, `install-watcher.ps1 wip` with `C:\pact-wip\update-branch.txt` = this branch.
+   No arm file.
 4. **Explore PACT (read-only)** from the WIP robot bar -> fill in the screen steps of `wip_desktop.py`.
 5. **Test run (no save)** on a real pending challan -> report + screenshots, stops before Save & Add.
 6. **One watched real post**: owner watching. Owner deletes office `ARM_WIP`, sets poster = aws, puts
@@ -82,12 +84,13 @@ Explore PACT), the same as FG.
 * **A. Qty edit after a challan is posted.** Office robot re-opens its RFP and re-posts it. For the AWS
   robot: (1) same (more PACT steps to learn, done after the first posts work), or (2) for now the
   challan goes Failed "change RFP-.. in PACT by hand" like FG.
-* **B. Where the WIP robot runs.** The Lightsail box allows 2 signed-in users without RDS licences
+* **B. Where the WIP robot runs. ANSWERED 2026-12-11: (3) share the FG user's PACT** (see section 5).
+  The options were: The Lightsail box allows 2 signed-in users without RDS licences
   (FG + Secondary Packing already planned). Options: (1) its own box from a snapshot of the FG box
   (own monthly cost, no licence), (2) a 3rd user on the FG box (needs RDS licences + more memory),
   (3) WIP and FG share the FG user's PACT, taking turns (no extra cost; a WIP challan waits while an
   FG one posts and vice versa).
-* **C. PACT login** for the WIP robot: its own PACT user (like each module), created by a person.
+* **C. PACT login**: settled by B: the WIP robot uses the PACT already open for the FG robot (same login).
 
 ## Built on this branch (2026-12-11, nothing run on the box, nothing in PACT)
 
@@ -106,3 +109,17 @@ Explore PACT), the same as FG.
   AWS WIP robot has sent a heartbeat; buttons incl. **Test run (no save)** and **Explore PACT**.
 * Still to do after the owner's answers: the desktop screen steps (after Explore), run report upload
   for `DASH-WIP-` refs ("What the robot saw"), then steps 5-7 of the order of work.
+
+## 5. Sharing the FG user's PACT (owner 2026-12-11)
+
+* Two watchers, one Windows user (the FG one), one PACT window: `C:\pact-fg` (module fg) and `C:\pact-wip`
+  (module wip), each with its own scheduled task, status, commands, arm file and updates.
+* **PACT turn lock**: a named Windows mutex `Global\PactDesktopTurn`. Each watcher holds it for a whole
+  challan run, an Explore and a Test run; the other waits (up to 8 min, then tries next round). A WIP
+  challan waits while an FG one posts and the other way round.
+* The FG watcher reports `pact_turn: true` in its status. The WIP watcher posts, explores or test-runs only
+  while that FG status is fresh (< 2 min) and has `pact_turn`, so an old FG watcher without the lock (or an
+  FG watcher that is down) never shares PACT with it: the WIP robot just waits.
+* Each robot leaves PACT as it found it: its own voucher tabs closed at the end of every run (the WIP screen
+  steps must do this, as `fg_desktop.py` does with `close_fg_tabs`).
+* Memory: one PACT, no extra Windows user, no Remote Desktop licence.

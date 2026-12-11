@@ -47,7 +47,10 @@ ROBOTS = {
     "sp": {"queue": "sp_pact_queue", "script": "sp_desktop.py", "arm": "ARM_SP_DESKTOP"},
     # 2026-12-11 (WIP-ROBOT-PLAN.md): WIP challans move from the office Chrome robot to this box. Both
     # read wip_pact_queue, so this one claims only while wip_robot_settings.poster = "aws" (handover).
-    "wip": {"queue": "wip_pact_queue", "script": "wip_desktop.py", "arm": "ARM_WIP_DESKTOP", "poster": "aws"},
+    # Owner 2026-12-11: WIP shares the FG Windows user's PACT ("shares": "fg"); the two watchers take turns
+    # through the PACT turn lock below.
+    "wip": {"queue": "wip_pact_queue", "script": "wip_desktop.py", "arm": "ARM_WIP_DESKTOP", "poster": "aws",
+            "shares": "fg"},
 }
 
 
@@ -66,6 +69,57 @@ def may_post(robot, poster):
     switch always; the wip module only while the switch names it."""
     want = (robot or {}).get("poster")
     return not want or poster == want
+
+
+TURN_MUTEX = r"Global\PactDesktopTurn"   # one robot at a time drives the PACT window of this Windows user
+SHARE_MAX_AGE = 120                      # s: the sharing module's heartbeat must be this fresh
+
+
+def turn_got(code):
+    """Pure, tested. WaitForSingleObject result -> True when this watcher now owns the PACT turn
+    (0 = got it, 0x80 = the other watcher died holding it; 0x102 = timeout, 0xFFFFFFFF = error)."""
+    return code in (0, 0x80)
+
+
+def partner_ready(status, now_ts):
+    """Pure, tested. A module sharing PACT with another one ("shares") posts only while that one's watcher
+    is online and has the turn lock (status pact_turn); an older watcher without the lock would drive PACT
+    at the same time."""
+    import datetime as _dt
+    if not isinstance(status, dict) or not status.get("pact_turn"):
+        return False
+    try:
+        seen = _dt.datetime.fromisoformat(str(status.get("last_seen"))).timestamp()
+    except ValueError:
+        return False
+    return 0 <= now_ts - seen <= SHARE_MAX_AGE
+
+
+class PactTurn:
+    """with PactTurn(wait) as got: ... -> the PACT window is ours while got is True (named Windows mutex,
+    shared by every watcher of this box). The FG and WIP watchers of one Windows user take turns."""
+
+    def __init__(self, wait):
+        self.wait, self.h, self.got = wait, None, False
+
+    def __enter__(self):
+        import ctypes
+        k = ctypes.windll.kernel32
+        self.h = k.CreateMutexW(None, False, TURN_MUTEX)
+        self.got = bool(self.h) and turn_got(k.WaitForSingleObject(self.h, int(self.wait * 1000)) & 0xFFFFFFFF)
+        return self.got
+
+    def __exit__(self, *exc):
+        import ctypes
+        k = ctypes.windll.kernel32
+        if self.got:
+            k.ReleaseMutex(self.h)
+        if self.h:
+            k.CloseHandle(self.h)
+        return False
+
+
+TURN_BUSY = "PACT is busy with the other robot on this box; try again in a few minutes (nothing done)"
 
 
 def robot_for(module):
@@ -282,7 +336,7 @@ def after_run(ref):
 def status_doc():
     return {
         "robot": "lightsail", "module": RA.MODULE, "host": os.environ.get("COMPUTERNAME", ""), "pid": os.getpid(), "started_at": STATE["started_at"], "last_seen": now_iso(),
-        "armed": os.path.exists(ARM_FILE), "pact_open": pact_running(), "poster": STATE.get("poster"),
+        "armed": os.path.exists(ARM_FILE), "pact_open": pact_running(), "poster": STATE.get("poster"), "pact_turn": True,
         "busy_ref": STATE["busy_ref"], "busy_since": STATE["busy_since"],
         "version": RA.version(), "latest": STATE["latest"],
         "last_command": STATE["last_command"], "last_auto": STATE["last_auto"], "last_job": STATE["last_job"],
@@ -331,6 +385,29 @@ def set_command(doc):
         pass
 
 
+def explore_cmd():
+    """Read-only walk of this module's PACT screen (pact_explore.py): nothing typed or saved."""
+    p = subprocess.run([PY, os.path.join(HERE, "pact_explore.py"), "--module", RA.MODULE], cwd=HERE,
+                       capture_output=True, text=True, timeout=900, creationflags=0x08000000)
+    out = (p.stdout or "").strip().splitlines()
+    return p.returncode == 0, (out[-1] if out else "explore ended without a result: " + (p.stderr or "")[-300:])
+
+
+def dry_cmd(doc):
+    """Test run (no save) of one challan: nothing claimed, the queue row is not changed."""
+    ref = RA.command_ref(doc, RA.MODULE)
+    if not ref or not SCRIPT or not os.path.exists(os.path.join(HERE, SCRIPT)):
+        return False, "test run: no challan ref for this module, or no robot script (nothing done)"
+    p = subprocess.run([PY, os.path.join(HERE, SCRIPT), "--ref", ref], cwd=HERE,
+                       capture_output=True, text=True, timeout=RUN_TIMEOUT, creationflags=0x08000000)
+    out = (p.stdout or "").strip().splitlines()
+    try:
+        r = json.loads(out[-1])
+        return bool(r.get("ok")), "test run %s: %s" % (ref, r.get("note") or r.get("error") or "no note")
+    except (ValueError, IndexError):
+        return False, "test run %s ended without a result: %s" % (ref, (p.stderr or "")[-300:])
+
+
 def handle_command(mutex):
     try:
         last = open(RA.LAST_CMD_FILE, encoding="utf-8").read().strip()
@@ -356,27 +433,19 @@ def handle_command(mutex):
             again, msg = RA.do_update(PY, log)
         elif cmd == "rollback":
             again, msg = RA.do_rollback(PY, log)
-        elif cmd == "explore":
-            # read-only walk of this module's PACT screen (pact_explore.py): nothing typed or saved
-            p = subprocess.run([PY, os.path.join(HERE, "pact_explore.py"), "--module", RA.MODULE], cwd=HERE,
-                               capture_output=True, text=True, timeout=900, creationflags=0x08000000)
-            out = (p.stdout or "").strip().splitlines()
-            msg = out[-1] if out else "explore ended without a result: " + (p.stderr or "")[-300:]
-            ok = p.returncode == 0
-        elif cmd == "dry":
-            # test run (no save) of one challan: nothing claimed, the queue row is not changed
-            ref = RA.command_ref(doc, RA.MODULE)
-            if not ref or not SCRIPT or not os.path.exists(os.path.join(HERE, SCRIPT)):
-                ok, msg = False, "test run: no challan ref for this module, or no robot script (nothing done)"
-            else:
-                p = subprocess.run([PY, os.path.join(HERE, SCRIPT), "--ref", ref], cwd=HERE,
-                                   capture_output=True, text=True, timeout=RUN_TIMEOUT, creationflags=0x08000000)
-                out = (p.stdout or "").strip().splitlines()
-                try:
-                    r = json.loads(out[-1])
-                    ok, msg = bool(r.get("ok")), "test run %s: %s" % (ref, r.get("note") or r.get("error") or "no note")
-                except (ValueError, IndexError):
-                    ok, msg = False, "test run %s ended without a result: %s" % (ref, (p.stderr or "")[-300:])
+        elif cmd in ("explore", "dry") and ROBOT.get("shares") and not partner_ready(
+                RA.get_json("_robot/%s/status.json" % ROBOT["shares"]), time.time()):
+            ok, msg = False, ("the %s watcher sharing this PACT is offline or has no PACT turn lock yet "
+                              "(update it first); nothing done" % ROBOT["shares"])
+        elif cmd in ("explore", "dry"):
+            # both drive the PACT window: only with the PACT turn (owner 2026-12-11: WIP + FG share it)
+            with PactTurn(RUN_TIMEOUT + 60) as got:
+                if not got:
+                    ok, msg = False, TURN_BUSY
+                elif cmd == "explore":
+                    ok, msg = explore_cmd()
+                else:
+                    ok, msg = dry_cmd(doc)
     except Exception as e:
         ok, msg = False, "%s failed, old code kept: %s" % (cmd, str(e)[:500])
     log("dashboard command %s: %s" % (cmd, msg))
@@ -464,6 +533,16 @@ def main():
                 if STATE.get("poster_said"):
                     log("handover switch names this robot: running")
                     STATE["poster_said"] = False
+            if ROBOT.get("shares"):
+                part = RA.get_json("_robot/%s/status.json" % ROBOT["shares"])
+                if not partner_ready(part, time.time()):
+                    if not STATE.get("share_said"):
+                        log("waits: the %s watcher sharing this PACT is offline or has no PACT turn lock yet "
+                            "(update it first); nothing posted" % ROBOT["shares"])
+                        STATE["share_said"] = True
+                    time.sleep(POLL * 5)
+                    continue
+                STATE["share_said"] = False
             if idle_said:
                 log("arm file present: running")
                 idle_said = False
@@ -483,7 +562,11 @@ def main():
                 STATE["held_said"] = False
                 STATE["busy_ref"], STATE["busy_since"] = row["ref"], now_iso()
                 try:
-                    run_one(row)
+                    with PactTurn(RUN_TIMEOUT + 60) as got:
+                        if got:
+                            run_one(row)
+                        else:
+                            log("%s: PACT busy with the other robot for too long; tried again next round" % row["ref"])
                 finally:
                     STATE["busy_ref"] = STATE["busy_since"] = None
                 after_run(row["ref"])

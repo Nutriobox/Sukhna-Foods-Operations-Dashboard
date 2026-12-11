@@ -87,5 +87,41 @@ class Handover(unittest.TestCase):
         self.assertTrue(W.may_post(W.robot_for("fg"), None))    # FG has no switch: unchanged
 
 
+class SharedPact(unittest.TestCase):
+    """Owner 2026-12-11: WIP shares the FG Windows user's PACT; the watchers take turns."""
+    def test_wip_shares_fg(self):
+        self.assertEqual(W.robot_for("wip")["shares"], "fg")
+        self.assertNotIn("shares", W.robot_for("fg"))
+
+    def test_turn_got(self):
+        self.assertTrue(W.turn_got(0))
+        self.assertTrue(W.turn_got(0x80))          # the other watcher died holding it
+        self.assertFalse(W.turn_got(0x102))        # timeout
+        self.assertFalse(W.turn_got(0xFFFFFFFF))
+
+    def test_partner_ready(self):
+        import datetime as dt
+        now = dt.datetime(2026, 12, 11, 12, 0, tzinfo=dt.timezone.utc)
+        st = {"pact_turn": True, "last_seen": (now - dt.timedelta(seconds=30)).isoformat()}
+        self.assertTrue(W.partner_ready(st, now.timestamp()))
+        self.assertFalse(W.partner_ready(dict(st, pact_turn=None), now.timestamp()))    # old FG watcher
+        self.assertFalse(W.partner_ready(st, now.timestamp() + 300))                    # FG offline
+        self.assertFalse(W.partner_ready(None, now.timestamp()))
+        self.assertFalse(W.partner_ready({"pact_turn": True, "last_seen": "x"}, now.timestamp()))
+
+    def test_turn_lock_is_exclusive(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows mutex")
+        import threading
+        seen = []
+        with W.PactTurn(1) as got:
+            self.assertTrue(got)
+            t = threading.Thread(target=lambda: seen.append(W.PactTurn(0.3).__enter__()))
+            t.start(); t.join()
+        self.assertEqual(seen, [False])            # a second holder waits while the first has PACT
+        with W.PactTurn(1) as again:
+            self.assertTrue(again)                 # released after the with block
+
+
 if __name__ == "__main__":
     unittest.main()
