@@ -10,6 +10,12 @@ It:
   4. closes the form WITHOUT saving ("No" to a save question; anything else -> stops and says so);
   5. uploads report.json + screenshots to the private bucket fg-robot at _robot/<module>/explore/<time>/.
 It never types into a field, never presses Save / Post / Ok / Delete, and reads no queue.
+
+FG only (owner 2026-12-11 "print sticker through PACT, same as PACT"): after recording the blank form it
+also looks at PACT's own sticker print. It steps back with the Previous arrow to the latest saved FG
+receipt (no typing), presses the "Barcode" button (never "Save & Barcode"), records every window that
+opens (elements, OCR, screenshots, the default printer) and closes them with Cancel / Close / No / Esc
+only. It never presses Print, Ok or Yes in them.
 """
 import argparse
 import json
@@ -31,6 +37,25 @@ TARGETS = {   # module -> menu item text to open (first match wins)
     "wip": [r"^Receipts?\s*From\s*Production\s*-\s*WIP$"],   # 2026-12-11 WIP-ROBOT-PLAN.md
 }
 MAX_ELEMENTS = 3000
+CLOSE_RX = re.compile(r"^(cancel|close|no|exit|x)$", re.I)          # the only buttons pressed in a Barcode window
+NEVER_RX = re.compile(r"print|ok|0k|yes|save|post|submit|approve|delete", re.I)
+
+
+def close_choice(buttons):
+    """Pure, tested. [(name, help)] of a window's buttons -> index of the one to press to close it without
+    printing (Cancel / Close / No / Exit / X), or None. A button whose text also says print/ok/yes/save is never chosen."""
+    for i, (name, help_) in enumerate(buttons):
+        for t in (name, help_):
+            t = (t or "").strip()
+            if t and CLOSE_RX.match(t) and not NEVER_RX.search(t.replace("No", "")):
+                return i
+    return None
+
+
+def badge_of(ocr_text):
+    """Pure, tested. OCR of the form's title area -> "Draft" / "Posted" / ... (the word in [brackets]) or ""."""
+    m = re.search(r"\[\s*([A-Za-z]+)\s*\]", ocr_text or "")
+    return m.group(1).capitalize() if m else ""
 BUCKET = "fg-robot"
 
 
@@ -138,6 +163,132 @@ def open_from_ribbon(w, D, rmap, target, log):
     return None
 
 
+def _top_windows():
+    from pywinauto import Desktop
+    out = {}
+    for x in Desktop(backend="uia").windows():
+        try:
+            out[x.handle] = x
+        except Exception:
+            pass
+    return out
+
+
+def _record_window(x, D, out_dir, name, log):
+    r = x.rectangle()
+    D.shot(os.path.join(out_dir, name + ".jpg"), r)
+    els = []
+    for d in x.descendants():
+        els.append(element_row(d))
+        if len(els) >= 400:
+            break
+    lines = D.ocr_rect(r)
+    try:
+        title = x.window_text()
+    except Exception:
+        title = ""
+    log("window %r %s: %d elements, OCR: %s" % (title, name, len(els), " | ".join(l["text"] for l in lines)[:300]))
+    return {"title": title, "rect": [r.left, r.top, r.right, r.bottom], "elements": els,
+            "ocr": [{"text": l["text"], "x": l["x"], "y": l["y"]} for l in lines]}
+
+
+def _close_window(x, D, log):
+    btns = [b for b in x.descendants(control_type="Button")]
+    names = []
+    for b in btns:
+        try:
+            names.append(((b.window_text() or "").strip(), (b.element_info.element.CurrentHelpText or "").strip()))
+        except Exception:
+            names.append(("", ""))
+    i = close_choice(names)
+    if i is not None:
+        r = btns[i].rectangle()
+        log("closing with %r" % (names[i],))
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    else:
+        log("no Cancel / Close button: pressing Esc")
+        try:
+            x.set_focus()
+        except Exception:
+            pass
+        D.keys("{ESC}")
+    time.sleep(1.5)
+
+
+def barcode_look(w, D, out_dir, log):
+    """See module doc: latest saved FG receipt -> Barcode -> record -> close without printing."""
+    out = {"steps": []}
+    try:
+        import win32print
+        out["default_printer"] = win32print.GetDefaultPrinter()
+    except Exception as e:
+        out["default_printer"] = "not read (%s)" % type(e).__name__
+    vno = D.by_id(w, "txtVoucherNo", "Edit")
+    prev = D.by_id(w, "btnPrev", "Button")
+    if not vno or not prev:
+        raise RuntimeError("Doc No box / Previous arrow not found")
+    R = w.rectangle()
+    for n in range(6):   # Previous: the latest saved receipt (drafts are skipped by reading the badge)
+        r = prev.rectangle()
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        time.sleep(3)
+        if D.dialogs(w):   # leaving the blank draft may ask to save it: "No" only, as when closing a form
+            q = D.dialogs(w)[0].rectangle()
+            lines = D.ocr_rect(q)
+            text = " | ".join(l["text"] for l in lines)
+            no = D.find_text(lines, r"No")
+            if no and re.search(r"save|changes|discard|lost", text, re.I):
+                D.click(*D.center(no)); time.sleep(3)
+                log("question after Previous answered No (nothing saved): " + text[:200])
+            if D.dialogs(w):
+                raise RuntimeError("PACT asked something after Previous; left open for a person: " + text[:200])
+        head = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 140, R.left + 900, R.top + 240))
+        doc = (vno.window_text() or "").strip()
+        badge = badge_of(head)
+        out["steps"].append({"doc": doc, "badge": badge})
+        log("Previous %d: doc %s, badge %r" % (n + 1, doc, badge))
+        if badge and badge != "Draft":
+            break
+    else:
+        raise RuntimeError("no saved (non-draft) receipt within 6 Previous presses; Barcode not pressed")
+    out["doc"], out["badge"] = doc, badge
+    D.shot(os.path.join(out_dir, "3-receipt.jpg"), R)
+    bc = next((b for b in w.descendants(control_type="Button")
+               if (b.element_info.element.CurrentHelpText or "").strip() == "Barcode"), None)
+    if not bc:
+        raise RuntimeError("Barcode button not found")
+    before = set(_top_windows())
+    r = bc.rectangle()
+    log("pressing Barcode on %s (%s)" % (doc, badge))
+    D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    time.sleep(5)
+    D.shot(os.path.join(out_dir, "4-after-barcode.jpg"))   # whole screen
+    wins = []
+    for i, x in enumerate(D.dialogs(w)):
+        wins.append(("pact", x))
+    for h, x in _top_windows().items():
+        if h not in before:
+            wins.append(("new", x))
+    out["windows"] = []
+    for i, (kind, x) in enumerate(wins):
+        rec = _record_window(x, D, out_dir, "5-window-%d" % (i + 1), log)
+        rec["kind"] = kind
+        out["windows"].append(rec)
+    if not wins:
+        log("Barcode opened no window (it may print straight away, or need a line selected)")
+    for _ in range(3):   # close what opened, innermost first, without printing
+        left = [x for x in D.dialogs(w)] + [x for h, x in _top_windows().items() if h not in before]
+        if not left:
+            break
+        _close_window(left[-1], D, log)
+    left = [x for x in D.dialogs(w)] + [x for h, x in _top_windows().items() if h not in before]
+    out["closed"] = not left
+    if left:
+        out["error"] = "a Barcode window is still open; left for a person (nothing pressed in it but Cancel/Close/Esc)"
+        log(out["error"])
+    return out
+
+
 def close_tab(w, D, title, out_dir, log):
     for t, tt, _ in D.screen_tabs(w):
         if tt == title:
@@ -230,6 +381,12 @@ def main():
                 break
         report["elements"] = els
         log("form %r: %d elements, %d OCR lines" % (tab, len(els), len(report["form_ocr"])))
+        if a.module == "fg":
+            try:
+                report["barcode"] = barcode_look(w, D, out_dir, log)
+            except Exception as e:
+                report["barcode"] = {"error": "%s: %s" % (type(e).__name__, e)}
+                log("barcode look stopped: %s" % report["barcode"]["error"])
         why = close_tab(w, D, tab, out_dir, log)
         D.shot(os.path.join(out_dir, "2-end.jpg"), w.rectangle())
         if why:

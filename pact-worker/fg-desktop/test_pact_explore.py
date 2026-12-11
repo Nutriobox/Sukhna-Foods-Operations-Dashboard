@@ -14,5 +14,20 @@ class Target(unittest.TestCase):
         self.assertIsNone(X.pick_target([], X.TARGETS["mr"]))
 
 
+class BarcodeLook(unittest.TestCase):
+    def test_close_choice_never_prints(self):
+        self.assertEqual(X.close_choice([("Print", ""), ("", "Cancel")]), 1)
+        self.assertEqual(X.close_choice([("OK", ""), ("Close", "")]), 1)
+        self.assertEqual(X.close_choice([("No", ""), ("Yes", "")]), 0)
+        self.assertIsNone(X.close_choice([("Print", ""), ("OK", ""), ("Yes", ""), ("Save", "")]))
+        self.assertIsNone(X.close_choice([("Print & Close", ""), ("Cancel Print", "")]))
+        self.assertIsNone(X.close_choice([]))
+
+    def test_badge(self):
+        self.assertEqual(X.badge_of("FG Receipt from Production [Draft]"), "Draft")
+        self.assertEqual(X.badge_of("FG Receipt from Production [Posted] | Doc Date"), "Posted")
+        self.assertEqual(X.badge_of("FG Receipt from Production"), "")
+
+
 if __name__ == "__main__":
     unittest.main()
