@@ -93,7 +93,14 @@ test("layouts: sticker fields inside the 4 x 4 in label, slip 48 columns with th
   const qr = items.find((i) => i.kind === "qr");
   assert.ok(qr.x + qr.size <= S.sticker_w_mm && qr.y + qr.size <= S.sticker_h_mm);
   const mfgCap = items.find((i) => i.kind === "text" && /Manufacturing/.test(i.text));
-  assert.ok(mfgCap.y < qr.y, "QR starts below the Date of Manufacturing caption");
+  // printed width: values 2 mm a character, captions 1 mm (TSC fonts "3" and "1" at 203 dpi)
+  // (y = baseline; text height 3 mm / 1.5 mm): no text box may touch the QR box
+  for (const t of items.filter((i) => i.kind === "text")) {
+    const big = t.pt >= 8.5, right = t.x + t.text.length * (big ? 2 : 1), top = t.y - (big ? 3 : 1.5);
+    const besideQr = t.y >= qr.y && top <= qr.y + qr.size;
+    assert.ok(!besideQr || right <= qr.x - 1, `"${t.text}" ends at ${right} mm, into the QR code at ${qr.x} mm`);
+  }
+  assert.ok(mfgCap.y <= qr.y + qr.size, "QR is beside the Manufacturing / Expiry lines");
   const lines = P.slipLines(v).map((l) => l.text);
   assert.ok(lines.every((l) => l.length <= P.SLIP_COLS));
   assert.ok(lines.some((l) => l.startsWith("Voucher No") && l.endsWith("FGRN-26-27/8575")));

@@ -45,8 +45,10 @@ function stickerTspl(items, settings, count) {
   const c = [`SIZE ${settings.sticker_w_mm} mm,${settings.sticker_h_mm} mm`, 'GAP 3 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS'];
   for (const it of items) {
     if (it.kind === 'text') {
-      const font = it.pt >= 8.5 ? '3' : '2';                 // "3" = 16 x 24 dots, "2" = 12 x 20 dots
-      const h = font === '3' ? 24 : 20;
+      // "3" = 16 x 24 dots (values), "1" = 8 x 12 dots (captions). Font "2" (12 dots wide) made the long
+      // "Date of Manufacturing :" caption run under the QR code (owner's photo 2026-12-11).
+      const font = it.pt >= 8.5 ? '3' : '1';
+      const h = font === '3' ? 24 : 12;
       const x = d(it.x), y = Math.max(0, d(it.y) - h);       // layout y = baseline; TSPL y = top
       const t = ascii(it.text).replace(/"/g, "'");
       c.push(`TEXT ${x},${y},"${font}",0,1,1,"${t}"`);

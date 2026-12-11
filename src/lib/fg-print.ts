@@ -226,8 +226,10 @@ export function stickerLayout(v: Values, s: PrintSettings): StickerItem[] {
   pair(45, "Date of Manufacturing :", v.mfg);
   pair(54, "Date of Expiry", v.exp);
   pair(63, "Net Weight :", v.net_weight);
-  // beside Expiry / Net Weight, below the long "Date of Manufacturing" caption (as on the owner's sticker photo)
-  out.push({ kind: "qr", x: 80 + s.offset_x_mm, y: 50 + dy, size: 17, value: v.qr });
+  // Right of the text column, beside Manufacturing / Expiry (owner's photo of the real sticker, 2026-12-11).
+  // Captions print in the small printer font (1 mm a character, "Date of Manufacturing :" = 23 mm) and
+  // values in the large one (2 mm a character), so the text column ends by 79 mm and the QR starts at 82.
+  out.push({ kind: "qr", x: 82 + s.offset_x_mm, y: 44 + dy, size: 17, value: v.qr });
   return out;
 }
 
