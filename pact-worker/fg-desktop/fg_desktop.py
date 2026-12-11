@@ -460,6 +460,26 @@ def close_fg_tabs(w):
                                + " | ".join(l["text"] for l in lines)[:200])
 
 
+KEEP_FORM_FILE = os.path.join(HERE, "keep-form.txt")   # option 1 switch (off unless the file exists)
+
+
+def reuse_fg_form(w, log):
+    """2026-12-11 speed (option 1, opt-in): the FG Receipt tab left open by the last posted challan is
+    used again when it is the only one and its line 1 is empty (PACT's new blank draft after the save).
+    Anything else -> None, and the run closes it and opens a fresh form as before."""
+    tabs = [(t, sel) for t, title, sel in D.screen_tabs(w) if title == "FG Receipt from Production"]
+    if len(tabs) != 1:
+        return None
+    t, sel = tabs[0]
+    if not sel:
+        t.select(); nap(1.0)
+    lst = D.by_id(t, "typeslst", "List")
+    if not lst or not line_one_empty(w):
+        return None
+    log("FG Receipt form kept open from the last challan: blank draft, used again")
+    return t, lst
+
+
 def open_fg_receipt(w, log):
     from pywinauto.uia_defines import IUIA
     dll = IUIA().UIA_dll
@@ -1591,11 +1611,17 @@ def packing_ok(w, pk, batch, out_dir, log):
     the FG receipt. While the test flag file (PACK_TEST_FILE) exists the robot presses Cancel
     instead of Ok and closes the FG draft without saving (owner: "please test the scenario first")."""
     D.shot(os.path.join(out_dir, "11c-packing-window.jpg"), pk.rectangle())
-    for shift in (0, 1, -1):
+    tries = [("search", 0)] if os.path.exists(BATCH_SEARCH_FILE) else []
+    for how, shift in tries + [("list", 0), ("list", 1), ("list", -1)]:
         try:
-            set_batch_allocation(pk, batch or 1, out_dir, log, row_shift=shift)
+            set_batch_allocation(pk, batch or 1, out_dir, log, row_shift=shift, search=(how == "search"))
             break
         except Stop as e:
+            if how == "search":
+                # 2026-12-11 option 2 (opt-in): search did not give PACT's selection -> the old way
+                log("Packing Batch Allocation (search): %s; picking from the list instead" % e)
+                nap(0.6)   # no Esc here: in this window Esc could close Packing Material Consumptions
+                continue
             if "Batch Allocation shows" not in str(e) or shift == -1:
                 raise
             log("Packing Batch Allocation: %s; picking again" % e)
@@ -2081,9 +2107,14 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                 D.keys("{ESC}"); nap(1.5)
         if D.dialogs(w):
             raise Stop("a PACT pop-up is already open; close it first")
-        close_fg_tabs(w)
-        D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
-        form, lst = open_fg_receipt(w, log)
+        kept = reuse_fg_form(w, log) if (really and os.path.exists(KEEP_FORM_FILE)) else None
+        if kept:
+            form, lst = kept
+            D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
+        else:
+            close_fg_tabs(w)
+            D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
+            form, lst = open_fg_receipt(w, log)
         D.shot(os.path.join(out_dir, "1-fg-receipt-draft.jpg"), w.rectangle())
         code = job_code(row["job_name"])
         log("PACT job code " + code)
@@ -2206,7 +2237,11 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                     if c:
                         press(*D.center(c), label=c["text"]); nap(1.5)
                 D.shot(os.path.join(out_dir, "4-end.jpg"), w.rectangle())
-                if not D.dialogs(w):
+                keep = (really and res.get("saved") and os.path.exists(KEEP_FORM_FILE)
+                        and not D.dialogs(w) and line_one_empty(w))
+                if keep:
+                    log("FG Receipt form left open (blank draft) for the next challan (keep-form)")
+                elif not D.dialogs(w):
                     close_fg_tabs(w)
                     D.shot(os.path.join(out_dir, "5-draft-closed.jpg"), w.rectangle())
                 else:
