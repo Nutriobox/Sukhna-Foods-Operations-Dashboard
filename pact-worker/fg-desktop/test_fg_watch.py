@@ -66,6 +66,26 @@ class RobotFor(unittest.TestCase):
         self.assertNotEqual(W.robot_for("sp")["arm"], W.robot_for("fg")["arm"])   # own kill switch
         self.assertIsNone(W.robot_for("mr"))                                      # no robot yet: no queue
 
+    def test_wip_module(self):
+        w = W.robot_for("wip")
+        self.assertEqual((w["queue"], w["script"], w["arm"]), ("wip_pact_queue", "wip_desktop.py", "ARM_WIP_DESKTOP"))
+        self.assertNotIn(w["arm"], {W.robot_for(m)["arm"] for m in ("fg", "sp")})
+
+
+class Handover(unittest.TestCase):
+    """2026-12-11: the wip module shares wip_pact_queue with the office robot; only one of them posts."""
+    def test_poster_of(self):
+        self.assertEqual(W.poster_of([{"id": 1, "show_window": True}]), "office")   # SQL not run yet
+        self.assertEqual(W.poster_of([{"poster": "AWS"}]), "aws")
+        self.assertIsNone(W.poster_of(None))
+
+    def test_may_post(self):
+        wip = W.robot_for("wip")
+        self.assertTrue(W.may_post(wip, "aws"))
+        self.assertFalse(W.may_post(wip, "office"))
+        self.assertFalse(W.may_post(wip, None))                 # switch not readable -> nobody posts
+        self.assertTrue(W.may_post(W.robot_for("fg"), None))    # FG has no switch: unchanged
+
 
 if __name__ == "__main__":
     unittest.main()

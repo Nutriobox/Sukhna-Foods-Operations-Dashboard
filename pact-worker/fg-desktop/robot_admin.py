@@ -35,7 +35,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUCKET = "fg-robot"
-MODULES = ("fg", "sp", "mr")   # owner 2026-12-10: one Windows user + robot per module: FG, Secondary Packing, Material Return (WIP unchanged: Chrome robot)
+MODULES = ("fg", "sp", "mr", "wip")   # owner 2026-12-10: one Windows user + robot per module: FG, Secondary Packing, Material Return; WIP added 2026-12-11 (WIP-ROBOT-PLAN.md)
 
 
 def module_name(text):
@@ -62,7 +62,8 @@ AUTO_FILE = os.path.join(HERE, "auto-retry.json")
 BACKUP_DIR = os.path.join(HERE, "backup")
 STAGE_DIR = os.path.join(HERE, "update")
 AUTO_MAX = 2
-COMMANDS = ("restart", "update", "rollback", "explore")
+COMMANDS = ("restart", "update", "rollback", "explore", "dry")   # dry = test run (no save) of one challan
+DRY_REF = {"wip": r"DASH-WIP-\d+"}   # modules whose robot has a test run for a challan ref (2026-12-11)
 
 # box file name -> path in the repo. Only the robot's own files.
 FILES = {
@@ -78,8 +79,21 @@ FILES = {
     "test_robot_admin.py": "pact-worker/fg-desktop/test_robot_admin.py",
     "fg-last-rates.json": "pact-worker/fg-desktop/fg-last-rates.json",
     "fg-shelf-life.json": "pact-worker/fg-shelf-life.json",
+    "wip_desktop.py": "pact-worker/fg-desktop/wip_desktop.py",
+    "test_wip_desktop.py": "pact-worker/fg-desktop/test_wip_desktop.py",
 }
-TESTS = ["test_fg_desktop", "test_fg_watch", "test_robot_admin", "test_pact_explore"]
+# module -> extra files only that module's folder gets (2026-12-11: the wip robot uses the office robot's
+# queue rules, so C:\pact-wip gets the current wip_agent.py; the FG box keeps its own copy untouched).
+MODULE_FILES = {"wip": {"wip_agent.py": "pact-worker/wip_agent.py"}}
+
+
+def files_for(module):
+    """Pure, tested. Files the update downloads for a module."""
+    return dict(FILES, **MODULE_FILES.get(module, {}))
+
+
+FILES = files_for(MODULE)
+TESTS = ["test_fg_desktop", "test_fg_watch", "test_robot_admin", "test_pact_explore", "test_wip_desktop"]
 
 # Auto-fix: failures that happen while READING PACT's screen, before the lot window's Save & Add.
 # Only these note starts are retried, and only when the note does not hit NEVER_RETRY.
@@ -147,6 +161,13 @@ def new_command(cmd_doc, last_id):
     if not cid or cid == (last_id or "") or cmd not in COMMANDS:
         return None
     return cid, cmd
+
+
+def command_ref(cmd_doc, module):
+    """Pure, tested. Challan ref of a "dry" command for this module, else None (never another module's ref)."""
+    rx = DRY_REF.get(module)
+    ref = str((cmd_doc or {}).get("ref") or "").strip() if isinstance(cmd_doc, dict) else ""
+    return ref if rx and re.fullmatch(rx, ref) else None
 
 
 def raw_url(sha, repo_path):
@@ -274,7 +295,7 @@ def stage_files(sha, log):
         open(os.path.join(d, name), "wb").write(data)
     # the tests import these from the robot folder; copy them in so the staged copy is complete
     for extra in ("jobs_sync.py", "wip_agent.py"):
-        if os.path.exists(os.path.join(HERE, extra)):
+        if extra not in FILES and os.path.exists(os.path.join(HERE, extra)):
             shutil.copy2(os.path.join(HERE, extra), os.path.join(d, extra))
     _say(log, "update: %d files downloaded for %s" % (len(FILES), short(sha)))
     return d

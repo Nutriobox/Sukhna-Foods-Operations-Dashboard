@@ -3,7 +3,9 @@
 # from the dashboard Update robot button"; later: "a separate Windows user and robot for each module").
 # Run in PowerShell on the box, signed in as the Windows user of that module (its PACT open). Safe to run again.
 #   FG (default):                 powershell -ExecutionPolicy Bypass -File install-watcher.ps1
-#   Secondary Packing / MR:       powershell -ExecutionPolicy Bypass -File install-watcher.ps1 sp   (or mr)
+#   Secondary Packing / MR / WIP: powershell -ExecutionPolicy Bypass -File install-watcher.ps1 sp   (or mr, wip)
+#   wip (2026-12-11, WIP-ROBOT-PLAN.md): installs with NO arm file and posts nothing until
+#   wip_robot_settings.poster = 'aws' AND C:\pact-wip\ARM_WIP_DESKTOP exist (the office robot posts meanwhile).
 # Folder: C:\pact-fg for FG, C:\pact-<module> for the others. Task: "PACT FG desktop watcher" for FG,
 # "PACT <MODULE> desktop watcher" for the others, run as this Windows user at sign-in and every 10 min.
 # It uses the robot's own updater (robot_admin.py): download from GitHub, run the robot tests, back up,
@@ -18,7 +20,7 @@ if (-not $Module) {
   if (Test-Path C:\pact-fg\module.txt) { $Module = (Get-Content C:\pact-fg\module.txt -Raw).Trim().ToLower() }
 }
 $Module = $Module.ToLower()
-if ($Module -notin @('fg', 'sp', 'mr')) { Write-Host "Unknown module '$Module' (use fg, sp or mr)" -ForegroundColor Red; return }
+if ($Module -notin @('fg', 'sp', 'mr', 'wip')) { Write-Host "Unknown module '$Module' (use fg, sp, mr or wip)" -ForegroundColor Red; return }
 $dir = "C:\pact-$Module"
 $task = if ($Module -eq 'fg') { 'PACT FG desktop watcher' } else { "PACT $($Module.ToUpper()) desktop watcher" }
 New-Item -ItemType Directory -Force $dir | Out-Null
@@ -26,6 +28,9 @@ Set-Location $dir
 Set-Content module.txt $Module
 if (-not (Test-Path .env.local) -and (Test-Path C:\pact-fg\.env.local)) {
   Copy-Item C:\pact-fg\.env.local .env.local   # the dashboard connection; not shown
+}
+if (-not (Test-Path jobs_sync.py) -and (Test-Path C:\pact-fg\jobs_sync.py)) {
+  Copy-Item C:\pact-fg\jobs_sync.py jobs_sync.py   # dashboard queue helper the watcher uses
 }
 if (-not (Test-Path .env.local)) { Write-Host "NOT installed: $dir\.env.local is missing (copy it from the FG folder)." -ForegroundColor Red; return }
 $branch = 'feat/wip-daily-entry'

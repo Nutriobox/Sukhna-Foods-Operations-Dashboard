@@ -135,12 +135,16 @@ def back_to_pending(row, note):
           headers={"Prefer": "return=minimal"})
 
 
-def claim(row):
-    """pending -> processing, only if still pending. Returns the claimed row or None."""
+def claim(row, by=None):
+    """pending -> processing, only if still pending. Returns the claimed row or None.
+    by = "aws" from the Lightsail desktop robot (wip_desktop.py): kept in claimed_by
+    (sql/wip_robot_handover.sql). The office robot sends none, so it also works before that SQL."""
+    body = {"status": "processing", "started_at": iso(), "updated_at": iso(),
+            "attempts": int(row.get("attempts") or 0) + 1}
+    if by:
+        body["claimed_by"] = by
     rows = js.sb("PATCH", "%s?id=eq.%d&status=eq.pending" % (QUEUE, int(row["id"])),
-                 body={"status": "processing", "started_at": iso(), "updated_at": iso(),
-                       "attempts": int(row.get("attempts") or 0) + 1},
-                 headers={"Prefer": "return=representation"})
+                 body=body, headers={"Prefer": "return=representation"})
     return rows[0] if rows else None
 
 
@@ -212,6 +216,31 @@ def show_window_setting():
     except Exception as e:
         log("robot window setting not readable (%s); using the PACT window" % str(e)[:120])
     return ""
+
+
+ME = "office"   # this robot's name in wip_robot_settings.poster (sql/wip_robot_handover.sql)
+
+
+def poster_of(rows):
+    """Pure, tested. wip_robot_settings rows -> the robot that may post WIP challans ("office" | "aws").
+    No row, or no poster column yet (SQL not run) -> "office" (the old behaviour). None (could not read)
+    -> None: then nobody claims this round, so a blip never lets the office robot post while poster = aws."""
+    if rows is None:
+        return None
+    if not rows or "poster" not in rows[0]:
+        return "office"
+    return str(rows[0].get("poster") or "office").strip().lower()
+
+
+def poster_setting():
+    """Handover switch (2026-12-11, fg-desktop/WIP-ROBOT-PLAN.md): who posts WIP challans in PACT."""
+    if FG:
+        return ME   # the FG queue has no handover switch
+    try:
+        return poster_of(js.sb("GET", "wip_robot_settings?id=eq.1&select=*"))
+    except Exception as e:
+        log("handover switch not readable (%s); not posting this round" % str(e)[:120])
+        return None
 
 
 def counts():
@@ -457,6 +486,12 @@ def fail_waiting():
 def run_once(row_id=None, pact_factory=None):
     dry = not armed()
     robot_credentials()                                   # refuse early without the robot login
+    poster = poster_setting()
+    if poster != ME:
+        # WIP posting handed to the AWS robot (or the switch could not be read): this robot neither
+        # claims, resets nor test-runs anything, so the two robots never work on the same challan.
+        log("WIP challans are posted by the %s robot (wip_robot_settings.poster); office robot idle" % (poster or "?"))
+        return "idle"
     if not dry:
         reset_stale()
         fail_waiting()

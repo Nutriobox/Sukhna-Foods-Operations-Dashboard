@@ -288,6 +288,50 @@ class WipAgentTest(unittest.TestCase):
         self.assertEqual(p.created, [])
 
 
+class HandoverTest(unittest.TestCase):
+    """2026-12-11 (fg-desktop/WIP-ROBOT-PLAN.md): wip_robot_settings.poster decides which robot posts."""
+    def setUp(self):
+        self._sb, self._arm = js.sb, wa.ARM_FILE
+        self.tmp = tempfile.TemporaryDirectory()
+        wa.ARM_FILE = os.path.join(self.tmp.name, "ARM_WIP")
+        open(wa.ARM_FILE, "w").close()
+        os.environ["PACT_USER"], os.environ["PACT_PASS"] = "robot", "x"
+
+    def tearDown(self):
+        js.sb, wa.ARM_FILE = self._sb, self._arm
+        self.tmp.cleanup()
+
+    def test_poster_of(self):
+        self.assertEqual(wa.poster_of([{"id": 1, "show_window": False}]), "office")   # SQL not run yet
+        self.assertEqual(wa.poster_of([]), "office")
+        self.assertEqual(wa.poster_of([{"poster": "aws"}]), "aws")
+        self.assertEqual(wa.poster_of([{"poster": " Office "}]), "office")
+        self.assertIsNone(wa.poster_of(None))
+
+    def queue(self, poster):
+        q = FakeQueue([row(1)])
+        def sb(method, path, body=None, headers=None):
+            if path.startswith("wip_robot_settings"):
+                if poster == "error":
+                    raise RuntimeError("network")
+                return [{"id": 1, "show_window": False, "poster": poster}]
+            return q(method, path, body, headers)
+        js.sb = sb
+        return q
+
+    def test_aws_poster_office_robot_idle_touches_nothing(self):
+        for poster in ("aws", "error"):
+            q, p = self.queue(poster), FakePact()
+            self.assertEqual(wa.run_once(pact_factory=lambda: p), "idle")
+            self.assertEqual(q.calls, [])
+            self.assertEqual((q.rows[1]["status"], p.created), ("pending", []))
+
+    def test_office_poster_posts(self):
+        q, p = self.queue("office"), FakePact()
+        self.assertEqual(wa.run_once(pact_factory=lambda: p), "done")
+        self.assertEqual(q.rows[1]["status"], "done")
+
+
 class ChromeOnDemandTest(unittest.TestCase):
     """2026-12-05 rows 15 + 19: the robot Chrome quit by itself seconds after opening."""
 

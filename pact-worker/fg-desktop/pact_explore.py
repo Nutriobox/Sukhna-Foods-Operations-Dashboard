@@ -28,6 +28,7 @@ TARGETS = {   # module -> menu item text to open (first match wins)
     # owner 2026-12-11: a Secondary Packing challan is a Receipt From Production on the carton job
     "sp": [r"^Receipts?\s*From\s*Production\s*-\s*WIP$", r"^Receipts?\s*From\s*Production$"],
     "fg": [r"^FG\s*Receipt\s*from\s*Production$"],
+    "wip": [r"^Receipts?\s*From\s*Production\s*-\s*WIP$"],   # 2026-12-11 WIP-ROBOT-PLAN.md
 }
 MAX_ELEMENTS = 3000
 BUCKET = "fg-robot"

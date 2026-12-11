@@ -1,7 +1,9 @@
 """Queue watcher for the PACT desktop robots (AWS boxes, C:\\pact-<module>).
 
 Module (module.txt, see ROBOTS): fg reads fg_pact_queue and runs fg_desktop.py; sp (Secondary Packing,
-owner 2026-12-10) reads sp_pact_queue and runs sp_desktop.py with its own arm file ARM_SP_DESKTOP.
+owner 2026-12-10) reads sp_pact_queue and runs sp_desktop.py with its own arm file ARM_SP_DESKTOP;
+wip reads wip_pact_queue and runs wip_desktop.py (ARM_WIP_DESKTOP), only while the handover switch
+wip_robot_settings.poster = "aws" (the office Chrome robot posts while it is "office").
 The text below describes FG; SP works the same way (no receipt-number confirm step).
 
 Owner 2026-12-09: "yes build the watcher and turn it on". Every POLL seconds it takes the oldest
@@ -43,7 +45,27 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROBOTS = {
     "fg": {"queue": "fg_pact_queue", "script": "fg_desktop.py", "arm": "ARM_FG_DESKTOP"},
     "sp": {"queue": "sp_pact_queue", "script": "sp_desktop.py", "arm": "ARM_SP_DESKTOP"},
+    # 2026-12-11 (WIP-ROBOT-PLAN.md): WIP challans move from the office Chrome robot to this box. Both
+    # read wip_pact_queue, so this one claims only while wip_robot_settings.poster = "aws" (handover).
+    "wip": {"queue": "wip_pact_queue", "script": "wip_desktop.py", "arm": "ARM_WIP_DESKTOP", "poster": "aws"},
 }
+
+
+def poster_of(rows):
+    """Pure, tested. Same rule as wip_agent.poster_of: wip_robot_settings rows -> "office" | "aws";
+    no row / no poster column -> "office"; None (not readable) -> None (nobody posts this round)."""
+    if rows is None:
+        return None
+    if not rows or "poster" not in rows[0]:
+        return "office"
+    return str(rows[0].get("poster") or "office").strip().lower()
+
+
+def may_post(robot, poster):
+    """Pure, tested. True when this module's robot may claim queue rows: modules without a handover
+    switch always; the wip module only while the switch names it."""
+    want = (robot or {}).get("poster")
+    return not want or poster == want
 
 
 def robot_for(module):
@@ -224,6 +246,9 @@ def run_one(row):
             res = json.loads(last)
             log("%s: end in %.0fs ok=%s saved=%s %s" % (ref, time.time() - t0, res.get("ok"), res.get("saved"),
                                                          res.get("doc") or res.get("error") or ""))
+            if res.get("not_ready"):
+                # wip_desktop.py before its PACT screens are built: nothing claimed; do not spin on the row
+                time.sleep(60)
         except ValueError:
             log("%s: end in %.0fs, no result line; stderr: %s" % (ref, time.time() - t0, (p.stderr or "")[-500:]))
     except subprocess.TimeoutExpired:
@@ -257,7 +282,7 @@ def after_run(ref):
 def status_doc():
     return {
         "robot": "lightsail", "module": RA.MODULE, "host": os.environ.get("COMPUTERNAME", ""), "pid": os.getpid(), "started_at": STATE["started_at"], "last_seen": now_iso(),
-        "armed": os.path.exists(ARM_FILE), "pact_open": pact_running(),
+        "armed": os.path.exists(ARM_FILE), "pact_open": pact_running(), "poster": STATE.get("poster"),
         "busy_ref": STATE["busy_ref"], "busy_since": STATE["busy_since"],
         "version": RA.version(), "latest": STATE["latest"],
         "last_command": STATE["last_command"], "last_auto": STATE["last_auto"], "last_job": STATE["last_job"],
@@ -311,7 +336,8 @@ def handle_command(mutex):
         last = open(RA.LAST_CMD_FILE, encoding="utf-8").read().strip()
     except OSError:
         last = ""
-    got = RA.new_command(RA.get_json(RA.COMMAND_PATH), last)
+    doc = RA.get_json(RA.COMMAND_PATH)
+    got = RA.new_command(doc, last)
     if not got:
         return
     cid, cmd = got
@@ -337,6 +363,20 @@ def handle_command(mutex):
             out = (p.stdout or "").strip().splitlines()
             msg = out[-1] if out else "explore ended without a result: " + (p.stderr or "")[-300:]
             ok = p.returncode == 0
+        elif cmd == "dry":
+            # test run (no save) of one challan: nothing claimed, the queue row is not changed
+            ref = RA.command_ref(doc, RA.MODULE)
+            if not ref or not SCRIPT or not os.path.exists(os.path.join(HERE, SCRIPT)):
+                ok, msg = False, "test run: no challan ref for this module, or no robot script (nothing done)"
+            else:
+                p = subprocess.run([PY, os.path.join(HERE, SCRIPT), "--ref", ref], cwd=HERE,
+                                   capture_output=True, text=True, timeout=RUN_TIMEOUT, creationflags=0x08000000)
+                out = (p.stdout or "").strip().splitlines()
+                try:
+                    r = json.loads(out[-1])
+                    ok, msg = bool(r.get("ok")), "test run %s: %s" % (ref, r.get("note") or r.get("error") or "no note")
+                except (ValueError, IndexError):
+                    ok, msg = False, "test run %s ended without a result: %s" % (ref, (p.stderr or "")[-300:])
     except Exception as e:
         ok, msg = False, "%s failed, old code kept: %s" % (cmd, str(e)[:500])
     log("dashboard command %s: %s" % (cmd, msg))
@@ -408,6 +448,22 @@ def main():
                     idle_said = True
                 time.sleep(POLL)
                 continue
+            if ROBOT.get("poster"):
+                try:
+                    poster = poster_of(sb("GET", "wip_robot_settings?id=eq.1&select=*"))
+                except Exception as e:
+                    log("handover switch not readable: %r" % (e,))
+                    poster = None
+                STATE["poster"] = poster
+                if not may_post(ROBOT, poster):
+                    if not STATE.get("poster_said"):
+                        log("challans are posted by the %s robot (wip_robot_settings.poster): this one waits" % (poster or "?"))
+                        STATE["poster_said"] = True
+                    time.sleep(POLL)
+                    continue
+                if STATE.get("poster_said"):
+                    log("handover switch names this robot: running")
+                    STATE["poster_said"] = False
             if idle_said:
                 log("arm file present: running")
                 idle_said = False
