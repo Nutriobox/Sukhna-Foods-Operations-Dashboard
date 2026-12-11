@@ -1,0 +1,195 @@
+/**
+ * FG print files + print status (owner 2026-12-11). After the FG robot posts a receipt in PACT, the
+ * challan gets two print files: the product stickers (4 x 4 in, count = the "Stickers" box or the
+ * challan qty) and the receipt slip (80 mm), slip last. Values are checked against what the robot
+ * posted (src/lib/fg-print.ts). Printing never posts and never changes fg_pact_queue.
+ *
+ *   GET  ?date=YYYY-MM-DD                         -> { ok, enabled, items: { <entry_id>: { status, note, stickers, count, ready, problems, printed_at, reprints } } }
+ *   GET  ?entry_id=N&file=sticker|slip[&guide=1]  -> the PDF (Preview on the FG page; guide = label edge + notes)
+ *   GET  ?entry_id=N&file=data                    -> the checked values and layouts (JSON)
+ *   GET  ?settings=1                              -> { ok, settings }
+ *   GET  ?agent=jobs   (header x-print-agent-key)  -> jobs ready to print, for the print program
+ *   POST { action:"reprint", entry_id }           -> posted challan back to print "pending" (never posts again)
+ *   POST { action:"stickers", entry_id, stickers } -> change the sticker count before it is printed
+ *   POST { action:"settings", settings }          -> save printer names / IPs, offsets, net weights, QR text
+ *   POST { action:"result", entry_id, ok, error }  (header x-print-agent-key) -> printed | failed, from the print program
+ * Tables: fg_print_jobs (sql/fg_print_jobs.sql), fg_pact_queue (read only). Settings: private Storage
+ * bucket fg-robot, _print/settings.json. Robot read-back: fg-robot/<ref>/report.json ("slip").
+ */
+import { requireAdmin } from "@/lib/dashboard-auth";
+import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
+import { buildPrintData, cleanSettings, slipLines, stickerLayout, type PrintSettings, type QueueRow, type RobotSlip } from "@/lib/fg-print";
+import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
+
+export const dynamic = "force-dynamic";
+
+const JOBS = "fg_print_jobs";
+const BUCKET = "fg-robot";
+const SETTINGS_PATH = "_print/settings.json";
+const QCOLS = "ref,entry_id,production_date,job_key,job_name,batch,qty,status,pact_doc,finished_at,note";
+type Job = { entry_id: number; ref: string; stickers: number | null; status: string; note: string | null; attempts: number; reprints: number; printed_at: string | null };
+
+const sh = (extra: Record<string, string> = {}) => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra });
+async function storageJson(path: string): Promise<unknown> {
+  try {
+    const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}?t=${Date.now()}`, { headers: sh(), cache: "no-store" });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }
+}
+async function loadSettings(): Promise<PrintSettings> {
+  return cleanSettings(await storageJson(SETTINGS_PATH)).settings;
+}
+async function robotSlip(ref: string): Promise<RobotSlip> {
+  if (!/^DASH-FG-\d+$/.test(ref)) return null;
+  const j = (await storageJson(`${ref}/report.json`)) as { slip?: RobotSlip } | null;
+  return j && j.slip ? j.slip : null;
+}
+async function rows<T>(path: string): Promise<T[] | null> {
+  const r = await sb(path);
+  if (!r.ok) return null;
+  return (await r.json()) as T[];
+}
+const agentOk = (req: Request) => {
+  const k = process.env.FG_PRINT_AGENT_KEY || "";
+  return k.length >= 16 && req.headers.get("x-print-agent-key") === k;
+};
+async function dataFor(entryId: number, s: PrintSettings) {
+  const [q] = (await rows<QueueRow>(`${FG_QUEUE}?select=${QCOLS}&entry_id=eq.${entryId}`)) || [];
+  if (!q) return null;
+  const [job] = (await rows<Job>(`${JOBS}?select=*&entry_id=eq.${entryId}`)) || [];
+  const slip = q.status === "done" ? await robotSlip(q.ref) : null;
+  return { q, job: job || null, data: buildPrintData(q, slip, job ? job.stickers : null, s) };
+}
+
+export async function GET(req: Request) {
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  const sp = new URL(req.url).searchParams;
+  try {
+    if (sp.get("settings")) return json({ ok: true, settings: await loadSettings() });
+
+    if (sp.get("agent") === "jobs") {
+      if (!agentOk(req)) return json({ ok: false, error: "forbidden" }, 403);
+      const s = await loadSettings();
+      const jobs = await rows<Job>(`${JOBS}?select=*&status=eq.pending&order=entry_id.asc&limit=20`);
+      if (!jobs) return json({ ok: false, error: "no_table" });
+      const out = [];
+      for (const j of jobs) {
+        const d = await dataFor(j.entry_id, s);
+        if (!d || !d.data.posted) continue;                      // not posted yet: nothing is printed
+        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.data.ready, problems: d.data.problems, count: d.data.count,
+          values: d.data.values, sticker: stickerLayout(d.data.values, s), slip: slipLines(d.data.values) });
+      }
+      return json({ ok: true, settings: s, jobs: out });
+    }
+
+    const entryId = Number(sp.get("entry_id"));
+    const file = sp.get("file");
+    if (file) {
+      if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
+      const s = await loadSettings();
+      const d = await dataFor(entryId, s);
+      if (!d) return json({ ok: false, error: "not_found" }, 404);
+      if (file === "data") return json({ ok: true, ...d.data, sticker: stickerLayout(d.data.values, s), slip: slipLines(d.data.values) });
+      if (!d.data.posted) return json({ ok: false, error: "not_posted", problems: d.data.problems }, 409);
+      const guide = sp.get("guide") === "1";
+      const bytes = file === "sticker" ? await stickerPdf(d.data.values, s, d.data.count || 1, guide)
+        : file === "slip" ? await slipPdf(d.data.values, guide) : null;
+      if (!bytes) return json({ ok: false, error: "bad_input" }, 400);
+      const name = `${d.q.ref}-${file}.pdf`;
+      return new Response(Buffer.from(bytes), { headers: {
+        "content-type": "application/pdf", "content-disposition": `inline; filename="${name}"`, "cache-control": "no-store",
+        "x-print-ready": d.data.ready ? "1" : "0",
+      } });
+    }
+
+    const date = sp.get("date") || "";
+    if (!DATE_RE.test(date)) return json({ ok: false, error: "bad_date" }, 400);
+    const qs = await rows<QueueRow>(`${FG_QUEUE}?select=${QCOLS}&production_date=eq.${date}&order=id.asc`);
+    if (!qs) return json({ ok: false, error: "unavailable" });
+    const ids = qs.map((q) => q.entry_id);
+    const jobs = ids.length ? await rows<Job>(`${JOBS}?select=*&entry_id=in.(${ids.join(",")})`) : [];
+    if (!jobs) return json({ ok: true, enabled: false, items: {}, why: "run sql/fg_print_jobs.sql" });
+    const s = await loadSettings();
+    const byId = new Map(jobs.map((j) => [j.entry_id, j]));
+    const items: Record<string, unknown> = {};
+    await Promise.all(qs.map(async (q) => {
+      const j = byId.get(q.entry_id) || null;
+      const slip = q.status === "done" && j?.status !== "printed" ? await robotSlip(q.ref) : null;
+      const d = buildPrintData(q, slip, j ? j.stickers : null, s);
+      items[q.entry_id] = {
+        status: j ? j.status : null, note: j?.note || null, stickers: j ? j.stickers : null, printed_at: j?.printed_at || null,
+        reprints: j?.reprints || 0, posted: d.posted, ready: j?.status === "printed" ? true : d.ready,
+        problems: j?.status === "printed" ? [] : d.problems, count: d.count, count_from: d.count_from,
+      };
+    }));
+    return json({ ok: true, enabled: true, items });
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
+
+export async function POST(req: Request) {
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown };
+  try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
+  const now = new Date().toISOString();
+  const entryId = Number(body?.entry_id);
+  try {
+    if (body?.action === "settings") {
+      const g = await requireAdmin(req);
+      if (g.ok === false) return json({ ok: false, error: g.error }, g.status);
+      const { settings, errors } = cleanSettings(body.settings);
+      if (errors.length) return json({ ok: false, error: "bad_settings", errors }, 400);
+      const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${SETTINGS_PATH}`, {
+        method: "POST", headers: sh({ "content-type": "application/json", "x-upsert": "true" }), body: JSON.stringify(settings),
+      });
+      return json({ ok: r.ok, settings });
+    }
+    if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
+
+    if (body?.action === "result") {
+      if (!agentOk(req)) return json({ ok: false, error: "forbidden" }, 403);
+      const ok = body.ok === true;
+      const err = typeof body.error === "string" ? body.error.slice(0, 400) : "print failed";
+      const [j] = (await rows<Job>(`${JOBS}?select=attempts&entry_id=eq.${entryId}&status=eq.pending`)) || [];
+      if (!j) return json({ ok: false, error: "not_pending" }, 409);
+      const r = await sb(`${JOBS}?entry_id=eq.${entryId}&status=eq.pending`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify(ok ? { status: "printed", note: null, printed_at: now, attempts: j.attempts + 1, updated_at: now }
+          : { status: "failed", note: err, attempts: j.attempts + 1, updated_at: now }),
+      });
+      return json({ ok: r.ok });
+    }
+
+    // Reprint / sticker count: only for a challan the robot has posted, never touching fg_pact_queue.
+    const [q] = (await rows<QueueRow>(`${FG_QUEUE}?select=${QCOLS}&entry_id=eq.${entryId}`)) || [];
+    if (!q) return json({ ok: false, error: "not_found" }, 404);
+    const [job] = (await rows<Job>(`${JOBS}?select=*&entry_id=eq.${entryId}`)) || [];
+
+    if (body?.action === "stickers") {
+      const n = body.stickers === null || body.stickers === "" ? null : Number(body.stickers);
+      if (n !== null && (!Number.isInteger(n) || n < 1 || n > 5000)) return json({ ok: false, error: "bad_input" }, 400);
+      if (job && job.status === "printed") return json({ ok: false, error: "printed" }, 409);
+      const r = job
+        ? await sb(`${JOBS}?entry_id=eq.${entryId}&status=neq.printed`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ stickers: n, updated_at: now }) })
+        : await sb(JOBS, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ entry_id: entryId, ref: q.ref, stickers: n, status: "pending" }) });
+      return json({ ok: r.ok, stickers: n });
+    }
+
+    if (body?.action === "reprint") {
+      if (q.status !== "done" || !q.pact_doc) return json({ ok: false, error: "not_posted" }, 409);
+      if (job && job.status === "pending") return json({ ok: true, status: "pending", unchanged: true });
+      const r = job
+        ? await sb(`${JOBS}?entry_id=eq.${entryId}&status=eq.${job.status}`, {
+            method: "PATCH", headers: { Prefer: "return=minimal" },
+            body: JSON.stringify({ status: "pending", note: "reprint requested", reprints: job.reprints + 1, updated_at: now }),
+          })
+        : await sb(JOBS, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ entry_id: entryId, ref: q.ref, status: "pending", note: "reprint requested" }) });
+      return json({ ok: r.ok, status: "pending" });
+    }
+    return json({ ok: false, error: "bad_input" }, 400);
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}

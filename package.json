@@ -6,11 +6,14 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "gen:seed": "node supabase/gen-seed.mjs"
+    "gen:seed": "node supabase/gen-seed.mjs",
+    "test:print": "node --test tests/fg-print.test.mjs pact-worker/fg-print/test_fg_print_agent.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
     "next": "^14.2.35",
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "xlsx": "^0.18.5"
@@ -19,7 +22,8 @@
     "@types/node": "20.14.10",
     "@types/react": "18.3.3",
     "@types/react-dom": "18.3.0",
+    "playwright": "1.49.1",
     "typescript": "5.5.4",
-    "playwright": "1.49.1"
+    "@types/qrcode": "^1.5.5"
   }
 }

@@ -6,6 +6,8 @@
  *
  *   POST { date, kind:"fg", entries:[...] } -> saves the challans (wip_challan_entries, kind fg)
  *        and, when the switch is on, queues them (status pending). Switch off = save only.
+ *        entries[].stickers (owner 2026-12-11) = the "Stickers" box, kept in fg_print_jobs for the
+ *        print after the post (empty = the challan qty); see /api/fg-print.
  *   POST { action:"retry", entry_id }      -> failed (or never queued) challan back to pending
  *   POST { action:"update", entry_id, qty } -> new qty while the challan is not yet in PACT.
  *        Once PACT has it (done) the qty is changed in PACT by hand (409 "posted"): the FG robot
@@ -15,7 +17,7 @@
  */
 import {
   ENTRIES, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, fgQueueOn, fgRefFor,
-  insertEntries, json, queueFgEntries, sb, toRows, type InEntry,
+  addFgPrintJobs, insertEntries, json, queueFgEntries, sb, stickersOf, toRows, type InEntry,
 } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
@@ -53,12 +55,16 @@ export async function POST(req: Request) {
 
   const date = typeof body?.date === "string" ? body.date : "";
   if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
-  const rows = toRows(date, "fg", Array.isArray(body?.entries) ? (body.entries as InEntry[]) : []);
+  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { stickers?: unknown })[]) : [];
+  const rows = toRows(date, "fg", raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
+  const stickers = raw.map((e) => stickersOf(e.stickers));
+  if (stickers.includes("bad")) return json({ ok: false, error: "bad_entry" }, 400);
 
   const saved = await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
   const queued = fgQueueOn() ? await queueFgEntries(saved) : false;
+  if (queued) await addFgPrintJobs(saved, stickers as (number | null)[]);
   return json({
     ok: true, saved: true, count: saved.length, queued,
     items: saved.map((r) => ({ id: r.id, ref: fgRefFor(r.id), at: isoAt(r.client_at), qty: Number(r.qty), k: `${r.job_key}|${r.batch}` })),

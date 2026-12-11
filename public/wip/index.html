@@ -191,6 +191,18 @@
   .qs.qd{background:#dcfce7;color:#15803d;border-color:#bbf7d0}
   .qs.qf{background:#fee2e2;color:#b91c1c;border-color:#fecaca}
   .qs.qn{background:#f3f4f6;color:#6b7280;border-color:#e5e7eb}
+  /* FG print (owner 2026-12-11): Stickers box, print status, Preview / Reprint, Print settings */
+  .jcard .wtab input.stk{display:block;width:110px;margin:5px auto 0;font:inherit;font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid #cfd8d1;text-align:right}
+  .pst{display:block;margin-top:3px;font-size:11px}
+  .pst a{color:#1d4ed8;font-weight:700;text-decoration:none;margin-left:4px}
+  .pst .why{display:block;color:#b91c1c;font-size:10.5px;margin-top:2px}
+  #fgPrSet{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:9999;display:flex;align-items:center;justify-content:center}
+  #fgPrSet .box{background:#fff;border-radius:14px;padding:18px 20px;width:min(560px,94vw);max-height:90vh;overflow:auto;font-size:13px}
+  #fgPrSet label{display:block;margin:8px 0 2px;font-weight:700}
+  #fgPrSet input,#fgPrSet textarea{width:100%;box-sizing:border-box;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px}
+  #fgPrSet .row2{display:flex;gap:10px}#fgPrSet .row2>div{flex:1}
+  #fgPrSet .hint{color:#6b7280;font-size:11.5px}
+  #fgPrSet .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
   .qbtn{font:inherit;font-size:10.5px;font-weight:800;color:var(--brand-d);background:#fff;border:1px solid #cfd8d1;border-radius:6px;padding:0 6px;margin-left:3px;cursor:pointer}
   @media print{ .qbtn{display:none!important} }
   /* PACT robot window switch (owner 2026-12-04) */
@@ -1004,7 +1016,10 @@
         // Box always starts empty (owner, 2026-12-03): it is for the NEXT challan only.
         var chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
           + ' value="" oninput="wipJobInput(this)" placeholder="' + (editable ? '0' : '&mdash;') + '"' + (editable ? '' : ' disabled')
-          + '>';
+          + '>'
+          // FG (owner 2026-12-11): stickers to print after the post; empty = the challan qty
+          + (WK === 'fg' ? '<input class="stk" id="jstk-' + idx + '" type="number" inputmode="numeric" min="1" step="1" value="" placeholder="Stickers"'
+            + ' title="Number of product stickers to print after PACT posts this challan. Empty = the challan quantity."' + (editable ? '' : ' disabled') + '>' : '');
         var state = chal ? ['pact', 'In PACT']
           : !issued ? ['lock', !wkIssued(b) ? 'Not issued' : WK === 'fg' ? 'WIP not done' : 'No stock production']
           : ['open', 'Open'];
@@ -1054,7 +1069,8 @@
         : WK === 'fg'
         ? '<b>Punched WIP</b> = the batch&rsquo;s WIP in PACT, converted to the FG unit with the BOM ratio (Ideal FG &divide; Ideal WIP); &ldquo;FG left&rdquo; = that minus Punched FG and the Challan being typed. <b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending FG</b> = Ideal &minus; Punched.'
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
-      + (WK === 'wip' && !wipIsSample ? '<br><span class="rsw" id="wipRobotSw"></span>' : '');
+      + (WK === 'wip' && !wipIsSample ? '<br><span class="rsw" id="wipRobotSw"></span>' : '')
+      + (WK === 'fg' ? ' <button type="button" class="qbtn" onclick="fgPrintSettings()" title="Printer names / IPs, sticker position, net weights, QR text">Print settings</button>' : '');
     wipRobotPaint(); wipRobotLoad();
     wipJobMode = true;
     wipJobGate();
@@ -1251,7 +1267,8 @@
         body: JSON.stringify({ date: date, kind: kind, entries: c.map(function(x){
           var p = x.k.lastIndexOf('|');
           return { item_code: x.k.slice(0, p), item_name: x.name || null, batch: Number(x.k.slice(p + 1)), challan_wip: Number(x.qty), at: x.at,
-                   pact_qty: (x.pact === null || x.pact === undefined) ? null : Number(x.pact) };
+                   pact_qty: (x.pact === null || x.pact === undefined) ? null : Number(x.pact),
+                   stickers: (x.stickers === null || x.stickers === undefined) ? null : Number(x.stickers) };
         }) }) })
         .then(function(r){ return r.json().catch(function(){ return null; }); })
         .catch(function(){ return null; })
@@ -1344,7 +1361,10 @@
     fetch((kind === 'fg' ? '/api/fg-inbox' : '/api/wip-inbox') + '?date=' + encodeURIComponent(date), { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); })
       .catch(function(){ return null; })
-      .then(function(d){ if (d && d.ok) wipQueueAll[kind + '|' + date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); });
+      .then(function(d){
+        if (d && d.ok) wipQueueAll[kind + '|' + date] = { enabled: !!d.enabled, items: d.items || {} };
+        if (kind === 'fg') fgPrintLoad(date, cb); else if (cb) cb();
+      });
   }
   function wipQBadge(e, onRfp){
     if (!wipQueueOn() || !e || !e.id) return '';
@@ -1362,9 +1382,87 @@
     var doc = (q.pact_doc && !onRfp) ? ' &middot; ' + wipRfpShort(q.pact_doc) : '';
     if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + doc + ' (not posted again)</span>';
     // FG: the robot does not edit a saved FG receipt, so no Edit once it is in PACT.
-    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Done' + doc + '</span>' + (WK === 'fg' ? '' : edit);
+    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Done' + doc + '</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : edit);
     // Owner 2026-12-05: manual Retry only (the robot never tries a Failed challan again by itself).
     return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit;
+  }
+  /* ---- FG print (owner 2026-12-11, /api/fg-print): after the robot posts, the print program prints
+     the stickers (4 x 4 in, count = Stickers box or challan qty), then the 80 mm slip. Status per
+     challan: Print pending / Printed / Print failed (reason) + Reprint (never posts again) and
+     Preview (the two PDFs). Not printed by this page. */
+  var fgPrintAll = {};   // date -> { enabled, items: { entry_id: { status, note, ready, problems, count, ... } } }
+  function fgPrintLoad(date, cb){
+    fetch('/api/fg-print?date=' + encodeURIComponent(date), { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){ if (d && d.ok) fgPrintAll[date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); });
+  }
+  function fgPrintBadge(id){
+    var d = fgPrintAll[wipCurrentDate], p = d && d.enabled ? d.items[id] : null;
+    var esc = function(t){ return String(t || '').replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    if (!d) return '';
+    if (!d.enabled) return '<span class="pst"><span class="qs qn" title="Print status needs sql/fg_print_jobs.sql in Supabase">Print: not set up</span></span>';
+    var prev = ' <a href="/api/fg-print?file=sticker&guide=1&entry_id=' + id + '" target="_blank" rel="noopener" title="Stickers as PDF (layout check)">Preview stickers</a>'
+      + ' <a href="/api/fg-print?file=slip&guide=1&entry_id=' + id + '" target="_blank" rel="noopener" title="Receipt slip as PDF (layout check)">slip</a>';
+    var n = p && p.count ? ' &middot; ' + p.count + ' sticker' + (p.count === 1 ? '' : 's') : '';
+    var reprint = ' <button type="button" class="qbtn" onclick="fgReprint(' + id + ')" title="Print the same stickers and slip again (PACT is not touched)">Reprint</button>';
+    var why = p && p.problems && p.problems.length ? '<span class="why">' + esc(p.problems.join('; ')) + '</span>' : '';
+    if (!p || !p.status) return '<span class="pst"><span class="qs qn" title="No print job for this challan (submitted before printing was set up)">Print: none</span>' + prev + reprint + why + '</span>';
+    if (p.status === 'printed') return '<span class="pst"><span class="qs qd" title="' + esc(p.printed_at ? 'Printed ' + new Date(p.printed_at).toLocaleString() : '') + '">Printed' + n + '</span>' + prev + reprint + '</span>';
+    if (p.status === 'failed') return '<span class="pst"><span class="qs qf" title="' + esc(p.note) + '">Print failed</span>' + prev + reprint + '<span class="why">' + esc(p.note) + '</span></span>';
+    return '<span class="pst"><span class="qs ' + (why ? 'qf' : 'qp') + '" title="' + esc(p.note) + '">' + (why ? 'Print: blocked' : 'Print pending') + n + '</span>' + prev + why + '</span>';
+  }
+  function fgReprint(id){
+    if (wipLockBusy) return;
+    var date = wipCurrentDate;
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id }) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (!(d && d.ok)){ wipLockShow('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the reprint; try again. PACT is not touched.', true); return; }
+        wipLockShow('ok', 'Reprint queued', 'The stickers and the slip will print again (stickers first, slip last). PACT is not touched.', true);
+        fgPrintLoad(date, wipJobRefreshLists);
+      });
+  }
+  // Print settings (printer names / IPs etc. are settings, not code: owner 2026-12-11)
+  function fgPrintSettings(){
+    fetch('/api/fg-print?settings=1', { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        var s = (d && d.ok && d.settings) || {};
+        var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+        var nw = Object.keys(s.net_weights || {}).map(function(k){ return k + ' = ' + s.net_weights[k]; }).join('\n');
+        var f = function(id, label, val, hint, type){ return '<div><label for="' + id + '">' + label + '</label><input id="' + id + '" type="' + (type || 'text') + '" value="' + esc(val) + '">' + (hint ? '<div class="hint">' + hint + '</div>' : '') + '</div>'; };
+        var el = document.createElement('div'); el.id = 'fgPrSet';
+        el.innerHTML = '<div class="box"><h3 style="margin:0 0 4px">FG print settings</h3>'
+          + '<div class="hint">Used by the print program in the office (stickers first, then the slip). Nothing is printed from here.</div>'
+          + '<div class="row2">' + f('ps-sn', 'Sticker printer name', s.sticker_printer, 'Windows printer name on the print PC') + f('ps-si', 'Sticker printer IP', s.sticker_printer_ip, 'or a network label printer (port 9100)') + '</div>'
+          + '<div class="row2">' + f('ps-pn', 'Slip printer name', s.slip_printer, 'Windows printer name, 80 mm roll') + f('ps-pi', 'Slip printer IP', s.slip_printer_ip, 'or the network receipt printer (port 9100)') + '</div>'
+          + '<div class="row2">' + f('ps-w', 'Sticker width (mm)', s.sticker_w_mm, '', 'number') + f('ps-h', 'Sticker height (mm)', s.sticker_h_mm, '4 in = 101.6', 'number') + '</div>'
+          + '<div class="row2">' + f('ps-ox', 'Move fields right (mm)', s.offset_x_mm, 'to line up with the pre-printed stock', 'number') + f('ps-oy', 'Move fields down (mm)', s.offset_y_mm, '', 'number') + '</div>'
+          + '<div class="row2">' + f('ps-max', 'Most stickers per challan', s.max_stickers, '', 'number')
+          + '<div><label><input id="ps-cap" type="checkbox" style="width:auto"' + (s.sticker_captions === false ? '' : ' checked') + '> Print the captions</label><div class="hint">"Batch no", "Date of Manufacturing", ... before the values. Untick if they are pre-printed.</div></div></div>'
+          + f('ps-qr', 'QR code text', s.qr_template, 'Fields: {batch_no} {mfg} {exp} {net_weight} {fgrn} {product} {qty} {uom}')
+          + '<label for="ps-nw">Net weights</label><textarea id="ps-nw" rows="4" placeholder="PRODUCT NAME AS IN PACT = 750 Gms">' + esc(nw) + '</textarea>'
+          + '<div class="hint">Only for products whose PACT name has no weight in brackets, e.g. (150 Gms/750 Gms). One per line.</div>'
+          + '<div class="hint" id="ps-msg"></div>'
+          + '<div class="acts"><button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Close</button><button type="button" class="btn prim" onclick="fgPrintSettingsSave()">Save</button></div></div>';
+        document.body.appendChild(el);
+      });
+  }
+  function fgPrintSettingsSave(){
+    var v = function(id){ var e = document.getElementById(id); return e ? e.value : ''; };
+    var nw = {};
+    v('ps-nw').split('\n').forEach(function(l){ var i = l.lastIndexOf('='); if (i > 0){ var k = l.slice(0, i).trim(), w = l.slice(i + 1).trim(); if (k && w) nw[k] = w; } });
+    var body = { action: 'settings', settings: {
+      sticker_printer: v('ps-sn'), sticker_printer_ip: v('ps-si'), slip_printer: v('ps-pn'), slip_printer_ip: v('ps-pi'),
+      sticker_w_mm: Number(v('ps-w')), sticker_h_mm: Number(v('ps-h')), offset_x_mm: Number(v('ps-ox')), offset_y_mm: Number(v('ps-oy')),
+      max_stickers: Number(v('ps-max')), sticker_captions: !!(document.getElementById('ps-cap') || {}).checked, qr_template: v('ps-qr'), net_weights: nw } };
+    var msg = document.getElementById('ps-msg'); if (msg) msg.textContent = 'Saving…';
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (msg) msg.textContent = d && d.ok ? 'Saved.' : 'Not saved: ' + ((d && (d.errors || []).join('; ')) || (d && d.error) || 'server not reachable');
+        if (d && d.ok) setTimeout(function(){ var e = document.getElementById('fgPrSet'); if (e) e.remove(); }, 600);
+      });
   }
   function wipJobRefreshLists(){
     if (!wipJobMode) return;
@@ -1719,10 +1817,13 @@
       var v = wipJobVal(i);
       if (v === null) return;
       if (!isFinite(v) || v <= 0){ bad = true; return; }
-      touched.push({ r: r, v: v });
+      var sEl = WK === 'fg' ? document.getElementById('jstk-' + i) : null;
+      var stk = sEl && String(sEl.value).trim() !== '' ? Number(sEl.value) : null;
+      if (stk !== null && !(stk >= 1 && stk <= 5000 && Math.floor(stk) === stk)){ bad = 'stk'; return; }
+      touched.push({ r: r, v: v, stk: stk });
     });
     var saved = document.getElementById('jsaved-' + jIdx) || document.getElementById('wipSaved');
-    if (bad){ saved.textContent = 'Challan ' + wkL() + ' must be more than 0.'; if (done) done({ invalid: saved.textContent }); return; }
+    if (bad){ saved.textContent = bad === 'stk' ? 'Stickers must be a whole number from 1 to 5000 (or empty = the challan qty).' : 'Challan ' + wkL() + ' must be more than 0.'; if (done) done({ invalid: saved.textContent }); return; }
     if (!touched.length){ saved.textContent = 'Enter a new Challan ' + wkL() + ' value first.'; if (done) done({ invalid: saved.textContent }); return; }
     touched.forEach(function(t){
       t.r.entries.push({ qty: t.v, at: now, pact: t.r.pact }); t.r.dirty = false;
@@ -1736,6 +1837,7 @@
     wipJobRows.forEach(function(r, i){
       if (touched.some(function(t){ return t.r === r; })){
         var el = document.getElementById('jchal-' + i); if (el) el.value = '';
+        var se = document.getElementById('jstk-' + i); if (se) se.value = '';
       }
     });
     wipJobGate(); wipJobPending();
@@ -1743,7 +1845,7 @@
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
     var date = wipCurrentDate;
-    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact }; }), function(ok, refused){
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: t.stk }; }), function(ok, refused){
       refused = refused || [];
       touched.forEach(function(t){
         var k = t.r.key + '|' + t.r.batch;

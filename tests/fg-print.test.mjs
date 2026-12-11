@@ -1,0 +1,102 @@
+// node --test tests/   (Node 22.18+ / 23.6+ runs the .ts file directly)
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as P from "../src/lib/fg-print.ts";
+
+const S = P.cleanSettings({}).settings;
+const row = (o = {}) => ({
+  ref: "DASH-FG-178", entry_id: 178, production_date: "2026-12-11", job_key: "A003853",
+  job_name: "ALOO SAMOSA - APNI MANDI (125 GMS/500 GMS) 11-12-2026 3-BATCH", batch: 1, qty: 5,
+  status: "done", pact_doc: "26-27/8575", finished_at: "2026-12-11T09:04:09+00:00", note: "posted", ...o,
+});
+const slip = (o = {}) => ({ product: "Aloo Samosa - Apni Mandi (125 Gms/500 Gms)", uom: "Container", batch_alloc: "Batch 1", batch_no: "FN0668/11122601", qty: 5, ...o });
+
+test("dates: sticker format, +364 expiry, lot date", () => {
+  assert.equal(P.stickerDate("2026-12-10"), "10-Dec-2026");
+  assert.equal(P.addDays("2026-12-10", 364), "2027-12-09");          // owner's sticker photo: 10-Dec-2026 -> 09-Dec-2027
+  assert.equal(P.addDays("2028-02-28", 364), "2029-02-26");          // leap year counted
+  assert.equal(P.lotDate("FN0668/11122601"), "2026-12-11");
+  assert.equal(P.lotDate("FGO911/10122601"), "2026-12-10");
+  assert.equal(P.lotDate("no-date"), null);
+});
+
+test("net weight from the PACT product name", () => {
+  assert.equal(P.netWeightFromName("Aloo Samosa - Apni Mandi (125 Gms/500 Gms)"), "500 Gms");
+  assert.equal(P.netWeightFromName("Methi Paratha (200 Gm/1000 Gm) - Apni Mandi"), "1000 Gms");
+  assert.equal(P.netWeightFromName("Lal Mirch Parantha (150 GMS/750 GMS)"), "750 Gms");
+  assert.equal(P.netWeightFromName("Paneer Tikka (1 Kg)"), "1 Kg");
+  assert.equal(P.netWeightFromName("Pizza Base 6 Pkt"), "");
+});
+
+test("a posted challan with matching values is ready; count = qty when the box is empty", () => {
+  const d = P.buildPrintData(row(), slip(), null, S);
+  assert.deepEqual(d.problems, []);
+  assert.equal(d.ready, true);
+  assert.equal(d.count, 5);
+  assert.equal(d.count_from, "qty");
+  assert.equal(d.values.fgrn, "FGRN-26-27/8575");
+  assert.equal(d.values.mfg, "11-Dec-2026");
+  assert.equal(d.values.exp, "10-Dec-2027");
+  assert.equal(d.values.net_weight, "500 Gms");
+  assert.equal(d.values.qty, "5.000");
+  assert.equal(d.values.date_time, "11/12/2026 14:34:09");          // India time
+  assert.equal(d.values.qr, "FN0668/11122601|11-Dec-2026|10-Dec-2027|500 Gms");
+});
+
+test("Stickers box wins over qty; bad counts block", () => {
+  assert.equal(P.buildPrintData(row(), slip(), 10, S).count, 10);
+  assert.equal(P.buildPrintData(row(), slip(), 10, S).count_from, "box");
+  assert.match(P.buildPrintData(row({ qty: 2.5 }), slip({ qty: 2.5 }), null, S).problems.join(), /not a whole number/);
+  assert.match(P.buildPrintData(row(), slip(), 0, S).problems.join(), /not a whole number above 0/);
+  assert.match(P.buildPrintData(row(), slip(), 501, S).problems.join(), /over the limit of 500/);
+});
+
+test("nothing prints before the post; hand-entered rows are not printed", () => {
+  const p = P.buildPrintData(row({ status: "processing", pact_doc: null }), null, null, S);
+  assert.equal(p.posted, false);
+  assert.equal(p.ready, false);
+  assert.match(p.problems[0], /waiting for the robot/);
+  assert.equal(P.buildPrintData(row({ note: "entered by hand in PACT" }), slip(), null, S).ready, false);
+});
+
+test("mismatches between challan and PACT block printing", () => {
+  assert.match(P.buildPrintData(row(), slip({ qty: 6 }), null, S).problems.join(), /quantity differs: challan 5, PACT 6/);
+  assert.match(P.buildPrintData(row(), slip({ batch_alloc: "Batch 2" }), null, S).problems.join(), /batch differs/);
+  assert.match(P.buildPrintData(row(), slip({ batch_no: "FN0668/10122601" }), null, S).problems.join(), /dated 10-Dec-2026, but the manufacturing date is 11-Dec-2026/);
+  assert.match(P.buildPrintData(row(), null, null, S).problems.join(), /report.json\) is missing/);
+  assert.match(P.buildPrintData(row(), slip({ product: "Pizza Base 6 Pkt" }), null, S).problems.join(), /net weight not found/);
+});
+
+test("net weight setting overrides the name", () => {
+  const s = P.cleanSettings({ net_weights: { "pizza base 6 pkt": "6 x 150 Gms" } }).settings;
+  const d = P.buildPrintData(row(), slip({ product: "Pizza Base 6 Pkt" }), null, s);
+  assert.equal(d.values.net_weight, "6 x 150 Gms");
+  assert.equal(d.ready, true);
+});
+
+test("settings are cleaned; printers are settings, not code", () => {
+  const { settings, errors } = P.cleanSettings({ slip_printer_ip: "192.168.1.17", sticker_printer_ip: "300.1.1.1", sticker_printer: " TSC TE244 ", max_stickers: "40", offset_x_mm: 99 });
+  assert.equal(settings.slip_printer_ip, "192.168.1.17");
+  assert.equal(settings.sticker_printer_ip, "");
+  assert.equal(errors.length, 1);
+  assert.equal(settings.sticker_printer, "TSC TE244");
+  assert.equal(settings.max_stickers, 40);
+  assert.equal(settings.offset_x_mm, 0);
+  assert.equal(P.DEFAULT_SETTINGS.slip_printer_ip, "");
+});
+
+test("layouts: sticker fields inside the 4 x 4 in label, slip 48 columns with the sign-off lines", () => {
+  const v = P.buildPrintData(row(), slip(), null, S).values;
+  const items = P.stickerLayout(v, S);
+  const texts = items.filter((i) => i.kind === "text").map((i) => i.text);
+  for (const t of ["FN0668/11122601", "11-Dec-2026", "10-Dec-2027", "500 Gms"]) assert.ok(texts.includes(t), t);
+  const qr = items.find((i) => i.kind === "qr");
+  assert.ok(qr.x + qr.size <= S.sticker_w_mm && qr.y + qr.size <= S.sticker_h_mm);
+  const mfgCap = items.find((i) => i.kind === "text" && /Manufacturing/.test(i.text));
+  assert.ok(mfgCap.y < qr.y, "QR starts below the Date of Manufacturing caption");
+  const lines = P.slipLines(v).map((l) => l.text);
+  assert.ok(lines.every((l) => l.length <= P.SLIP_COLS));
+  assert.ok(lines.some((l) => l.startsWith("Voucher No") && l.endsWith("FGRN-26-27/8575")));
+  assert.ok(lines.some((l) => /MIS/.test(l) && /Production/.test(l)));
+  assert.ok(lines.some((l) => l.startsWith("Quantity") && l.endsWith("5.000")));
+});
