@@ -2293,6 +2293,7 @@ def run_report(res, notes, held):
         "line_before_post": res.get("line_before_post"),
         "writes": res.get("writes") or [],
         "slip": slip_fields(res, held),
+        "sticker": res.get("sticker"),
         "log": notes[-40:],
     }
 
@@ -2348,6 +2349,8 @@ def upload_report(js, held, res, notes, out_dir, log):
             b = _io.BytesIO(); im.save(b, "JPEG", quality=72)
             put(dst, b.getvalue(), "image/jpeg")
             rep["images"].append({"name": dst, "from": src})
+        if "fg-label.pdf" in names:   # PACT's own sticker (pact_sticker), printed by the office print program
+            put("fg-label.pdf", open(os.path.join(out_dir, "fg-label.pdf"), "rb").read(), "application/pdf")
         put("report.json", json.dumps(rep, default=str).encode("utf-8"), "application/json")
         log("robot report uploaded for the dashboard (%d screenshots)" % len(rep["images"]))
     except Exception as e:
@@ -2501,6 +2504,8 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                     res["queue_done"] = True
                 except Exception as e:
                     log("queue update right after Post failed (done again at the end): %r" % (e,))
+            if res["doc"] and not os.path.exists(STICKER_OFF_FILE):
+                res["sticker"] = pact_sticker(w, res["doc"], out_dir, log)
         else:
             res.update(ok=not res.get("rate_problem"), status="checked",
                        note="no-save check: rate, narration, lot window and Post button checked; nothing saved"
@@ -2535,6 +2540,74 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         except Exception as e:
             log("cleanup: %s" % e)
     return res
+
+
+STICKER_OFF_FILE = os.path.join(HERE, "fg-sticker.off")   # this file present = no PACT sticker PDF after a post
+
+
+def pact_sticker(w, doc, out_dir, log):
+    """Owner 2026-12-11 "print sticker through PACT, same as PACT": after the receipt is POSTED, PACT's own
+    sticker: Previous back to the posted receipt, Barcode -> Print Layout "FG Label" -> OK -> Windows Print
+    (Microsoft Print to PDF) -> fg-label.pdf, uploaded with the report for the office print program.
+    Never changes the post: any problem here is only reported (the dashboard shows it; no Retry)."""
+    import pact_explore as PX
+    out = {"ok": False}
+    try:
+        target = str(doc).split("/")[-1].strip()
+        vno = D.by_id(w, "txtVoucherNo", "Edit")
+        prev = D.by_id(w, "btnPrev", "Button")
+        if not vno or not prev:
+            raise Stop("Doc No box / Previous arrow not found")
+        R = w.rectangle()
+        for n in range(8):
+            cur = (vno.window_text() or "").strip()
+            head = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 140, R.left + 900, R.top + 240))
+            badge = PX.badge_of(head)
+            step = PX.target_step(cur, target, badge)
+            if step == "stop":
+                break
+            if step == "past":
+                raise Stop("receipt %s not reached (at %s %s)" % (target, cur, badge))
+            r = prev.rectangle()
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            nap(3.0)
+            if D.dialogs(w):
+                raise Stop("PACT asked something after Previous: left for a person")
+        else:
+            raise Stop("receipt %s not reached with Previous" % target)
+        bc = next((b for b in w.descendants(control_type="Button")
+                   if (b.element_info.element.CurrentHelpText or "").strip() == "Barcode"), None)
+        if not bc:
+            raise Stop("Barcode button not found")
+        log("sticker: Barcode on posted receipt %s" % doc)
+        r = bc.rectangle()
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        lay = D.wait_until(lambda: next((x for x in D.dialogs(w)
+                                         if PX.is_print_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle())))), None), 20, 1.0)
+        if lay is None:
+            raise Stop("PACT's Print window (FG Label) did not open")
+        try:
+            import win32print
+            printer = win32print.GetDefaultPrinter()
+        except Exception:
+            printer = PX.PDF_PRINTER   # the Windows Print window is checked again before OK
+        if printer != PX.PDF_PRINTER:
+            PX._close_window(lay, D, log)
+            raise Stop("default printer is %r, not %s: no sticker made" % (printer, PX.PDF_PRINTER))
+        res = PX.print_to_pdf(w, lay, D, out_dir, log)
+        if res.get("error"):
+            raise Stop(res["error"])
+        out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"), file="fg-label.pdf")
+        log("sticker: PACT FG Label PDF made, %s page(s)" % res.get("pages"))
+    except Exception as e:
+        out["error"] = str(e)[:300]
+        log("sticker NOT made (the receipt stays posted): %s" % out["error"])
+        try:
+            for x in list(D.dialogs(w))[::-1]:
+                PX._close_window(x, D, log)
+        except Exception:
+            pass
+    return out
 
 
 def load_rates():
