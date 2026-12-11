@@ -1901,74 +1901,93 @@ def post_receipt(w, out_dir, log, really, batch=None):
     WRITES.append("post")
     msgs, doc, yes_done, packed, blank_seen = [], None, False, False, False
     reposted, packed_at, reposted_at = False, 0.0, 0.0
+    busy_since = 0.0
     end = time.time() + 90
     while time.time() < end:
         nap(1.0)
-        ds = D.dialogs(w)
-        if not ds:
-            if packed:
-                # video: the form shows 'Saved as FGRN-26-27/8461 [Posted]' and is cleared for the next one
-                R = w.rectangle()
-                band = " | ".join(l["text"] for l in D.ocr(R.left, R.top, R.right, R.top + int((R.bottom - R.top) * 0.4)))
-                d2 = saved_doc(band)
-                if d2:
-                    doc = d2
-                    log("PACT: " + band[:200])
+        try:
+            ds = D.dialogs(w)
+            if not ds:
+                if packed:
+                    # video: the form shows 'Saved as FGRN-26-27/8461 [Posted]' and is cleared for the next one
+                    R = w.rectangle()
+                    band = " | ".join(l["text"] for l in D.ocr(R.left, R.top, R.right, R.top + int((R.bottom - R.top) * 0.4)))
+                    d2 = saved_doc(band)
+                    if d2:
+                        doc = d2
+                        log("PACT: " + band[:200])
+                        break
+                if reposted and time.time() - reposted_at > 3 and line_one_empty(w):
+                    # 2026-12-10 Lightsail (DASH-FG-144): after the 2nd Post + Issue-warning Ok PACT saved
+                    # the receipt and opened a new blank draft; the robot waited 74 s for a pop-up that
+                    # never came -> an empty line 1 after the re-Post means saved: stop waiting
+                    log("line 1 is empty after the re-Post: PACT saved the receipt and opened a new draft")
+                    blank_seen = True
                     break
-            if reposted and time.time() - reposted_at > 3 and line_one_empty(w):
-                # 2026-12-10 Lightsail (DASH-FG-144): after the 2nd Post + Issue-warning Ok PACT saved
-                # the receipt and opened a new blank draft; the robot waited 74 s for a pop-up that
-                # never came -> an empty line 1 after the re-Post means saved: stop waiting
-                log("line 1 is empty after the re-Post: PACT saved the receipt and opened a new draft")
-                blank_seen = True
-                break
-            st = doc_state(w, badge_only=True)
-            if st["badge"] and not st["badge"].startswith("Draft"):
-                break
-            if packed and not reposted and time.time() - packed_at > PACKED_WAIT and st["badge"].startswith("Draft"):
-                # owner 2026-12-09: "select the correct Batch in 'Batch Allocation', press OK, and then
-                # Post. Do these steps in the same order." -> the FG form is still a Draft with no
-                # pop-up after the packing Ok: press its Post once more.
-                how2, x2, y2 = post_button(w)
-                log("FG form still Draft after the packing Ok: pressing Post again (%s at %d,%d)" % (how2, x2, y2))
-                press(x2, y2, label="Post")
-                reposted, reposted_at = True, time.time()
-                end = max(end, time.time() + 60)
+                st = doc_state(w, badge_only=True)
+                if st["badge"] and not st["badge"].startswith("Draft"):
+                    break
+                if packed and not reposted and time.time() - packed_at > PACKED_WAIT and st["badge"].startswith("Draft"):
+                    # owner 2026-12-09: "select the correct Batch in 'Batch Allocation', press OK, and then
+                    # Post. Do these steps in the same order." -> the FG form is still a Draft with no
+                    # pop-up after the packing Ok: press its Post once more.
+                    how2, x2, y2 = post_button(w)
+                    log("FG form still Draft after the packing Ok: pressing Post again (%s at %d,%d)" % (how2, x2, y2))
+                    press(x2, y2, label="Post")
+                    reposted, reposted_at = True, time.time()
+                    end = max(end, time.time() + 60)
+                continue
+            R = ds[-1].rectangle()
+            lines = D.ocr_rect(R)
+            text = " | ".join(l["text"] for l in lines)
+            D.shot(os.path.join(out_dir, "11-%d-post-message.jpg" % len(msgs)), R)
+            msgs.append(text)
+            log("PACT after Post: " + text[:300])
+            doc = doc or doc_from_text(text)
+            if re.search(ISSUE_NOT_POSTED, text, re.I):
+                # owner 2026-12-09: Post -> this warning -> its Ok -> PACT opens Packing Material
+                # Consumptions, which completes the issue; handled by packing_ok() on the next pass.
+                ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
+                if not ok:
+                    refuse_not_posted(w, lines, out_dir, log)
+                log("Issue-voucher warning: Ok pressed, expecting the Packing Material Consumptions window")
+                press(*D.center(ok), label="Ok"); nap(2.0)
+                continue
+            if not packed and re.search(r"Packing\s*Material\s*Consumptions", text, re.I):
+                packing_ok(w, ds[-1], batch, out_dir, log)
+                packed, packed_at = True, time.time()
+                continue
+            if packed and re.search(r"Packing\s*Material\s*Consumptions|Saving|please\s*wait", text, re.I) \
+                    and not re.search(r"Saved\s*as", text, re.I):
+                continue        # still saving after the packing Ok
+            if re.search(r"Saved\s*as|Posted|Succes", text, re.I):
+                ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
+                if not ok:
+                    raise Stop("POSTED? check PACT: message without Ok: " + text[:200])
+                press(*D.center(ok), label="Ok"); nap(1.5)
+                continue
+            yes = next((wd for l in lines for wd in l["words"] if wd["text"].strip().lower() == "yes"), None)
+            if not yes_done and yes and re.search(r"sure|confirm|want|\?", text, re.I):
+                press(*D.center(yes), label="Yes"); yes_done = True
+                continue
+            raise Stop("POSTED? check PACT: PACT asked %r after Post" % text[:200])
+        except PACT_BUSY as e:
+            # 2026-12-11 DASH-FG-159 / 172: after the packing Ok PACT saves and stops answering for a
+            # while; Windows then shows a stand-in window and the PACT window is "not found". It was
+            # posted -> wait for PACT to answer again (up to 3 min), never press anything meanwhile.
+            if not busy_since:
+                busy_since = time.time()
+                log("PACT not answering after %s (saving?): waiting for it, nothing pressed (%s)" % (
+                    "the packing Ok" if packed else "Post", type(e).__name__))
+            if time.time() - busy_since > 180:
+                raise Stop("POSTED? check PACT: PACT did not answer for 3 min after Post")
+            end = max(end, time.time() + 30)
+            nap(2.0)
             continue
-        R = ds[-1].rectangle()
-        lines = D.ocr_rect(R)
-        text = " | ".join(l["text"] for l in lines)
-        D.shot(os.path.join(out_dir, "11-%d-post-message.jpg" % len(msgs)), R)
-        msgs.append(text)
-        log("PACT after Post: " + text[:300])
-        doc = doc or doc_from_text(text)
-        if re.search(ISSUE_NOT_POSTED, text, re.I):
-            # owner 2026-12-09: Post -> this warning -> its Ok -> PACT opens Packing Material
-            # Consumptions, which completes the issue; handled by packing_ok() on the next pass.
-            ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
-            if not ok:
-                refuse_not_posted(w, lines, out_dir, log)
-            log("Issue-voucher warning: Ok pressed, expecting the Packing Material Consumptions window")
-            press(*D.center(ok), label="Ok"); nap(2.0)
-            continue
-        if not packed and re.search(r"Packing\s*Material\s*Consumptions", text, re.I):
-            packing_ok(w, ds[-1], batch, out_dir, log)
-            packed, packed_at = True, time.time()
-            continue
-        if packed and re.search(r"Packing\s*Material\s*Consumptions|Saving|please\s*wait", text, re.I) \
-                and not re.search(r"Saved\s*as", text, re.I):
-            continue        # still saving after the packing Ok
-        if re.search(r"Saved\s*as|Posted|Succes", text, re.I):
-            ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
-            if not ok:
-                raise Stop("POSTED? check PACT: message without Ok: " + text[:200])
-            press(*D.center(ok), label="Ok"); nap(1.5)
-            continue
-        yes = next((wd for l in lines for wd in l["words"] if wd["text"].strip().lower() == "yes"), None)
-        if not yes_done and yes and re.search(r"sure|confirm|want|\?", text, re.I):
-            press(*D.center(yes), label="Yes"); yes_done = True
-            continue
-        raise Stop("POSTED? check PACT: PACT asked %r after Post" % text[:200])
+        if busy_since:
+            log("PACT answers again after %d s" % (time.time() - busy_since))
+            busy_since = 0.0
+    wait_pact_back(w, log)
     after = doc_state(w)
     if after.get("no") and after.get("no") == before.get("no"):
         _DOCNO.pop(id(w), None)   # same number as before Post: read the Doc No boxes afresh to be sure
@@ -1994,6 +2013,37 @@ def post_receipt(w, out_dir, log, really, batch=None):
             return {"before": before, "after": after, "messages": msgs, "doc": None, "doc_range": rng}
         raise Stop("POSTED? check PACT: no FG receipt number read after Post (%s)" % json.dumps(after))
     return {"before": before, "after": after, "messages": msgs, "doc": doc}
+
+
+def _busy_errors():
+    errs = []
+    try:
+        from pywinauto.findwindows import ElementNotFoundError
+        errs.append(ElementNotFoundError)
+    except Exception:
+        pass
+    try:
+        from pywinauto.timings import TimeoutError as PwTimeout
+        errs.append(PwTimeout)
+    except Exception:
+        pass
+    return tuple(errs) or (LookupError,)
+
+
+PACT_BUSY = _busy_errors()
+
+
+def wait_pact_back(w, log, secs=180):
+    """Waits until PACT's window answers again (after a save it can hang for a while)."""
+    t0 = time.time()
+    while True:
+        try:
+            w.rectangle()
+            return
+        except PACT_BUSY:
+            if time.time() - t0 > secs:
+                raise Stop("POSTED? check PACT: PACT did not answer for %d s after Post" % secs)
+            nap(2.0)
 
 
 MAX_JUMP = 10   # a new draft this many numbers higher is still "this receipt was saved"
