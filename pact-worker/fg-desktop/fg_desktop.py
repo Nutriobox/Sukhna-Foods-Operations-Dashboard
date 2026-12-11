@@ -805,6 +805,22 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False):
         sel_before = _selection(combo, dll)
         how = paste_once(want); nap(1.0)
         log("Batch Allocation: %r %s into the list (search mode)" % (want, how))
+        # 2026-12-11 owner (screenshot of DASH-FG-168): PACT jumps to the pasted entry and selects it;
+        # when its own selection already confirms it, close the list and skip the list read + click.
+        quick = _selection(combo, dll)
+        if quick and quick != sel_before:
+            _collapse(combo, dll, log); nap(0.5)
+            box = _box_text(cl, ct, cr, cb, want)
+            after = _selection(combo, dll)
+            ok = after and after[1] == quick[1] and search_pick_confirmed(after, sel_before, want, box)
+            if ok:
+                log("Batch Allocation (search mode): PACT selected %r on the paste, list closed; checked: %s" % (want, ok))
+                log("Batch Allocation = " + want)
+                return want
+            log("Batch Allocation (search mode): the paste alone not confirmed (box %r); picking from the list" % box.strip())
+            combo.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(
+                dll.IUIAutomationExpandCollapsePattern).Expand()
+            nap(1.0)
     D.shot(os.path.join(out_dir, "7a-batch-allocation-list.jpg"), w.rectangle())
     # 11:10 run: the list is a Name | Code table pop-up (screenshot 7a) whose rows UIA does not
     # expose -> read it by OCR below the box, scroll with the wheel until "Batch N" shows.
@@ -890,8 +906,40 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False):
         log("Batch Allocation (search mode) checked after the paste: %s" % how)
     if not batch_shown(shown, want):
         raise Stop("Batch Allocation shows %r, expected %r" % (shown, want))
+    # 2026-12-11 DASH-FG-168: the list stayed open over the Packing grid, its OCR found no product rows
+    # and the slow UIA read took 63 s -> close it (UIA Collapse, never Esc) and check the value again
+    if _collapse(combo, dll, log):
+        nap(0.5)
+        again = _box_text(cl, ct, cr, cb, want)
+        if not batch_shown(again, want):
+            raise Stop("Batch Allocation shows %r after closing the list, expected %r" % (again, want))
     log("Batch Allocation = " + want)
     return want
+
+
+def _box_text(cl, ct, cr, cb, want):
+    """OCR of the Batch Allocation box (several zooms, until one shows `want`)."""
+    shown = ""
+    for sc, pad in ((4, 5), (3, 5), (5, 3), (2, 6)):
+        shown += " " + " ".join(l["text"] for l in D.ocr(int(cl) - 2, int(ct) - pad, int(cr) - 18, int(cb) + pad, scale=sc))
+        if batch_shown(shown, want):
+            break
+    return shown
+
+
+def _collapse(combo, dll, log):
+    """Closes the combo's drop-down list through UIA when it is open. True when it was open."""
+    try:
+        pat = combo.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(
+            dll.IUIAutomationExpandCollapsePattern)
+        if pat.CurrentExpandCollapseState == 0:   # collapsed
+            return False
+        pat.Collapse()
+        log("Batch Allocation: drop-down list closed")
+        return True
+    except Exception as e:
+        log("Batch Allocation: drop-down state not read (%r)" % (e,))
+        return False
 
 
 def _selection(combo, dll):
