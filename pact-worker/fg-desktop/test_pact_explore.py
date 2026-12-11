@@ -23,6 +23,18 @@ class BarcodeLook(unittest.TestCase):
         self.assertIsNone(X.close_choice([("Print & Close", ""), ("Cancel Print", "")]))
         self.assertIsNone(X.close_choice([]))
 
+    def test_print_window_and_ok(self):
+        self.assertTrue(X.is_print_window("Print | Print Layout | FG Label | 0K Cancel"))
+        self.assertFalse(X.is_print_window("Print | Print Layout | Receipt | OK Cancel"))
+        self.assertFalse(X.is_print_window("Warning | The Issue voucher posting process"))
+        self.assertEqual(X.ok_choice([("", "Cancel"), ("", "OK")]), 1)
+        self.assertEqual(X.ok_choice([("0K", "")]), 0)
+        self.assertIsNone(X.ok_choice([("OK & Print", ""), ("Cancel", "")]))
+
+    def test_pdf_pages(self):
+        self.assertEqual(X.pdf_pages(b"<</Type /Pages /Count 2>> <</Type /Page>> <</Type/Page /X 1>>"), 2)
+        self.assertEqual(X.pdf_pages(b""), 0)
+
     def test_badge(self):
         self.assertEqual(X.badge_of("FG Receipt from Production [Draft]"), "Draft")
         self.assertEqual(X.badge_of("FG Receipt from Production [Posted] | Doc Date"), "Posted")

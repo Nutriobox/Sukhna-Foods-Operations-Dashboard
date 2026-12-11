@@ -16,6 +16,10 @@ also looks at PACT's own sticker print. It steps back with the Previous arrow to
 receipt (no typing), presses the "Barcode" button (never "Save & Barcode"), records every window that
 opens (elements, OCR, screenshots, the default printer) and closes them with Cancel / Close / No / Esc
 only. It never presses Print, Ok or Yes in them.
+Owner 2026-12-11 "Yes, print to PDF": when the window is PACT's Print window (Print Layout "FG Label") and
+the box's default printer is "Microsoft Print to PDF", it presses OK once and saves PACT's FG Label as
+fg-label.pdf (uploaded with the report), so the exact PACT sticker and its page count are seen.
+Nothing goes to a paper printer: with any other default printer OK is not pressed.
 """
 import argparse
 import json
@@ -50,6 +54,28 @@ def close_choice(buttons):
             if t and CLOSE_RX.match(t) and not NEVER_RX.search(t.replace("No", "")):
                 return i
     return None
+
+
+PDF_PRINTER = "Microsoft Print to PDF"
+
+
+def is_print_window(ocr_text):
+    """Pure, tested. PACT's Barcode window: 'Print' with a 'Print Layout' drop-down showing FG Label."""
+    t = ocr_text or ""
+    return bool(re.search(r"Print\s*Layout", t, re.I) and re.search(r"FG\s*Label", t, re.I))
+
+
+def ok_choice(buttons):
+    """Pure, tested. [(name, help)] -> index of the button that is exactly OK (also OCR's 0K), else None."""
+    for i, (name, help_) in enumerate(buttons):
+        if any(re.fullmatch(r"\s*[o0]k\s*", t or "", re.I) for t in (name, help_)):
+            return i
+    return None
+
+
+def pdf_pages(data):
+    """Pure, tested. Page count of a PDF (the /Type /Page objects)."""
+    return len(re.findall(rb"/Type\s*/Page(?![s\w])", data or b""))
 
 
 def badge_of(ocr_text):
@@ -215,6 +241,77 @@ def _close_window(x, D, log):
     time.sleep(1.5)
 
 
+def _buttons(x):
+    btns = list(x.descendants(control_type="Button"))
+    names = []
+    for b in btns:
+        try:
+            names.append(((b.window_text() or "").strip(), (b.element_info.element.CurrentHelpText or "").strip()))
+        except Exception:
+            names.append(("", ""))
+    return btns, names
+
+
+def _press(b, D):
+    try:
+        b.invoke()
+    except Exception:
+        r = b.rectangle()
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+
+
+def print_to_pdf(w, lay, D, out_dir, log):
+    """PACT Print window (FG Label) -> OK -> the 'Save Print Output As' window -> fg-label.pdf in out_dir."""
+    res = {}
+    btns, names = _buttons(lay)
+    i = ok_choice(names)
+    if i is None:
+        res["error"] = "OK button not found in the Print window"
+        return res
+    before = set(_top_windows())
+    pdf = os.path.join(out_dir, "fg-label.pdf")
+    log("pressing OK in PACT's Print window (FG Label), default printer %s" % PDF_PRINTER)
+    _press(btns[i], D)
+
+    def save_window():
+        for x in list(D.dialogs(w)) + [x for h, x in _top_windows().items() if h not in before]:
+            try:
+                edits = [e for e in x.descendants(control_type="Edit") if e.element_info.automation_id == "1001"]
+                if edits:
+                    return x, edits[0]
+            except Exception:
+                pass
+        return None
+    got = D.wait_until(save_window, 60, 1.0)
+    if not got:
+        res["error"] = "no 'Save Print Output As' window within 60 s after OK"
+        res["windows"] = [_record_window(x, D, out_dir, "6-after-ok-%d" % (k + 1), log)
+                          for k, x in enumerate(list(D.dialogs(w)) + [x for h, x in _top_windows().items() if h not in before])]
+        return res
+    x, edit = got
+    res["save_window"] = _record_window(x, D, out_dir, "6-save-as", log)
+    edit.set_edit_text(pdf)
+    time.sleep(0.5)
+    sb, sn = _buttons(x)
+    k = next((j for j, (n, h) in enumerate(sn) if n.strip().lower() == "save"), None)
+    if k is None:
+        res["error"] = "Save button not found in the Save Print Output As window"
+        return res
+    _press(sb[k], D)
+    log("Save pressed: %s" % pdf)
+    size = D.wait_until(lambda: os.path.exists(pdf) and os.path.getsize(pdf) > 0 and os.path.getsize(pdf), 90, 1.0)
+    time.sleep(3)   # let the spooler finish writing
+    if not size:
+        res["error"] = "fg-label.pdf was not written within 90 s"
+        return res
+    data = open(pdf, "rb").read()
+    res.update({"file": "fg-label.pdf", "bytes": len(data), "pages": pdf_pages(data)})
+    log("PACT FG Label saved: %d bytes, %d page(s)" % (len(data), res["pages"]))
+    time.sleep(2)
+    D.shot(os.path.join(out_dir, "7-after-pdf.jpg"))
+    return res
+
+
 def barcode_look(w, D, out_dir, log):
     """See module doc: latest saved FG receipt -> Barcode -> record -> close without printing."""
     out = {"steps": []}
@@ -276,6 +373,11 @@ def barcode_look(w, D, out_dir, log):
         out["windows"].append(rec)
     if not wins:
         log("Barcode opened no window (it may print straight away, or need a line selected)")
+    lay = next((x for k, x in wins if k == "pact" and is_print_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle())))), None)
+    if lay is not None and out.get("default_printer") == PDF_PRINTER:
+        out["pdf"] = print_to_pdf(w, lay, D, out_dir, log)
+    elif lay is not None:
+        log("default printer is %r, not %r: OK not pressed" % (out.get("default_printer"), PDF_PRINTER))
     for _ in range(3):   # close what opened, innermost first, without printing
         left = [x for x in D.dialogs(w)] + [x for h, x in _top_windows().items() if h not in before]
         if not left:
@@ -329,6 +431,9 @@ def upload(out_dir, module, stamp, report, log):
             b = _io.BytesIO(); im.save(b, "JPEG", quality=80)
             put(n, b.getvalue(), "image/jpeg")
             report["images"].append(n)
+        elif n.endswith(".pdf"):
+            put(n, open(os.path.join(out_dir, n), "rb").read(), "application/pdf")
+            report.setdefault("files", []).append(n)
     put("report.json", json.dumps(report, default=str).encode("utf-8"), "application/json")
     log("uploaded to %s/_robot/%s/explore/%s/ (%d screenshots)" % (BUCKET, module, stamp, len(report["images"])))
 
