@@ -485,6 +485,17 @@ class PackingReread20261211(unittest.TestCase):
         h = {"text": "VarQty", "x": 850, "y": 0, "w": 50, "h": 10}
         self.assertEqual(F.var_cell(ws, h), -1344717.06)
 
+    def test_reread_value(self):
+        h = {"text": "VarQty", "x": 850, "y": 0, "w": 50, "h": 10}
+        split_neg = [{"text": "-1,344,", "x": 800, "y": 5, "w": 50, "h": 10},
+                     {"text": "717.06", "x": 853, "y": 5, "w": 45, "h": 10}]
+        self.assertEqual(F.reread_value(split_neg, h), -1344717.06)
+        # Qty cell close on the left: joining breaks it, the reading as given still works
+        near = [{"text": "10.000000", "x": 700, "y": 5, "w": 80, "h": 10},
+                {"text": "1,344,717.06", "x": 785, "y": 5, "w": 113, "h": 10}]
+        self.assertEqual(F.reread_value(near, h), 1344717.06)
+        self.assertIsNone(F.reread_value([], h))
+
     def test_far_words_stay_apart(self):
         ws = F.join_close([{"text": "RM0441", "x": 100, "y": 5, "w": 50, "h": 10},
                            {"text": "12.5", "x": 300, "y": 5, "w": 30, "h": 10}])

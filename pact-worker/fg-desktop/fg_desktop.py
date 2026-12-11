@@ -1660,6 +1660,20 @@ def join_close(words, gap=10):
     return out
 
 
+def reread_value(ws, h):
+    """Pure, tested. VarQty from a zoomed re-read. DASH-FG-172: joining close words also joined the Qty
+    cell next to it, so nothing was read -> read both ways: as OCR gave it, and with close words joined
+    (a number split in two). If either reading is zero or negative, the lower one is kept, so a split
+    negative number never passes as positive; else the reading as OCR gave it."""
+    raw, joined = var_cell(ws, h), var_cell(join_close(ws), h)
+    got = [n for n in (raw, joined) if n is not None]
+    if not got:
+        return None
+    if min(got) <= 0:
+        return min(got)
+    return raw if raw is not None else joined
+
+
 def code_key(t):
     """Pure. A product code as OCR may read it: O and 0 (and I and 1) count as the same."""
     return str(t or "").strip().upper().replace("O", "0").replace("I", "1")
@@ -1694,10 +1708,10 @@ def packing_reread_missing(words, rows, log):
         for code, (l, t, r, b) in packing_cells(words, [(c, got.get(c)) for c, _ in rows], left, half):
             for sc in zooms:
                 try:
-                    ws = join_close([wd for ln in D.ocr(l, t, r, b, scale=sc) for wd in ln["words"]])
+                    ws = [wd for ln in D.ocr(l, t, r, b, scale=sc) for wd in ln["words"]]
                 except Exception:
                     continue
-                n = var_cell(ws, hdrs[0])
+                n = reread_value(ws, hdrs[0])
                 if n is not None:
                     got[code] = n
                     log("Packing VarQty of %s re-read (zoom %s%s): %s" % (code, sc, "" if left == 140 else ", wide", n))
