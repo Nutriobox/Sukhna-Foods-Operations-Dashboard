@@ -83,6 +83,8 @@ class ModuleFiles(unittest.TestCase):
         self.assertIn("wip_desktop.py", RA.files_for("fg"))
         self.assertEqual(RA.module_name("wip"), "wip")
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        if not os.path.isdir(os.path.join(root, "pact-worker")):
+            return   # robot box: only the robot files are downloaded, there is no project copy to check against
         for rp in RA.files_for("wip").values():
             self.assertTrue(os.path.exists(os.path.join(root, rp)), rp)
 
