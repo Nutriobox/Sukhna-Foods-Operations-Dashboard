@@ -398,5 +398,32 @@ class WaitScale(unittest.TestCase):
         self.assertEqual(F.wait_scale("x"), 0.5)
 
 
+class Fixes20261211(unittest.TestCase):
+    def test_lot_digit_in_prefix(self):
+        self.assertEqual(F.lot_norm("F2B042/11122601"), "F2B042/11122601")
+        self.assertEqual(F.lot_norm("FN01227/10122601"), "FN01227/10122601")
+        self.assertEqual(F.lot_norm("FNOO69/O512260I"), "FN0069/05122601")
+        self.assertIsNone(F.lot_norm("Show Calendar"))
+
+    def test_saved_range(self):
+        b = {"prefix": "26-27/", "no": "8553", "badge": "Draft"}
+        a = {"prefix": "26-27/", "no": "8555", "badge": "Draft"}
+        self.assertEqual(F.saved_range(b, a, True), ["26-27/", 8553, 8554])
+        self.assertIsNone(F.saved_range(b, a, False))            # line 1 not empty: not proof of a save
+        self.assertIsNone(F.saved_range(b, b, True))             # same number: nothing saved
+        self.assertIsNone(F.saved_range(b, dict(a, no="8599"), True))   # too far
+        self.assertIsNone(F.saved_range(b, dict(a, badge="Posted"), True))
+        self.assertEqual(F.range_text(["26-27/", 8553, 8554]), "26-27/8553-8554")
+        self.assertEqual(F.range_text(["26-27/", 8553, 8553]), "26-27/8553")
+
+    def test_packing_cells(self):
+        W = lambda t, x, y: {"text": t, "x": x, "y": y, "w": 40, "h": 14}
+        words = [W("VarQty", 900, 100), W("WP0047", 100, 140), W("RM0450", 100, 170), W("45,446.19", 890, 170)]
+        cells = F.packing_cells(words, [("WP0047", None), ("RM0450", 45446.19)])
+        self.assertEqual([c for c, _ in cells], ["WP0047"])
+        l, t, r, b = cells[0][1]
+        self.assertTrue(l < 900 < r and t < 147 < b)
+
+
 if __name__ == "__main__":
     unittest.main()

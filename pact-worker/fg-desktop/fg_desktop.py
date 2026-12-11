@@ -102,7 +102,9 @@ def press(x, y, label):
 ARMED = False            # True only with --save AND the arm file (ARM_FILE) present
 ARM_FILE = os.environ.get("FG_DESK_ARM_FILE", os.path.join(HERE, "ARM_FG_DESKTOP"))
 ALLOWED = {}             # label -> presses left, set by arm()
-LOT_RE = re.compile(r"([A-Z]{1,4}?)([0-9OCDQIL|]{1,8})/([0-9OCDQIL|]{6,10})")
+# 2026-12-11 DASH-FG-154 (Whole Wheat Roti, alias F2B042): an item alias can have a digit inside its
+# letter prefix (F1B041, F2B042) -> the prefix is a letter then letters/digits (shortest match first)
+LOT_RE = re.compile(r"([A-Z][A-Z0-9]{0,5}?)([0-9OCDQIL|]{1,8})/([0-9OCDQIL|]{6,10})")
 
 
 def arm():
@@ -1468,6 +1470,41 @@ def packing_var_rows(words):
     return rows
 
 
+def packing_cells(words, rows):
+    """Pure, tested. For each row whose VarQty is None: (code, (left, top, right, bottom)) of its VarQty
+    cell, from the 'VarQty' header column and the code's line."""
+    hdr = [wd for wd in words if re.fullmatch(r"Var\s*Qty", wd["text"].strip(), re.I)]
+    if len(hdr) != 1:
+        return []
+    h = hdr[0]
+    lo, hi = h["x"] - 45, h["x"] + h["w"] + 25
+    out = []
+    for code, v in rows:
+        if v is not None:
+            continue
+        c = next((wd for wd in words if wd["text"].strip() == code and wd["y"] > h["y"] + h["h"]), None)
+        if c is not None:
+            cy = c["y"] + c["h"] / 2
+            out.append((code, (int(lo), int(cy - 12), int(hi), int(cy + 12))))
+    return out
+
+
+def packing_reread_missing(words, rows, log):
+    got = dict(rows)
+    for code, (l, t, r, b) in packing_cells(words, rows):
+        for sc in (3, 4, 2):
+            try:
+                txt = [wd["text"] for ln in D.ocr(l, t, r, b, scale=sc) for wd in ln["words"]]
+            except Exception:
+                continue
+            nums = [ind_num(x) for x in txt if ind_num(x) is not None]
+            if len(nums) == 1:
+                got[code] = nums[0]
+                log("Packing VarQty of %s re-read (zoom %s): %s" % (code, sc, nums[0]))
+                break
+    return [(c, got.get(c)) for c, _ in rows]
+
+
 def uia_grid_rows(w):
     """All rows of a PACT DataGrid as [{column header: cell text}] (UIA, read only), top to bottom."""
     heads = [(h.rectangle().left, h.window_text()) for h in w.descendants(control_type="HeaderItem")
@@ -1533,6 +1570,11 @@ def packing_ok(w, pk, batch, out_dir, log):
     # owner 2026-12-10 "make it faster": the UIA read of this grid took ~37 s on the Lightsail box; the
     # OCR words are already read above -> OCR first, UIA only when OCR misses a VarQty
     rows, how = packing_var_rows(words), "ocr"
+    if rows and any(v is None for _, v in rows):
+        # 2026-12-11 DASH-FG-155: one row's VarQty was not read -> re-read only that row's VarQty
+        # cell, zoomed (the full UIA read below took 26 s)
+        rows = packing_reread_missing(words, rows, log)
+        how = "ocr+row"
     if not rows or any(v is None for _, v in rows):
         log("Packing grid (OCR): %s; reading VarQty by UIA instead" % rows)
         try:
@@ -1685,8 +1727,39 @@ def post_receipt(w, out_dir, log, really, batch=None):
             doc = (before.get("prefix") or after.get("prefix") or "26-27/") + before["no"]
             log("PACT opened a new blank draft %s%s: the receipt was saved as %s" % (after.get("prefix", ""), after["no"], doc))
     if not doc:
+        rng = saved_range(before, after, blank_seen or (after["badge"].startswith("Draft") and line_one_empty(w)))
+        if rng:
+            # 2026-12-11 DASH-FG-153 / 155: saved (line 1 empty, a new draft) but the next Doc No jumped by
+            # more than 1 (other receipts took numbers meanwhile) -> saved, number = one of the range;
+            # confirmed from PACT's FG receipt list by the watcher (fg_watch.confirm_numbers)
+            log("PACT saved the receipt and opened new draft %s%s: receipt number is one of %s (to confirm)"
+                % (after.get("prefix", ""), after["no"], range_text(rng)))
+            return {"before": before, "after": after, "messages": msgs, "doc": None, "doc_range": rng}
         raise Stop("POSTED? check PACT: no FG receipt number read after Post (%s)" % json.dumps(after))
     return {"before": before, "after": after, "messages": msgs, "doc": doc}
+
+
+MAX_JUMP = 10   # a new draft this many numbers higher is still "this receipt was saved"
+
+
+def saved_range(before, after, blank):
+    """Pure, tested. Draft Doc No before Post and after it, and whether line 1 is now empty (a new
+    draft) -> [prefix, first, last] of the numbers the saved receipt can have, else None."""
+    b, a = str((before or {}).get("no", "")), str((after or {}).get("no", ""))
+    if not (blank and b.isdigit() and a.isdigit() and str((after or {}).get("badge", "")).startswith("Draft")):
+        return None
+    if not 1 <= int(a) - int(b) <= MAX_JUMP:
+        return None
+    return [(before.get("prefix") or after.get("prefix") or "26-27/"), int(b), int(a) - 1]
+
+
+def range_text(rng):
+    """Pure, tested. [prefix, 8553, 8554] -> '26-27/8553-8554' ('26-27/8553' for one number)."""
+    p, lo, hi = rng
+    return "%s%d" % (p, lo) if lo == hi else "%s%d-%d" % (p, lo, hi)
+
+
+CONFIRM_TAG = "receipt number to confirm:"
 
 
 def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None):
@@ -2039,6 +2112,20 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                 raise Stop("NOT posted: %s (nothing saved for the receipt)" % why)
             res["rate_final"] = rate_check(fg_code, final.get("UnitPrice"), load_rates())
         res["post"] = post_receipt(w, out_dir, log, really, batch=row.get("batch") or 1)
+        if really and not res["post"]["doc"] and res["post"].get("doc_range"):
+            rng = res["post"]["doc_range"]
+            if rng[1] == rng[2]:
+                res["post"]["doc"] = range_text(rng)   # only one number possible
+            else:
+                res.update(ok=True, status="posted", saved=True, doc=None, doc_range=rng,
+                           note="SAVED in PACT; %s %s" % (CONFIRM_TAG, range_text(rng)))
+                if on_posted:
+                    try:
+                        on_posted(None, res["note"])
+                        res["queue_done"] = True
+                    except Exception as e:
+                        log("queue update right after Post failed (done again at the end): %r" % (e,))
+                return res
         if really:
             res.update(ok=True, status="posted", saved=True, doc=res["post"]["doc"],
                        note="posted by the desktop robot as %s" % res["post"]["doc"])
@@ -2124,13 +2211,16 @@ def save_main(a):
             res.update(ok=True, status="by_hand", note=note)
             return finish_run(res, notes, out_dir)
         arm()
-        def posted(doc):
-            A.finish(held, "done", "saved as %s (desktop robot)" % doc, doc, float(held["qty"]))
+        def posted(doc, note=None):
+            if doc:
+                A.finish(held, "done", "saved as %s (desktop robot)" % doc, doc, float(held["qty"]))
+            else:   # saved; number filled in later by fg_watch.confirm_numbers (never "failed" -> no Retry)
+                A.finish(held, "done", "%s (desktop robot)" % note, None, float(held["qty"]))
         r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted)
         res.update(r)
-        if r.get("ok") and r.get("doc"):
+        if r.get("ok") and (r.get("doc") or r.get("doc_range")):
             if not r.get("queue_done"):
-                posted(r["doc"])
+                posted(r.get("doc"), r.get("note"))
         else:
             err = r.get("error") or "stopped"
             if NOT_POSTED_ISSUE in err:

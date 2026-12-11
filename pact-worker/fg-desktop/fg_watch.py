@@ -74,6 +74,72 @@ def pick(rows):
     return min(p, key=lambda r: r.get("id") or 0) if p else None
 
 
+CONFIRM_TAG = "receipt number to confirm:"   # same text as fg_desktop.CONFIRM_TAG
+CONFIRM_EVERY = 120   # s between checks of PACT's FG receipt list (synced from PACT every ~30 min)
+
+
+def confirm_range(note):
+    """Pure, tested. Queue note '... receipt number to confirm: 26-27/8553-8554 ...' -> (prefix, 8553, 8554)."""
+    import re
+    m = re.search(re.escape(CONFIRM_TAG) + r"\s*(\d{2}-\d{2}/)(\d+)(?:-(\d+))?", str(note or ""))
+    if not m:
+        return None
+    lo = int(m.group(2))
+    return m.group(1), lo, int(m.group(3) or lo)
+
+
+def doc_num(doc):
+    import re
+    m = re.search(r"(\d+)\s*$", str(doc or ""))
+    return int(m.group(1)) if m else None
+
+
+def pick_confirmed(rng, qty, entries, taken):
+    """Pure, tested. PACT FG receipt entries of the job + batch -> the one doc in the range with the
+    challan qty that no other challan has; None when not exactly one."""
+    _, lo, hi = rng
+    hits = [e.get("doc") for e in entries or []
+            if doc_num(e.get("doc")) is not None and lo <= doc_num(e.get("doc")) <= hi
+            and abs(float(e.get("qty") or 0) - float(qty or 0)) < 1e-6 and doc_num(e.get("doc")) not in taken]
+    return hits[0] if len(hits) == 1 else None
+
+
+def held_keys(rows):
+    """Pure, tested. Unconfirmed saved rows -> {(job name upper, batch)}: new challans of these wait."""
+    return {((r.get("job_name") or "").strip().upper(), int(r.get("batch") or 0)) for r in rows or []}
+
+
+def pick_free(rows, held):
+    """Pure, tested. Oldest pending row whose job + batch is not waiting for a receipt number."""
+    return pick([r for r in rows or [] if ((r.get("job_name") or "").strip().upper(), int(r.get("batch") or 0)) not in held])
+
+
+def unconfirmed():
+    return sb("GET", "fg_pact_queue?select=id,ref,job_name,batch,qty,note&status=eq.done&pact_doc=is.null"
+                     "&note=like.*%s*" % CONFIRM_TAG.replace(" ", "%20").replace(":", "")) or []
+
+
+def confirm_numbers():
+    """2026-12-11 (DASH-FG-153 / 155): a receipt the robot saved whose number was not read for sure is
+    'done' with a number range; fill in the exact number from PACT's FG receipt list (pact_fg_receipts)."""
+    import urllib.parse
+    for r in unconfirmed():
+        rng = confirm_range(r.get("note"))
+        if not rng:
+            continue
+        recs = sb("GET", "pact_fg_receipts?select=entries&batch_no=eq.%d&job_name=eq.%s"
+                  % (int(r["batch"]), urllib.parse.quote(r["job_name"].strip()))) or []
+        entries = [e for x in recs for e in (x.get("entries") or [])]
+        taken = {doc_num(q.get("pact_doc")) for q in sb("GET", "fg_pact_queue?select=pact_doc&pact_doc=not.is.null&batch=eq.%d"
+                                                         % int(r["batch"])) or []}
+        doc = pick_confirmed(rng, r.get("qty"), entries, taken)
+        if doc:
+            note = r["note"].replace(CONFIRM_TAG, "receipt number confirmed from PACT:") + " -> " + doc
+            sb("PATCH", "fg_pact_queue?id=eq.%d&status=eq.done&pact_doc=is.null" % int(r["id"]),
+               {"pact_doc": doc, "note": note[:900], "updated_at": now_iso()})
+            log("%s: receipt number confirmed from PACT: %s" % (r["ref"], doc))
+
+
 def pact_running():
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq PACT.VIEW.exe", "/NH"],
                          capture_output=True, text=True, creationflags=0x08000000).stdout
@@ -324,8 +390,20 @@ def main():
             if idle_said:
                 log("arm file present: running")
                 idle_said = False
-            row = pick(sb("GET", "fg_pact_queue?select=id,ref,status,job_name,batch,qty&status=eq.pending&order=id.asc&limit=5"))
+            if time.time() - STATE.get("confirmed_at", 0) > CONFIRM_EVERY:
+                STATE["confirmed_at"] = time.time()
+                try:
+                    confirm_numbers()
+                except Exception as e:
+                    log("receipt number check: %r" % (e,))
+            held = held_keys(unconfirmed())
+            pend = sb("GET", "fg_pact_queue?select=id,ref,status,job_name,batch,qty&status=eq.pending&order=id.asc&limit=20")
+            row = pick_free(pend, held)
+            if not row and pick(pend) and not STATE.get("held_said"):
+                log("pending challan waits: its job + batch has a saved receipt whose number is not confirmed yet")
+                STATE["held_said"] = True
             if row:
+                STATE["held_said"] = False
                 STATE["busy_ref"], STATE["busy_since"] = row["ref"], now_iso()
                 try:
                     run_one(row)
