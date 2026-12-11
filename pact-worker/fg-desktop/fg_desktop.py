@@ -468,13 +468,25 @@ def search_pick_job(w, dlg, code, job, out_dir, log):
     log("Search: job %s picked, pressing the Search window's Ok (selection only)" % code)
     D.click(*D.center(ok))   # not press(): this Ok only confirms the Pending List pick, it saves nothing
 
+    busy = []
+
     def link_info_open():
-        ds = D.dialogs(w)
-        if not ds:
+        # 2026-12-11 DASH-FG-176 (Aloo Samosa): PACT stopped answering while it loaded Link Info and
+        # the PACT window was "not found" -> keep waiting (nothing is pressed meanwhile)
+        try:
+            ds = D.dialogs(w)
+            if not ds:
+                return None
+            t = " ".join(l["text"] for l in D.ocr_rect(ds[0].rectangle()))
+        except PACT_BUSY as e:
+            if not busy:
+                busy.append(time.time())
+                log("PACT not answering while Link Info loads: waiting (%s)" % type(e).__name__)
             return None
-        t = " ".join(l["text"] for l in D.ocr_rect(ds[0].rectangle()))
         return ds[0] if re.search(r"Stages", t) else None
-    li = D.wait_until(link_info_open, 30, 1.0)
+    li = D.wait_until(link_info_open, 120, 1.0)
+    if busy:
+        log("PACT answers again after %d s" % (time.time() - busy[0]))
     if not li:
         raise Stop("Link Info did not open after the Search pick")
     return li
