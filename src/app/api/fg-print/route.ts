@@ -88,7 +88,12 @@ export async function GET(req: Request) {
         const d = await dataFor(j.entry_id, s);
         if (!d || !d.data.posted) continue;                      // not posted yet: nothing is printed
         // Owner 2026-12-11: the stickers are PACT's own FG Label (PDF the robot saved after the post)
-        const st = (await robotReport(d.q.ref)).sticker;
+        const rep = await robotReport(d.q.ref);
+        const st = rep.sticker;
+        // The queue shows Posted right after Post; the robot uploads its report (slip values + PACT sticker)
+        // ~30 s later. Wait for it (10 min) instead of failing the print (DASH-FG-182, 11 Dec 2026).
+        const postedAgo = d.q.finished_at ? Date.now() - Date.parse(d.q.finished_at) : Infinity;
+        if ((!rep.slip || !st) && postedAgo < 10 * 60 * 1000) continue;
         out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.data.ready, problems: d.data.problems, count: d.data.count,
           values: d.data.values, sticker: stickerLayout(d.data.values, s), slip: slipLines(d.data.values),
           pact_label: !!(st && st.ok), pact_label_pages: st && st.ok ? st.pages || null : null,
