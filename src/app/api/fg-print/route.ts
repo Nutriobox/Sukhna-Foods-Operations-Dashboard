@@ -54,6 +54,11 @@ const agentOk = (req: Request) => {
   const k = process.env.FG_PRINT_AGENT_KEY || "";
   return k.length >= 16 && req.headers.get("x-print-agent-key") === k;
 };
+// Tells the print program apart "the key is not set on this deployment" from "the key does not
+// match" (owner setup 2026-12-11); never says anything about the key itself.
+const agentDeny = () => (process.env.FG_PRINT_AGENT_KEY || "").length >= 16
+  ? json({ ok: false, error: "forbidden" }, 403)
+  : json({ ok: false, error: "agent_key_not_set_on_server" }, 503);
 async function dataFor(entryId: number, s: PrintSettings) {
   const [q] = (await rows<QueueRow>(`${FG_QUEUE}?select=${QCOLS}&entry_id=eq.${entryId}`)) || [];
   if (!q) return null;
@@ -69,7 +74,7 @@ export async function GET(req: Request) {
     if (sp.get("settings")) return json({ ok: true, settings: await loadSettings() });
 
     if (sp.get("agent") === "jobs") {
-      if (!agentOk(req)) return json({ ok: false, error: "forbidden" }, 403);
+      if (!agentOk(req)) return agentDeny();
       const s = await loadSettings();
       const jobs = await rows<Job>(`${JOBS}?select=*&status=eq.pending&order=entry_id.asc&limit=20`);
       if (!jobs) return json({ ok: false, error: "no_table" });
@@ -149,7 +154,7 @@ export async function POST(req: Request) {
     if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
 
     if (body?.action === "result") {
-      if (!agentOk(req)) return json({ ok: false, error: "forbidden" }, 403);
+      if (!agentOk(req)) return agentDeny();
       const ok = body.ok === true;
       const err = typeof body.error === "string" ? body.error.slice(0, 400) : "print failed";
       const [j] = (await rows<Job>(`${JOBS}?select=attempts&entry_id=eq.${entryId}&status=eq.pending`)) || [];
