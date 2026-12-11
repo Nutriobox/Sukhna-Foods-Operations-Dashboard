@@ -2366,7 +2366,7 @@ def finish_run(res, notes, out_dir):
     return 0 if res.get("ok") else 1
 
 
-def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on_posted=None):
+def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on_posted=None, on_sticker=None):
     """The PACT screens for one challan. mode: "test" (old test steps), "check" (every save step
     located and checked, nothing pressed) or "save" (armed: lot Save & Add + Save, Post).
     Returns a result dict; Stop / errors are put in it as "error"."""
@@ -2506,6 +2506,14 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                     log("queue update right after Post failed (done again at the end): %r" % (e,))
             if res["doc"] and not os.path.exists(STICKER_OFF_FILE):
                 res["sticker"] = pact_sticker(w, res["doc"], out_dir, log)
+                if on_sticker:
+                    # owner 2026-12-11 "print within 50 s": the report (slip values + PACT sticker) goes up now,
+                    # before the clean-up, so the office print program can print straight away
+                    try:
+                        res["writes"] = list(WRITES)
+                        on_sticker(res)
+                    except Exception as e:
+                        log("early report upload failed (sent again at the end): %r" % (e,))
         else:
             res.update(ok=not res.get("rate_problem"), status="checked",
                        note="no-save check: rate, narration, lot window and Post button checked; nothing saved"
@@ -2659,7 +2667,8 @@ def save_main(a):
             else:   # saved; number filled in later by fg_watch.confirm_numbers (never "failed" -> no Retry)
                 A.finish(held, "done", "%s (desktop robot)" % note, None, float(held["qty"]))
         D.DEFER = []   # 2026-12-11 speed (option 2): screenshots written after the receipt is done
-        r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted)
+        early = lambda rr: upload_report(A.js, held, dict(res, **rr), notes, out_dir, log)
+        r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted, on_sticker=early)
         res.update(r)
         if r.get("ok") and (r.get("doc") or r.get("doc_range")):
             if not r.get("queue_done"):
