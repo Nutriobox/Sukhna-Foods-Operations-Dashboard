@@ -95,6 +95,14 @@ class Pure(unittest.TestCase):
         self.assertEqual(FD.listed_lots([wd("WP0085247", 60)], qh), [])        # above the grid (box)
         self.assertEqual(FD.listed_lots([wd("FN0069/05122601", 130)], qh), [])  # FG lot: not this path
 
+    def test_unsure_note_is_read_by_the_watcher(self):
+        import fg_watch as FW
+        n = W.unsure_note("26-27/10726-10730")
+        self.assertEqual(FW.confirm_range(n), ("26-27/", 10726, 10730))
+        self.assertEqual(FW.pick_confirmed(("26-27/", 10726, 10730), 100,
+                                           [{"doc": "RFP-26-27/10708", "qty": 10}, {"doc": "RFP-26-27/10728", "qty": 100}], set()),
+                         "RFP-26-27/10728")
+
     def test_rfp_doc(self):
         self.assertEqual(W.rfp_doc("26-27/10716"), "RFP-26-27/10716")
         self.assertEqual(W.rfp_doc("RFP-26-27/10708"), "RFP-26-27/10708")

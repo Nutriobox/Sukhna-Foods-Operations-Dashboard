@@ -154,6 +154,15 @@ def pick_wip_stage(by_stage):
             return k
 
 
+class PostedUnsure(Exception):
+    """Post pressed and PACT saved the receipt, but its number is one of a range (str(e) = range)."""
+
+
+def unsure_note(rng):
+    """Pure, tested. Queue note of a saved receipt whose number is not known yet (fg_watch.CONFIRM_TAG)."""
+    return "SAVED in PACT; receipt number to confirm: %s (desktop robot)" % rng
+
+
 def rfp_doc(doc):
     """Pure, tested. PACT's number as the office robot stores it: "26-27/10716" -> "RFP-26-27/10716"
     (2026-12-12 DASH-WIP-186 was stored without RFP-). None / "" stay None."""
@@ -305,8 +314,15 @@ def run_pact(row, mode, out_dir, log):
             raise Stop("NOT posted: %s" % why)
         res["post"] = FD.post_receipt(w, out_dir, log, True, batch=row.get("batch") or 1)
         doc = rfp_doc(res["post"].get("doc"))
+        rng = res["post"].get("doc_range")
+        if not doc and rng and rng[1] == rng[2]:
+            doc = rfp_doc(FD.range_text(rng))   # only one number possible
+        if not doc and rng:
+            # 2026-12-12 DASH-WIP-189: PACT saved it while other users posted (new draft 10731, ours one
+            # of 10726-10730). Saved = done; the watcher fills in the number from PACT's RFP list.
+            raise PostedUnsure(FD.range_text(rng))
         if not doc:
-            raise Stop("POSTED? check PACT: no RFP number read after Post (%s)" % json.dumps(res["post"].get("doc_range")))
+            raise Stop("POSTED? check PACT: no RFP number read after Post (%s)" % json.dumps(rng))
         res.update(ok=True, status="posted", saved=True, doc=doc)
         return res
     finally:
@@ -470,9 +486,16 @@ def save_main(ref):
         if not held:
             raise Stop("queue row %s was taken by someone else" % ref)
         log("claimed %s (id %s): %s batch %s qty %s" % (ref, held["id"], held.get("job_name"), held.get("batch"), held.get("qty")))
-        status, note, doc, qty = A.process(held, DesktopPact(out_dir, log))
-        A.finish(held, status, "%s (desktop robot)" % note, doc, qty)
-        res.update(ok=True, status=status, saved=bool(doc), doc=doc, note=note)
+        try:
+            status, note, doc, qty = A.process(held, DesktopPact(out_dir, log))
+        except PostedUnsure as e:
+            note = unsure_note(e)
+            log(note)
+            A.finish(held, "done", note, None, held.get("qty"))
+            res.update(ok=True, status="done", saved=True, doc=None, doc_range=str(e), note=note)
+        else:
+            A.finish(held, status, "%s (desktop robot)" % note, doc, qty)
+            res.update(ok=True, status=status, saved=bool(doc), doc=doc, note=note)
     except Exception as e:
         stop = isinstance(e, Stop)
         res["error"] = str(e) if stop else traceback.format_exc().strip().splitlines()[-1]

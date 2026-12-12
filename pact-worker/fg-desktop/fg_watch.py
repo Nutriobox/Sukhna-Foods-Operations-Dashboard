@@ -211,8 +211,12 @@ def pick_free(rows, held):
     return pick([r for r in rows or [] if ((r.get("job_name") or "").strip().upper(), int(r.get("batch") or 0)) not in held])
 
 
+# module -> PACT receipt list synced by reports_sync.py (where a saved receipt's number is looked up)
+RECEIPTS = {"fg": "pact_fg_receipts?select=entries", "wip": "pact_wip_receipts?select=entries&stage=eq.Stage%201"}
+
+
 def unconfirmed():
-    return sb("GET", "fg_pact_queue?select=id,ref,job_name,batch,qty,note&status=eq.done&pact_doc=is.null"
+    return sb("GET", QUEUE + "?select=id,ref,job_name,batch,qty,note&status=eq.done&pact_doc=is.null"
                      "&note=like.*%s*" % CONFIRM_TAG.replace(" ", "%20").replace(":", "")) or []
 
 
@@ -224,15 +228,15 @@ def confirm_numbers():
         rng = confirm_range(r.get("note"))
         if not rng:
             continue
-        recs = sb("GET", "pact_fg_receipts?select=entries&batch_no=eq.%d&job_name=eq.%s"
-                  % (int(r["batch"]), urllib.parse.quote(r["job_name"].strip()))) or []
+        recs = sb("GET", "%s&batch_no=eq.%d&job_name=eq.%s"
+                  % (RECEIPTS[RA.MODULE], int(r["batch"]), urllib.parse.quote(r["job_name"].strip()))) or []
         entries = [e for x in recs for e in (x.get("entries") or [])]
-        taken = {doc_num(q.get("pact_doc")) for q in sb("GET", "fg_pact_queue?select=pact_doc&pact_doc=not.is.null&batch=eq.%d"
+        taken = {doc_num(q.get("pact_doc")) for q in sb("GET", QUEUE + "?select=pact_doc&pact_doc=not.is.null&batch=eq.%d"
                                                          % int(r["batch"])) or []}
         doc = pick_confirmed(rng, r.get("qty"), entries, taken)
         if doc:
             note = r["note"].replace(CONFIRM_TAG, "receipt number confirmed from PACT:") + " -> " + doc
-            sb("PATCH", "fg_pact_queue?id=eq.%d&status=eq.done&pact_doc=is.null" % int(r["id"]),
+            sb("PATCH", QUEUE + "?id=eq.%d&status=eq.done&pact_doc=is.null" % int(r["id"]),
                {"pact_doc": doc, "note": note[:900], "updated_at": now_iso()})
             log("%s: receipt number confirmed from PACT: %s" % (r["ref"], doc))
 
@@ -546,13 +550,14 @@ def main():
             if idle_said:
                 log("arm file present: running")
                 idle_said = False
-            if RA.MODULE == "fg" and time.time() - STATE.get("confirmed_at", 0) > CONFIRM_EVERY:
+            # 2026-12-12 DASH-WIP-189: WIP too (a WIP receipt saved while other users posted)
+            if RA.MODULE in RECEIPTS and time.time() - STATE.get("confirmed_at", 0) > CONFIRM_EVERY:
                 STATE["confirmed_at"] = time.time()
                 try:
                     confirm_numbers()
                 except Exception as e:
                     log("receipt number check: %r" % (e,))
-            held = held_keys(unconfirmed()) if RA.MODULE == "fg" else set()
+            held = held_keys(unconfirmed()) if RA.MODULE in RECEIPTS else set()
             pend = sb("GET", "%s?select=id,ref,status,job_name,batch,qty&status=eq.pending&order=id.asc&limit=20" % QUEUE)
             row = pick_free(pend, held)
             if not row and pick(pend) and not STATE.get("held_said"):
