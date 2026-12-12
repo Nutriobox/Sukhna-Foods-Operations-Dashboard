@@ -277,3 +277,13 @@ export function slipLines(v: Values): SlipLine[] {
 /** Print status shown on the dashboard. */
 export type PrintStatus = "pending" | "printed" | "failed";
 export const PRINT_STATUSES: PrintStatus[] = ["pending", "printed", "failed"];
+
+/** Owner 2026-12-12 (mini PC): only ONE print program prints (see /api/fg-print ?agent=jobs&pc=). */
+export const LEASE_MS = 90 * 1000;
+export type Lease = { pc: string; at: string } | null;
+export function leaseDecision(lease: Lease, pc: string, now: number): { mine: boolean; active: string | null; ago_s: number | null } {
+  if (!lease || !lease.pc || !lease.at) return { mine: true, active: null, ago_s: null };
+  const ago = now - Date.parse(lease.at);
+  if (lease.pc === pc || !(ago < LEASE_MS)) return { mine: true, active: lease.pc, ago_s: Math.round(ago / 1000) };
+  return { mine: false, active: lease.pc, ago_s: Math.round(ago / 1000) };
+}

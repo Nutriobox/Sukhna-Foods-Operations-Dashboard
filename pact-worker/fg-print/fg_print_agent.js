@@ -1,7 +1,9 @@
 // FG print program (owner 2026-12-11): after the FG robot posts a receipt in PACT, print the product
 // stickers (4 x 4 in, count = the dashboard "Stickers" box or the challan qty), THEN the receipt slip
-// (80 mm), as one set. NOT INSTALLED YET: owner 2026-12-11 "do not install anything on the office PC
-// ... until I say so". See README.txt in this folder.
+// (80 mm), as one set. Stickers = PACT's own FG Label PDF (owner 2026-12-11). See README.txt.
+//   node fg_print_agent.js               run (only one PC prints: others wait on standby)
+//   node fg_print_agent.js --check       dashboard, print key and both printers reachable? prints nothing
+//   node fg_print_agent.js --test-page   one TEST sticker + one TEST slip (no challan, nothing in PACT)
 //
 // It only talks to the dashboard (/api/fg-print with the x-print-agent-key header):
 //   GET  ?agent=jobs  -> posted challans whose print is pending, with the checked values, the sticker
@@ -169,9 +171,19 @@ async function api(method, query, body) {
   return r.json();
 }
 
+const PC = (envVal('FG_PRINT_PC') || os.hostname() || 'unnamed PC').trim();
+let lastStandby = null;
+
 async function tick() {
-  const d = await api('GET', '?agent=jobs');
+  const d = await api('GET', '?agent=jobs&pc=' + encodeURIComponent(PC));
   if (!d || !d.ok) { log('jobs not read: ' + ((d && d.error) || 'no answer')); return; }
+  // Owner 2026-12-12 (mini PC): only one print program prints; this one waits while another PC is active
+  const sb = d.standby ? d.active_pc : null;
+  if (sb !== lastStandby) {
+    log(sb ? 'STANDBY: the print program on ' + sb + ' is printing; this PC (' + PC + ') prints nothing until that one has been off for 90 s'
+           : 'ACTIVE: this PC (' + PC + ') is the FG print PC');
+    lastStandby = sb;
+  }
   for (const job of d.jobs || []) {
     const r = await printSet(job, d.settings || {});
     log(job.ref + ' ' + (r.ok ? (r.slipOnly ? 'printed slip only (stickers off)' : 'printed ' + job.count + ' stickers + slip') : 'FAILED ' + r.error));
@@ -179,9 +191,55 @@ async function tick() {
   }
 }
 
+/** node fg_print_agent.js --check : can this PC reach the dashboard and both printers (port 9100)? Prints nothing. */
+async function checkPrinters() {
+  const d = await api('GET', '?settings=1');
+  if (!d || !d.ok) { console.log('Dashboard: NOT reached (' + ((d && d.error) || 'no answer') + ')'); return false; }
+  console.log('Dashboard: OK');
+  let all = true;
+  for (const [what, ip] of [['Sticker printer', d.settings.sticker_printer_ip], ['Slip printer', d.settings.slip_printer_ip]]) {
+    if (!ip) { console.log(what + ': no IP in the dashboard Print settings'); all = false; continue; }
+    const ok = await new Promise((res) => {
+      const s = net.connect({ host: ip, port: 9100 });
+      const done = (v) => { s.destroy(); res(v); };
+      s.setTimeout(5000, () => done(false)); s.on('connect', () => done(true)); s.on('error', () => done(false));
+    });
+    console.log(what + ' ' + ip + ':9100 ' + (ok ? 'reachable' : 'NOT reachable (switched off, wrong IP or not on this network)'));
+    all = all && ok;
+  }
+  // key check without taking the print lease: entry 0 is refused as bad_input only after the key passed
+  const k = await api('GET', '?agent=label&entry_id=0');
+  const keyOk = !!(k && k.error === 'bad_input');
+  console.log('Print key: ' + (keyOk ? 'accepted' : 'REFUSED (' + ((k && k.error) || 'no answer') + ') - check FG_PRINT_AGENT_KEY in .env.local'));
+  return all && keyOk;
+}
+
+/** node fg_print_agent.js --test-page : ONE test sticker + ONE short test slip. No challan, nothing in PACT. */
+async function testPage() {
+  const d = await api('GET', '?settings=1');
+  if (!d || !d.ok) { console.log('Dashboard not reached; nothing printed'); return false; }
+  const s = d.settings, when = new Date().toLocaleString('en-IN');
+  const st = target(s, 'sticker'), sl = target(s, 'slip');
+  if (st.error || sl.error) { console.log(st.error || sl.error); return false; }
+  const W = s.sticker_w_mm || 101.6, H = s.sticker_h_mm || 101.6;
+  const tspl = Buffer.from('SIZE ' + W + ' mm,' + H + ' mm\r\nGAP 3 mm,0 mm\r\nDIRECTION 1\r\nCLS\r\n'
+    + 'BOX 16,16,' + (Math.round(W * 8) - 16) + ',' + (Math.round(H * 8) - 16) + ',4\r\n'
+    + 'TEXT 60,80,"3",0,2,2,"TEST STICKER"\r\nTEXT 60,200,"2",0,1,1,"Sukhna FG print program"\r\n'
+    + 'TEXT 60,250,"2",0,1,1,"PC: ' + PC.replace(/"/g, '') + '"\r\nTEXT 60,300,"2",0,1,1,"' + when + '"\r\n'
+    + 'TEXT 60,380,"2",0,1,1,"Not a product label"\r\nPRINT 1,1\r\n', 'latin1');
+  const a = await send(st, tspl);
+  console.log('Test sticker: ' + (a.ok ? 'sent' : 'NOT printed: ' + a.error));
+  const slip = Buffer.concat([Buffer.from([0x1b, 0x40]), Buffer.from('TEST SLIP - Sukhna FG print program\nPC: ' + PC + '\n' + when + '\nNot a receipt\n\n\n\n', 'latin1'), Buffer.from([0x1d, 0x56, 0x42, 0x00])]);
+  const b = await send(sl, slip);
+  console.log('Test slip: ' + (b.ok ? 'sent' : 'NOT printed: ' + b.error));
+  return a.ok && b.ok;
+}
+
 async function main() {
   if (!envVal('FG_PRINT_AGENT_KEY')) { console.error('FG_PRINT_AGENT_KEY missing (.env.local next to this file)'); process.exit(1); }
-  log('FG print program started');
+  if (process.argv.includes('--check')) process.exit((await checkPrinters()) ? 0 : 1);
+  if (process.argv.includes('--test-page')) process.exit((await testPage()) ? 0 : 1);
+  log('FG print program started on ' + PC);
   for (;;) {
     try { await tick(); } catch (e) { log('error: ' + e.message); }
     await new Promise((r) => setTimeout(r, POLL_MS));

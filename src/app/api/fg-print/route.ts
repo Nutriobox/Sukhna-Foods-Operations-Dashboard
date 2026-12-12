@@ -9,6 +9,7 @@
  *   GET  ?entry_id=N&file=data                    -> the checked values and layouts (JSON)
  *   GET  ?settings=1                              -> { ok, settings }
  *   GET  ?agent=jobs   (header x-print-agent-key)  -> jobs ready to print, for the print program
+ *   (?agent=jobs&pc=NAME: only one PC prints; another PC gets standby until the first has been silent 90 s)
  *   GET  ?agent=label&entry_id=N (agent key)        -> PACT's own sticker PDF (FG Label) the robot saved after the post
  *   POST { action:"reprint", entry_id }           -> posted challan back to print "pending" (never posts again)
  *   POST { action:"stickers", entry_id, stickers } -> change the sticker count before it is printed
@@ -19,7 +20,7 @@
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
-import { buildPrintData, cleanSettings, slipLines, stickerLayout, type PrintSettings, type QueueRow, type RobotSlip } from "@/lib/fg-print";
+import { buildPrintData, cleanSettings, leaseDecision, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 export const dynamic = "force-dynamic";
@@ -38,6 +39,21 @@ async function storageJson(path: string): Promise<unknown> {
     return await r.json();
   } catch { return null; }
 }
+/** Owner 2026-12-12 (mini PC): only ONE print program prints. The PC that asks for jobs holds the
+ *  lease while it keeps asking; another PC gets no jobs ("standby") until the lease is 90 s old. */
+const LEASE_PATH = "_print/active-pc.json";
+async function takeLease(pc: string): Promise<{ mine: boolean; active: string | null; ago_s: number | null }> {
+  const lease = (await storageJson(LEASE_PATH)) as Lease;
+  const d = leaseDecision(lease, pc, Date.now());
+  if (d.mine) {
+    await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${LEASE_PATH}`, {
+      method: "POST", headers: { ...sh(), "content-type": "application/json", "x-upsert": "true" },
+      body: JSON.stringify({ pc, at: new Date().toISOString() }),
+    });
+  }
+  return d;
+}
+
 async function loadSettings(): Promise<PrintSettings> {
   return cleanSettings(await storageJson(SETTINGS_PATH)).settings;
 }
@@ -80,6 +96,9 @@ export async function GET(req: Request) {
 
     if (sp.get("agent") === "jobs") {
       if (!agentOk(req)) return agentDeny();
+      const pc = (sp.get("pc") || "").trim().slice(0, 60) || "unnamed PC";
+      const lease = await takeLease(pc);
+      if (!lease.mine) return json({ ok: true, standby: true, active_pc: lease.active, active_seen_s: lease.ago_s, jobs: [] });
       const s = await loadSettings();
       const jobs = await rows<Job>(`${JOBS}?select=*&status=eq.pending&order=entry_id.asc&limit=20`);
       if (!jobs) return json({ ok: false, error: "no_table" });

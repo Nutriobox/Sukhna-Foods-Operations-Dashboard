@@ -107,3 +107,14 @@ test("layouts: sticker fields inside the 4 x 4 in label, slip 48 columns with th
   assert.ok(lines.some((l) => /MIS/.test(l) && /Production/.test(l)));
   assert.ok(lines.some((l) => l.startsWith("Quantity") && l.endsWith("5.000")));
 });
+
+test("only one print PC: the other gets standby until the first is silent 90 s (owner 2026-12-12 mini PC)", () => {
+  const now = Date.parse("2026-12-12T10:00:00Z");
+  const at = (s) => new Date(now - s * 1000).toISOString();
+  assert.equal(P.leaseDecision(null, "MINI-PC", now).mine, true);
+  assert.equal(P.leaseDecision({ pc: "MINI-PC", at: at(5) }, "MINI-PC", now).mine, true);
+  const other = P.leaseDecision({ pc: "OFFICE-PC", at: at(5) }, "MINI-PC", now);
+  assert.equal(other.mine, false);
+  assert.equal(other.active, "OFFICE-PC");
+  assert.equal(P.leaseDecision({ pc: "OFFICE-PC", at: at(91) }, "MINI-PC", now).mine, true);
+});

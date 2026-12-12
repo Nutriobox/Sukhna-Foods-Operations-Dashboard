@@ -1,6 +1,16 @@
-FG print program (owner 2026-12-11) - NOT INSTALLED YET.
-Owner: "do not install anything on the office PC and do not touch the robot on the Lightsail box
-until I say so". Nothing here runs anywhere until then.
+FG print program (owner 2026-12-11; mini PC 2026-12-12).
+After the FG robot (Lightsail box) posts a receipt in PACT, the print PC prints PACT's own stickers
+(FG Label PDF the robot saves) and then the slip, to the printers set on the dashboard
+(FG page > Print settings: sticker printer IP, slip printer IP).
+
+Install on a print PC (mini PC)
+  powershell -ExecutionPolicy Bypass -File install-fg-print.ps1
+  then:  cd C:\pact-fg-print ; node fg_print_agent.js --check        (prints nothing)
+         node fg_print_agent.js --test-page                         (1 TEST sticker + 1 TEST slip)
+         double-click run-fg-print.bat, or restart the PC (Startup shortcut)
+
+Only one PC prints. The PC whose program asks for jobs keeps the job list; a second PC's program
+waits on STANDBY and takes over only after the first has been off for 90 seconds. Nothing prints twice.
 
 What it does
   After the FG robot posts a receipt in PACT, it prints ONE set per challan, in this order:
