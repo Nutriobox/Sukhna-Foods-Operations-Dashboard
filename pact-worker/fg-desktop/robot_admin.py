@@ -89,9 +89,10 @@ MODULE_FILES = {"wip": {"wip_agent.py": "pact-worker/wip_agent.py"}}
 
 def files_for(module):
     """Pure, tested. Files the update downloads for a module."""
-    return dict(FILES, **MODULE_FILES.get(module, {}))
+    return dict(BASE_FILES, **MODULE_FILES.get(module, {}))
 
 
+BASE_FILES = dict(FILES)   # every module's files; FILES below adds this box's module files
 FILES = files_for(MODULE)
 TESTS = ["test_fg_desktop", "test_fg_watch", "test_robot_admin", "test_pact_explore", "test_wip_desktop"]
 

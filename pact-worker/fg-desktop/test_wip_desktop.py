@@ -53,6 +53,23 @@ class Pure(unittest.TestCase):
         self.assertIn("not pending", W.save_refusal(True, "aws", True, "done"))
         self.assertIsNone(W.save_refusal(True, "aws", True, "pending"))
 
+    def test_wip_stage_rule(self):
+        self.assertEqual(W.pick_wip_stage({"Stage 1": [["WP0047", "Pizza", "Base"]], "Stage 2": [["A1"], ["A2"]]}), "Stage 1")
+        for bad in ({}, {"Stage 2": [["WP0047"]]}, {"Stage 1": []}, {"Stage 1": [["WP1"], ["WP2"]]}, {"Stage 1": [[]]}):
+            with self.assertRaises(W.Stop):
+                W.pick_wip_stage(bad)
+
+    def test_cost_problem(self):
+        self.assertIsNone(W.cost_problem({"MaterialCost": "10,271.20"}, {"UnitPrice": "7.3"}))
+        self.assertIn("MaterialCost", W.cost_problem({"MaterialCost": ""}, {"UnitPrice": "7"}))
+        self.assertIn("MaterialCost", W.cost_problem(None, None))
+        self.assertIn("rate still 0", W.cost_problem({"MaterialCost": "5"}, {"UnitPrice": "0.000"}))
+
+    def test_form_is_wip_not_fg(self):
+        self.assertEqual(W.WIP_FORM["title"], "Receipts From Production - WIP")
+        import re
+        self.assertTrue(re.search(W.WIP_LOWER_ROW_RE, "WP0047 Pizza Base Stage 1"))
+
     def test_failure_note(self):
         self.assertEqual(W.failure_note("x", []), "x")
         self.assertEqual(W.failure_note("x", ["lot 61"]), "lot 61 written in PACT, RFP NOT posted: x")
@@ -95,12 +112,12 @@ class FakeAgent:
 class Runs(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.saved = (W.agent, W.ARM_FILE, W.SCREENS_READY, W.HERE)
+        self.saved = (W.agent, W.ARM_FILE, W.SCREENS_READY, W.HERE, W.run_pact)
         W.HERE = self.tmp.name
         W.ARM_FILE = os.path.join(self.tmp.name, "ARM_WIP_DESKTOP")
 
     def tearDown(self):
-        W.agent, W.ARM_FILE, W.SCREENS_READY, W.HERE = self.saved
+        W.agent, W.ARM_FILE, W.SCREENS_READY, W.HERE, W.run_pact = self.saved
         self.tmp.cleanup()
 
     def run_save(self, fake, armed=True, ready=True):
@@ -134,8 +151,11 @@ class Runs(unittest.TestCase):
 
     def test_screen_stop_fails_row_with_reason(self):
         fake = FakeAgent(row())
-        fake.process = lambda held, pact: pact.create(held)   # run_pact stops (screens not built)
-        W.SCREENS_READY = True
+        fake.process = lambda held, pact: pact.create(held)
+
+        def stop(*a):
+            raise W.Stop("Search window did not open after clicking Pending List")
+        W.run_pact = stop   # a PACT screen stop (no PACT here)
         rc, res = self.run_save(fake)
         self.assertEqual(rc, 1)
         self.assertEqual(fake.finished[0][0], "failed")
@@ -149,12 +169,21 @@ class Runs(unittest.TestCase):
     def test_test_run_never_claims(self):
         fake = FakeAgent(row())
         W.agent = lambda: fake
+        seen = []
+        W.run_pact = lambda r, mode, out_dir, log: seen.append(mode) or {"ok": True, "status": "checked", "note": "n"}
         out = io.StringIO()
         with redirect_stdout(out):
             W.test_main("DASH-WIP-70")
         res = json.loads(out.getvalue().strip().splitlines()[-1])
-        self.assertEqual((fake.claims, fake.finished), ([], []))
-        self.assertEqual(res["error"], W.NOT_READY)
+        self.assertEqual((fake.claims, fake.finished, seen), ([], [], ["check"]))
+        self.assertEqual((res["ok"], res["status"]), (True, "checked"))
+        W.SCREENS_READY = False
+        W.run_pact = self.saved[4]
+        out = io.StringIO()
+        with redirect_stdout(out):
+            W.test_main("DASH-WIP-70")
+        res = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertEqual((fake.claims, fake.finished, res["error"]), ([], [], W.NOT_READY))
 
 
 if __name__ == "__main__":

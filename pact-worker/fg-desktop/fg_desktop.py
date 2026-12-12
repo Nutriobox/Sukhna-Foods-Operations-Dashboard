@@ -51,6 +51,10 @@ import desk_lib as D  # noqa: E402
 FORBIDDEN = re.compile(r"^(post|post\s*&\s*print|submit|submit\s*&\s*print|approve|save|save\s*&.*|delete|add\s*rows|ok|0k|revise)$", re.I)
 PAST_LINK_INFO = False   # set by --past-link-info (owner 2026-12-08 "Yes, build next steps")
 FG_CODE = re.compile(r"^FGO?\d{3,}$", re.I)
+# 2026-12-12 WIP robot (wip_desktop.py) drives the same form layout: it sets these for its own form.
+# FG runs keep the defaults below.
+FORM = {"title": "FG Receipt from Production", "menu": "FG Receipt from Production"}
+LOWER_ROW_RE = r"FGO?\d{3,}"   # a Link Info lower-grid row after Add Rows
 
 
 class Stop(Exception):
@@ -64,6 +68,9 @@ def pick_fg_stage(by_stage):
     if len(fg) != 1:
         raise Stop("Link Info: %d stages with one FG item (expected 1): %s" % (len(fg), json.dumps(by_stage)[:300]))
     return fg[0]
+
+
+STAGE_PICK = pick_fg_stage   # Link Info stage rule (the WIP robot sets its own)
 
 
 def grid_rows(lines, top, bottom, code_x_min, code_x_max):
@@ -425,7 +432,7 @@ def open_pending_search(w, form, log):
             # 2026-12-10 owner's PC: PACT showed the Flows tab, not the FG draft, at the click ->
             # select the FG Receipt tab again and click Pending List once more
             for t, title, sel in D.screen_tabs(w):
-                if title == "FG Receipt from Production" and not sel:
+                if title == FORM["title"] and not sel:
                     t.select(); nap(1.5)
             log("Search window not open: FG tab re-selected, clicking Pending List again")
         r = link.rectangle()
@@ -495,7 +502,7 @@ def search_pick_job(w, dlg, code, job, out_dir, log):
 # ---------------------------------------------------------------- PACT steps
 def close_fg_tabs(w):
     for t, title, _ in D.screen_tabs(w):
-        if title == "FG Receipt from Production":
+        if title == FORM["title"]:
             r = t.children(control_type="Button")[0].rectangle()
             D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
             nap(1.5)
@@ -518,7 +525,7 @@ def reuse_fg_form(w, log):
     """2026-12-11 speed (option 1, opt-in): the FG Receipt tab left open by the last posted challan is
     used again when it is the only one and its line 1 is empty (PACT's new blank draft after the save).
     Anything else -> None, and the run closes it and opens a fresh form as before."""
-    tabs = [(t, sel) for t, title, sel in D.screen_tabs(w) if title == "FG Receipt from Production"]
+    tabs = [(t, sel) for t, title, sel in D.screen_tabs(w) if title == FORM["title"]]
     if len(tabs) != 1:
         return None
     t, sel = tabs[0]
@@ -540,18 +547,18 @@ def open_fg_receipt(w, log):
              and b.element_info.element.CurrentHelpText == "Receipts From Production - WIP"][0]
     split.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(dll.IUIAutomationExpandCollapsePattern).Expand()
     nap(1.5)
-    item = D.wait_until(lambda: next((m for m in w.descendants(control_type="MenuItem") if m.window_text() == "FG Receipt from Production"), None), 10)
+    item = D.wait_until(lambda: next((m for m in w.descendants(control_type="MenuItem") if m.window_text() == FORM["menu"]), None), 10)
     if not item:
-        raise Stop("menu item 'FG Receipt from Production' not found")
+        raise Stop("menu item %r not found" % FORM["menu"])
     # 2026-12-08 run: the ribbon menu item has no Invoke pattern (NoPatternInterfaceError); click it
     try:
         item.invoke()
     except Exception:
         r = item.rectangle()
         D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-    form = D.wait_until(lambda: next((t for t, title, sel in D.screen_tabs(w) if title == "FG Receipt from Production" and sel), None), 30)
+    form = D.wait_until(lambda: next((t for t, title, sel in D.screen_tabs(w) if title == FORM["title"] and sel), None), 30)
     if not form:
-        raise Stop("FG Receipt form did not open")
+        raise Stop("%s form did not open" % FORM["title"])
     lst = D.wait_until(lambda: D.by_id(form, "typeslst", "List"), 30)
     if not lst:
         raise Stop("Pending List not found on the FG form")
@@ -738,7 +745,7 @@ def link_info(w, dlg, out_dir, log):
         by_stage[name] = [r["words"] for r in rows]
         row_pos[name] = rows
     log("rows by stage: " + json.dumps(by_stage))
-    stage = pick_fg_stage(by_stage)
+    stage = STAGE_PICK(by_stage)
 
     # Select the FG stage again and tick its row (the "√" column sits left of Product Code).
     # 2026-12-11 DASH-FG-176: with one stage (or the FG stage read last) the grid already shows it;
@@ -776,7 +783,7 @@ def link_info(w, dlg, out_dir, log):
             raise Stop("Link Info: 'Add Rows' not read")
         D.click(add["x"] + 20, add["y"] - 16); nap(2.0)
         low = D.ocr(R.left, int(grid_bottom), R.right, R.bottom - 60)
-        if not any(re.search(r"FGO?\d{3,}", l["text"], re.I) for l in low):
+        if not any(re.search(LOWER_ROW_RE, l["text"], re.I) for l in low):
             raise Stop("Link Info: no row in the lower grid after Add Rows")
         D.shot(os.path.join(out_dir, "3b-link-info-rows-added.jpg"), R)
         ok = next((wd for l in D.ocr(R.left, R.bottom - 80, R.right, R.bottom) for wd in l["words"]

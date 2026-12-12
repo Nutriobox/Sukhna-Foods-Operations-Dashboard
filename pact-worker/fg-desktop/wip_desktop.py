@@ -15,8 +15,9 @@ open "Receipts From Production - WIP" -> Pending List Search by job name (never 
 Stage 1, tick the WIP item, Add Rows, Ok -> Batch Allocation "Batch N" -> Qty -> lot window
 (Mfg = production date, Expiry = + 6 days; Save & Add only when no lot is listed) ->
 Narration "Entered by AI - DASH-WIP-<id>" -> Post.
-They are filled in from the read-only "Explore PACT" walk of the desktop WIP form (module wip);
-until then SCREENS_READY is False: a test run stops at once and a save run refuses, touching nothing.
+Built 2026-12-12 from the read-only "Explore PACT" walk of the desktop WIP form (module wip): the
+form has the FG receipt's layout, so fg_desktop.py's steps are used (see "PACT screens" below).
+A test run stops at Link Info (item ticked, Close): Link Info Ok may already create the lot record.
 
     python wip_desktop.py --ref DASH-WIP-123          test run: nothing claimed, nothing saved
     python wip_desktop.py --ref DASH-WIP-123 --save   real post (arm file + poster = aws needed)
@@ -38,9 +39,11 @@ ARM_FILE = os.environ.get("WIP_DESK_ARM_FILE", os.path.join(HERE, "ARM_WIP_DESKT
 ME = "aws"                    # this robot's name in wip_robot_settings.poster / wip_pact_queue.claimed_by
 WIP_EXPIRY_DAYS = 6           # owner 2026-12-04: WIP lot Expiry = production date + 6 days
 REF_RE = re.compile(r"^DASH-WIP-\d+$")
-SCREENS_READY = False         # True once the desktop WIP form steps are built from Explore PACT (module wip)
 NOT_READY = ("WIP desktop robot: PACT screen steps not built yet (Explore PACT first); "
              "nothing claimed, typed or saved")
+
+
+WRITES = []   # what this run has written in PACT ("lot <no>", "post"): decides the failure note
 
 
 class Stop(Exception):
@@ -118,16 +121,171 @@ def failure_note(err, writes):
 
 
 # ---------------------------------------------------------------- PACT screens
+#
+# Explore PACT (module wip, 2026-12-12 05:11, _robot/wip/explore/20261212-051154): the desktop form
+# "Receipts From Production - WIP" has the FG receipt's layout (Link = Jobs, Pending List, Stages,
+# Batch Allocation*, Production Order, Extra Fields MaterialCost / OverHeadCost / TotalCost /
+# UnitCost / TotalRecQty, lines grid Product Code .. Qty .. BatchNo .. Mfg.Date / Exp.Date), so the
+# FG robot's steps (fg_desktop.py) are used with this form's name and the WIP rules:
+#   Link Info: Stage 1 must list exactly ONE item (wip_post.js linkInfo), not the FG-code rule;
+#   lot dates: Expiry = production date + 6 days; no FG last-rate check; cost: OverHeadCost empty ->
+#   0, then the UnitCost click, MaterialCost and the line rate must be > 0 (wip_post.js costCalc).
+# Link Info "Ok" can create the WIP lot record (wip_post.js: SetQuickBatch at Ok for lot-tracked
+# items), so a test run ticks the item and presses Close; Add Rows / Ok only in a real (armed) run.
 
-WRITES = []   # what this run has written in PACT ("lot <no>", "post"): decides the failure note
+SCREENS_READY = True
+WIP_FORM = {"title": "Receipts From Production - WIP", "menu": "Receipts From Production - WIP"}
+WIP_LOWER_ROW_RE = r"\b[A-Z][A-Z0-9]{0,3}\d{3,}\b"   # an item code in Link Info's lower grid
+
+
+def pick_wip_stage(by_stage):
+    """Pure, tested. Link Info rows by stage -> "Stage 1" when it lists exactly one item (the WIP
+    item, wip_post.js linkInfo); anything else stops (nothing written)."""
+    rows = None
+    for k, v in (by_stage or {}).items():
+        if re.sub(r"\s+", " ", str(k)).strip().title() == "Stage 1":
+            rows = v
+    if rows is None:
+        raise Stop("Link Info offers no Stage 1: %s" % json.dumps(by_stage)[:300])
+    if len(rows) != 1 or not rows[0]:
+        raise Stop("Link Info Stage 1 shows %d items (expected exactly 1 WIP item): %s" % (len(rows), json.dumps(rows)[:300]))
+    for k in by_stage:
+        if re.sub(r"\s+", " ", str(k)).strip().title() == "Stage 1":
+            return k
+
+
+def cost_problem(costs, line):
+    """Pure, tested. After the UnitCost click: why PACT would refuse Post (wip_post.js costCalc), else None."""
+    def n(v):
+        try:
+            return float(str(v if v is not None else "").replace(",", ""))
+        except ValueError:
+            return 0.0
+    if not n((costs or {}).get("MaterialCost")) > 0:
+        return ("PACT shows no MaterialCost for this batch (%r): material issue not posted yet? (nothing posted)"
+                % (costs or {}).get("MaterialCost"))
+    if not n((line or {}).get("UnitPrice")) > 0:
+        return ("line rate still 0 after the UnitCost click (UnitCost %r); PACT would refuse Post (nothing posted)"
+                % (costs or {}).get("UnitCost"))
+    return None
+
+
+def fd():
+    """The FG robot's PACT steps, set to this form (one robot per process: nothing else uses them)."""
+    import fg_desktop as FD
+    FD.FORM = dict(WIP_FORM)
+    FD.STAGE_PICK = pick_wip_stage
+    FD.LOWER_ROW_RE = WIP_LOWER_ROW_RE
+    FD.Stop = Stop
+    FD.WRITES = WRITES
+    return FD
+
+
+def set_overhead(FD, w, log):
+    """OverHeadCost empty -> 0 (owner 2026-12-04: never overwrite a value; TotalCost stays 0 while it
+    is empty). A value already there is typed again so PACT recalculates."""
+    lab, boxes = FD.box_by_label(w, r"^\s*OverHeadCost\s*$", kinds=("Edit",))
+    if lab is None or not boxes:
+        raise Stop("OverHeadCost box not found (nothing posted)")
+    box = boxes[0]
+    now = FD._value(box)
+    want = now if now.strip() else "0"
+    r = box.rectangle()
+    FD.D.click(r.left + 40, (r.top + r.bottom) / 2); time.sleep(0.3)
+    FD.D.keys("^a"); FD.paste(want); time.sleep(0.2)
+    FD.D.keys("{TAB}"); FD.nap(1.5)
+    log("OverHeadCost %s" % (("already %s (typed again)" % now) if now.strip() else "was empty -> 0"))
+    return want
 
 
 def run_pact(row, mode, out_dir, log):
-    """The PACT desktop screens for one challan. mode "check" = every step up to Save & Add / Post,
-    nothing pressed that writes; "save" = real post. Returns {"doc": "RFP-.."} or raises Stop."""
+    """The PACT desktop screens for one challan. mode "check" = test run: job found by Pending List
+    search, Link Info Stage 1 item ticked, then Close (no Add Rows / Ok, nothing written) and the
+    draft closed. mode "save" = real post. Returns a result dict ({"doc": ..} on a post) or raises Stop."""
     if not SCREENS_READY:
         raise Stop(NOT_READY)
-    raise Stop("not reached")   # built from Explore PACT (module wip); see the module docstring
+    really = mode == "save"
+    FD = fd()
+    D = FD.D
+    res = {}
+    w = None
+    if really:
+        FD.arm()
+    FD.PAST_LINK_INFO = really
+    try:
+        log(("SAVE RUN: this run posts the WIP receipt in PACT." if really else
+             "TEST RUN: nothing will be saved in PACT.") + " Challan %s, job %s, batch %s, qty %s"
+            % (row.get("ref"), row.get("job_name"), row.get("batch"), row.get("qty")))
+        w = D.pact_window(); w.set_focus(); FD.nap(0.5)
+        if D.dialogs(w):
+            t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
+            if re.search(r"Stages|Detailed", t):
+                D.keys("{ESC}"); FD.nap(1.5)   # Link Info / Search left from an earlier run: Esc = cancel
+        if D.dialogs(w):
+            raise Stop("a PACT pop-up is already open; close it first")
+        FD.close_fg_tabs(w)
+        D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
+        form, lst = FD.open_fg_receipt(w, log)
+        D.shot(os.path.join(out_dir, "1-wip-draft.jpg"), w.rectangle())
+        code = FD.job_code(row["job_name"])
+        log("PACT job code " + code)
+        dlg = FD.open_pending_search(w, form, log)   # owner: search by name, never scroll
+        D.shot(os.path.join(out_dir, "2-search-open.jpg"), dlg.rectangle())
+        dlg = FD.search_pick_job(w, dlg, code, row["job_name"], out_dir, log)
+        D.shot(os.path.join(out_dir, "2-link-info-open.jpg"), dlg.rectangle())
+        li = FD.link_info(w, dlg, out_dir, log)
+        res.update(stage=li["stage"], item=li["item"], by_stage=li["by_stage"])
+        if not really:
+            res.update(ok=True, status="checked",
+                       note="test run: job found, Link Info Stage 1 item %s ticked, then Close; nothing saved"
+                       % (li["item"][0] if li.get("item") else "?"))
+            return res
+        if not li.get("accepted"):
+            raise Stop("Link Info was closed, not accepted (nothing saved)")
+        WRITES.append("link info ok")   # may have made the WIP lot record (SetQuickBatch)
+        FD.nap(2.0)
+        D.shot(os.path.join(out_dir, "6-form-after-link-info.jpg"), w.rectangle())
+        res["line_after_link_info"], cells = FD.line_one(w)
+        res["batch_allocation"] = FD.set_batch_allocation(w, row.get("batch") or 1, out_dir, log)
+        res["narration"] = FD.set_narration(w, row["ref"], out_dir, log)
+        dates = lot_dates(row.get("production_date"))
+        log("lot dates: Mfg %s, Expiry %s (+%d days)" % (dates[0], dates[1], WIP_EXPIRY_DAYS))
+        res.update(FD.set_qty_and_lot(w, row.get("qty"), out_dir, log, dates=dates, save=True, cells=cells))
+        res["overhead"] = set_overhead(FD, w, log)
+        uc = FD.click_unitcost(w, out_dir, log)
+        res["unitcost"] = uc
+        why = cost_problem(uc.get("extra_fields"), uc.get("line"))
+        if not why:
+            no_lot_window = "lot_window" in res and res["lot_window"] is None
+            why = FD.pre_post_problem(uc.get("line") or {}, res.get("lot_save"), row.get("qty"), no_lot_window=no_lot_window)
+        if why:
+            raise Stop("NOT posted: %s" % why)
+        res["post"] = FD.post_receipt(w, out_dir, log, True, batch=row.get("batch") or 1)
+        doc = res["post"].get("doc")
+        if not doc:
+            raise Stop("POSTED? check PACT: no RFP number read after Post (%s)" % json.dumps(res["post"].get("doc_range")))
+        res.update(ok=True, status="posted", saved=True, doc=doc)
+        return res
+    finally:
+        try:
+            if w is not None:
+                if D.dialogs(w):
+                    lines = D.ocr_rect(D.dialogs(w)[0].rectangle())
+                    c = D.find_text(lines, r"Close|Cancel")
+                    if c:
+                        FD.press(*D.center(c), label=c["text"]); FD.nap(1.5)
+                D.shot(os.path.join(out_dir, "4-end.jpg"), w.rectangle())
+                if not D.dialogs(w):
+                    FD.close_fg_tabs(w)   # unsaved draft: closed with "No" to a save question
+                    D.shot(os.path.join(out_dir, "5-draft-closed.jpg"), w.rectangle())
+                else:
+                    log("a PACT pop-up is still open: draft left for a person")
+        except Exception as e:
+            log("cleanup: %s" % e)
+        try:
+            D.flush_shots()
+        except Exception:
+            pass
 
 
 class DesktopPact:
@@ -140,7 +298,7 @@ class DesktopPact:
         return None   # like the office robot: duplicates are stopped by pact_doc + hand_entered()
 
     def create(self, row):
-        return run_pact(row, "save", self.out_dir, self.log).get("doc")
+        return run_pact(row, "save", self.out_dir, self.log)["doc"]
 
     def edit(self, doc, qty, row=None):
         # WIP-ROBOT-PLAN.md question A: until the owner decides, a qty change after posting is done by hand.
@@ -195,7 +353,7 @@ def load_row(A, ref):
 
 
 def test_main(ref):
-    """Test run (no save): nothing claimed, queue untouched, stops before Save & Add / Post."""
+    """Test run (no save): nothing claimed, queue untouched, stops at Link Info (Close, nothing written)."""
     out_dir, log, notes = new_run_dir(ref)
     res = {"ok": False, "mode": "check", "saved": False, "ref": ref}
     try:
@@ -204,7 +362,6 @@ def test_main(ref):
         log("TEST RUN (no save) %s: %s batch %s qty %s, lot dates %s" % (
             ref, row["job_name"], row["batch"], row["qty"], "/".join(lot_dates(row["production_date"]))))
         res.update(run_pact(row, "check", out_dir, log))
-        res.update(ok=True, status="checked", note="test run: stopped before Save & Add / Post; nothing saved")
     except Stop as e:
         res["error"] = str(e)
     except Exception:
