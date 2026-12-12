@@ -1502,6 +1502,7 @@
           + '<div class="hint">Used by the print program in the office (stickers first, then the slip). Nothing is printed from here.</div>'
           + '<div class="row2">' + f('ps-sn', 'Sticker printer name', s.sticker_printer, 'Windows printer name on the print PC') + f('ps-si', 'Sticker printer IP', s.sticker_printer_ip, 'or a network label printer (port 9100)') + '</div>'
           + '<div class="row2">' + f('ps-pn', 'Slip printer name', s.slip_printer, 'Windows printer name, 80 mm roll') + f('ps-pi', 'Slip printer IP', s.slip_printer_ip, 'or the network receipt printer (port 9100)') + '</div>'
+          + '<div class="row2"><div><label for="ps-sf">Slip prints on</label><select id="ps-sf"><option value="receipt"' + (s.slip_format === 'label' ? '' : ' selected') + '>Receipt printer (80 mm roll, ESC/POS)</option><option value="label"' + (s.slip_format === 'label' ? ' selected' : '') + '>Label printer (one label, TSPL)</option></select><div class="hint">Label printer: when the slip goes to the same TSC printer as the stickers (USB print bridge).</div></div><div></div></div>'
           + '<div class="row2">' + f('ps-w', 'Sticker width (mm)', s.sticker_w_mm, '', 'number') + f('ps-h', 'Sticker height (mm)', s.sticker_h_mm, '4 in = 101.6', 'number') + '</div>'
           + '<div class="row2">' + f('ps-ox', 'Move fields right (mm)', s.offset_x_mm, 'to line up with the pre-printed stock', 'number') + f('ps-oy', 'Move fields down (mm)', s.offset_y_mm, '', 'number') + '</div>'
           + '<div class="row2">' + f('ps-max', 'Most stickers per challan', s.max_stickers, '', 'number')
@@ -1519,7 +1520,7 @@
     var nw = {};
     v('ps-nw').split('\n').forEach(function(l){ var i = l.lastIndexOf('='); if (i > 0){ var k = l.slice(0, i).trim(), w = l.slice(i + 1).trim(); if (k && w) nw[k] = w; } });
     var body = { action: 'settings', settings: {
-      sticker_printer: v('ps-sn'), sticker_printer_ip: v('ps-si'), slip_printer: v('ps-pn'), slip_printer_ip: v('ps-pi'),
+      sticker_printer: v('ps-sn'), sticker_printer_ip: v('ps-si'), slip_printer: v('ps-pn'), slip_printer_ip: v('ps-pi'), slip_format: v('ps-sf'),
       sticker_w_mm: Number(v('ps-w')), sticker_h_mm: Number(v('ps-h')), offset_x_mm: Number(v('ps-ox')), offset_y_mm: Number(v('ps-oy')),
       max_stickers: Number(v('ps-max')), sticker_captions: !!(document.getElementById('ps-cap') || {}).checked, qr_template: v('ps-qr'), net_weights: nw } };
     var msg = document.getElementById('ps-msg'); if (msg) msg.textContent = 'Saving…';

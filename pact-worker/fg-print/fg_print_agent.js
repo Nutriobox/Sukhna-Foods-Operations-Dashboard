@@ -83,6 +83,34 @@ function slipEscPos(lines) {
   return Buffer.concat(b);
 }
 
+/** Pure, tested. Slip lines (48 columns) -> TSPL for ONE label of the sticker printer (203 dpi), for
+ *  Print settings "Slip prints on: label printer" (owner 2026-12-12: USB print bridge to the TSC printer).
+ *  Font "3" (16 x 24 dots) when 48 letters fit the label width, else "2" (12 x 20), else "1" (8 x 12). */
+function slipTspl(lines, settings) {
+  const W = Number(settings.sticker_w_mm) || 101.6, H = Number(settings.sticker_h_mm) || 101.6;
+  const wd = Math.round(W * DOTS_PER_MM), hd = Math.round(H * DOTS_PER_MM), margin = 16;
+  const fonts = [['3', 16, 24], ['2', 12, 20], ['1', 8, 12]];
+  const [font, cw, ch] = fonts.find((f) => 48 * f[1] + 2 * margin <= wd) || fonts[2];
+  const lh = ch + 6;
+  const c = ['SIZE ' + W + ' mm,' + H + ' mm', 'GAP 3 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS'];
+  let y = margin;
+  for (const l of lines) {
+    const t = ascii(l.text).replace(/"/g, "'");
+    if (t.trim()) {
+      if (y + ch > hd - margin) break;                         // never run off the label
+      const txt = l.center ? t.trim() : t;
+      const x = l.center ? Math.max(margin, Math.round((wd - txt.length * cw) / 2)) : margin;
+      c.push('TEXT ' + x + ',' + y + ',"' + font + '",0,1,1,"' + txt + '"');
+      if (l.bold) c.push('TEXT ' + (x + 1) + ',' + y + ',"' + font + '",0,1,1,"' + txt + '"');
+    }
+    y += lh;
+  }
+  c.push('PRINT 1,1');
+  return Buffer.from(c.join('\r\n') + '\r\n', 'latin1');
+}
+/** Pure, tested. The slip in the printer language of Print settings (receipt = ESC/POS, label = TSPL). */
+const slipBytes = (lines, settings) => (settings && settings.slip_format === 'label' ? slipTspl(lines, settings) : slipEscPos(lines));
+
 /** Pure, tested. Settings -> where to send stickers / slip, or an error when neither name nor IP is set. */
 function target(settings, what) {
   const name = String(settings[what + '_printer'] || '').trim(), ip = String(settings[what + '_printer_ip'] || '').trim();
@@ -124,7 +152,7 @@ async function printSet(job, settings) {
   if (sl.error) return { ok: false, error: sl.error };
   // FG_PRINT_STICKERS=0 on this PC: slip only.
   if (envVal('FG_PRINT_STICKERS') === '0') {
-    const b = await send(sl, slipEscPos(job.slip));
+    const b = await send(sl, slipBytes(job.slip, settings));
     return b.ok ? { ok: true, slipOnly: true } : { ok: false, error: 'slip NOT printed (stickers are off): ' + b.error };
   }
   // Owner 2026-12-11 "print sticker through PACT, same as PACT; do not recreate the sticker": the stickers
@@ -134,7 +162,7 @@ async function printSet(job, settings) {
   if (prn.error) return { ok: false, error: 'stickers: ' + prn.error + '; nothing printed' };
   const a = await send(st, prn.bytes);
   if (!a.ok) return { ok: false, error: 'stickers: ' + a.error };
-  const b = await send(sl, slipEscPos(job.slip));
+  const b = await send(sl, slipBytes(job.slip, settings));
   if (!b.ok) return { ok: false, error: job.count + ' stickers printed, slip NOT printed: ' + b.error };
   return { ok: true };
 }
@@ -216,7 +244,11 @@ async function checkPrinters() {
 
 /** node fg_print_agent.js --test-page : ONE test sticker + ONE short test slip. No challan, nothing in PACT. */
 async function testPage() {
-  const d = await api('GET', '?settings=1');
+  // --ip A.B.C.D [--slip-format label]: test a printer / print bridge before it is saved in Print settings
+  const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : ''; };
+  let d;
+  if (arg('--ip')) d = { ok: true, settings: { sticker_printer_ip: arg('--ip'), slip_printer_ip: arg('--ip'), slip_format: arg('--slip-format') === 'label' ? 'label' : 'receipt' } };
+  else d = await api('GET', '?settings=1');
   if (!d || !d.ok) { console.log('Dashboard not reached; nothing printed'); return false; }
   const s = d.settings, when = new Date().toLocaleString('en-IN');
   const st = target(s, 'sticker'), sl = target(s, 'slip');
@@ -229,13 +261,19 @@ async function testPage() {
     + 'TEXT 60,380,"2",0,1,1,"Not a product label"\r\nPRINT 1,1\r\n', 'latin1');
   const a = await send(st, tspl);
   console.log('Test sticker: ' + (a.ok ? 'sent' : 'NOT printed: ' + a.error));
-  const slip = Buffer.concat([Buffer.from([0x1b, 0x40]), Buffer.from('TEST SLIP - Sukhna FG print program\nPC: ' + PC + '\n' + when + '\nNot a receipt\n\n\n\n', 'latin1'), Buffer.from([0x1d, 0x56, 0x42, 0x00])]);
+  const slip = s.slip_format === 'label'
+    ? slipTspl([{ text: 'TEST SLIP', bold: true, center: true }, { text: 'Sukhna FG print program', center: true }, { text: '-'.repeat(48) },
+      { text: 'PC              : ' + PC }, { text: 'Time            : ' + when }, { text: 'Voucher No      : FGRN-00-00/0000 (TEST)' },
+      { text: 'Product Name    : TEST PRODUCT', bold: true }, { text: 'Quantity        : 0.000', bold: true }, { text: '-'.repeat(48) },
+      { text: 'Not a receipt. Nothing was posted in PACT.', center: true }], s)
+    : Buffer.concat([Buffer.from([0x1b, 0x40]), Buffer.from('TEST SLIP - Sukhna FG print program\nPC: ' + PC + '\n' + when + '\nNot a receipt\n\n\n\n', 'latin1'), Buffer.from([0x1d, 0x56, 0x42, 0x00])]);
   const b = await send(sl, slip);
   console.log('Test slip: ' + (b.ok ? 'sent' : 'NOT printed: ' + b.error));
   return a.ok && b.ok;
 }
 
 async function main() {
+  if (process.argv.includes('--test-page') && process.argv.includes('--ip')) process.exit((await testPage()) ? 0 : 1);   // needs no key
   if (!envVal('FG_PRINT_AGENT_KEY')) { console.error('FG_PRINT_AGENT_KEY missing (.env.local next to this file)'); process.exit(1); }
   if (process.argv.includes('--check')) process.exit((await checkPrinters()) ? 0 : 1);
   if (process.argv.includes('--test-page')) process.exit((await testPage()) ? 0 : 1);
@@ -247,4 +285,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { stickerTspl, slipEscPos, target, printSet, pactLabelTspl };
+module.exports = { stickerTspl, slipEscPos, slipTspl, slipBytes, target, printSet, pactLabelTspl };
