@@ -70,15 +70,76 @@ class Pure(unittest.TestCase):
         import re
         self.assertTrue(re.search(W.WIP_LOWER_ROW_RE, "WP0047 Pizza Base Stage 1"))
 
+    def test_new_draft_after_post(self):
+        import fg_desktop as FD
+        self.assertIsNone(FD.NEW_DRAFT_DONE)                      # FG: unchanged, waits for its packing window
+        b = {"prefix": "26-27/", "no": "10746", "badge": "Draft"}
+        nd = FD.new_draft_after_post
+        self.assertTrue(nd(b, {"no": "10747", "badge": "Draft"}, True))
+        self.assertTrue(nd(b, {"no": "10750", "badge": "Draft"}, True))        # others posted meanwhile
+        self.assertFalse(nd(b, {"no": "10746", "badge": "Draft"}, True))       # same number: not saved yet
+        self.assertFalse(nd(b, {"no": "10747", "badge": "Draft"}, False))      # line 1 still filled
+        self.assertFalse(nd(b, {"no": "", "badge": "Draft"}, True))
+        self.assertFalse(nd(b, {"no": "10800", "badge": "Draft"}, True))       # too far: not ours
+        self.assertFalse(nd(b, {"no": "10747", "badge": ""}, True))
+
+    def _post(self, flag, states, blank_from):
+        """post_receipt with a fake PACT: no pop-ups; doc_state / line 1 change with the loop pass."""
+        import fg_desktop as FD
+        keep = {k: getattr(FD, k) for k in ("NEW_DRAFT_DONE", "doc_state", "post_button", "press", "nap", "line_one_empty", "wait_pact_back", "WRITES")}
+        keepD = {k: getattr(FD.D, k) for k in ("dialogs", "shot")}
+        t = [1000.0]; passes = [0]; presses = []; logs = []
+        real_time = FD.time.time
+        try:
+            FD.NEW_DRAFT_DONE = flag
+            FD.WRITES = []
+            FD.time.time = lambda: t[0]
+            def nap(sec): t[0] += sec; passes[0] += 1
+            FD.nap = nap
+            FD.doc_state = lambda w, badge_only=False: dict(states(passes[0]))
+            FD.post_button = lambda w: ("uia", 10, 10)
+            FD.press = lambda x, y, label: presses.append(label)
+            FD.line_one_empty = lambda w: passes[0] >= blank_from
+            FD.wait_pact_back = lambda w, log: None
+            FD.D.dialogs = lambda w: []
+            FD.D.shot = lambda *a, **k: None
+            class Wn:
+                def rectangle(self): return None
+            res = FD.post_receipt(Wn(), tempfile.gettempdir(), logs.append, True, batch=1)
+            return res, t[0] - 1000.0, presses, logs
+        finally:
+            FD.time.time = real_time
+            for k, v in keep.items(): setattr(FD, k, v)
+            for k, v in keepD.items(): setattr(FD.D, k, v)
+
+    def test_post_wait_ends_on_the_new_blank_draft(self):
+        st = lambda n: {"prefix": "26-27/", "no": "10746" if n < 9 else "10747", "badge": "Draft"}
+        res, secs, presses, logs = self._post(True, st, 9)
+        self.assertEqual(res["doc"], "26-27/10746")
+        self.assertEqual(presses, ["Post"])                        # Post pressed once, nothing else
+        self.assertLess(secs, 20)                                  # was the full 90 s
+        # flag off (FG): same screen is still waited out, same number
+        res2, secs2, presses2, _ = self._post(None, st, 9)
+        self.assertEqual((res2["doc"], presses2), ("26-27/10746", ["Post"]))
+        self.assertGreaterEqual(secs2, 89)
+
+    def test_post_wait_goes_on_while_not_saved(self):
+        # line 1 blank but the Doc No has not moved: never taken as saved early
+        st = lambda n: {"prefix": "26-27/", "no": "10746" if n < 60 else "10747", "badge": "Draft"}
+        res, secs, presses, _ = self._post(True, st, 3)
+        self.assertEqual((res["doc"], presses), ("26-27/10746", ["Post"]))
+        self.assertGreater(secs, 55)
+
     def test_wip_reads_only_stage_1_fg_reads_all(self):
         import fg_desktop as FD
-        saved = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY", "LOT_REUSE_LISTED", "Stop", "WRITES")}
+        saved = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY", "LOT_REUSE_LISTED", "NEW_DRAFT_DONE", "Stop", "WRITES")}
         try:
             self.assertIsNone(FD.STAGE_ONLY)
             self.assertFalse(FD.LOT_REUSE_LISTED)
             W.fd()
             self.assertEqual(FD.STAGE_ONLY, "Stage 1")
             self.assertTrue(FD.LOT_REUSE_LISTED)
+            self.assertTrue(FD.NEW_DRAFT_DONE)
             self.assertEqual(FD.stage_key("Stage I"), FD.stage_key(FD.STAGE_ONLY))
         finally:
             for k, v in saved.items():

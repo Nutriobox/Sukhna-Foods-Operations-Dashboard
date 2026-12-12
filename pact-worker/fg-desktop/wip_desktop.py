@@ -201,6 +201,9 @@ def fd():
     # 2026-12-12 DASH-WIP-189: PACT makes the WIP lot at Link Info Ok and lists it in the lot window ->
     # use the latest listed lot (wip_post.js lotDialog), dates + Save & Add only when none is listed.
     FD.LOT_REUSE_LISTED = True
+    # 2026-12-12 DASH-WIP-192: no message after Post on this form; the robot waited 90 s for one.
+    # A blank line 1 (read twice) with the next Doc No = saved: stop waiting.
+    FD.NEW_DRAFT_DONE = True
     FD.Stop = Stop
     FD.WRITES = WRITES
     return FD

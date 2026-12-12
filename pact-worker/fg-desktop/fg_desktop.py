@@ -2053,6 +2053,21 @@ def is_blank_line(line):
                    if k in ("Product Code", "Qty", "Production Order"))
 
 
+# WIP (owner 2026-12-12 "takes too much time", DASH-WIP-192): PACT shows no message after Post on the
+# WIP form; it saves and opens a new blank draft with the next Doc No. The loop below then waited its
+# full 90 s. True (set by wip_desktop.fd) = a blank line 1 read twice AND a changed Doc No ends the wait.
+# FG stays None: its Post opens the packing window, handled below.
+NEW_DRAFT_DONE = None
+
+
+def new_draft_after_post(before, st, blank):
+    """Pure, tested. Draft Doc No before Post, the form's state now, and whether line 1 is blank ->
+    True when PACT has saved the receipt and opened the next draft."""
+    b, a = str((before or {}).get("no", "")), str((st or {}).get("no", ""))
+    return bool(blank and b.isdigit() and a.isdigit() and 1 <= int(a) - int(b) <= MAX_JUMP
+                and str((st or {}).get("badge", "")).startswith("Draft"))
+
+
 PACKED_WAIT = 3   # s with no pop-up and a Draft form after the packing Ok before the 2nd Post (was 8)
 
 
@@ -2073,6 +2088,7 @@ def post_receipt(w, out_dir, log, really, batch=None):
     msgs, doc, yes_done, packed, blank_seen = [], None, False, False, False
     reposted, packed_at, reposted_at = False, 0.0, 0.0
     busy_since = 0.0
+    posted_at, blanks = time.time(), 0
     end = time.time() + 90
     while time.time() < end:
         nap(1.0)
@@ -2098,6 +2114,14 @@ def post_receipt(w, out_dir, log, really, batch=None):
                 st = doc_state(w, badge_only=True)
                 if st["badge"] and not st["badge"].startswith("Draft"):
                     break
+                if NEW_DRAFT_DONE and not packed and time.time() - posted_at > 4:
+                    # two blank reads in a row (not a redraw) and the next Doc No: saved, stop waiting
+                    blanks = blanks + 1 if line_one_empty(w) else 0
+                    if blanks >= 2 and new_draft_after_post(before, doc_state(w), True):
+                        log("line 1 is blank and the Doc No moved on after Post: PACT saved the receipt (%d s after Post)"
+                            % (time.time() - posted_at))
+                        blank_seen = True
+                        break
                 if packed and not reposted and time.time() - packed_at > PACKED_WAIT and st["badge"].startswith("Draft"):
                     # owner 2026-12-09: "select the correct Batch in 'Batch Allocation', press OK, and then
                     # Post. Do these steps in the same order." -> the FG form is still a Draft with no
