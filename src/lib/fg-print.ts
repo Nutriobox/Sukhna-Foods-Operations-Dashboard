@@ -16,6 +16,8 @@ export type PrintSettings = {
   sticker_printer_ip: string;   // network label printer, raw port 9100 (TSPL)
   slip_printer: string;         // Windows printer name for the 80 mm slip (empty = use slip_printer_ip)
   slip_printer_ip: string;      // network receipt printer, raw port 9100 (ESC/POS)
+  slip_format: "receipt" | "label";   // receipt = ESC/POS on an 80 mm roll; label = TSPL, the slip on one label
+                                      // of the sticker printer (owner 2026-12-12: USB print bridge to the TSC printer)
   sticker_w_mm: number;
   sticker_h_mm: number;
   offset_x_mm: number;          // moves every sticker field, to line up with the pre-printed stock
@@ -31,6 +33,7 @@ export const DEFAULT_SETTINGS: PrintSettings = {
   sticker_printer_ip: "",
   slip_printer: "",
   slip_printer_ip: "",
+  slip_format: "receipt",
   sticker_w_mm: 101.6,
   sticker_h_mm: 101.6,
   offset_x_mm: 0,
@@ -72,6 +75,7 @@ export function cleanSettings(raw: unknown): { settings: PrintSettings; errors: 
       sticker_printer_ip: ip("sticker_printer_ip"),
       slip_printer: str(r.slip_printer),
       slip_printer_ip: ip("slip_printer_ip"),
+      slip_format: r.slip_format === "label" ? "label" : "receipt",
       sticker_w_mm: num(r.sticker_w_mm, 20, 200, DEFAULT_SETTINGS.sticker_w_mm),
       sticker_h_mm: num(r.sticker_h_mm, 20, 200, DEFAULT_SETTINGS.sticker_h_mm),
       offset_x_mm: num(r.offset_x_mm, -30, 30, 0),

@@ -119,3 +119,9 @@ test("only one print PC: the other gets standby until the first is silent 90 s (
   assert.equal(other.active, "OFFICE-PC");
   assert.equal(P.leaseDecision({ pc: "OFFICE-PC", at: at(91) }, "MINI-PC", now).mine, true);
 });
+
+test("slip_format: receipt unless label is chosen", () => {
+  assert.equal(P.cleanSettings({}).settings.slip_format, "receipt");
+  assert.equal(P.cleanSettings({ slip_format: "label" }).settings.slip_format, "label");
+  assert.equal(P.cleanSettings({ slip_format: "x" }).settings.slip_format, "receipt");
+});

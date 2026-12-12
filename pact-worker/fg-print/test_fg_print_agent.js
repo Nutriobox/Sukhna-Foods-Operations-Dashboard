@@ -50,3 +50,16 @@ test('no PACT sticker PDF = nothing printed (stickers are never recreated)', asy
   assert.equal(r.ok, false);
   assert.match(r.error, /PACT sticker not made \(Barcode button not found\); nothing printed/);
 });
+
+test('slip on the label printer (TSPL): one label, inside the label; receipt stays ESC/POS', () => {
+  const lines = [{ text: 'Allsure Services Pvt. Ltd.', bold: true, center: true, big: true }, { text: 'Voucher No      : FGRN-26-27/8575' }, { text: '' }, { text: 'Quantity        : 5.000', bold: true }];
+  const t = A.slipTspl(lines, settings).toString('latin1');
+  assert.ok(t.startsWith('SIZE 101.6 mm,101.6 mm\r\n'));
+  assert.ok(t.endsWith('PRINT 1,1\r\n'));
+  assert.equal((t.match(/PRINT /g) || []).length, 1);
+  assert.ok(t.includes('"3",0,1,1,"Voucher No      : FGRN-26-27/8575"'));
+  for (const m of t.matchAll(/TEXT (\d+),(\d+),/g)) { assert.ok(+m[1] < 813); assert.ok(+m[2] + 24 <= 813); }
+  assert.ok(A.slipBytes(lines, { ...settings, slip_format: 'label' }).equals(A.slipTspl(lines, settings)));
+  assert.ok(A.slipBytes(lines, settings).equals(A.slipEscPos(lines)));          // default: receipt printer, as before
+  assert.ok(A.slipBytes(lines, { slip_format: 'receipt' }).equals(A.slipEscPos(lines)));
+});
