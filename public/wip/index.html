@@ -1382,11 +1382,14 @@
     // WIP (2026-12-12, AWS desktop robot): the same written-out reason + What the robot saw (its last run).
     if ((WK === 'wip' || WK === 'sp') && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit
       + ' <button type="button" class="qbtn" onclick="fgRobotReport(' + e.id + ', \'' + WK + '\')" title="The robot\'s log and screenshots of its last run for this challan">What the robot saw</button>'
+      + (WK === 'wip' ? wipPrintBadge(e.id) : '')
       + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + esc(q.note || 'no reason given') + '</div>';
     if (WK === 'fg' && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit + seen
       + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + esc(q.note || 'no reason given') + '</div>';
-    if (q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Pending</span>' + edit;
-    if (q.status === 'processing') return ' <span class="qs qr">PACT: Processing&hellip;</span>';
+    // fast print (2026-12-12): the slip is printed at Submit, so its badge shows before PACT is done ('' otherwise)
+    var fastPr = WK === 'wip' ? wipPrintBadge(e.id) : '';
+    if (q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Pending</span>' + edit + fastPr;
+    if (q.status === 'processing') return ' <span class="qs qr">PACT: Processing&hellip;</span>' + fastPr;
     // Robot found a hand-made RFP for this job + batch and did not post (owner 2026-12-04); the
     // robot never edits a hand-made RFP, so no Edit button here.
     // Owner chose to skip this challan (2026-12-04): never posted, no Retry / Edit.
@@ -1538,7 +1541,7 @@
     fetch('/api/wip-print?date=' + encodeURIComponent(date), { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
-        if (d && d.ok) wipPrintAll[date] = { enabled: !!d.enabled, on: !!d.on, items: d.items || {} };
+        if (d && d.ok) wipPrintAll[date] = { enabled: !!d.enabled, on: !!d.on, when: d.when || 'posted', items: d.items || {} };
         if (cb) cb();
         // while a slip is pending, look again every 5 s so Printed / Print failed appears by itself
         var it = (wipPrintAll[date] || {}).items || {}, pend = Object.keys(it).some(function(k){ return it[k].status === 'pending'; });
@@ -1547,10 +1550,12 @@
       });
   }
   function wipPrintIsOn(){ var d = wipPrintAll[wipCurrentDate]; return !!(d && d.enabled && d.on); }
+  // Fast print (owner 2026-12-12): Print settings "At Submit" -> the slip prints at once, PACT posts by itself.
+  function wipPrintFast(){ var d = wipPrintAll[wipCurrentDate]; return WK === 'wip' && wipPrintIsOn() && d.when === 'submit'; }
   function wipPrintBadge(id){
     var d = wipPrintAll[wipCurrentDate], p = d && d.enabled ? d.items[id] : null;
     var esc = function(t){ return String(t || '').replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
-    if (!d || !d.enabled || !p || !p.posted) return '';
+    if (!d || !d.enabled || !p || !(p.posted || p.fast)) return '';
     var prev = ' <button type="button" class="qbtn" onclick="wipPrintPreview(' + id + ')" title="Show the slip and the check against PACT (prints nothing)">Preview</button>';
     var again = function(t){ return ' <button type="button" class="qbtn" onclick="wipReprint(' + id + ')" title="Print the slip on the office printer (PACT is not touched, nothing is posted again)">' + t + '</button>'; };
     if (!p.status) return '<span class="pst">' + prev + again('Print slip') + '</span>';
@@ -1576,7 +1581,7 @@
         var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
         var el = document.createElement('div'); el.id = 'fgPrSet';
         var body = !(d && d.ok) ? '<div class="hint">Could not read the slip; try again.</div>'
-          : '<div class="hint" style="color:' + (d.ready ? 'inherit' : '#b00020') + '">' + (d.ready ? 'Checked against what the robot posted in PACT: values match. This is what prints.' : 'Will NOT print: ' + esc((d.problems || []).join('; '))) + '</div>'
+          : '<div class="hint" style="color:' + (d.ready ? 'inherit' : '#b00020') + '">' + (d.ready ? (d.fast ? 'Fast slip, made from the challan at Submit. PACT has not posted yet, so there is no PACT number or lot on it. After posting, Reprint gives the checked slip.' : 'Checked against what the robot posted in PACT: values match. This is what prints.') : 'Will NOT print: ' + esc((d.problems || []).join('; '))) + '</div>'
             + '<pre style="font:12px/1.35 Consolas,monospace;background:#fff;color:#000;border:1px solid #ccc;padding:10px;overflow:auto;margin:8px 0">' + (d.slip || []).map(function(l){ var t = esc(l.center ? (new Array(Math.max(0, Math.floor((48 - l.text.length) / 2)) + 1).join(' ') + l.text) : l.text); return l.bold ? '<b>' + t + '</b>' : t; }).join('\n') + '</pre>';
         el.innerHTML = '<div class="box"><h3 style="margin:0 0 4px">WIP slip preview</h3>' + body
           + '<div class="acts"><button type="button" class="btn prim" onclick="document.getElementById(\'fgPrSet\').remove()">Close</button></div></div>';
@@ -1597,6 +1602,7 @@
           + '<div><label><input id="wps-on" type="checkbox" style="width:auto"' + (s.enabled ? ' checked' : '') + '> WIP print ON</label><div class="hint">ON: the office printer prints the slip and this page no longer opens the browser print box. OFF: as before (browser print). Challans posted before it was turned on are not printed by themselves.</div></div>'
           + '<div class="row2">' + f('wps-ip', 'Printer address', s.printer_ip, 'USB print bridge or network printer (port 9100), e.g. 192.168.1.119') + f('wps-pn', 'or Windows printer name', s.printer, 'a printer installed on the print PC; used instead of the address when filled') + '</div>'
           + '<div class="row2"><div><label for="wps-fm">Printer type</label><select id="wps-fm"><option value="label"' + (s.format === 'receipt' ? '' : ' selected') + '>Label printer (TSC, TSPL)</option><option value="receipt"' + (s.format === 'receipt' ? ' selected' : '') + '>Receipt printer (80 mm, ESC/POS)</option></select></div><div></div></div>'
+          + '<div><label for="wps-wh">Print the slip</label><select id="wps-wh"><option value="posted"' + (s.when === 'submit' ? '' : ' selected') + '>After PACT has posted (checked against PACT, about 3 to 4 minutes)</option><option value="submit"' + (s.when === 'submit' ? ' selected' : '') + '>At Submit (fast, about 10 seconds)</option></select><div class="hint">At Submit: the slip prints from the challan as soon as it is submitted. It shows the challan number, product, batch, quantity and dates, but no PACT number or lot yet. PACT posting goes on by itself and its status shows on the challan. After posting, Reprint gives the full checked slip.</div></div>'
           + '<div class="row2">' + f('wps-w', 'Label width (mm)', s.label_w_mm, 'label printers only', 'number') + f('wps-h', 'Label height (mm)', s.label_h_mm, '4 in = 101.6', 'number') + '</div>'
           + '<div class="hint" id="wps-msg"></div>'
           + '<div class="acts"><button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Close</button><button type="button" class="btn prim" onclick="wipPrintSettingsSave()">Save</button></div></div>';
@@ -1606,7 +1612,7 @@
   function wipPrintSettingsSave(){
     var v = function(id){ var e = document.getElementById(id); return e ? e.value : ''; };
     var body = { action: 'settings', settings: { enabled: !!(document.getElementById('wps-on') || {}).checked, printer_ip: v('wps-ip'), printer: v('wps-pn'),
-      format: v('wps-fm'), label_w_mm: Number(v('wps-w')), label_h_mm: Number(v('wps-h')) } };
+      format: v('wps-fm'), when: v('wps-wh') === 'submit' ? 'submit' : 'posted', label_w_mm: Number(v('wps-w')), label_h_mm: Number(v('wps-h')) } };
     var msg = document.getElementById('wps-msg'); if (msg) msg.textContent = 'Saving…';
     fetch('/api/wip-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
@@ -1725,8 +1731,29 @@
         wipLockPrint(lines); return;
       }
       if (!ids.length){ wipLockShow('err', 'Submission failed', 'Saved, but the challan did not come back from the server. Nothing was printed; refresh the page and check Punched ' + wkL() + '.', true); return; }
+      if (wipPrintFast()){
+        // fast print: the print program prints the slip from the challan now; this page does not wait for PACT
+        wipLockShow('ok', 'Saved', 'The slip is printing on the office printer now. PACT posting goes on by itself; its status (Pending / Done / Failed) shows on the challan in Punched WIP.', true);
+        wipQueueLoad(date, wipJobRefreshLists);
+        wipFastWatch(date, Date.now());
+        return;
+      }
       wipWaitPact(ids, date, Date.now());
     });
+  }
+  // fast print: nobody waits on the lock, so keep the PACT status on the rows fresh for a while (10 min)
+  var wipFastTimer = null;
+  function wipFastWatch(date, t0){
+    clearTimeout(wipFastTimer);
+    wipFastTimer = setTimeout(function(){
+      if (WK !== 'wip' || wipCurrentDate !== date || !wipJobMode || Date.now() - t0 > 600000) return;
+      if (wipLockBusy){ wipFastWatch(date, t0); return; }
+      wipQueueLoad(date, function(){
+        wipJobRefreshLists();
+        var it = (wipQd(date) || {}).items || {};
+        if (Object.keys(it).some(function(k){ return it[k].status === 'pending' || it[k].status === 'processing'; })) wipFastWatch(date, t0);
+      });
+    }, 8000);
   }
   function wipSlipLine(r, e){ return { product: wipProductName(r.name), qty: Number(e.qty), unit: r.unit || '', at: e.at, batch: 'Batch ' + r.batch }; }
   // Wait until PACT has every challan in ids (Done), then print. Failed -> stop, no print.

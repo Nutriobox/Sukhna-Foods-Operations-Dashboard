@@ -150,7 +150,7 @@ async function tick() {
   if (state !== lastState) { log(state); lastState = state; }
   for (const job of d.jobs || []) {
     const r = await printJob(job, d.settings || {});
-    log(job.ref + ' ' + (r.ok ? 'printed (' + job.values.rfp + ', qty ' + job.values.qty + ')' : 'FAILED ' + r.error));
+    log(job.ref + ' ' + (r.ok ? 'printed (' + (job.fast ? 'fast slip at Submit' : job.values.rfp) + ', qty ' + job.values.qty + ')' : 'FAILED ' + r.error));
     await api('POST', '', { action: 'result', entry_id: job.entry_id, ok: r.ok, error: r.error || null });
   }
 }

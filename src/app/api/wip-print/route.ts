@@ -12,13 +12,16 @@
  *   POST { action:"reprint", entry_id }  -> posted challan back to print "pending" (never posts again)
  *   POST { action:"settings", settings } -> printer name / address, label or receipt, on / off (admin)
  *   POST { action:"result", entry_id, ok, error } (agent key) -> printed | failed, from the print program
+ * Fast print (owner 2026-12-12, Print settings "At Submit"): a challan gets its print job as soon as it is
+ * queued and prints a slip made from the challan itself (no PACT number / lot yet); once the robot has
+ * posted, Preview / Reprint give the checked slip as before. Posting is not touched either way.
  * Table: wip_print_jobs (sql/wip_print_jobs.sql). Settings: Storage fg-robot/_print/wip-settings.json.
  * Robot read-back: fg-robot/_robot/wip/runs/<ref>-<stamp>/result.json (written by the robot as before).
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { DATE_RE, QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 import { leaseDecision, type Lease } from "@/lib/fg-print";
-import { autoPrintable, buildWipPrintData, cleanWipSettings, slipFromResult, wipSlipLines, type WipPrintSettings, type WipQueueRow, type WipRobotSlip } from "@/lib/wip-print";
+import { autoPrintable, buildWipFastData, buildWipPrintData, cleanWipSettings, fastPrintable, slipFromResult, slipKind, wipFastSlipLines, wipPosted, wipSlipLines, type WipPrintSettings, type WipQueueRow, type WipRobotSlip } from "@/lib/wip-print";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +30,7 @@ const BUCKET = "fg-robot";
 const SETTINGS_PATH = "_print/wip-settings.json";
 const LEASE_PATH = "_print/wip-active-pc.json";
 const RUNS = "_robot/wip/runs/";
-const QCOLS = "ref,entry_id,production_date,job_name,batch,qty,status,pact_doc,finished_at,note";
+const QCOLS = "ref,entry_id,production_date,job_name,batch,qty,status,pact_doc,finished_at,note,created_at";
 type Job = { entry_id: number; ref: string; status: string; note: string | null; attempts: number; reprints: number; printed_at: string | null };
 
 const sh = (extra: Record<string, string> = {}) => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra });
@@ -71,7 +74,12 @@ const agentDeny = () => (process.env.FG_PRINT_AGENT_KEY || "").trim().length >= 
   ? json({ ok: false, error: "forbidden" }, 403)
   : json({ ok: false, error: "agent_key_not_set_on_server" }, 503);
 
-async function dataFor(q: WipQueueRow) {
+async function dataFor(q: WipQueueRow, s?: WipPrintSettings) {
+  if (s && slipKind(q, s) === "fast") {
+    // fast print: the slip comes from the challan only; nothing is read from PACT or the robot
+    const f = buildWipFastData(q);
+    return { ...f, slip: wipFastSlipLines(f.values) };
+  }
   const slip = q.status === "done" ? await robotSlip(q) : null;
   const d = buildWipPrintData(q, slip);
   return { ...d, slip: wipSlipLines(d.values) };
@@ -96,6 +104,12 @@ export async function GET(req: Request) {
       const since = encodeURIComponent(s.enabled_at || "");
       const done = (await rows<WipQueueRow>(`${QUEUE}?select=${QCOLS}&status=eq.done&finished_at=gte.${since}&order=id.asc&limit=50`)) || [];
       const fresh = done.filter((q) => autoPrintable(q, s));
+      if (s.when === "submit" && s.fast_at) {
+        // fast print: challans submitted after it was turned on get their job now, whatever PACT is doing
+        const sub = (await rows<WipQueueRow>(`${QUEUE}?select=${QCOLS}&created_at=gte.${encodeURIComponent(s.fast_at)}&order=id.asc&limit=50`)) || [];
+        const have = new Set(fresh.map((q) => q.entry_id));
+        for (const q of sub) if (fastPrintable(q, s) && !have.has(q.entry_id)) fresh.push(q);
+      }
       if (fresh.length) {
         const r = await sb(`${JOBS}?on_conflict=entry_id`, {
           method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" },
@@ -109,8 +123,9 @@ export async function GET(req: Request) {
       for (const j of jobs) {
         const [q] = (await rows<WipQueueRow>(`${QUEUE}?select=${QCOLS}&entry_id=eq.${j.entry_id}`)) || [];
         if (!q) continue;
-        const d = await dataFor(q);
-        if (!d.posted) continue;                                             // not posted: nothing is printed
+        const d = await dataFor(q, s);
+        if (!d.posted && !d.fast) continue;                                  // not posted (and no fast print): nothing is printed
+        if (d.fast) { out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values: d.values, slip: d.slip, fast: true }); continue; }
         // the robot uploads its run report a little after the queue shows Done: wait for it (10 min)
         const postedAgo = q.finished_at ? Date.now() - Date.parse(q.finished_at) : Infinity;
         if (!d.ready && postedAgo < 10 * 60 * 1000 && d.problems.some((p) => /read-back/.test(p))) continue;
@@ -124,7 +139,7 @@ export async function GET(req: Request) {
       if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
       const [q] = (await rows<WipQueueRow>(`${QUEUE}?select=${QCOLS}&entry_id=eq.${entryId}`)) || [];
       if (!q) return json({ ok: false, error: "not_found" }, 404);
-      return json({ ok: true, ...(await dataFor(q)) });
+      return json({ ok: true, ...(await dataFor(q, await loadSettings())) });
     }
 
     const date = sp.get("date") || "";
@@ -139,13 +154,14 @@ export async function GET(req: Request) {
     const items: Record<string, unknown> = {};
     for (const q of qs) {
       const j = byId.get(q.entry_id) || null;
-      const posted = q.status === "done" && !!q.pact_doc && !/entered by hand|skipped/i.test(q.note || "");
+      const posted = wipPosted(q);
+      const fast = !posted && fastPrintable(q, s);
       items[q.entry_id] = {
-        status: j ? j.status : posted && autoPrintable(q, s) ? "pending" : null, note: j?.note || null,
-        printed_at: j?.printed_at || null, reprints: j?.reprints || 0, posted,
+        status: j ? j.status : (posted && autoPrintable(q, s)) || fast ? "pending" : null, note: j?.note || null,
+        printed_at: j?.printed_at || null, reprints: j?.reprints || 0, posted, fast,
       };
     }
-    return json({ ok: true, enabled: true, on: s.enabled, items });
+    return json({ ok: true, enabled: true, on: s.enabled, when: s.when, items });
   } catch {
     return json({ ok: false, error: "unavailable" });
   }
@@ -186,7 +202,8 @@ export async function POST(req: Request) {
       // Only for a challan the robot has posted; wip_pact_queue is read, never written.
       const [q] = (await rows<WipQueueRow>(`${QUEUE}?select=${QCOLS}&entry_id=eq.${entryId}`)) || [];
       if (!q) return json({ ok: false, error: "not_found" }, 404);
-      if (q.status !== "done" || !q.pact_doc) return json({ ok: false, error: "not_posted" }, 409);
+      // posted, or (fast print on) submitted: the fast slip can be printed again before PACT has posted
+      if ((q.status !== "done" || !q.pact_doc) && !fastPrintable(q, await loadSettings())) return json({ ok: false, error: "not_posted" }, 409);
       const [job] = (await rows<Job>(`${JOBS}?select=*&entry_id=eq.${entryId}`)) || [];
       if (job && job.status === "pending") return json({ ok: true, status: "pending", unchanged: true });
       const r = job

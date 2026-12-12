@@ -26,10 +26,17 @@ export type WipPrintSettings = {
   format: "label" | "receipt"; // label = TSPL (TSC label printers), receipt = ESC/POS (80 mm roll)
   label_w_mm: number;
   label_h_mm: number;
+  // Owner 2026-12-12 ("print the WIP sticker in 1 minute"): "submit" = the slip prints as soon as the
+  // challan is submitted, from the challan itself (no PACT number / lot on it yet); PACT posting goes
+  // on by itself. "posted" (default, as before) = only after the robot posted, checked against PACT.
+  when: "posted" | "submit";
+  fast_at: string | null;      // challans submitted before this are never fast-printed by themselves
 };
 export const WIP_DEFAULT_SETTINGS: WipPrintSettings = {
   enabled: false, enabled_at: null, printer: "", printer_ip: "", format: "label", label_w_mm: 101.6, label_h_mm: 101.6,
+  when: "posted", fast_at: null,
 };
+export const WIP_EXPIRY_DAYS = 6;   // owner 2026-12-04: WIP lot Expiry = production date + 6 days (same as the robot)
 const IP_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
 /** Saved or typed settings -> clean settings + what is wrong. Turning it on stamps enabled_at once. */
@@ -50,12 +57,17 @@ export function cleanWipSettings(raw: unknown, prev: WipPrintSettings | null, no
   if (enabled && !printer && !ip) errors.push("set a printer name or a printer address before turning WIP print on");
   const wasOn = !!(prev && prev.enabled && prev.enabled_at);
   const at = typeof r.enabled_at === "string" && Number.isFinite(Date.parse(r.enabled_at)) ? r.enabled_at : null;
+  // a page that does not know "when" yet (an old copy in a browser) keeps what was saved
+  const when: "posted" | "submit" = r.when === "submit" ? "submit" : r.when === "posted" ? "posted" : prev ? prev.when : "posted";
+  const fastWasOn = !!(prev && prev.enabled && prev.when === "submit" && prev.fast_at);
+  const fat = typeof r.fast_at === "string" && Number.isFinite(Date.parse(r.fast_at)) ? r.fast_at : null;
   return {
     settings: {
       enabled, enabled_at: !enabled ? null : wasOn ? prev!.enabled_at : prev === null && at ? at : nowIso,
       printer, printer_ip: ip, format: r.format === "receipt" ? "receipt" : "label",
       label_w_mm: mm(r.label_w_mm, WIP_DEFAULT_SETTINGS.label_w_mm, "label width"),
       label_h_mm: mm(r.label_h_mm, WIP_DEFAULT_SETTINGS.label_h_mm, "label height"),
+      when, fast_at: !enabled || when !== "submit" ? null : fastWasOn ? prev!.fast_at : prev === null && fat ? fat : nowIso,
     },
     errors,
   };
@@ -64,6 +76,7 @@ export function cleanWipSettings(raw: unknown, prev: WipPrintSettings | null, no
 export type WipQueueRow = {
   ref: string; entry_id: number; production_date: string; job_name: string | null;
   batch: number; qty: number; status: string; pact_doc: string | null; finished_at: string | null; note?: string | null;
+  created_at?: string | null;
 };
 /** What the robot read on PACT's own form before Post (result.json "slip" of the run). */
 export type WipRobotSlip = {
@@ -74,7 +87,7 @@ export type WipValues = {
   rfp: string; product: string; code: string; batch_alloc: string; lot: string; mfg: string; exp: string;
   qty: string; uom: string; date_time: string; ref: string;
 };
-export type WipPrintData = { ref: string; entry_id: number; posted: boolean; ready: boolean; problems: string[]; values: WipValues };
+export type WipPrintData = { ref: string; entry_id: number; posted: boolean; ready: boolean; problems: string[]; values: WipValues; fast?: boolean };
 
 export const WIP_VOUCHER_TYPE = "Receipts From Production - WIP";
 export const rfpOf = (doc: string | null | undefined) => (!doc ? "" : /^RFP-/i.test(doc) ? doc : "RFP-" + doc);
@@ -196,4 +209,87 @@ export function slipFromResult(res: unknown, q: WipQueueRow): WipRobotSlip {
     qty: lw ? lw[2] : qtyTyped ? qtyTyped[1] : undefined, lot, mfg, exp,
     batch_alloc: ba ? ba[1].trim() : "", narration: nar ? nar[1] : "",
   };
+}
+
+
+/* ---- Fast slip (owner 2026-12-12: "print the WIP sticker in 1 minute") ----
+   The robot needs 3-4 minutes in PACT, most of it PACT's own time, so the slip cannot wait for the
+   post. With Print settings "At Submit" the slip is made from the challan itself the moment it is
+   queued: product, batch, quantity, production date, challan number. It carries NO PACT number and
+   NO lot number (PACT has not made them yet) and says so. The challan number is the receipt's
+   Narration in PACT ("Entered by AI - DASH-WIP-n"), so the slip can be traced. Once the robot has
+   posted, Reprint gives the full slip checked against PACT, as before. */
+const posted = (q: WipQueueRow) => q.status === "done" && !!q.pact_doc && !/entered by hand|skipped/i.test(q.note || "");
+export const wipPosted = posted;
+
+/** A challan the print program prints at Submit: fast print on, submitted after it was turned on. */
+export function fastPrintable(q: WipQueueRow, s: WipPrintSettings): boolean {
+  if (!s.enabled || s.when !== "submit" || !s.fast_at) return false;
+  if (!/^DASH-WIP-\d+$/.test(String(q.ref || ""))) return false;
+  if (/entered by hand|skipped/i.test(q.note || "")) return false;
+  const t = Date.parse(String(q.created_at || ""));
+  return Number.isFinite(t) && t >= Date.parse(s.fast_at);
+}
+
+/** "2026-12-12" -> ["12/12/2026", "18/12/2026"] (Mfg = production date, Expiry = + 6 days); null when not a date. */
+export function wipLotDates(isoDate: string | null | undefined, days = WIP_EXPIRY_DAYS): [string, string] | null {
+  const m = String(isoDate || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(t);
+  if (d.getUTCFullYear() !== Number(m[1]) || d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) return null;
+  const f = (x: Date) => `${pad2(x.getUTCDate())}/${pad2(x.getUTCMonth() + 1)}/${x.getUTCFullYear()}`;
+  return [f(d), f(new Date(t + days * 86400000))];
+}
+
+/** One submitted WIP challan -> the fast slip's values, from the challan only. Nothing is read from PACT. */
+export function buildWipFastData(q: WipQueueRow): WipPrintData {
+  const problems: string[] = [];
+  const product = productOfJob(q.job_name).trim();
+  if (!product) problems.push("the challan has no job name");
+  const qn = Number(q.qty);
+  if (!(Number.isFinite(qn) && qn > 0)) problems.push("the challan has no quantity");
+  if (!(Number.isInteger(Number(q.batch)) && Number(q.batch) >= 1)) problems.push("the challan has no batch");
+  const dates = wipLotDates(q.production_date);
+  if (!dates) problems.push("the challan has no production date");
+  const values: WipValues = {
+    rfp: "", product, code: "", batch_alloc: "Batch " + q.batch, lot: "", mfg: dates ? dates[0] : "", exp: dates ? dates[1] : "",
+    qty: qty3(q.qty), uom: "", date_time: slipDateTime(q.created_at), ref: q.ref,
+  };
+  return { ref: q.ref, entry_id: q.entry_id, posted: false, ready: problems.length === 0, problems, values, fast: true };
+}
+
+/** The fast slip as 48-column lines: same look as the full slip, without what only PACT knows. */
+export function wipFastSlipLines(v: WipValues): SlipLine[] {
+  const L: SlipLine[] = [];
+  const rule = () => L.push({ text: "-".repeat(SLIP_COLS) });
+  const field = (label: string, value: string, bold = false) => {
+    const lab = label.padEnd(16) + ": ";
+    wrap(value, SLIP_COLS - lab.length).forEach((l, i) => L.push({ text: (i ? " ".repeat(lab.length) : lab) + l, bold }));
+  };
+  wrap(COMPANY[0], 32).forEach((t) => L.push({ text: t, bold: true, center: true, big: true }));
+  COMPANY.slice(1).forEach((c) => wrap(c, SLIP_COLS).forEach((t) => L.push({ text: t, center: true })));
+  rule();
+  field("Voucher Type", WIP_VOUCHER_TYPE);
+  field("Voucher No", "PACT posting in progress");
+  field("Date & Time", v.date_time);
+  field("Challan", v.ref, true);
+  rule();
+  field("Product Name", v.product, true);
+  field("Batch Allocation", v.batch_alloc);
+  field("Mfg Date", v.mfg || "-");
+  field("Expiry Date", v.exp || "-");
+  field("Quantity", v.qty, true);
+  rule();
+  L.push({ text: "" }, { text: "" });
+  L.push({ text: "  " + "-".repeat(16) + "        " + "-".repeat(16) });
+  L.push({ text: "  " + "MIS".padStart(9).padEnd(16) + "        " + "Production".padStart(13).padEnd(16) });
+  return L;
+}
+
+/** Which slip a challan gets right now: the checked one once the robot has posted, else the fast one
+ *  (only with fast print on), else none. */
+export function slipKind(q: WipQueueRow, s: WipPrintSettings): "posted" | "fast" | null {
+  if (posted(q)) return "posted";
+  return fastPrintable(q, s) ? "fast" : null;
 }

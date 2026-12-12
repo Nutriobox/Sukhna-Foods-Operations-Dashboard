@@ -95,3 +95,84 @@ test("robot result.json -> read-back (real log of DASH-WIP-189)", () => {
   const cut = P.slipFromResult({ ...res, log: [log[6].replace("Generate", "G".repeat(600))] }, row());
   assert.equal(cut.product, "CHILLI PANEER MOMOS (32 GMS/500 GMS)");                             // cut log line is not trusted for the name
 });
+
+// ---- fast print (owner 2026-12-12: slip at Submit, PACT posts by itself) ----
+const FAST = { enabled: true, enabled_at: NOW, printer: "", printer_ip: "192.168.1.119", format: "label", label_w_mm: 101.6, label_h_mm: 101.6, when: "submit", fast_at: NOW };
+const sub = (o = {}) => row({ ref: "DASH-WIP-213", entry_id: 213, status: "pending", pact_doc: null, finished_at: null, note: null,
+  job_name: "SPINACH CORN KEBAB (40 GMS/480 GMS) 12-12-2026 Batch - 1", qty: 10, created_at: "2026-12-12T10:45:34+00:00", ...o });
+
+test("fast print setting: off by default, stamped once, cleared when switched back", () => {
+  const off = P.cleanWipSettings({}, null, NOW).settings;
+  assert.equal(off.when, "posted");
+  assert.equal(off.fast_at, null);
+  const on = P.cleanWipSettings({ enabled: true, printer_ip: "192.168.1.119" }, off, NOW).settings;
+  assert.equal(on.when, "posted");                                   // turning WIP print on does not turn fast print on
+  const fast = P.cleanWipSettings({ enabled: true, printer_ip: "192.168.1.119", when: "submit" }, on, "2026-12-12T09:00:00.000Z").settings;
+  assert.equal(fast.when, "submit");
+  assert.equal(fast.fast_at, "2026-12-12T09:00:00.000Z");
+  assert.equal(fast.enabled_at, NOW);                                // the old stamp is kept
+  const later = P.cleanWipSettings({ enabled: true, printer_ip: "192.168.1.119", when: "submit" }, fast, "2026-12-13T00:00:00.000Z").settings;
+  assert.equal(later.fast_at, "2026-12-12T09:00:00.000Z");           // saved again: stamp kept
+  assert.equal(P.cleanWipSettings(fast, null, "2027-01-01T00:00:00.000Z").settings.fast_at, "2026-12-12T09:00:00.000Z");   // re-read from storage
+  // an old copy of the page that does not send "when" keeps what was saved
+  assert.equal(P.cleanWipSettings({ enabled: true, printer_ip: "192.168.1.119" }, fast, "2026-12-13T00:00:00.000Z").settings.when, "submit");
+  const back = P.cleanWipSettings({ enabled: true, printer_ip: "192.168.1.119", when: "posted" }, fast, "2026-12-13T00:00:00.000Z").settings;
+  assert.equal(back.when, "posted");
+  assert.equal(back.fast_at, null);
+  assert.equal(P.cleanWipSettings({ enabled: false, when: "submit" }, fast, NOW).settings.fast_at, null);   // print off: no fast print
+});
+
+test("fast print: only challans submitted after it was turned on, only WIP refs", () => {
+  assert.equal(P.fastPrintable(sub(), FAST), true);
+  assert.equal(P.fastPrintable(sub({ status: "processing" }), FAST), true);
+  assert.equal(P.fastPrintable(sub({ status: "failed", note: "Link Info: no row" }), FAST), true);     // the goods exist whatever PACT said
+  assert.equal(P.fastPrintable(sub({ created_at: "2026-12-12T07:59:59+00:00" }), FAST), false);        // before it was turned on
+  assert.equal(P.fastPrintable(sub({ created_at: null }), FAST), false);
+  assert.equal(P.fastPrintable(sub({ ref: "DASH-FG-213" }), FAST), false);
+  assert.equal(P.fastPrintable(sub({ note: "skipped by owner" }), FAST), false);
+  assert.equal(P.fastPrintable(sub(), { ...FAST, when: "posted", fast_at: null }), false);             // default mode: never
+  assert.equal(P.fastPrintable(sub(), { ...FAST, enabled: false }), false);
+});
+
+test("which slip: checked once posted, fast before, none in the default mode", () => {
+  const POSTED_MODE = { ...FAST, when: "posted", fast_at: null };
+  assert.equal(P.slipKind(sub(), FAST), "fast");
+  assert.equal(P.slipKind(sub({ status: "done", pact_doc: null, note: "SAVED in PACT; receipt number to confirm" }), FAST), "fast");
+  assert.equal(P.slipKind(sub({ status: "done", pact_doc: "RFP-26-27/10764" }), FAST), "posted");
+  assert.equal(P.slipKind(sub(), POSTED_MODE), null);                                                  // as before: nothing until posted
+  assert.equal(P.slipKind(row(), POSTED_MODE), "posted");
+  assert.equal(P.autoPrintable(sub(), FAST), false);                                                   // the old rule is unchanged
+});
+
+test("fast slip: from the challan only, says PACT is not done, never invents a PACT number or lot", () => {
+  const d = P.buildWipFastData(sub());
+  assert.equal(d.ready, true);
+  assert.equal(d.fast, true);
+  assert.equal(d.posted, false);
+  assert.deepEqual([d.values.rfp, d.values.lot, d.values.code, d.values.uom], ["", "", "", ""]);
+  assert.equal(d.values.product, "SPINACH CORN KEBAB (40 GMS/480 GMS)");
+  assert.deepEqual([d.values.mfg, d.values.exp], ["12/12/2026", "18/12/2026"]);                        // production date, + 6 days
+  assert.equal(d.values.qty, "10.000");
+  assert.equal(d.values.date_time, "12/12/2026 16:15:34");
+  const text = P.wipFastSlipLines(d.values).map((l) => l.text);
+  assert.ok(text.every((t) => t.length <= P.SLIP_COLS));
+  assert.ok(text.some((t) => /Voucher No\s+: PACT posting in progress/.test(t)));
+  assert.ok(text.some((t) => /Challan\s+: DASH-WIP-213/.test(t)));
+  assert.ok(text.some((t) => /Quantity\s+: 10\.000/.test(t)));
+  assert.ok(!text.some((t) => /RFP-|Lot No/.test(t)));
+});
+
+test("fast slip: a challan without job name, qty, batch or date is not printed", () => {
+  assert.ok(P.buildWipFastData(sub({ job_name: null })).problems.some((p) => /job name/.test(p)));    // re-uploaded challan (2026-12-12)
+  assert.equal(P.buildWipFastData(sub({ job_name: null })).ready, false);
+  assert.equal(P.buildWipFastData(sub({ qty: 0 })).ready, false);
+  assert.equal(P.buildWipFastData(sub({ batch: 0 })).ready, false);
+  assert.equal(P.buildWipFastData(sub({ production_date: "12/12/2026" })).ready, false);
+});
+
+test("lot dates: month and year ends", () => {
+  assert.deepEqual(P.wipLotDates("2026-12-28"), ["28/12/2026", "03/01/2027"]);
+  assert.deepEqual(P.wipLotDates("2027-02-25"), ["25/02/2027", "03/03/2027"]);
+  assert.equal(P.wipLotDates("2026-02-30"), null);
+  assert.equal(P.wipLotDates(""), null);
+});
