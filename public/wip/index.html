@@ -1375,13 +1375,13 @@
     // Robot found no MaterialCost in PACT: it waits and tries again by itself (owner 2026-12-04).
     if (q.status === 'pending' && /no MaterialCost/i.test(q.note || '')) return ' <span class="qs qp" title="Material issue for this job + batch is not posted in PACT yet. The robot tries again every 30 min by itself; post the material issue in PACT to finish.">PACT: Waiting for material issue</span>' + edit;
     // FG (owner 2026-12-09): plain Queued / Posting / Posted / Failed + the reason written out, not only on hover.
-    if (WK === 'fg' && q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Queued</span>' + edit;
-    if (WK === 'fg' && q.status === 'processing') return ' <span class="qs qr">PACT: Posting now&hellip;</span>';
+    if ((WK === 'fg' || WK === 'sp') && q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Queued</span>' + edit;
+    if ((WK === 'fg' || WK === 'sp') && q.status === 'processing') return ' <span class="qs qr">PACT: Posting now&hellip;</span>';
     // Owner 2026-12-09: "What the robot saw" = batch names read from PACT, last log lines, screenshots.
     var seen = ' <button type="button" class="qbtn" onclick="fgRobotReport(' + e.id + ')" title="Batch names PACT offered, the robot\'s log and screenshots of its last run">What the robot saw</button>';
     // WIP (2026-12-12, AWS desktop robot): the same written-out reason + What the robot saw (its last run).
-    if (WK === 'wip' && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit
-      + ' <button type="button" class="qbtn" onclick="fgRobotReport(' + e.id + ', \'wip\')" title="The robot\'s log and screenshots of its last run for this challan">What the robot saw</button>'
+    if ((WK === 'wip' || WK === 'sp') && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit
+      + ' <button type="button" class="qbtn" onclick="fgRobotReport(' + e.id + ', \'' + WK + '\')" title="The robot\'s log and screenshots of its last run for this challan">What the robot saw</button>'
       + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + esc(q.note || 'no reason given') + '</div>';
     if (WK === 'fg' && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit + seen
       + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + esc(q.note || 'no reason given') + '</div>';
@@ -1394,7 +1394,7 @@
     var doc = (q.pact_doc && !onRfp) ? ' &middot; ' + wipRfpShort(q.pact_doc) : '';
     if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + doc + ' (not posted again)</span>';
     // FG: the robot does not edit a saved FG receipt, so no Edit once it is in PACT.
-    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: ' + (WK === 'fg' ? 'Posted' : 'Done') + doc + '</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : WK === 'wip' ? edit + wipPrintBadge(e.id) : '');
+    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: ' + (WK === 'fg' || WK === 'sp' ? 'Posted' : 'Done') + doc + '</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : WK === 'wip' ? edit + wipPrintBadge(e.id) : '');
     // Owner 2026-12-05: manual Retry only (the robot never tries a Failed challan again by itself).
     return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit;
   }
@@ -1402,7 +1402,7 @@
      /api/fg-robot-report?ref=DASH-FG-<entry id>: the robot's last run for this challan — why it
      stopped, the Batch Allocation names it read in PACT, its last log lines and screenshots. */
   window.fgRobotReport = function(id, kind){
-    var ref = (kind === 'wip' ? 'DASH-WIP-' : 'DASH-FG-') + id;
+    var ref = (kind === 'wip' ? 'DASH-WIP-' : kind === 'sp' ? 'DASH-SP-' : 'DASH-FG-') + id;
     var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
     var ov = document.getElementById('fgRepOv');
     if (!ov){
