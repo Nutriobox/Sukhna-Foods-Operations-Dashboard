@@ -70,6 +70,24 @@ class Pure(unittest.TestCase):
         import re
         self.assertTrue(re.search(W.WIP_LOWER_ROW_RE, "WP0047 Pizza Base Stage 1"))
 
+    def test_report_path(self):
+        self.assertEqual(W.report_path("DASH-WIP-167", "20261212-051154"), "_robot/wip/runs/DASH-WIP-167-20261212-051154")
+        with self.assertRaises(W.Stop):
+            W.report_path("DASH-FG-1", "1")
+
+    def test_stage_names_wip_reads_ocr_mixups_fg_unchanged(self):
+        import fg_desktop as FD
+        saved = FD.STAGE_OCR_FIX
+        try:
+            FD.STAGE_OCR_FIX = False
+            self.assertEqual([FD.stage_name(t) for t in ("Stage 1", "Stage 2", "Stage l", "Stage I", "Stages")],
+                             ["Stage 1", "Stage 2", None, None, None])
+            FD.STAGE_OCR_FIX = True
+            self.assertEqual([FD.stage_name(t) for t in ("Stage 1", "Stage 2", "Stage l", "Stage I", "Stage|1", "Stages", "Bom")],
+                             ["Stage 1", "Stage 2", "Stage 1", "Stage 1", "Stage 1", None, None])
+        finally:
+            FD.STAGE_OCR_FIX = saved
+
     def test_failure_note(self):
         self.assertEqual(W.failure_note("x", []), "x")
         self.assertEqual(W.failure_note("x", ["lot 61"]), "lot 61 written in PACT, RFP NOT posted: x")

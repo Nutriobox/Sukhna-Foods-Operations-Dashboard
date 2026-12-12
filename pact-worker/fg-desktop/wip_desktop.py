@@ -176,6 +176,7 @@ def fd():
     FD.FORM = dict(WIP_FORM)
     FD.STAGE_PICK = pick_wip_stage
     FD.LOWER_ROW_RE = WIP_LOWER_ROW_RE
+    FD.STAGE_OCR_FIX = True
     FD.Stop = Stop
     FD.WRITES = WRITES
     return FD
@@ -335,6 +336,41 @@ def finish_run(res, notes, out_dir):
     return 0 if res.get("ok") else 1
 
 
+def report_path(ref, stamp):
+    """Pure, tested. Storage folder (bucket fg-robot) for one WIP run's report: only WIP refs."""
+    return "_robot/wip/runs/%s-%s" % (valid_ref(ref), re.sub(r"[^0-9-]", "", str(stamp)) or "0")
+
+
+def upload_run(A, ref, res, out_dir, log):
+    """Best effort (never changes the result): result.json + every screenshot of the run, shrunk, to
+    fg-robot/_robot/wip/runs/<ref>-<stamp>/ so the run can be checked without the box."""
+    import urllib.request
+    try:
+        folder = report_path(ref, "-".join(os.path.basename(out_dir).rsplit("-", 2)[1:]))
+
+        def put(name, data, ctype):
+            req = urllib.request.Request("%s/storage/v1/object/fg-robot/%s/%s" % (A.js.SB_URL, folder, name),
+                                         data=data, method="POST",
+                                         headers={"apikey": A.js.SB_KEY, "Authorization": "Bearer " + A.js.SB_KEY,
+                                                  "Content-Type": ctype, "x-upsert": "true"})
+            urllib.request.urlopen(req, timeout=30).read()
+        n = 0
+        for name in sorted(os.listdir(out_dir)):
+            if name.lower().endswith(".jpg") and n < 30:
+                from PIL import Image
+                import io as _io
+                im = Image.open(os.path.join(out_dir, name)).convert("RGB")
+                im.thumbnail((1600, 1600))
+                b = _io.BytesIO(); im.save(b, "JPEG", quality=72)
+                put(name, b.getvalue(), "image/jpeg")
+                n += 1
+        put("result.json", json.dumps(res, default=str, indent=1).encode("utf-8"), "application/json")
+        log("run report uploaded to fg-robot/%s (%d screenshots)" % (folder, n))
+        res["report"] = folder
+    except Exception as e:
+        log("run report upload failed (result unchanged): %s" % e)
+
+
 def agent():
     """The office robot's queue rules, in WIP mode (never the FG queue)."""
     os.environ.pop("WIP_KIND", None)
@@ -356,6 +392,7 @@ def test_main(ref):
     """Test run (no save): nothing claimed, queue untouched, stops at Link Info (Close, nothing written)."""
     out_dir, log, notes = new_run_dir(ref)
     res = {"ok": False, "mode": "check", "saved": False, "ref": ref}
+    A = None
     try:
         A = agent()
         row = valid_row(load_row(A, ref))
@@ -367,6 +404,9 @@ def test_main(ref):
     except Exception:
         res["error"] = traceback.format_exc().strip().splitlines()[-1]
         log(traceback.format_exc())
+    if A is not None:
+        res["log"] = notes[-60:]
+        upload_run(A, ref, res, out_dir, log)
     return finish_run(res, notes, out_dir)
 
 
@@ -404,6 +444,9 @@ def save_main(ref):
                 log("queue finish failed: %r" % (e2,))
             res["queue_note"] = note
     res["writes"] = list(WRITES)
+    if A is not None and held is not None:
+        res["log"] = notes[-60:]
+        upload_run(A, ref, res, out_dir, log)
     return finish_run(res, notes, out_dir)
 
 

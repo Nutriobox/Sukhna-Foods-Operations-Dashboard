@@ -704,20 +704,23 @@ def link_info(w, dlg, out_dir, log):
     # Open the Stages list and read its entries.
     D.click(*stage_box); nap(1.2)
     pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
+    if STAGE_OCR_FIX:   # WIP robot: keep the Stages list picture and what OCR read from it
+        D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
+        log("Stages list OCR: %s" % [l["text"] for l in pop][:8])
     stages = []
     for l in pop:
-        m = re.fullmatch(r"\s*(Stage\s*\d+)\s*", l["text"], re.I)
-        if m:
-            stages.append((re.sub(r"\s+", " ", m.group(1)).title(), D.center(l)))
+        name = stage_name(l["text"])
+        if name:
+            stages.append((name, D.center(l)))
     if not stages:
         # Run 2026-12-08 12:22 (Aloo Samosa): the list showed no entries. Look again, slower, and keep a picture.
         nap(2.0)
         D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
         pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
         for l in pop:
-            m = re.fullmatch(r"\s*(Stage\s*\d+)\s*", l["text"], re.I)
-            if m:
-                stages.append((re.sub(r"\s+", " ", m.group(1)).title(), D.center(l)))
+            name = stage_name(l["text"])
+            if name:
+                stages.append((name, D.center(l)))
     D.keys("{ESC}"); nap(0.6)
     if not stages:
         raise Stop("no Stage entries read in Link Info: " + " | ".join(l["text"] for l in pop)[:200])
@@ -1038,6 +1041,20 @@ def stage_key(t):
     if not m:
         return None
     return "STAGE " + str(int(m.group(1).upper().translate(str.maketrans("ILO|", "1101"))))
+
+
+STAGE_OCR_FIX = False   # WIP robot: also read "Stage l" / "Stage I" (OCR) as Stage 1; FG unchanged
+
+
+def stage_name(t):
+    """Pure, tested. A Stages list entry (OCR) -> "Stage N", else None. With STAGE_OCR_FIX the OCR
+    digit mix-ups of stage_key are accepted (2026-12-12 DASH-WIP-167: Stage 1 was not read, the
+    web form posted it through Stage 1)."""
+    if STAGE_OCR_FIX:
+        k = stage_key(t)
+        return k.title() if k else None
+    m = re.fullmatch(r"\s*(Stage\s*\d+)\s*", str(t or ""), re.I)
+    return re.sub(r"\s+", " ", m.group(1)).title() if m else None
 
 
 def link_info_used_up(words):
