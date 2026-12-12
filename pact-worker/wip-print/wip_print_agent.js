@@ -135,7 +135,7 @@ async function api(method, query, body) {
     method, headers: { 'content-type': 'application/json', 'x-print-agent-key': envVal('FG_PRINT_AGENT_KEY') },
     body: body ? JSON.stringify(body) : undefined,
   });
-  return r.json();
+  try { return await r.json(); } catch (e) { return { ok: false, error: 'the dashboard has no WIP print page yet (HTTP ' + r.status + ')' }; }
 }
 
 const PC = (envVal('WIP_PRINT_PC') || os.hostname() || 'unnamed PC').trim();
