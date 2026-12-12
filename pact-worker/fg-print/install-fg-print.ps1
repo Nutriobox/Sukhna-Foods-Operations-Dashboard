@@ -26,6 +26,9 @@ New-Item -ItemType Directory -Force $dir, "$dir\logs" | Out-Null
 foreach ($f in 'fg_print_agent.js','pdf2tspl.py','raw-print.ps1','run-fg-print.bat','README.txt') {
   Invoke-WebRequest -UseBasicParsing ($raw + $f) -OutFile (Join-Path $dir $f)
 }
+# GitHub serves LF line ends; cmd.exe needs CRLF in a .bat (labels / goto)
+$bat = Join-Path $dir 'run-fg-print.bat'
+Set-Content -Encoding ascii $bat (Get-Content $bat)
 
 Write-Host '4/6 Python part for PACT sticker PDFs (pypdfium2, pillow)' -ForegroundColor Cyan
 if (-not (Test-Path "$dir\pyenv\Scripts\python.exe")) { & $py -m venv "$dir\pyenv" }
