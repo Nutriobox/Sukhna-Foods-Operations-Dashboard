@@ -74,6 +74,11 @@ class DryCommand(unittest.TestCase):
         self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-WIP-5"}, "fg"))   # FG has no test-run command
         self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-WIP-5; rm"}, "wip"))
         self.assertIsNone(RA.command_ref(None, "wip"))
+        self.assertEqual(RA.command_ref({"cmd": "dry", "ref": "DASH-SP-9"}, "sp"), "DASH-SP-9")   # 2026-12-12
+        self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-WIP-9"}, "sp"))
+        self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-SP-9"}, "wip"))
+        self.assertIn("sp_desktop.py", RA.FILES)
+        self.assertIn("test_sp_desktop", RA.TESTS)
 
 
 class ModuleFiles(unittest.TestCase):
