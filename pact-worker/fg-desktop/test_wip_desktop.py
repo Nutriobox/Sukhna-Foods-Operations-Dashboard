@@ -70,6 +70,18 @@ class Pure(unittest.TestCase):
         import re
         self.assertTrue(re.search(W.WIP_LOWER_ROW_RE, "WP0047 Pizza Base Stage 1"))
 
+    def test_wip_reads_only_stage_1_fg_reads_all(self):
+        import fg_desktop as FD
+        saved = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY", "Stop", "WRITES")}
+        try:
+            self.assertIsNone(FD.STAGE_ONLY)
+            W.fd()
+            self.assertEqual(FD.STAGE_ONLY, "Stage 1")
+            self.assertEqual(FD.stage_key("Stage I"), FD.stage_key(FD.STAGE_ONLY))
+        finally:
+            for k, v in saved.items():
+                setattr(FD, k, v)
+
     def test_rfp_doc(self):
         self.assertEqual(W.rfp_doc("26-27/10716"), "RFP-26-27/10716")
         self.assertEqual(W.rfp_doc("RFP-26-27/10708"), "RFP-26-27/10708")

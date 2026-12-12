@@ -186,6 +186,9 @@ def fd():
     FD.STAGE_PICK = pick_wip_stage
     FD.LOWER_ROW_RE = WIP_LOWER_ROW_RE
     FD.STAGE_OCR_FIX = True
+    # 2026-12-12 DASH-WIP-187 (Stage 1 + Stage 2): Stage 2, not needed for WIP, was not read when the
+    # list was re-opened and the run stopped -> only Stage 1 is opened and read.
+    FD.STAGE_ONLY = "Stage 1"
     FD.Stop = Stop
     FD.WRITES = WRITES
     return FD

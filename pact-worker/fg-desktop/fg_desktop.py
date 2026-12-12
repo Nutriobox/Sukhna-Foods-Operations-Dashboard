@@ -741,7 +741,10 @@ def link_info(w, dlg, out_dir, log):
                 D.keys("{ESC}"); nap(0.8)   # the list is open: close it (Esc only then, not on Link Info)
         raise Stop("stage %s not found when re-opening the list (read: %s)" % (name, [l["text"] for l in pop][:6]))
 
-    for name, _ in stages:
+    read = [name for name, _ in stages if not STAGE_ONLY or stage_key(name) == stage_key(STAGE_ONLY)]
+    if not read:
+        raise Stop("Link Info offers no %s: %s" % (STAGE_ONLY, ", ".join(n for n, _ in stages)))
+    for name in read:
         open_stage(name)
         g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
         rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
@@ -753,7 +756,7 @@ def link_info(w, dlg, out_dir, log):
     # Select the FG stage again and tick its row (the "√" column sits left of Product Code).
     # 2026-12-11 DASH-FG-176: with one stage (or the FG stage read last) the grid already shows it;
     # re-opening the list only to pick it again failed to read it -> skip that re-open.
-    if stage != stages[-1][0]:
+    if stage != read[-1]:
         open_stage(stage)
     else:
         log("FG stage %s is already selected in Link Info: list not re-opened" % stage)
@@ -1043,6 +1046,7 @@ def stage_key(t):
     return "STAGE " + str(int(m.group(1).upper().translate(str.maketrans("ILO|", "1101"))))
 
 
+STAGE_ONLY = None       # WIP robot: "Stage 1" -> only that stage is opened and read; FG reads every stage
 STAGE_OCR_FIX = False   # WIP robot: also read "Stage l" / "Stage I" (OCR) as Stage 1; FG unchanged
 
 
