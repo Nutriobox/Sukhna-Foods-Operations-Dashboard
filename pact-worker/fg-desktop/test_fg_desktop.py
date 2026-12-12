@@ -231,6 +231,17 @@ class SaveSteps(unittest.TestCase):
         for s in ("FN0069", "Batch Number", "07/12/2026", "", None):
             self.assertIsNone(F.lot_norm(s), s)
 
+    def test_lot_by_alias(self):
+        # DASH-FG-198: PACT showed F2B042/12122601, OCR read 28042/12122601
+        self.assertEqual(F.lot_by_alias(["28042/12122601"], "F2B042"), "F2B042/12122601")
+        self.assertEqual(F.lot_by_alias(["F2B042/12122601"], "F2B042"), "F2B042/12122601")
+        self.assertEqual(F.lot_by_alias(["Batch Number *", "F28O42 / 1212260I"], "F2B042"), "F2B042/12122601")
+        self.assertIsNone(F.lot_by_alias(["99042/12122601"], "F2B042"))          # another item
+        self.assertIsNone(F.lot_by_alias(["28042/12122601", "F2B042/13122601"], "F2B042"))  # reads disagree
+        self.assertIsNone(F.lot_by_alias(["28042/1212260"], "F2B042"))           # date part short
+        self.assertIsNone(F.lot_by_alias(["28042/12122601"], ""))
+        self.assertIsNone(F.lot_by_alias(["11/12/2026"], "F2B042"))
+
     def test_added_counts(self):
         self.assertEqual(F.added_counts("Added: Batch Numbers 0 of 10"), (0.0, 10.0))
         self.assertEqual(F.added_counts("Added : Batch Numbers 2.5 of 2.5"), (2.5, 2.5))

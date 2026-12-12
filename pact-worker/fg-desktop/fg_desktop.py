@@ -132,6 +132,29 @@ def lot_norm(s):
     return "%s%s/%s" % (m.group(1), m.group(2).translate(fix), m.group(3).translate(fix))
 
 
+_LOT_LOOK = str.maketrans("OQDCIL|ZSB", "0000111258")
+
+
+def lot_by_alias(texts, alias):
+    """Pure, tested. 2026-12-12 DASH-FG-198 (Whole Wheat Roti): OCR read PACT's lot F2B042/12122601
+    as "28042/12122601" (F dropped, B read as 8), so lot_norm found no lot and the run stopped.
+    texts = OCR words/lines above the lot grid, alias = line 1 "Product Alias Code" (UIA, exact).
+    A text "<prefix>/<8 digits>" whose prefix is the alias (look-alike letters/digits equal, at most
+    the first character missing) gives alias + "/" + digits. None unless every such read agrees.
+    PACT's own Save & Add makes the lot; line 1 BatchNo is checked against it after the window."""
+    a = re.sub(r"\s+", "", str(alias or "")).upper()
+    if not re.fullmatch(r"[A-Z0-9]{3,8}", a):
+        return None
+    ca = a.translate(_LOT_LOOK)
+    found = set()
+    for t in texts or []:
+        for m in re.finditer(r"([A-Z0-9|]{2,9})/([0-9OCDQIL|]{8})(?![0-9])", re.sub(r"\s+", "", str(t or "")).upper()):
+            cp = m.group(1).translate(_LOT_LOOK)
+            if cp == ca or (len(ca) - len(cp) == 1 and ca.endswith(cp)) or (len(cp) - len(ca) == 1 and cp.endswith(ca)):
+                found.add(m.group(2).translate(str.maketrans("OCDQIL|", "0000111")))
+    return "%s/%s" % (a, found.pop()) if len(found) == 1 else None
+
+
 def lot_key(s):
     """Pure, tested. Lot number for comparing an OCR read with PACT's own text: I / L / | read as 1
     and O as 0 everywhere, prefix included. 12:04 run: the item alias is F1B041 (digit 1), OCR of
@@ -1639,6 +1662,21 @@ def save_lot(w, dlg, qty, out_dir, log, really):
     if st["rows"]:
         raise Stop("lot window already lists %d lot(s) %s; a person checks this batch (nothing saved)"
                    % (len(st["rows"]), [r[0] for r in st["rows"]]))
+    if len(st["box_lots"]) != 1:
+        # DASH-FG-198: the lot read with a look-alike/dropped character; match it to line 1's alias
+        try:
+            alias = (line_one(w)[0] or {}).get("Product Alias Code")
+        except Exception:
+            alias = None
+        qy = st["qty_header"]["y"] - 4
+        above = [wd["text"] for l in st["lines"] for wd in l["words"] if wd["y"] < qy]
+        above += [" ".join(wd["text"] for wd in l["words"] if wd["y"] < qy) for l in st["lines"]]
+        got = lot_by_alias(above, alias)
+        log("lot window: no clean lot number; by line 1 alias %r: %s" % (alias, got))
+        if got:
+            st["box_lots"] = [got]
+            res["lot_no"] = [got]
+            res["lot_by_alias"] = True
     if len(st["box_lots"]) != 1:
         raise Stop("lot window: Batch Number box read as %s (expected one FG lot number; nothing saved)" % st["box_lots"])
     lot = st["box_lots"][0]
