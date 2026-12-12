@@ -86,7 +86,7 @@
     parts.push('<span class="btns">'
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'restart\')" title="Stop and start the robot\'s watcher on the box (between challans)">Restart robot</button>'
       + '<button type="button" class="main"' + dis + ' onclick="fgRobotCmd(\'update\')" title="Robot downloads the latest robot code from GitHub, checks it with its tests, installs it and restarts. If any check fails it keeps the old code.">Update robot</button>'
-      + (mod() === 'wip' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'dry\')" title="Robot walks one challan in PACT and stops before Save &amp; Add / Post. Nothing is claimed, typed into a saved voucher or posted.">Test run (no save)</button>' : '')
+      + (mod() === 'wip' || mod() === 'sp' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'dry\')" title="Robot walks one challan in PACT and stops before Save &amp; Add / Post. Nothing is claimed, typed into a saved voucher or posted.">Test run (no save)</button>' : '')
       + (mod() !== 'fg' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'explore\')" title="Robot opens this module\'s PACT screen, records every field and button with screenshots, and closes it without saving">Explore PACT (read-only)</button>' : '')
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'rollback\')" title="Put back the robot code from before the last Update, then restart">Roll back</button>'
       + '</span>');
@@ -118,10 +118,10 @@
       explore: 'Let the robot read this module\'s PACT screen?\n\nIt opens the screen, records every field and button with screenshots, and closes it WITHOUT saving. Nothing is typed or posted. Takes a few minutes; do not use PACT on that box meanwhile.',
       rollback: 'Roll the ' + NAMES[mod()] + ' back to the code it had before the last Update, and restart it?'
     }[cmd];
-    var ref = '';
+    var ref = '', DRY = { wip: 'DASH-WIP-', sp: 'DASH-SP-' };
     if (cmd === 'dry'){
-      ref = String(window.prompt('Test run (no save): which challan? Type its ref, e.g. DASH-WIP-123.\n\nThe robot walks it in PACT and stops before Save & Add / Post. Nothing is saved and the challan status does not change.', '') || '').trim().toUpperCase();
-      if (!/^DASH-WIP-\d+$/.test(ref) || busy) return;
+      ref = String(window.prompt('Test run (no save): which challan? Type its ref, e.g. ' + DRY[mod()] + '123.\n\nThe robot walks it in PACT and stops before Save & Add / Post. Nothing is saved and the challan status does not change.', '') || '').trim().toUpperCase();
+      if (ref.indexOf(DRY[mod()]) !== 0 || !/^DASH-(WIP|SP)-\d+$/.test(ref) || busy) return;
       ask = true;
     }
     if (!ask || busy || (cmd !== 'dry' && !window.confirm(ask))) return;

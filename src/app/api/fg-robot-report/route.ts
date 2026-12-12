@@ -21,6 +21,9 @@ const IMAGE_RE = /^[a-z-]+\.jpg$/;
 // (result.json + numbered screenshots, pact-worker/fg-desktop/wip_desktop.py upload_run).
 const WIP_REF_RE = /^DASH-WIP-\d+$/;
 const WIP_RUNS = "_robot/wip/runs/";
+// Secondary Packing robot (2026-12-12, sp_desktop.py): same run folders under _robot/sp/runs/
+const SP_REF_RE = /^DASH-SP-\d+$/;
+const SP_RUNS = "_robot/sp/runs/";
 const WIP_IMAGE_RE = /^[0-9][a-z0-9-]*\.jpg$/;
 
 function json(body: unknown, status = 200) {
@@ -53,14 +56,14 @@ async function list(prefix: string, search = ""): Promise<{ name: string }[]> {
 }
 
 /** Last WIP run of one challan, shaped like the FG report the page already shows. */
-async function wipReport(ref: string) {
-  const runs = (await list(WIP_RUNS, `${ref}-`))
+async function wipReport(ref: string, RUNS = WIP_RUNS) {
+  const runs = (await list(RUNS, `${ref}-`))
     .map((o) => o.name)
     .filter((n) => n.startsWith(`${ref}-`) && /^\d{8}-\d{6}$/.test(n.slice(ref.length + 1)))
     .sort()
     .reverse();
   if (!runs.length) return json({ ok: false, error: "no_report", ref }, 404);
-  const folder = `${WIP_RUNS}${runs[0]}`;
+  const folder = `${RUNS}${runs[0]}`;
   const r = await fetch(`${SUPABASE_URL}/storage/v1/object/authenticated/${BUCKET}/${folder}/result.json`, { headers: sbHeaders(), cache: "no-store" });
   const res = (r.ok ? await r.json().catch(() => ({})) : {}) as Record<string, unknown>;
   const stamp = runs[0].slice(ref.length + 1);
@@ -90,10 +93,10 @@ async function wipReport(ref: string) {
 
 export async function GET(req: Request) {
   const ref = new URL(req.url).searchParams.get("ref") || "";
-  if (!REF_RE.test(ref) && !WIP_REF_RE.test(ref)) return json({ ok: false, error: "bad_ref" }, 400);
+  if (!REF_RE.test(ref) && !WIP_REF_RE.test(ref) && !SP_REF_RE.test(ref)) return json({ ok: false, error: "bad_ref" }, 400);
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
-  if (WIP_REF_RE.test(ref)) {
-    try { return await wipReport(ref); } catch { return json({ ok: false, error: "unavailable" }); }
+  if (WIP_REF_RE.test(ref) || SP_REF_RE.test(ref)) {
+    try { return await wipReport(ref, SP_REF_RE.test(ref) ? SP_RUNS : WIP_RUNS); } catch { return json({ ok: false, error: "unavailable" }); }
   }
   try {
     const r = await fetch(`${SUPABASE_URL}/storage/v1/object/authenticated/${BUCKET}/${ref}/report.json`, {

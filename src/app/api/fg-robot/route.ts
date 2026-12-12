@@ -28,8 +28,8 @@ const modOf = (v: unknown) => ((MODULES as readonly string[]).includes(String(v 
 const statusPath = (m: string) => `_robot/${m}/status.json`;
 const commandPath = (m: string) => `_robot/${m}/command.json`;
 const COMMANDS = ["restart", "update", "rollback", "explore", "dry"] as const;
-// dry = test run (no save) of one challan; only modules whose robot has one (2026-12-11: wip)
-const DRY_REF: Record<string, RegExp> = { wip: /^DASH-WIP-\d+$/ };
+// dry = test run (no save) of one challan; only modules whose robot has one (2026-12-11: wip, 2026-12-12: sp)
+const DRY_REF: Record<string, RegExp> = { wip: /^DASH-WIP-\d+$/, sp: /^DASH-SP-\d+$/ };   // sp: 2026-12-12
 const ONLINE_S = 90;
 const POSTERS = ["office", "aws"] as const;
 const SETTINGS = "wip_robot_settings";   // heartbeat every ~20 s
