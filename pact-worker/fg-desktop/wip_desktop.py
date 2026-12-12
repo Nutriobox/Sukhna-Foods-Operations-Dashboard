@@ -199,6 +199,32 @@ def set_overhead(FD, w, log):
     return want
 
 
+def window_too_small(rect):
+    """Pure, tested. (left, top, right, bottom) of the PACT window -> True when it cannot be used
+    (2026-12-12 DASH-WIP-186: PACT was minimised, 160 x 28, and the form "did not open")."""
+    l, t, r, b = rect
+    return (r - l) < 1000 or (b - t) < 600
+
+
+def show_pact(w, nap, log):
+    """PACT restored (if minimised) and maximised, then brought to the front; stops when the
+    window is still too small to use (nothing typed yet)."""
+    try:
+        if w.is_minimized():
+            w.restore(); nap(1.0)
+            log("PACT window was minimised: restored")
+        if not w.is_maximized():
+            w.maximize(); nap(1.0)
+    except Exception as e:
+        log("PACT window restore/maximise: %r" % (e,))
+    w.set_focus(); nap(0.5)
+    R = w.rectangle()
+    rect = (R.left, R.top, R.right, R.bottom)
+    if window_too_small(rect):
+        raise Stop("PACT window is %dx%d (minimised?); nothing done, check PACT on the box" % (rect[2] - rect[0], rect[3] - rect[1]))
+    return "%dx%d" % (rect[2] - rect[0], rect[3] - rect[1])
+
+
 def run_pact(row, mode, out_dir, log):
     """The PACT desktop screens for one challan. mode "check" = test run: job found by Pending List
     search, Link Info Stage 1 item ticked, then Close (no Add Rows / Ok, nothing written) and the
@@ -217,7 +243,8 @@ def run_pact(row, mode, out_dir, log):
         log(("SAVE RUN: this run posts the WIP receipt in PACT." if really else
              "TEST RUN: nothing will be saved in PACT.") + " Challan %s, job %s, batch %s, qty %s"
             % (row.get("ref"), row.get("job_name"), row.get("batch"), row.get("qty")))
-        w = D.pact_window(); w.set_focus(); FD.nap(0.5)
+        w = D.pact_window()
+        res["window"] = show_pact(w, FD.nap, log)
         if D.dialogs(w):
             t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
             if re.search(r"Stages|Detailed", t):

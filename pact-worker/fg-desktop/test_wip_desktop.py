@@ -70,6 +70,11 @@ class Pure(unittest.TestCase):
         import re
         self.assertTrue(re.search(W.WIP_LOWER_ROW_RE, "WP0047 Pizza Base Stage 1"))
 
+    def test_window_too_small(self):
+        self.assertTrue(W.window_too_small((-32000, -32000, -31840, -31972)))   # minimised, 160 x 28
+        self.assertTrue(W.window_too_small((0, 0, 900, 700)))
+        self.assertFalse(W.window_too_small((-8, -8, 1928, 1048)))            # maximised 1920 x 1080
+
     def test_report_path(self):
         self.assertEqual(W.report_path("DASH-WIP-167", "20261212-051154"), "_robot/wip/runs/DASH-WIP-167-20261212-051154")
         with self.assertRaises(W.Stop):
