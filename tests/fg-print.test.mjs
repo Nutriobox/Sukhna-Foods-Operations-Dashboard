@@ -43,12 +43,13 @@ test("a posted challan with matching values is ready; count = qty when the box i
   assert.equal(d.values.qr, "FN0668/11122601|11-Dec-2026|10-Dec-2027|500 Gms");
 });
 
-test("Stickers box wins over qty; bad counts block", () => {
-  assert.equal(P.buildPrintData(row(), slip(), 10, S).count, 10);
-  assert.equal(P.buildPrintData(row(), slip(), 10, S).count_from, "box");
+test("sticker count is always the challan qty (no Stickers box); bad counts block", () => {
+  assert.equal(P.buildPrintData(row(), slip(), null, S).count, 5);
+  assert.equal(P.buildPrintData(row(), slip(), 10, S).count, 5);           // old stored box value ignored
+  assert.equal(P.buildPrintData(row(), slip(), 10, S).count_from, "qty");
+  assert.equal(P.buildPrintData(row({ qty: 285 }), slip({ qty: 285 }), null, S).count, 285);
   assert.match(P.buildPrintData(row({ qty: 2.5 }), slip({ qty: 2.5 }), null, S).problems.join(), /not a whole number/);
-  assert.match(P.buildPrintData(row(), slip(), 0, S).problems.join(), /not a whole number above 0/);
-  assert.match(P.buildPrintData(row(), slip(), 501, S).problems.join(), /over the limit of 500/);
+  assert.match(P.buildPrintData(row({ qty: 501 }), slip({ qty: 501 }), null, S).problems.join(), /over the limit of 500/);
 });
 
 test("nothing prints before the post; hand-entered rows are not printed", () => {

@@ -191,12 +191,11 @@ export function buildPrintData(q: QueueRow, slip: RobotSlip, stickers: number | 
   const nwKey = [product.toUpperCase(), String(q.job_key || "").toUpperCase()].find((k) => k && s.net_weights[k]);
   const netWeight = (nwKey && s.net_weights[nwKey]) || netWeightFromName(product);
   if (slip && !netWeight) problems.push("net weight not found in the product name: add it under Print settings > Net weights");
-  let count: number, countFrom: "box" | "qty";
-  if (stickers !== null && stickers !== undefined) { count = Number(stickers); countFrom = "box"; }
-  else { count = Number(q.qty); countFrom = "qty"; }
-  if (!Number.isInteger(count) || count < 1) problems.push(countFrom === "qty"
-    ? `challan qty ${q.qty} is not a whole number of stickers: type the Stickers number`
-    : `Stickers ${stickers} is not a whole number above 0`);
+  // Owner 2026-12-12: no Stickers box; the sticker count is always the Challan FG qty
+  // (an old stored Stickers value is ignored).
+  void stickers;
+  const count = Number(q.qty), countFrom = "qty" as const;
+  if (!Number.isInteger(count) || count < 1) problems.push(`challan qty ${q.qty} is not a whole number of stickers`);
   else if (count > s.max_stickers) problems.push(`${count} stickers is over the limit of ${s.max_stickers} (Print settings)`);
   const v: Values = {
     fgrn: fgrnOf(q.pact_doc), product, batch_alloc: batchAlloc, batch_no: batchNo,

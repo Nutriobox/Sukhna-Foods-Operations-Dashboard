@@ -191,8 +191,7 @@
   .qs.qd{background:#dcfce7;color:#15803d;border-color:#bbf7d0}
   .qs.qf{background:#fee2e2;color:#b91c1c;border-color:#fecaca}
   .qs.qn{background:#f3f4f6;color:#6b7280;border-color:#e5e7eb}
-  /* FG print (owner 2026-12-11): Stickers box, print status, Preview / Reprint, Print settings */
-  .jcard .wtab input.stk{display:block;width:110px;margin:5px auto 0;font:inherit;font-size:12px;padding:5px 8px;border-radius:8px;border:1px solid #cfd8d1;text-align:right}
+  /* FG print (owner 2026-12-11): print status (Stickers box removed 2026-12-12), Preview / Reprint, Print settings */
   .pst{display:block;margin-top:3px;font-size:11px}
   .pst a{color:#1d4ed8;font-weight:700;text-decoration:none;margin-left:4px}
   .pst .why{display:block;color:#b91c1c;font-size:10.5px;margin-top:2px}
@@ -1016,10 +1015,8 @@
         // Box always starts empty (owner, 2026-12-03): it is for the NEXT challan only.
         var chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
           + ' value="" oninput="wipJobInput(this)" placeholder="' + (editable ? '0' : '&mdash;') + '"' + (editable ? '' : ' disabled')
-          + '>'
-          // FG (owner 2026-12-11): stickers to print after the post; empty = the challan qty
-          + (WK === 'fg' ? '<input class="stk" id="jstk-' + idx + '" type="number" inputmode="numeric" min="1" step="1" value="" placeholder="Stickers"'
-            + ' title="Number of product stickers to print after PACT posts this challan. Empty = the challan quantity."' + (editable ? '' : ' disabled') + '>' : '');
+          + '>';
+          // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
           : !issued ? ['lock', !wkIssued(b) ? 'Not issued' : WK === 'fg' ? 'WIP not done' : 'No stock production']
           : ['open', 'Open'];
@@ -1456,7 +1453,7 @@
       });
   };
   /* ---- FG print (owner 2026-12-11, /api/fg-print): after the robot posts, the print program prints
-     the stickers (4 x 4 in, count = Stickers box or challan qty), then the 80 mm slip. Status per
+     the stickers (count = the Challan FG qty), then the 80 mm slip. Status per
      challan: Print pending / Printed / Print failed (reason) + Reprint (never posts again) and
      Preview (the two PDFs). Not printed by this page. */
   var fgPrintAll = {};   // date -> { enabled, items: { entry_id: { status, note, ready, problems, count, ... } } }
@@ -1976,13 +1973,10 @@
       var v = wipJobVal(i);
       if (v === null) return;
       if (!isFinite(v) || v <= 0){ bad = true; return; }
-      var sEl = WK === 'fg' ? document.getElementById('jstk-' + i) : null;
-      var stk = sEl && String(sEl.value).trim() !== '' ? Number(sEl.value) : null;
-      if (stk !== null && !(stk >= 1 && stk <= 5000 && Math.floor(stk) === stk)){ bad = 'stk'; return; }
-      touched.push({ r: r, v: v, stk: stk });
+      touched.push({ r: r, v: v });
     });
     var saved = document.getElementById('jsaved-' + jIdx) || document.getElementById('wipSaved');
-    if (bad){ saved.textContent = bad === 'stk' ? 'Stickers must be a whole number from 1 to 5000 (or empty = the challan qty).' : 'Challan ' + wkL() + ' must be more than 0.'; if (done) done({ invalid: saved.textContent }); return; }
+    if (bad){ saved.textContent = 'Challan ' + wkL() + ' must be more than 0.'; if (done) done({ invalid: saved.textContent }); return; }
     if (!touched.length){ saved.textContent = 'Enter a new Challan ' + wkL() + ' value first.'; if (done) done({ invalid: saved.textContent }); return; }
     touched.forEach(function(t){
       t.r.entries.push({ qty: t.v, at: now, pact: t.r.pact }); t.r.dirty = false;
@@ -1996,7 +1990,6 @@
     wipJobRows.forEach(function(r, i){
       if (touched.some(function(t){ return t.r === r; })){
         var el = document.getElementById('jchal-' + i); if (el) el.value = '';
-        var se = document.getElementById('jstk-' + i); if (se) se.value = '';
       }
     });
     wipJobGate(); wipJobPending();
@@ -2004,7 +1997,7 @@
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
     var date = wipCurrentDate;
-    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: t.stk }; }), function(ok, refused){
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null }; }), function(ok, refused){
       refused = refused || [];
       touched.forEach(function(t){
         var k = t.r.key + '|' + t.r.batch;
