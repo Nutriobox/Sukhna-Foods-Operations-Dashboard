@@ -87,7 +87,8 @@ class Pure(unittest.TestCase):
         """post_receipt with a fake PACT: no pop-ups; doc_state / line 1 change with the loop pass."""
         import fg_desktop as FD
         keep = {k: getattr(FD, k) for k in ("NEW_DRAFT_DONE", "doc_state", "post_button", "press", "nap", "line_one_empty", "wait_pact_back", "WRITES")}
-        keepD = {k: getattr(FD.D, k) for k in ("dialogs", "shot")}
+        NA = object()   # FD.D is a bare stand-in when the FG tests ran first: restore "absent" too
+        keepD = {k: getattr(FD.D, k, NA) for k in ("dialogs", "shot")}
         t = [1000.0]; passes = [0]; presses = []; logs = []
         real_time = FD.time.time
         try:
@@ -110,7 +111,11 @@ class Pure(unittest.TestCase):
         finally:
             FD.time.time = real_time
             for k, v in keep.items(): setattr(FD, k, v)
-            for k, v in keepD.items(): setattr(FD.D, k, v)
+            for k, v in keepD.items():
+                if v is NA:
+                    delattr(FD.D, k)
+                else:
+                    setattr(FD.D, k, v)
 
     def test_post_wait_ends_on_the_new_blank_draft(self):
         st = lambda n: {"prefix": "26-27/", "no": "10746" if n < 9 else "10747", "badge": "Draft"}
