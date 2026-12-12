@@ -1758,6 +1758,13 @@
       wipPrintLoad(wipCurrentDate, wipJobRefreshLists);
       return;
     }
+    if (WK === 'fg' && (fgPrintAll[wipCurrentDate] || {}).enabled){
+      // FG (owner 2026-12-12): the office print program prints the stickers and the slip through the
+      // USB print bridge; this browser no longer opens its own print box.
+      wipLockShow('ok', 'Done', 'Posted in PACT. The stickers and the slip print on the office printer; the status (Print pending / Printed / Print failed) shows on the challan in Punched FG.', true);
+      fgPrintLoad(wipCurrentDate, wipJobRefreshLists);
+      return;
+    }
     wipLockShow('busy', 'Printing&hellip;', 'Submitted. Opening the print slip&hellip;');
     setTimeout(function(){
       wipPrintSlipLines(lines, function(){
