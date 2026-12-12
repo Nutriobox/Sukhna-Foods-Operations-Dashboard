@@ -810,6 +810,24 @@ def _rect(d):
     return r.left, r.top, r.right, r.bottom
 
 
+def pick_offset(shown, seen, want):
+    """Pure, tested. After a wrong Batch Allocation pick: how many list rows below (+) / above (-) the
+    wanted entry the click landed, from the entry the box now shows and the list as read (OCR).
+    DASH-FG-183 (11 Dec 2026): list "Batch 3 | BAtch 30 | Batch 4", the click on Batch 3 gave BAtch 30
+    (+1); the blind +1 retry then gave Batch 4. None when it cannot be told."""
+    keys = [batch_key(x) for x in (seen or [])]
+    w = D_norm(want).upper()
+    if w not in keys:
+        return None
+    got = [batch_key("B" + x[1:]) for x in re.findall(r"[BP8]ATCH\s*[0-9ILO|]+", " ".join(str(shown or "").upper().split()))]
+    got = [g for g in got if g and g != w and g in keys]
+    if not got:
+        return None
+    picked = max(set(got), key=got.count)
+    return keys.index(picked) - keys.index(w)
+
+
+LAST_BATCH_LIST = []   # the Batch Allocation list as last read (OCR), for pick_offset
 BATCH_SEARCH_FILE = os.path.join(HERE, "batch-search.txt")   # option 4 switch (off unless the file exists)
 
 
@@ -894,6 +912,7 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False):
             break
         mouse.scroll(coords=(int(cl + 150), int(cb + 100)), wheel_dist=-3); nap(0.6)
     log("Batch Allocation list (OCR): " + " | ".join(seen[:40]))
+    LAST_BATCH_LIST[:] = seen
     if not hit:
         D.keys("{ESC}")
         raise Stop("Batch Allocation: entry %r not found once in the list: %s" % (want, seen[:20]))
@@ -1838,7 +1857,12 @@ def packing_ok(w, pk, batch, out_dir, log):
     instead of Ok and closes the FG draft without saving (owner: "please test the scenario first")."""
     D.shot(os.path.join(out_dir, "11c-packing-window.jpg"), pk.rectangle())
     tries = [("search", 0)] if os.path.exists(BATCH_SEARCH_FILE) else []
-    for how, shift in tries + [("list", 0), ("list", 1), ("list", -1)]:
+    tries += [("list", 0)]
+    blind = [1, -1]
+    n = 0
+    while n < len(tries):
+        how, shift = tries[n]
+        n += 1
         try:
             set_batch_allocation(pk, batch or 1, out_dir, log, row_shift=shift, search=(how == "search"))
             break
@@ -1848,9 +1872,21 @@ def packing_ok(w, pk, batch, out_dir, log):
                 log("Packing Batch Allocation (search): %s; picking from the list instead" % e)
                 nap(0.6)   # no Esc here: in this window Esc could close Packing Material Consumptions
                 continue
-            if "Batch Allocation shows" not in str(e) or shift == -1:
+            if "Batch Allocation shows" not in str(e) or n >= 5:
                 raise
-            log("Packing Batch Allocation: %s; picking again" % e)
+            # DASH-FG-183: correct by the rows the click was off (read from what the box shows), not blindly
+            off = pick_offset(str(e), LAST_BATCH_LIST, "Batch %s" % int(batch or 1))
+            if off and abs(shift - off) <= 3:
+                nxt = shift - off
+                log("Packing Batch Allocation: %s; the click landed %+d row(s) off, picking again %+d" % (e, off, nxt))
+            elif blind:
+                nxt = blind.pop(0)
+                log("Packing Batch Allocation: %s; picking again (%+d)" % (e, nxt))
+            else:
+                raise
+            if ("list", nxt) in tries:
+                raise
+            tries.append(("list", nxt))
             nap(1.0)
     nap(1.5)
     R = pk.rectangle()
@@ -2300,6 +2336,7 @@ def run_report(res, notes, held):
         "line_before_post": res.get("line_before_post"),
         "writes": res.get("writes") or [],
         "slip": slip_fields(res, held),
+        "sticker": res.get("sticker"),
         "log": notes[-40:],
     }
 
@@ -2355,6 +2392,8 @@ def upload_report(js, held, res, notes, out_dir, log):
             b = _io.BytesIO(); im.save(b, "JPEG", quality=72)
             put(dst, b.getvalue(), "image/jpeg")
             rep["images"].append({"name": dst, "from": src})
+        if "fg-label.pdf" in names:   # PACT's own sticker (pact_sticker), printed by the office print program
+            put("fg-label.pdf", open(os.path.join(out_dir, "fg-label.pdf"), "rb").read(), "application/pdf")
         put("report.json", json.dumps(rep, default=str).encode("utf-8"), "application/json")
         log("robot report uploaded for the dashboard (%d screenshots)" % len(rep["images"]))
     except Exception as e:
@@ -2370,7 +2409,7 @@ def finish_run(res, notes, out_dir):
     return 0 if res.get("ok") else 1
 
 
-def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on_posted=None):
+def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on_posted=None, on_sticker=None):
     """The PACT screens for one challan. mode: "test" (old test steps), "check" (every save step
     located and checked, nothing pressed) or "save" (armed: lot Save & Add + Save, Post).
     Returns a result dict; Stop / errors are put in it as "error"."""
@@ -2508,6 +2547,16 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                     res["queue_done"] = True
                 except Exception as e:
                     log("queue update right after Post failed (done again at the end): %r" % (e,))
+            if res["doc"] and not os.path.exists(STICKER_OFF_FILE):
+                res["sticker"] = pact_sticker(w, res["doc"], out_dir, log)
+                if on_sticker:
+                    # owner 2026-12-11 "print within 50 s": the report (slip values + PACT sticker) goes up now,
+                    # before the clean-up, so the office print program can print straight away
+                    try:
+                        res["writes"] = list(WRITES)
+                        on_sticker(res)
+                    except Exception as e:
+                        log("early report upload failed (sent again at the end): %r" % (e,))
         else:
             res.update(ok=not res.get("rate_problem"), status="checked",
                        note="no-save check: rate, narration, lot window and Post button checked; nothing saved"
@@ -2542,6 +2591,74 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         except Exception as e:
             log("cleanup: %s" % e)
     return res
+
+
+STICKER_OFF_FILE = os.path.join(HERE, "fg-sticker.off")   # this file present = no PACT sticker PDF after a post
+
+
+def pact_sticker(w, doc, out_dir, log):
+    """Owner 2026-12-11 "print sticker through PACT, same as PACT": after the receipt is POSTED, PACT's own
+    sticker: Previous back to the posted receipt, Barcode -> Print Layout "FG Label" -> OK -> Windows Print
+    (Microsoft Print to PDF) -> fg-label.pdf, uploaded with the report for the office print program.
+    Never changes the post: any problem here is only reported (the dashboard shows it; no Retry)."""
+    import pact_explore as PX
+    out = {"ok": False}
+    try:
+        target = str(doc).split("/")[-1].strip()
+        vno = D.by_id(w, "txtVoucherNo", "Edit")
+        prev = D.by_id(w, "btnPrev", "Button")
+        if not vno or not prev:
+            raise Stop("Doc No box / Previous arrow not found")
+        R = w.rectangle()
+        for n in range(8):
+            cur = (vno.window_text() or "").strip()
+            head = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 140, R.left + 900, R.top + 240))
+            badge = PX.badge_of(head)
+            step = PX.target_step(cur, target, badge)
+            if step == "stop":
+                break
+            if step == "past":
+                raise Stop("receipt %s not reached (at %s %s)" % (target, cur, badge))
+            r = prev.rectangle()
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            nap(3.0)
+            if D.dialogs(w):
+                raise Stop("PACT asked something after Previous: left for a person")
+        else:
+            raise Stop("receipt %s not reached with Previous" % target)
+        bc = next((b for b in w.descendants(control_type="Button")
+                   if (b.element_info.element.CurrentHelpText or "").strip() == "Barcode"), None)
+        if not bc:
+            raise Stop("Barcode button not found")
+        log("sticker: Barcode on posted receipt %s" % doc)
+        r = bc.rectangle()
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        lay = D.wait_until(lambda: next((x for x in D.dialogs(w)
+                                         if PX.is_print_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle())))), None), 20, 1.0)
+        if lay is None:
+            raise Stop("PACT's Print window (FG Label) did not open")
+        try:
+            import win32print
+            printer = win32print.GetDefaultPrinter()
+        except Exception:
+            printer = PX.PDF_PRINTER   # the Windows Print window is checked again before OK
+        if printer != PX.PDF_PRINTER:
+            PX._close_window(lay, D, log)
+            raise Stop("default printer is %r, not %s: no sticker made" % (printer, PX.PDF_PRINTER))
+        res = PX.print_to_pdf(w, lay, D, out_dir, log)
+        if res.get("error"):
+            raise Stop(res["error"])
+        out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"), file="fg-label.pdf")
+        log("sticker: PACT FG Label PDF made, %s page(s)" % res.get("pages"))
+    except Exception as e:
+        out["error"] = str(e)[:300]
+        log("sticker NOT made (the receipt stays posted): %s" % out["error"])
+        try:
+            for x in list(D.dialogs(w))[::-1]:
+                PX._close_window(x, D, log)
+        except Exception:
+            pass
+    return out
 
 
 def load_rates():
@@ -2593,7 +2710,8 @@ def save_main(a):
             else:   # saved; number filled in later by fg_watch.confirm_numbers (never "failed" -> no Retry)
                 A.finish(held, "done", "%s (desktop robot)" % note, None, float(held["qty"]))
         D.DEFER = []   # 2026-12-11 speed (option 2): screenshots written after the receipt is done
-        r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted)
+        early = lambda rr: upload_report(A.js, held, dict(res, **rr), notes, out_dir, log)
+        r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted, on_sticker=early)
         res.update(r)
         if r.get("ok") and (r.get("doc") or r.get("doc_range")):
             if not r.get("queue_done"):
