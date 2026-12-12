@@ -956,6 +956,16 @@
         .catch(function(){ wipRenderJobBatchesEmpty(date); });
       return;
     }
+    // Secondary Packing only: PACT's Punched Packing (SSP vouchers) is read before a date's table is
+    // first drawn, so the table is never redrawn while a challan is being typed. Later draws use the
+    // numbers already read and refresh them quietly for the next draw. WIP / FG skip this.
+    if (WK === 'sp' && !wipIsSample){
+      if (spPunData[date] === undefined){
+        spPunLoad(date, function(){ if (WK === 'sp' && wipCurrentDate === date) wipRenderJobBatches(date); });
+        return;
+      }
+      if (Date.now() - spPunData[date].at > 120000) spPunLoad(date, null);
+    }
     var g = wipGroups.filter(function(x){ return x.date === date; })[0];
     var byName = {}, order = [];
     wkJobs(g).forEach(function(j){
@@ -991,7 +1001,7 @@
       // open for more challans, including extra after it is punched in PACT.
       var anyEditable = false;
       job.batches.forEach(function(b, k){
-        var issued = wkOpen(b), F = wkB(b);
+        var issued = wkOpen(b), F = wkB(b, date);
         var bn = parseInt(String(b.batch || '').replace(/\D+/g, ''), 10) || 1;
         var idx = wipJobRows.length;
         var entries = wipJobEntries(drafts[key + '|' + bn]);
@@ -1062,7 +1072,7 @@
       + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready (more than Ideal is allowed as excess), then <b>Submit &amp; Print</b>. '
       + 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. '
       + (WK === 'sp'
-        ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = the total of Challan entries here (in PACT a Secondary Packing challan is a &ldquo;Receipt From Production&rdquo; on the carton job; not read back yet); <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
+        ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = what PACT has for the carton job: its Stock Secondary Packing vouchers (SSP), read from the PACT Process Flow report. Challans entered here after that are added on top; when PACT has none yet, the Challan entries here are shown. <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
         : WK === 'fg'
         ? '<b>Punched WIP</b> = the batch&rsquo;s WIP in PACT, converted to the FG unit with the BOM ratio (Ideal FG &divide; Ideal WIP); &ldquo;FG left&rdquo; = that minus Punched FG and the Challan being typed. <b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending FG</b> = Ideal &minus; Punched.'
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
@@ -1135,8 +1145,42 @@
   function wkLs(k){ return k === 'fg' ? 'sukhna_fg_jobs_v1' : k === 'sp' ? 'sukhna_sp_jobs_v1' : 'sukhna_wip_jobs_v2'; }
   function wkSecondary(j){ return /carton\s*-?\s*sec/i.test(String(j && j.name || '')); }
   function wkJobs(g){ return !g ? [] : WK === 'sp' ? g.jobs.filter(wkSecondary) : g.jobs; }
-  function wkB(b){
+  /* Secondary Packing, Punched Packing from PACT (owner 2026-12-12: "Keep carton jobs, read PACT").
+     PACT posts a carton job's packing as a Stock Secondary Packing voucher (SSP-26-27/4497); the
+     Process Flow report lists it in its Secondary No / Unit / Qty columns. /api/sp-punched reads the
+     saved report of one production date (read-only). When the report cannot be read the page works
+     as before (challans typed here). Nothing here runs for WIP or FG. */
+  var spPunData = {};   // date -> { at: ms, ok: bool, map: { 'JOB NAME|batch no': row } }; undefined = never read
+  var spPunBusy = {};   // date -> true while a read is on its way
+  function spPunKey(name, batch){ return String(name || '').trim().toUpperCase() + '|' + (parseInt(String(batch || '').replace(/\D+/g, ''), 10) || 1); }
+  function spPunLoad(date, then){
+    if (spPunBusy[date]) return;
+    spPunBusy[date] = true;
+    var old = spPunData[date], done = false;
+    var finish = function(rec){
+      if (done) return; done = true; spPunBusy[date] = false;
+      // a failed re-read keeps the numbers already shown
+      spPunData[date] = rec || { at: Date.now(), ok: !!(old && old.ok), map: (old && old.map) || {} };
+      if (then) then();
+    };
+    setTimeout(function(){ finish(null); }, 6000);
+    fetch('/api/sp-punched?date=' + encodeURIComponent(date), { cache: 'no-store' })
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(d){
+        if (!d || !d.ok || !Array.isArray(d.rows)){ finish(null); return; }
+        var map = {}; d.rows.forEach(function(x){ map[spPunKey(x.job_name, x.batch)] = x; });
+        finish({ at: Date.now(), ok: true, map: map });
+      })
+      .catch(function(){ finish(null); });
+  }
+  function spPun(date, b){
+    var d = spPunData[date];
+    return d && d.ok ? (d.map[spPunKey(b.name, b.batch)] || null) : null;
+  }
+  function wkB(b, date){
     var n = function(v){ return v === undefined ? null : v; };
+    var sp = WK === 'sp' && date ? spPun(date, b) : null;
+    if (sp) return { ideal: n(b.ideal_fg), unit: b.ideal_fg_unit || sp.unit, punched: sp.qty, docs: sp.docs, challans: sp.entries };
     return WK === 'fg'
       ? { ideal: b.ideal_fg, unit: b.ideal_fg_unit, punched: b.punched_fg, docs: b.punched_fg_docs, challans: b.fg_challans }
       : WK === 'sp'
@@ -1925,7 +1969,7 @@
       if (pc){
         var note = '', robo = wipRobotRfps(r);
         if (r.pact !== null || robo.length)
-          note = 'PACT &middot; ' + ((r.pact !== null ? r.pactDocs : 0) + robo.length) + (WK === 'fg' ? ' FGRN' : WK === 'sp' ? ' doc' : ' RFP');
+          note = 'PACT &middot; ' + ((r.pact !== null ? r.pactDocs : 0) + robo.length) + (WK === 'fg' ? ' FGRN' : WK === 'sp' ? ' SSP' : ' RFP');
         var lists = wipPunchedLists(r, robo);
         var pct = r.ideal !== null ? wipPct(punched, r.ideal) : null;
         if (!wkPactOnly() && r.pact === null && r.entries.length) note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's');
