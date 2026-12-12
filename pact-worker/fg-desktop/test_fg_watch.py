@@ -58,5 +58,70 @@ class ConfirmNumbers(unittest.TestCase):
         self.assertIsNone(W.pick_free(pend[:1], held))
 
 
+class RobotFor(unittest.TestCase):
+    def test_per_module_queue(self):
+        self.assertEqual(W.robot_for("fg"), {"queue": "fg_pact_queue", "script": "fg_desktop.py", "arm": "ARM_FG_DESKTOP"})
+        self.assertEqual(W.robot_for("sp")["queue"], "sp_pact_queue")
+        self.assertEqual(W.robot_for("sp")["script"], "sp_desktop.py")
+        self.assertNotEqual(W.robot_for("sp")["arm"], W.robot_for("fg")["arm"])   # own kill switch
+        self.assertIsNone(W.robot_for("mr"))                                      # no robot yet: no queue
+
+    def test_wip_module(self):
+        w = W.robot_for("wip")
+        self.assertEqual((w["queue"], w["script"], w["arm"]), ("wip_pact_queue", "wip_desktop.py", "ARM_WIP_DESKTOP"))
+        self.assertNotIn(w["arm"], {W.robot_for(m)["arm"] for m in ("fg", "sp")})
+
+
+class Handover(unittest.TestCase):
+    """2026-12-11: the wip module shares wip_pact_queue with the office robot; only one of them posts."""
+    def test_poster_of(self):
+        self.assertEqual(W.poster_of([{"id": 1, "show_window": True}]), "office")   # SQL not run yet
+        self.assertEqual(W.poster_of([{"poster": "AWS"}]), "aws")
+        self.assertIsNone(W.poster_of(None))
+
+    def test_may_post(self):
+        wip = W.robot_for("wip")
+        self.assertTrue(W.may_post(wip, "aws"))
+        self.assertFalse(W.may_post(wip, "office"))
+        self.assertFalse(W.may_post(wip, None))                 # switch not readable -> nobody posts
+        self.assertTrue(W.may_post(W.robot_for("fg"), None))    # FG has no switch: unchanged
+
+
+class SharedPact(unittest.TestCase):
+    """Owner 2026-12-11: WIP shares the FG Windows user's PACT; the watchers take turns."""
+    def test_wip_shares_fg(self):
+        self.assertEqual(W.robot_for("wip")["shares"], "fg")
+        self.assertNotIn("shares", W.robot_for("fg"))
+
+    def test_turn_got(self):
+        self.assertTrue(W.turn_got(0))
+        self.assertTrue(W.turn_got(0x80))          # the other watcher died holding it
+        self.assertFalse(W.turn_got(0x102))        # timeout
+        self.assertFalse(W.turn_got(0xFFFFFFFF))
+
+    def test_partner_ready(self):
+        import datetime as dt
+        now = dt.datetime(2026, 12, 11, 12, 0, tzinfo=dt.timezone.utc)
+        st = {"pact_turn": True, "last_seen": (now - dt.timedelta(seconds=30)).isoformat()}
+        self.assertTrue(W.partner_ready(st, now.timestamp()))
+        self.assertFalse(W.partner_ready(dict(st, pact_turn=None), now.timestamp()))    # old FG watcher
+        self.assertFalse(W.partner_ready(st, now.timestamp() + 300))                    # FG offline
+        self.assertFalse(W.partner_ready(None, now.timestamp()))
+        self.assertFalse(W.partner_ready({"pact_turn": True, "last_seen": "x"}, now.timestamp()))
+
+    def test_turn_lock_is_exclusive(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows mutex")
+        import threading
+        seen = []
+        with W.PactTurn(1) as got:
+            self.assertTrue(got)
+            t = threading.Thread(target=lambda: seen.append(W.PactTurn(0.3).__enter__()))
+            t.start(); t.join()
+        self.assertEqual(seen, [False])            # a second holder waits while the first has PACT
+        with W.PactTurn(1) as again:
+            self.assertTrue(again)                 # released after the with block
+
+
 if __name__ == "__main__":
     unittest.main()

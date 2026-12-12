@@ -51,6 +51,10 @@ import desk_lib as D  # noqa: E402
 FORBIDDEN = re.compile(r"^(post|post\s*&\s*print|submit|submit\s*&\s*print|approve|save|save\s*&.*|delete|add\s*rows|ok|0k|revise)$", re.I)
 PAST_LINK_INFO = False   # set by --past-link-info (owner 2026-12-08 "Yes, build next steps")
 FG_CODE = re.compile(r"^FGO?\d{3,}$", re.I)
+# 2026-12-12 WIP robot (wip_desktop.py) drives the same form layout: it sets these for its own form.
+# FG runs keep the defaults below.
+FORM = {"title": "FG Receipt from Production", "menu": "FG Receipt from Production"}
+LOWER_ROW_RE = r"FGO?\d{3,}"   # a Link Info lower-grid row after Add Rows
 
 
 class Stop(Exception):
@@ -64,6 +68,9 @@ def pick_fg_stage(by_stage):
     if len(fg) != 1:
         raise Stop("Link Info: %d stages with one FG item (expected 1): %s" % (len(fg), json.dumps(by_stage)[:300]))
     return fg[0]
+
+
+STAGE_PICK = pick_fg_stage   # Link Info stage rule (the WIP robot sets its own)
 
 
 def grid_rows(lines, top, bottom, code_x_min, code_x_max):
@@ -425,7 +432,7 @@ def open_pending_search(w, form, log):
             # 2026-12-10 owner's PC: PACT showed the Flows tab, not the FG draft, at the click ->
             # select the FG Receipt tab again and click Pending List once more
             for t, title, sel in D.screen_tabs(w):
-                if title == "FG Receipt from Production" and not sel:
+                if title == FORM["title"] and not sel:
                     t.select(); nap(1.5)
             log("Search window not open: FG tab re-selected, clicking Pending List again")
         r = link.rectangle()
@@ -495,7 +502,7 @@ def search_pick_job(w, dlg, code, job, out_dir, log):
 # ---------------------------------------------------------------- PACT steps
 def close_fg_tabs(w):
     for t, title, _ in D.screen_tabs(w):
-        if title == "FG Receipt from Production":
+        if title == FORM["title"]:
             r = t.children(control_type="Button")[0].rectangle()
             D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
             nap(1.5)
@@ -518,7 +525,7 @@ def reuse_fg_form(w, log):
     """2026-12-11 speed (option 1, opt-in): the FG Receipt tab left open by the last posted challan is
     used again when it is the only one and its line 1 is empty (PACT's new blank draft after the save).
     Anything else -> None, and the run closes it and opens a fresh form as before."""
-    tabs = [(t, sel) for t, title, sel in D.screen_tabs(w) if title == "FG Receipt from Production"]
+    tabs = [(t, sel) for t, title, sel in D.screen_tabs(w) if title == FORM["title"]]
     if len(tabs) != 1:
         return None
     t, sel = tabs[0]
@@ -540,18 +547,18 @@ def open_fg_receipt(w, log):
              and b.element_info.element.CurrentHelpText == "Receipts From Production - WIP"][0]
     split.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(dll.IUIAutomationExpandCollapsePattern).Expand()
     nap(1.5)
-    item = D.wait_until(lambda: next((m for m in w.descendants(control_type="MenuItem") if m.window_text() == "FG Receipt from Production"), None), 10)
+    item = D.wait_until(lambda: next((m for m in w.descendants(control_type="MenuItem") if m.window_text() == FORM["menu"]), None), 10)
     if not item:
-        raise Stop("menu item 'FG Receipt from Production' not found")
+        raise Stop("menu item %r not found" % FORM["menu"])
     # 2026-12-08 run: the ribbon menu item has no Invoke pattern (NoPatternInterfaceError); click it
     try:
         item.invoke()
     except Exception:
         r = item.rectangle()
         D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-    form = D.wait_until(lambda: next((t for t, title, sel in D.screen_tabs(w) if title == "FG Receipt from Production" and sel), None), 30)
+    form = D.wait_until(lambda: next((t for t, title, sel in D.screen_tabs(w) if title == FORM["title"] and sel), None), 30)
     if not form:
-        raise Stop("FG Receipt form did not open")
+        raise Stop("%s form did not open" % FORM["title"])
     lst = D.wait_until(lambda: D.by_id(form, "typeslst", "List"), 30)
     if not lst:
         raise Stop("Pending List not found on the FG form")
@@ -697,20 +704,23 @@ def link_info(w, dlg, out_dir, log):
     # Open the Stages list and read its entries.
     D.click(*stage_box); nap(1.2)
     pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
+    if STAGE_OCR_FIX:   # WIP robot: keep the Stages list picture and what OCR read from it
+        D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
+        log("Stages list OCR: %s" % [l["text"] for l in pop][:8])
     stages = []
     for l in pop:
-        m = re.fullmatch(r"\s*(Stage\s*\d+)\s*", l["text"], re.I)
-        if m:
-            stages.append((re.sub(r"\s+", " ", m.group(1)).title(), D.center(l)))
+        name = stage_name(l["text"])
+        if name:
+            stages.append((name, D.center(l)))
     if not stages:
         # Run 2026-12-08 12:22 (Aloo Samosa): the list showed no entries. Look again, slower, and keep a picture.
         nap(2.0)
         D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
         pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
         for l in pop:
-            m = re.fullmatch(r"\s*(Stage\s*\d+)\s*", l["text"], re.I)
-            if m:
-                stages.append((re.sub(r"\s+", " ", m.group(1)).title(), D.center(l)))
+            name = stage_name(l["text"])
+            if name:
+                stages.append((name, D.center(l)))
     D.keys("{ESC}"); nap(0.6)
     if not stages:
         raise Stop("no Stage entries read in Link Info: " + " | ".join(l["text"] for l in pop)[:200])
@@ -731,19 +741,22 @@ def link_info(w, dlg, out_dir, log):
                 D.keys("{ESC}"); nap(0.8)   # the list is open: close it (Esc only then, not on Link Info)
         raise Stop("stage %s not found when re-opening the list (read: %s)" % (name, [l["text"] for l in pop][:6]))
 
-    for name, _ in stages:
+    read = [name for name, _ in stages if not STAGE_ONLY or stage_key(name) == stage_key(STAGE_ONLY)]
+    if not read:
+        raise Stop("Link Info offers no %s: %s" % (STAGE_ONLY, ", ".join(n for n, _ in stages)))
+    for name in read:
         open_stage(name)
         g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
         rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
         by_stage[name] = [r["words"] for r in rows]
         row_pos[name] = rows
     log("rows by stage: " + json.dumps(by_stage))
-    stage = pick_fg_stage(by_stage)
+    stage = STAGE_PICK(by_stage)
 
     # Select the FG stage again and tick its row (the "√" column sits left of Product Code).
     # 2026-12-11 DASH-FG-176: with one stage (or the FG stage read last) the grid already shows it;
     # re-opening the list only to pick it again failed to read it -> skip that re-open.
-    if stage != stages[-1][0]:
+    if stage != read[-1]:
         open_stage(stage)
     else:
         log("FG stage %s is already selected in Link Info: list not re-opened" % stage)
@@ -776,7 +789,7 @@ def link_info(w, dlg, out_dir, log):
             raise Stop("Link Info: 'Add Rows' not read")
         D.click(add["x"] + 20, add["y"] - 16); nap(2.0)
         low = D.ocr(R.left, int(grid_bottom), R.right, R.bottom - 60)
-        if not any(re.search(r"FGO?\d{3,}", l["text"], re.I) for l in low):
+        if not any(re.search(LOWER_ROW_RE, l["text"], re.I) for l in low):
             raise Stop("Link Info: no row in the lower grid after Add Rows")
         D.shot(os.path.join(out_dir, "3b-link-info-rows-added.jpg"), R)
         ok = next((wd for l in D.ocr(R.left, R.bottom - 80, R.right, R.bottom) for wd in l["words"]
@@ -803,6 +816,24 @@ def _rect(d):
     return r.left, r.top, r.right, r.bottom
 
 
+def pick_offset(shown, seen, want):
+    """Pure, tested. After a wrong Batch Allocation pick: how many list rows below (+) / above (-) the
+    wanted entry the click landed, from the entry the box now shows and the list as read (OCR).
+    DASH-FG-183 (11 Dec 2026): list "Batch 3 | BAtch 30 | Batch 4", the click on Batch 3 gave BAtch 30
+    (+1); the blind +1 retry then gave Batch 4. None when it cannot be told."""
+    keys = [batch_key(x) for x in (seen or [])]
+    w = D_norm(want).upper()
+    if w not in keys:
+        return None
+    got = [batch_key("B" + x[1:]) for x in re.findall(r"[BP8]ATCH\s*[0-9ILO|]+", " ".join(str(shown or "").upper().split()))]
+    got = [g for g in got if g and g != w and g in keys]
+    if not got:
+        return None
+    picked = max(set(got), key=got.count)
+    return keys.index(picked) - keys.index(w)
+
+
+LAST_BATCH_LIST = []   # the Batch Allocation list as last read (OCR), for pick_offset
 BATCH_SEARCH_FILE = os.path.join(HERE, "batch-search.txt")   # option 4 switch (off unless the file exists)
 
 
@@ -887,6 +918,7 @@ def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False):
             break
         mouse.scroll(coords=(int(cl + 150), int(cb + 100)), wheel_dist=-3); nap(0.6)
     log("Batch Allocation list (OCR): " + " | ".join(seen[:40]))
+    LAST_BATCH_LIST[:] = seen
     if not hit:
         D.keys("{ESC}")
         raise Stop("Batch Allocation: entry %r not found once in the list: %s" % (want, seen[:20]))
@@ -1012,6 +1044,21 @@ def stage_key(t):
     if not m:
         return None
     return "STAGE " + str(int(m.group(1).upper().translate(str.maketrans("ILO|", "1101"))))
+
+
+STAGE_ONLY = None       # WIP robot: "Stage 1" -> only that stage is opened and read; FG reads every stage
+STAGE_OCR_FIX = False   # WIP robot: also read "Stage l" / "Stage I" (OCR) as Stage 1; FG unchanged
+
+
+def stage_name(t):
+    """Pure, tested. A Stages list entry (OCR) -> "Stage N", else None. With STAGE_OCR_FIX the OCR
+    digit mix-ups of stage_key are accepted (2026-12-12 DASH-WIP-167: Stage 1 was not read, the
+    web form posted it through Stage 1)."""
+    if STAGE_OCR_FIX:
+        k = stage_key(t)
+        return k.title() if k else None
+    m = re.fullmatch(r"\s*(Stage\s*\d+)\s*", str(t or ""), re.I)
+    return re.sub(r"\s+", " ", m.group(1)).title() if m else None
 
 
 def link_info_used_up(words):
@@ -1831,7 +1878,12 @@ def packing_ok(w, pk, batch, out_dir, log):
     instead of Ok and closes the FG draft without saving (owner: "please test the scenario first")."""
     D.shot(os.path.join(out_dir, "11c-packing-window.jpg"), pk.rectangle())
     tries = [("search", 0)] if os.path.exists(BATCH_SEARCH_FILE) else []
-    for how, shift in tries + [("list", 0), ("list", 1), ("list", -1)]:
+    tries += [("list", 0)]
+    blind = [1, -1]
+    n = 0
+    while n < len(tries):
+        how, shift = tries[n]
+        n += 1
         try:
             set_batch_allocation(pk, batch or 1, out_dir, log, row_shift=shift, search=(how == "search"))
             break
@@ -1841,9 +1893,21 @@ def packing_ok(w, pk, batch, out_dir, log):
                 log("Packing Batch Allocation (search): %s; picking from the list instead" % e)
                 nap(0.6)   # no Esc here: in this window Esc could close Packing Material Consumptions
                 continue
-            if "Batch Allocation shows" not in str(e) or shift == -1:
+            if "Batch Allocation shows" not in str(e) or n >= 5:
                 raise
-            log("Packing Batch Allocation: %s; picking again" % e)
+            # DASH-FG-183: correct by the rows the click was off (read from what the box shows), not blindly
+            off = pick_offset(str(e), LAST_BATCH_LIST, "Batch %s" % int(batch or 1))
+            if off and abs(shift - off) <= 3:
+                nxt = shift - off
+                log("Packing Batch Allocation: %s; the click landed %+d row(s) off, picking again %+d" % (e, off, nxt))
+            elif blind:
+                nxt = blind.pop(0)
+                log("Packing Batch Allocation: %s; picking again (%+d)" % (e, nxt))
+            else:
+                raise
+            if ("list", nxt) in tries:
+                raise
+            tries.append(("list", nxt))
             nap(1.0)
     nap(1.5)
     R = pk.rectangle()
@@ -2293,6 +2357,7 @@ def run_report(res, notes, held):
         "line_before_post": res.get("line_before_post"),
         "writes": res.get("writes") or [],
         "slip": slip_fields(res, held),
+        "sticker": res.get("sticker"),
         "log": notes[-40:],
     }
 
@@ -2348,6 +2413,8 @@ def upload_report(js, held, res, notes, out_dir, log):
             b = _io.BytesIO(); im.save(b, "JPEG", quality=72)
             put(dst, b.getvalue(), "image/jpeg")
             rep["images"].append({"name": dst, "from": src})
+        if "fg-label.pdf" in names:   # PACT's own sticker (pact_sticker), printed by the office print program
+            put("fg-label.pdf", open(os.path.join(out_dir, "fg-label.pdf"), "rb").read(), "application/pdf")
         put("report.json", json.dumps(rep, default=str).encode("utf-8"), "application/json")
         log("robot report uploaded for the dashboard (%d screenshots)" % len(rep["images"]))
     except Exception as e:
@@ -2363,7 +2430,7 @@ def finish_run(res, notes, out_dir):
     return 0 if res.get("ok") else 1
 
 
-def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on_posted=None):
+def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on_posted=None, on_sticker=None):
     """The PACT screens for one challan. mode: "test" (old test steps), "check" (every save step
     located and checked, nothing pressed) or "save" (armed: lot Save & Add + Save, Post).
     Returns a result dict; Stop / errors are put in it as "error"."""
@@ -2501,6 +2568,16 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                     res["queue_done"] = True
                 except Exception as e:
                     log("queue update right after Post failed (done again at the end): %r" % (e,))
+            if res["doc"] and not os.path.exists(STICKER_OFF_FILE):
+                res["sticker"] = pact_sticker(w, res["doc"], out_dir, log)
+                if on_sticker:
+                    # owner 2026-12-11 "print within 50 s": the report (slip values + PACT sticker) goes up now,
+                    # before the clean-up, so the office print program can print straight away
+                    try:
+                        res["writes"] = list(WRITES)
+                        on_sticker(res)
+                    except Exception as e:
+                        log("early report upload failed (sent again at the end): %r" % (e,))
         else:
             res.update(ok=not res.get("rate_problem"), status="checked",
                        note="no-save check: rate, narration, lot window and Post button checked; nothing saved"
@@ -2535,6 +2612,74 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         except Exception as e:
             log("cleanup: %s" % e)
     return res
+
+
+STICKER_OFF_FILE = os.path.join(HERE, "fg-sticker.off")   # this file present = no PACT sticker PDF after a post
+
+
+def pact_sticker(w, doc, out_dir, log):
+    """Owner 2026-12-11 "print sticker through PACT, same as PACT": after the receipt is POSTED, PACT's own
+    sticker: Previous back to the posted receipt, Barcode -> Print Layout "FG Label" -> OK -> Windows Print
+    (Microsoft Print to PDF) -> fg-label.pdf, uploaded with the report for the office print program.
+    Never changes the post: any problem here is only reported (the dashboard shows it; no Retry)."""
+    import pact_explore as PX
+    out = {"ok": False}
+    try:
+        target = str(doc).split("/")[-1].strip()
+        vno = D.by_id(w, "txtVoucherNo", "Edit")
+        prev = D.by_id(w, "btnPrev", "Button")
+        if not vno or not prev:
+            raise Stop("Doc No box / Previous arrow not found")
+        R = w.rectangle()
+        for n in range(8):
+            cur = (vno.window_text() or "").strip()
+            head = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 140, R.left + 900, R.top + 240))
+            badge = PX.badge_of(head)
+            step = PX.target_step(cur, target, badge)
+            if step == "stop":
+                break
+            if step == "past":
+                raise Stop("receipt %s not reached (at %s %s)" % (target, cur, badge))
+            r = prev.rectangle()
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            nap(3.0)
+            if D.dialogs(w):
+                raise Stop("PACT asked something after Previous: left for a person")
+        else:
+            raise Stop("receipt %s not reached with Previous" % target)
+        bc = next((b for b in w.descendants(control_type="Button")
+                   if (b.element_info.element.CurrentHelpText or "").strip() == "Barcode"), None)
+        if not bc:
+            raise Stop("Barcode button not found")
+        log("sticker: Barcode on posted receipt %s" % doc)
+        r = bc.rectangle()
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        lay = D.wait_until(lambda: next((x for x in D.dialogs(w)
+                                         if PX.is_print_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle())))), None), 20, 1.0)
+        if lay is None:
+            raise Stop("PACT's Print window (FG Label) did not open")
+        try:
+            import win32print
+            printer = win32print.GetDefaultPrinter()
+        except Exception:
+            printer = PX.PDF_PRINTER   # the Windows Print window is checked again before OK
+        if printer != PX.PDF_PRINTER:
+            PX._close_window(lay, D, log)
+            raise Stop("default printer is %r, not %s: no sticker made" % (printer, PX.PDF_PRINTER))
+        res = PX.print_to_pdf(w, lay, D, out_dir, log)
+        if res.get("error"):
+            raise Stop(res["error"])
+        out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"), file="fg-label.pdf")
+        log("sticker: PACT FG Label PDF made, %s page(s)" % res.get("pages"))
+    except Exception as e:
+        out["error"] = str(e)[:300]
+        log("sticker NOT made (the receipt stays posted): %s" % out["error"])
+        try:
+            for x in list(D.dialogs(w))[::-1]:
+                PX._close_window(x, D, log)
+        except Exception:
+            pass
+    return out
 
 
 def load_rates():
@@ -2586,7 +2731,8 @@ def save_main(a):
             else:   # saved; number filled in later by fg_watch.confirm_numbers (never "failed" -> no Retry)
                 A.finish(held, "done", "%s (desktop robot)" % note, None, float(held["qty"]))
         D.DEFER = []   # 2026-12-11 speed (option 2): screenshots written after the receipt is done
-        r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted)
+        early = lambda rr: upload_report(A.js, held, dict(res, **rr), notes, out_dir, log)
+        r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted, on_sticker=early)
         res.update(r)
         if r.get("ok") and (r.get("doc") or r.get("doc_range")):
             if not r.get("queue_done"):

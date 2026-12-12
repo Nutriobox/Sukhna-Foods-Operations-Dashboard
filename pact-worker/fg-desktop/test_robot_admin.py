@@ -66,5 +66,28 @@ class Commands(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(root, rp)), rp)
 
 
+class DryCommand(unittest.TestCase):
+    def test_ref_only_for_its_module(self):
+        self.assertEqual(RA.new_command({"id": "a", "cmd": "dry", "ref": "DASH-WIP-5"}, ""), ("a", "dry"))
+        self.assertEqual(RA.command_ref({"cmd": "dry", "ref": " DASH-WIP-5 "}, "wip"), "DASH-WIP-5")
+        self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-FG-5"}, "wip"))
+        self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-WIP-5"}, "fg"))   # FG has no test-run command
+        self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-WIP-5; rm"}, "wip"))
+        self.assertIsNone(RA.command_ref(None, "wip"))
+
+
+class ModuleFiles(unittest.TestCase):
+    def test_wip_gets_wip_agent_fg_does_not(self):
+        self.assertEqual(RA.files_for("wip")["wip_agent.py"], "pact-worker/wip_agent.py")
+        self.assertNotIn("wip_agent.py", RA.files_for("fg"))       # FG box: its own copy, never replaced
+        self.assertIn("wip_desktop.py", RA.files_for("fg"))
+        self.assertEqual(RA.module_name("wip"), "wip")
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        if not os.path.isdir(os.path.join(root, "pact-worker")):
+            return   # robot box: only the robot files are downloaded, there is no project copy to check against
+        for rp in RA.files_for("wip").values():
+            self.assertTrue(os.path.exists(os.path.join(root, rp)), rp)
+
+
 if __name__ == "__main__":
     unittest.main()

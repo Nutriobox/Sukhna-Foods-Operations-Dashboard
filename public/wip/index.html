@@ -1065,7 +1065,7 @@
       + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready (more than Ideal is allowed as excess), then <b>Submit &amp; Print</b>. '
       + 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. '
       + (WK === 'sp'
-        ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = the total of Challan entries here (PACT &ldquo;Stock Secondary Packing&rdquo; is not read yet); <b>Pending Packing</b> = Ideal &minus; Punched. Challans stay on the dashboard; nothing is sent to PACT.'
+        ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = the total of Challan entries here (in PACT a Secondary Packing challan is a &ldquo;Receipt From Production&rdquo; on the carton job; not read back yet); <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
         : WK === 'fg'
         ? '<b>Punched WIP</b> = the batch&rsquo;s WIP in PACT, converted to the FG unit with the BOM ratio (Ideal FG &divide; Ideal WIP); &ldquo;FG left&rdquo; = that minus Punched FG and the Challan being typed. <b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending FG</b> = Ideal &minus; Punched.'
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
@@ -1263,7 +1263,8 @@
       var c = chunks[n];
       // WIP: /api/wip-inbox saves AND queues the challan for PACT (owner 2026-12-04); FG: save only.
       // FG (owner 2026-12-07): /api/fg-inbox saves and, when FG_PACT_QUEUE is on, queues for the FG robot.
-      fetch(kind === 'wip' ? '/api/wip-inbox' : kind === 'fg' ? '/api/fg-inbox' : '/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
+      // Secondary Packing (owner 2026-12-10): /api/sp-inbox saves and, when SP_PACT_QUEUE is on, queues for its robot.
+      fetch(kind === 'wip' ? '/api/wip-inbox' : kind === 'fg' ? '/api/fg-inbox' : kind === 'sp' ? '/api/sp-inbox' : '/api/wip-entries', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ date: date, kind: kind, entries: c.map(function(x){
           var p = x.k.lastIndexOf('|');
           return { item_code: x.k.slice(0, p), item_name: x.name || null, batch: Number(x.k.slice(p + 1)), challan_wip: Number(x.qty), at: x.at,
@@ -1345,8 +1346,10 @@
      then edits the SAME PACT voucher. Shown only when the queue is switched on (WIP only). */
   // FG has its own queue (owner 2026-12-07, /api/fg-inbox, table fg_pact_queue); keyed per kind.
   var wipQueueAll = {};   // kind|date -> { enabled, items: { entry_id: {status, pact_doc, note, qty, attempts} } }
-  function wkQueued(){ return WK === 'wip' || WK === 'fg'; }
-  function wkInbox(){ return WK === 'fg' ? '/api/fg-inbox' : '/api/wip-inbox'; }
+  // Secondary Packing has its own queue too (owner 2026-12-10, /api/sp-inbox, table sp_pact_queue).
+  function wkQueued(){ return WK === 'wip' || WK === 'fg' || WK === 'sp'; }
+  function wkInboxOf(k){ return k === 'fg' ? '/api/fg-inbox' : k === 'sp' ? '/api/sp-inbox' : '/api/wip-inbox'; }
+  function wkInbox(){ return wkInboxOf(WK); }
   function wipQd(date){ return wipQueueAll[WK + '|' + date]; }
   function wipQ(e){
     var d = wipQd(wipCurrentDate);
@@ -1358,7 +1361,7 @@
   function wipQueueLoad(date, cb){
     if (!wkQueued()){ if (cb) cb(); return; }
     var kind = WK;
-    fetch((kind === 'fg' ? '/api/fg-inbox' : '/api/wip-inbox') + '?date=' + encodeURIComponent(date), { cache: 'no-store' })
+    fetch(wkInboxOf(kind) + '?date=' + encodeURIComponent(date), { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); })
       .catch(function(){ return null; })
       .then(function(d){
@@ -1378,6 +1381,10 @@
     if (WK === 'fg' && q.status === 'processing') return ' <span class="qs qr">PACT: Posting now&hellip;</span>';
     // Owner 2026-12-09: "What the robot saw" = batch names read from PACT, last log lines, screenshots.
     var seen = ' <button type="button" class="qbtn" onclick="fgRobotReport(' + e.id + ')" title="Batch names PACT offered, the robot\'s log and screenshots of its last run">What the robot saw</button>';
+    // WIP (2026-12-12, AWS desktop robot): the same written-out reason + What the robot saw (its last run).
+    if (WK === 'wip' && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit
+      + ' <button type="button" class="qbtn" onclick="fgRobotReport(' + e.id + ', \'wip\')" title="The robot\'s log and screenshots of its last run for this challan">What the robot saw</button>'
+      + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + esc(q.note || 'no reason given') + '</div>';
     if (WK === 'fg' && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit + seen
       + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + esc(q.note || 'no reason given') + '</div>';
     if (q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Pending</span>' + edit;
@@ -1389,15 +1396,15 @@
     var doc = (q.pact_doc && !onRfp) ? ' &middot; ' + wipRfpShort(q.pact_doc) : '';
     if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + doc + ' (not posted again)</span>';
     // FG: the robot does not edit a saved FG receipt, so no Edit once it is in PACT.
-    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: ' + (WK === 'fg' ? 'Posted' : 'Done') + doc + '</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : edit);
+    if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: ' + (WK === 'fg' ? 'Posted' : 'Done') + doc + '</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : WK === 'wip' ? edit : '');
     // Owner 2026-12-05: manual Retry only (the robot never tries a Failed challan again by itself).
     return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit;
   }
   /* ---- FG robot report (owner 2026-12-09) ----
      /api/fg-robot-report?ref=DASH-FG-<entry id>: the robot's last run for this challan — why it
      stopped, the Batch Allocation names it read in PACT, its last log lines and screenshots. */
-  window.fgRobotReport = function(id){
-    var ref = 'DASH-FG-' + id;
+  window.fgRobotReport = function(id, kind){
+    var ref = (kind === 'wip' ? 'DASH-WIP-' : 'DASH-FG-') + id;
     var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
     var ov = document.getElementById('fgRepOv');
     if (!ov){
@@ -1421,9 +1428,11 @@
           return;
         }
         var p = d.report || {}, h = close + '<h3 style="margin:0 0 4px">What the robot saw &middot; ' + esc(ref) + '</h3>'
-          + '<div style="color:#555;font-size:12px;margin-bottom:10px">Run finished ' + esc(p.time) + ' (AWS desktop time) &middot; ' + esc(p.job_name) + '</div>';
+          + '<div style="color:#555;font-size:12px;margin-bottom:10px">' + (kind === 'wip' ? 'Run started ' + esc(p.time) : 'Run finished ' + esc(p.time) + ' (AWS desktop time) &middot; ' + esc(p.job_name)) + '</div>';
         h += '<p style="margin:0 0 10px"><b>' + (p.ok ? 'Posted' + (p.doc ? ' as ' + esc(p.doc) : '') : 'Stopped:') + '</b> ' + (p.ok ? '' : esc(p.reason || 'no reason given')) + '</p>';
-        if (p.batch_list_seen){
+        if (kind === 'wip'){
+          if (p.runs > 1) h += '<p style="color:#777;margin:0 0 10px">Latest of ' + esc(p.runs) + ' runs for this challan.</p>';
+        } else if (p.batch_list_seen){
           h += '<div style="margin:0 0 10px"><b>Batch Allocation in PACT</b> &mdash; wanted <b>' + esc(p.batch_wanted) + '</b>: '
             + (p.batch_found ? '<span style="color:#067647">found</span>' : '<span style="color:#b42318">not found in what the robot read</span>')
             + '<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">' + p.batch_list_seen.map(function(b){
@@ -1437,7 +1446,7 @@
         if (p.link_info_row) h += '<p style="margin:0 0 10px"><b>Link Info row</b> (code, name, job qty, received, balance&hellip;): ' + esc([].concat(p.link_info_row).join(' ')) + '</p>';
         if (p.writes && p.writes.length) h += '<p style="margin:0 0 10px;color:#b42318"><b>Written in PACT in this run:</b> ' + esc(p.writes.join(', ')) + '</p>';
         (d.images || []).forEach(function(im){
-          var label = { 'batch-list.jpg': 'Batch Allocation list as the robot saw it', 'last-step.jpg': 'Screen at the last step before it stopped', 'end.jpg': 'Screen when the run ended' }[im.name] || im.name;
+          var label = { 'batch-list.jpg': 'Batch Allocation list as the robot saw it', 'last-step.jpg': 'Screen at the last step before it stopped', 'end.jpg': 'Screen when the run ended' }[im.name] || im.name.replace(/\.jpg$/, '').replace(/^[0-9a-z]+-/, '').replace(/-/g, ' ');
           h += '<div style="margin:12px 0 4px;font-weight:600">' + esc(label) + ' <a href="' + esc(im.url) + '" target="_blank" rel="noopener" style="font-weight:400;font-size:12px">open full size</a></div>'
             + '<img src="' + esc(im.url) + '" alt="' + esc(label) + '" style="max-width:100%;border:1px solid #ddd;border-radius:6px">';
         });
