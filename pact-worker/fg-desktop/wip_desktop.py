@@ -154,6 +154,15 @@ def pick_wip_stage(by_stage):
             return k
 
 
+def rfp_doc(doc):
+    """Pure, tested. PACT's number as the office robot stores it: "26-27/10716" -> "RFP-26-27/10716"
+    (2026-12-12 DASH-WIP-186 was stored without RFP-). None / "" stay None."""
+    d = str(doc or "").strip()
+    if not d:
+        return None
+    return d if d.upper().startswith("RFP-") else "RFP-" + d
+
+
 def cost_problem(costs, line):
     """Pure, tested. After the UnitCost click: why PACT would refuse Post (wip_post.js costCalc), else None."""
     def n(v):
@@ -289,7 +298,7 @@ def run_pact(row, mode, out_dir, log):
         if why:
             raise Stop("NOT posted: %s" % why)
         res["post"] = FD.post_receipt(w, out_dir, log, True, batch=row.get("batch") or 1)
-        doc = res["post"].get("doc")
+        doc = rfp_doc(res["post"].get("doc"))
         if not doc:
             raise Stop("POSTED? check PACT: no RFP number read after Post (%s)" % json.dumps(res["post"].get("doc_range")))
         res.update(ok=True, status="posted", saved=True, doc=doc)
