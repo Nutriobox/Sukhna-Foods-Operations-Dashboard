@@ -67,13 +67,22 @@
     else if (lt.sha) parts.push('<span class="good">up to date</span>');
     if (online){
       parts.push(st.armed ? '<span class="good">posting ON</span>' : '<span class="warn">posting paused (arm file off)</span>');
-      if (mod() === 'wip') parts.push(st.poster === 'aws' ? '<span class="good">handover: this robot posts WIP</span>'
-        : '<span class="warn">handover: ' + (st.poster === 'office' ? 'office PC robot posts WIP' : 'switch not readable, nobody posts') + '</span>');
+
       parts.push(st.pact_open ? '<span>PACT open</span>' : '<span class="bad">PACT is not open on the box</span>');
       if (st.busy_ref) parts.push('<span>working on <b>' + esc(st.busy_ref) + '</b> since ' + esc(ago(st.busy_since)) + '</span>');
       else parts.push('<span class="mut">idle, waiting for challans</span>');
     }
     var dis = busy ? ' disabled' : '';
+    // WIP handover switch (owner 2026-12-12): which robot posts WIP; read live from the dashboard table.
+    if (mod() === 'wip'){
+      var po = d.poster;
+      parts.push(po === 'aws' ? '<span class="good">WIP posted by: <b>AWS robot</b></span>'
+        : po === 'office' ? '<span class="warn">WIP posted by: <b>office PC robot</b> (AWS robot does not post)</span>'
+        : '<span class="bad">WIP switch not readable: nobody posts</span>');
+      if (po === 'aws' || po === 'office')
+        parts.push('<span class="btns"><button type="button"' + dis + ' onclick="wipHandover(\'' + (po === 'aws' ? 'office' : 'aws') + '\')" title="Choose which robot posts WIP challans. Only that robot takes challans; one being posted is finished first.">'
+          + (po === 'aws' ? 'Hand WIP to office PC robot' : 'Hand WIP to AWS robot') + '</button></span>');
+    }
     parts.push('<span class="btns">'
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'restart\')" title="Stop and start the robot\'s watcher on the box (between challans)">Restart robot</button>'
       + '<button type="button" class="main"' + dis + ' onclick="fgRobotCmd(\'update\')" title="Robot downloads the latest robot code from GitHub, checks it with its tests, installs it and restarts. If any check fails it keeps the old code.">Update robot</button>'
@@ -122,6 +131,21 @@
       .then(function(d){
         busy = false;
         msg = d && d.ok ? '' : '<span class="bad">Could not send ' + esc(cmd) + '; try again.</span>';
+        load();
+      });
+  };
+
+  window.wipHandover = function(to){
+    var ask = to === 'aws'
+      ? 'Hand WIP posting to the AWS robot?\n\nFrom now on only the AWS robot takes WIP challans. The office PC robot stops taking new ones (finish any it is posting first).'
+      : 'Hand WIP posting to the office PC robot?\n\nThe AWS robot finishes the challan it is posting, then takes no more WIP challans.\nThe office PC robot posts only if it is running and its ARM_WIP file is on; otherwise WIP challans wait as Pending.';
+    if (busy || !window.confirm(ask)) return;
+    busy = true; msg = 'Switching WIP to the ' + (to === 'aws' ? 'AWS' : 'office PC') + ' robot…'; paint();
+    fetch('/api/fg-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cmd: 'handover', module: 'wip', to: to }) })
+      .then(function(r){ return r.json(); }).catch(function(){ return null; })
+      .then(function(d){
+        busy = false;
+        msg = d && d.ok ? '<span class="good">WIP is now posted by the ' + (d.poster === 'aws' ? 'AWS' : 'office PC') + ' robot.</span>' : '<span class="bad">Could not switch; nothing changed. Try again.</span>';
         load();
       });
   };
