@@ -1836,6 +1836,35 @@ def ind_num(t):
     return -v if neg else v
 
 
+_OCR_DIGIT = str.maketrans({"l": "1", "I": "1", "|": "1", "O": "0", "o": "0"})
+
+
+def loose_num(t):
+    """Pure, tested. A VarQty cell as OCR may give it when ind_num() refuses it (owner 2026-12-12 "speed up
+    the FG": RM0393's 1,66,008.81 was not read on DASH-FG-188 and 202, then the full UIA read took 67 s).
+    Commas read as dots ('1.66.008.81'), a leading 1 read as l / I / |, O for 0. Only for text that is
+    otherwise all digits and separators with at least 4 digits; the sign ('-' or brackets) is kept, and
+    only the LAST dot can be the decimal point. Else None."""
+    t = str(t or "").strip().replace(" ", "")
+    neg = t.startswith("-") or t.startswith("(")
+    body = t.strip("()-").translate(_OCR_DIGIT)
+    if not re.fullmatch(r"[0-9][0-9.,]*[0-9]", body) or sum(ch.isdigit() for ch in body) < 4:
+        return None
+    last = max(body.rfind("."), body.rfind(","))
+    if last >= 0 and body[last] == "." and len(body) - last - 1 <= 6:
+        whole, frac = re.sub(r"[.,]", "", body[:last]), body[last + 1:]
+        v = float(whole + "." + frac)
+    else:
+        v = float(re.sub(r"[.,]", "", body))
+    return -v if neg else v
+
+
+def var_num(t):
+    """Pure. A VarQty cell's number: as written, else the tolerant OCR reading."""
+    n = ind_num(t)
+    return n if n is not None else loose_num(t)
+
+
 def packing_var_rows(words):
     """Pure, tested. OCR words of the Packing Material Consumptions window -> [(product code, VarQty
     number or None)] for every grid row that shows a product code (WP0105, RM0421 ...). The VarQty
@@ -1861,13 +1890,13 @@ def var_cell(line_words, h):
     narrow band missed it. Numbers are right-aligned: the cell is the number whose right edge is
     nearest the header's right edge (within 40 px) and whose left part overlaps the column."""
     right = h["x"] + h["w"]
-    nums = [wd for wd in line_words if ind_num(wd["text"]) is not None
+    nums = [wd for wd in line_words if var_num(wd["text"]) is not None
             and abs((wd["x"] + wd["w"]) - right) <= 40 and wd["x"] + wd["w"] >= h["x"] - 10]
     if len(nums) == 1:
-        return ind_num(nums[0]["text"])
+        return var_num(nums[0]["text"])
     lo, hi = h["x"] - 45, h["x"] + h["w"] + 25   # the old rule, when the new one finds none / more than one
-    old = [wd for wd in line_words if lo <= wd["x"] + wd["w"] / 2 <= hi and ind_num(wd["text"]) is not None]
-    return ind_num(old[0]["text"]) if len(old) == 1 else None
+    old = [wd for wd in line_words if lo <= wd["x"] + wd["w"] / 2 <= hi and var_num(wd["text"]) is not None]
+    return var_num(old[0]["text"]) if len(old) == 1 else None
 
 
 def join_close(words, gap=10):
@@ -1942,6 +1971,12 @@ def packing_reread_missing(words, rows, log):
     missing = [c for c, _ in rows if got.get(c) is None]
     if missing:
         log("Packing VarQty still not read for %s after the zoomed re-reads" % missing)
+        for code in missing:   # what OCR gave on that line, so the next fix is not a guess
+            c = next((wd for wd in words if code_key(wd["text"]) == code_key(code)), None)
+            if c is not None:
+                cy = c["y"] + c["h"] / 2
+                line = sorted((wd for wd in words if abs((wd["y"] + wd["h"] / 2) - cy) <= 8), key=lambda wd: wd["x"])
+                log("Packing row %s as OCR read it: %s" % (code, " | ".join("%s@%d" % (wd["text"], wd["x"]) for wd in line)[:400]))
     return [(c, got.get(c)) for c, _ in rows]
 
 

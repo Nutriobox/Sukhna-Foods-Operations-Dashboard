@@ -384,6 +384,25 @@ class Packing(unittest.TestCase):
              {"Product Code": "", "VarQty": ""}]
         self.assertEqual(F.packing_rows_from_grid(g), [("WP0105", 22643.02), ("RM0393", 155796.41)])
 
+    def test_loose_num_for_varqty(self):
+        self.assertEqual(F.loose_num("1.66.008.81"), 166008.81)          # commas read as dots
+        self.assertEqual(F.loose_num("50.09.840.77"), 5009840.77)
+        self.assertEqual(F.loose_num("l,66,008.81"), 166008.81)           # leading 1 read as l
+        self.assertEqual(F.loose_num("I,65,293.91"), 165293.91)
+        self.assertEqual(F.loose_num("1,66,0O8.81"), 166008.81)
+        self.assertEqual(F.loose_num("-1.66.008.81"), -166008.81)         # the sign is never lost
+        self.assertEqual(F.loose_num("(1.344.717.06)"), -1344717.06)
+        self.assertIsNone(F.loose_num("Pcs"))
+        self.assertIsNone(F.loose_num("Stage"))
+        self.assertIsNone(F.loose_num("lO"))                              # too few digits to be a quantity
+        self.assertIsNone(F.loose_num("12a4.5"))
+        self.assertEqual(F.var_num("1,55,796.41"), 155796.41)             # a clean number is read as before
+        self.assertEqual(F.var_num("-12.5"), -12.5)
+        h = {"text": "VarQty", "x": 540, "y": 170, "w": 40, "h": 12}
+        line = [{"text": "RM0393", "x": 60, "y": 238, "w": 40, "h": 10}, {"text": "40.092879", "x": 480, "y": 238, "w": 50, "h": 10},
+                {"text": "1.66.008.81", "x": 536, "y": 238, "w": 56, "h": 10}, {"text": "0.01986400", "x": 600, "y": 238, "w": 55, "h": 10}]
+        self.assertEqual(F.var_cell(line, h), 166008.81)
+
     def test_ind_num(self):
         self.assertEqual(F.ind_num("(1,200.5)"), -1200.5)
         self.assertIsNone(F.ind_num("Pcs"))
