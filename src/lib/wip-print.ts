@@ -160,32 +160,40 @@ export const productOfJob = (jobName: string | null | undefined) =>
 const DATE_G = /\b\d{2}\/\d{2}\/\d{4}\b/g;
 /**
  * The WIP desktop robot's result.json of the run that posted (pact-worker/fg-desktop/wip_desktop.py,
- * unchanged) -> the values it typed / read on PACT's form. null when that run did not post this challan.
+ * unchanged: ref, mode, writes, log) -> the values it typed / read on PACT's form, taken from its own
+ * step log. null when that run did not post this challan.
  */
 export function slipFromResult(res: unknown, q: WipQueueRow): WipRobotSlip {
   const r = (res && typeof res === "object" ? res : null) as Record<string, unknown> | null;
   if (!r || r.ref !== q.ref || r.mode !== "save") return null;
   const writes = Array.isArray(r.writes) ? r.writes.map(String) : [];
   if (!writes.includes("post")) return null;
-  const item = Array.isArray(r.item) ? r.item.map(String) : [];
-  const code = /^[A-Z]{1,4}\d{3,}$/.test(item[0] || "") ? item[0] : "";
-  const uomWord = item.length ? item[item.length - 1] : "";
-  const win = Array.isArray(r.lot_window) ? r.lot_window.map(String) : [];
-  // lot the robot saved: its own "lot <no> qty <n>" write, else none (items without lots)
+  const log = (Array.isArray(r.log) ? r.log.map(String) : []).map((l) => l.replace(/^\d{2}:\d{2}:\d{2} /, ""));
+  const last = (re: RegExp) => { for (let i = log.length - 1; i >= 0; i--) { const m = log[i].match(re); if (m) return m; } return null; };
+  // Link Info row the robot ticked: ["WP0085", ..., "Pcs"]
+  const row = last(/^rows by stage: .*?\[\["([A-Z]{1,4}\d{3,})"(?:.*?"([A-Za-z]{2,12})"\])?/);
+  // lot the robot saved: its own "lot <no> qty <n>" write; none for items without lots
   const lw = writes.map((w) => w.match(/^lot\s+(\S+)\s+qty\s+([\d.,]+)/)).find(Boolean) || null;
   const lot = lw ? lw[1] : "";
+  const pop = last(/^PACT pop-up after Qty: (.*)$/);
+  const popText = pop ? pop[1] : "";
   let mfg = "", exp = "";
   if (lot) {
-    const typed = JSON.stringify(r.lot_dates ?? "").match(DATE_G) || [];
-    const i = win.findIndex((t) => t.includes(lot));
-    const listed = i >= 0 ? (win.slice(i + 1, i + 4).join(" ").match(DATE_G) || []) : [];
-    [mfg, exp] = typed.length >= 2 ? typed : listed.length >= 2 ? listed : ["", ""];
+    const typed = last(/^lot dates: Mfg (\d{2}\/\d{2}\/\d{4}), Expiry (\d{2}\/\d{2}\/\d{4})/);
+    const reused = log.some((l) => l.includes("already lists") && l.includes(lot));
+    const i = popText.indexOf(lot);
+    const listed = i >= 0 ? (popText.slice(i + lot.length, i + lot.length + 40).match(DATE_G) || []) : [];
+    if (reused && listed.length >= 2) [mfg, exp] = listed;          // an existing PACT lot keeps its own dates
+    else if (!reused && typed) [mfg, exp] = [typed[1], typed[2]];
   }
-  const added = win.map((t) => t.match(/Batch Numbers .* for (.+)$/)).find(Boolean) || null;
+  // full PACT product name, only when the robot's log line was not cut (it keeps 600 characters)
+  const added = popText.length < 600 ? popText.match(/Batch Numbers .* for (.+)$/) : null;
+  const qtyTyped = last(/^Qty typed: ([\d.,]+)/);
+  const ba = last(/^Batch Allocation = (.+)$/);
+  const nar = last(/^Narration typed, box shows '(.*)'$/);
   return {
-    product: (added ? added[1].trim() : "") || productOfJob(q.job_name), code, uom: /^[A-Za-z]{2,12}$/.test(uomWord) ? uomWord : "",
-    qty: lw ? lw[2] : (r.qty_typed as string | number | undefined), lot, mfg, exp,
-    batch_alloc: typeof r.batch_allocation === "string" ? r.batch_allocation : "",
-    narration: typeof r.narration === "string" ? r.narration : "",
+    product: (added ? added[1].trim() : "") || productOfJob(q.job_name), code: row ? row[1] : "", uom: row && row[2] ? row[2] : "",
+    qty: lw ? lw[2] : qtyTyped ? qtyTyped[1] : undefined, lot, mfg, exp,
+    batch_alloc: ba ? ba[1].trim() : "", narration: nar ? nar[1] : "",
   };
 }

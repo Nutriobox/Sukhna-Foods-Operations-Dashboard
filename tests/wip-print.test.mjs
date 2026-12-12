@@ -68,20 +68,30 @@ test("auto print only for robot posts after WIP print was turned on", () => {
   assert.equal(P.autoPrintable(row(), { ...s, enabled: false }), false);
 });
 
-test("robot result.json -> read-back (real shape of DASH-WIP-189)", () => {
-  const res = { ref: "DASH-WIP-189", mode: "save", writes: ["link info ok", "lot WP0085248 qty 100", "post"],
-    item: ["WP0085", "1", "CI", "Chilli", "Paneer", "Momos", "(32", "Gms/5C", "578.469300", "7472", "7,472.000000", "7,472.000000", "Pcs"],
-    qty_typed: "100", batch_allocation: "Batch 1", narration: "Entered by AI - DASH-WIP-189",
-    lot_window: ["Generate Batch Numbers", "Batch Number", "1", "WP0085248", "12/12/2026", "11/12/2027", "7,472.0000", "Added: Batch Numbers 7,472.0000 of 100.0000 for Chilli Paneer Momos (32 Gms/500 Gms) WIP"] };
+test("robot result.json -> read-back (real log of DASH-WIP-189)", () => {
+  const log = [
+    "06:54:43 PACT job code A003862",
+    "06:55:07 rows by stage: {\"Stage 1\": [[\"WP0085\", \"1\", \"CI\", \"Chilli\", \"Paneer\", \"Momos\", \"(32\", \"Gms/5C\", \"578.469300\", \"7472\", \"7,472.000000\", \"7,472.000000\", \"Pcs\"]]}",
+    "06:55:29 Batch Allocation = Batch 1",
+    "06:55:36 Narration typed, box shows 'Entered by AI - DASH-WIP-189'",
+    "06:55:36 lot dates: Mfg 12/12/2026, Expiry 18/12/2026 (+6 days)",
+    "06:55:39 Qty typed: 100",
+    "06:55:42 PACT pop-up after Qty: Generate Batch Numbers | Save Close | @Add Batch | Batch Number | Manufactu... | Expiry Date | Quantity | 1 | WP0085248 | 12/12/2026 | 11/12/2027 | 7,472.0000 | 0.00 | 2 | 3 | Added: Batch Numbers 7,472.0000 of 100.0000 for Chilli Paneer Momos (32 Gms/500 Gms) WIP",
+    "06:55:43 lot window already lists ['WP0085248']: using the latest, WP0085248 ((7472.0, 100.0))",
+  ];
+  const res = { ref: "DASH-WIP-189", mode: "save", writes: ["link info ok", "lot WP0085248 qty 100", "post"], log };
   const s = P.slipFromResult(res, row());
   assert.deepEqual(s, { product: "Chilli Paneer Momos (32 Gms/500 Gms) WIP", code: "WP0085", uom: "Pcs", qty: "100", lot: "WP0085248",
-    mfg: "12/12/2026", exp: "11/12/2027", batch_alloc: "Batch 1", narration: "Entered by AI - DASH-WIP-189" });
+    mfg: "12/12/2026", exp: "11/12/2027", batch_alloc: "Batch 1", narration: "Entered by AI - DASH-WIP-189" });   // reused lot keeps PACT's dates
   assert.equal(P.buildWipPrintData(row(), s).ready, true);
   assert.equal(P.slipFromResult({ ...res, writes: ["link info ok"] }, row()), null);              // that run did not post
   assert.equal(P.slipFromResult({ ...res, ref: "DASH-WIP-1" }, row()), null);
   assert.equal(P.slipFromResult({ ...res, mode: "check" }, row()), null);
-  const typed = P.slipFromResult({ ...res, lot_dates: { mfg: "12/12/2026", exp: "18/12/2026" } }, row());
-  assert.equal(typed.exp, "18/12/2026");                                                         // dates the robot typed win
-  const noLot = P.slipFromResult({ ...res, writes: ["link info ok", "post"], lot_window: null }, row());
-  assert.equal(noLot.lot, ""); assert.equal(noLot.qty, "100"); assert.equal(noLot.product, "CHILLI PANEER MOMOS (32 GMS/500 GMS)");
+  const fresh = P.slipFromResult({ ...res, log: log.slice(0, 6).concat("06:55:42 PACT pop-up after Qty: Generate Batch Numbers | Save Close") }, row());
+  assert.equal(fresh.mfg, "12/12/2026"); assert.equal(fresh.exp, "18/12/2026");                  // new lot: the dates the robot typed
+  assert.equal(fresh.product, "CHILLI PANEER MOMOS (32 GMS/500 GMS)");                           // no PACT name in the log: job name
+  const noLot = P.slipFromResult({ ...res, writes: ["link info ok", "post"] }, row());
+  assert.equal(noLot.lot, ""); assert.equal(noLot.mfg, ""); assert.equal(noLot.qty, "100");
+  const cut = P.slipFromResult({ ...res, log: [log[6].replace("Generate", "G".repeat(600))] }, row());
+  assert.equal(cut.product, "CHILLI PANEER MOMOS (32 GMS/500 GMS)");                             // cut log line is not trusted for the name
 });
