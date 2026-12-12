@@ -72,15 +72,28 @@ class Pure(unittest.TestCase):
 
     def test_wip_reads_only_stage_1_fg_reads_all(self):
         import fg_desktop as FD
-        saved = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY", "Stop", "WRITES")}
+        saved = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY", "LOT_REUSE_LISTED", "Stop", "WRITES")}
         try:
             self.assertIsNone(FD.STAGE_ONLY)
+            self.assertFalse(FD.LOT_REUSE_LISTED)
             W.fd()
             self.assertEqual(FD.STAGE_ONLY, "Stage 1")
+            self.assertTrue(FD.LOT_REUSE_LISTED)
             self.assertEqual(FD.stage_key("Stage I"), FD.stage_key(FD.STAGE_ONLY))
         finally:
             for k, v in saved.items():
                 setattr(FD, k, v)
+
+    def test_listed_lots_wip_rows_only(self):
+        import fg_desktop as FD
+        qh = {"x": 400, "y": 100, "w": 60, "h": 14}
+        wd = lambda t, y, x=120: {"text": t, "x": x, "y": y, "w": 80, "h": 14}
+        # 2026-12-12 DASH-WIP-189 lot window: one row WP0085247 under the header
+        words = [wd("Batch", 100), wd("Quantity", 100, 400), wd("WP0085247", 130), wd("12/12/2026", 130, 220),
+                 wd("7,472.0000", 130, 400), wd("2", 150, 20), wd("WP0085301", 170)]
+        self.assertEqual([t for t, _ in FD.listed_lots(words, qh)], ["WP0085247", "WP0085301"])
+        self.assertEqual(FD.listed_lots([wd("WP0085247", 60)], qh), [])        # above the grid (box)
+        self.assertEqual(FD.listed_lots([wd("FN0069/05122601", 130)], qh), [])  # FG lot: not this path
 
     def test_rfp_doc(self):
         self.assertEqual(W.rfp_doc("26-27/10716"), "RFP-26-27/10716")

@@ -1548,6 +1548,84 @@ def pick_existing_lot(dlg, lot, st, out_dir, log):
     return s3
 
 
+LOT_REUSE_LISTED = False   # WIP robot: lots already listed -> the latest one is used, no new lot
+LISTED_LOT_RE = r"[A-Z]{1,4}[0-9]{5,}"   # a WIP lot in the lot window grid, e.g. WP0085247
+
+
+def listed_lots(words, qh):
+    """Pure, tested. Lot window OCR words + its 'Quantity' header word -> the lot numbers listed in
+    the grid (below the header), top to bottom, as [(text, word)]. FG lot numbers (FN0069/...) are
+    not matched (FG keeps save_lot)."""
+    out = []
+    for wd in words or []:
+        t = re.sub(r"\s+", "", str(wd.get("text") or "")).upper()
+        if wd["y"] > qh["y"] + qh["h"] and re.fullmatch(LISTED_LOT_RE, t):
+            out.append((t, wd))
+    return sorted(out, key=lambda p: p[1]["y"])
+
+
+def use_listed_lot(w, dlg, qty, out_dir, log, really):
+    """WIP lot window (same rule as lotDialog in wip_post.js, owner 2026-12-04: "Save & Add, or if a
+    batch exists, the latest batch is taken"). 2026-12-12 DASH-WIP-189: PACT had already made lot
+    WP0085247 at Link Info Ok and listed it, so no Manufactury Date box was shown. None when no lot
+    is listed (then the dates + Save & Add path runs); else the latest listed lot gets Quantity = Y of
+    "Added: Batch Numbers X of Y" and the window's Save is pressed. Dates of that lot are PACT's own."""
+    st = lot_read(dlg)
+    lots = listed_lots([wd for l in st["lines"] for wd in l["words"]], st["qty_header"])
+    if not lots:
+        return None
+    lot, wd = lots[-1]
+    counts = lot_counts(dlg, st)
+    need = (counts or (None, None))[1]
+    res = {"lot": lot, "listed": [t for t, _ in lots], "counts_before": counts, "reused_lot": True}
+    log("lot window already lists %s: using the latest, %s (%s)" % ([t for t, _ in lots], lot, counts))
+    if not need or abs(need - float(qty)) > 1e-6:
+        raise Stop("lot window: 'Added: Batch Numbers X of Y' read as %s, expected Y = challan qty %s (nothing posted)" % (counts, qty))
+    if not really:
+        D.shot(os.path.join(out_dir, "8d-lot-window-checked.jpg"), st["R"])
+        res["note"] = "no-save check: would set lot %s Quantity to %g and press Save" % (lot, need)
+        return res
+    qh = st["qty_header"]
+    qx, ry = qh["x"] + qh["w"] / 2, wd["y"] + wd["h"] / 2
+    done, now = False, None
+    for tries in range(1, 4):
+        if tries == 2:
+            D.click(qx, ry, double=True)
+        else:
+            D.click(qx, ry)
+        time.sleep(0.5 * tries)
+        if tries == 3:
+            D.keys("{F2}"); time.sleep(0.3)
+        paste("%g" % need) if tries == 1 else D.keys("^a" + "%g" % need)
+        time.sleep(0.2)
+        D.keys("{TAB}"); nap(1.0)
+        now = lot_counts(dlg)
+        log("lot %s Quantity try %d: note %s" % (lot, tries, now))
+        if now and now[0] == need and now[1] == need:
+            done = True
+            break
+    D.shot(os.path.join(out_dir, "8f-lot-qty-set.jpg"), dlg.rectangle())
+    if not done:
+        raise Stop("lot %s: Quantity not set to %g (note %s); receipt NOT posted" % (lot, need, now))
+    st3 = lot_read(dlg)
+    if not st3["save"]:
+        raise Stop("lot window: Save not read after the Quantity (receipt not posted)")
+    press(*st3["save"], label="Save")
+    WRITES.append("lot %s qty %g" % (lot, need))
+    log("lot window Save pressed (lot %s, Quantity %g)" % (lot, need))
+    for _ in range(40):
+        nap(0.5)
+        ds = D.dialogs(w)
+        if not ds:
+            break
+        if len(ds) > 1:
+            answer_message(w, log, out_dir, "8g-lot-save-message.jpg")
+    if D.dialogs(w):
+        raise Stop("lot window still open after its Save (receipt not posted)")
+    res.update(qty_set=need, saved=True)
+    return res
+
+
 def save_lot(w, dlg, qty, out_dir, log, really):
     """Lot window after the dates (same steps as lotDialog in wip_post.js for FG):
     no lot listed yet -> Batch Number box must be an FG lot number -> Save & Add (creates the lot
@@ -2235,10 +2313,15 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None, cells=None):
     lines = D.ocr_rect(R)
     res["lot_window"] = [l["text"] for l in lines]
     log("PACT pop-up after Qty: " + " | ".join(res["lot_window"])[:600])
-    if dates:
-        res["lot_dates"] = fill_lot_dates(dlg[0], lines, dates, out_dir, log)
+    listed = use_listed_lot(w, dlg[0], qty, out_dir, log, really=save) if (LOT_REUSE_LISTED and save is not None) else None
+    if listed is not None:
+        res["lot_save"] = listed
+    else:
+        if dates:
+            res["lot_dates"] = fill_lot_dates(dlg[0], lines, dates, out_dir, log)
+        if save is not None:
+            res["lot_save"] = save_lot(w, dlg[0], qty, out_dir, log, really=save)
     if save is not None:
-        res["lot_save"] = save_lot(w, dlg[0], qty, out_dir, log, really=save)
         if save:
             nap(1.0)
             D.shot(os.path.join(out_dir, "9-form-after-lot-saved.jpg"), w.rectangle())
