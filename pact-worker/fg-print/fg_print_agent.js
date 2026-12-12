@@ -172,7 +172,7 @@ async function api(method, query, body) {
 }
 
 const PC = (envVal('FG_PRINT_PC') || os.hostname() || 'unnamed PC').trim();
-let lastStandby = null;
+let lastStandby;   // undefined: the first answer is always logged (ACTIVE or STANDBY)
 
 async function tick() {
   const d = await api('GET', '?agent=jobs&pc=' + encodeURIComponent(PC));
