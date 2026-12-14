@@ -1070,7 +1070,7 @@
       + 'Batches are from PACT Process Flow (read-only). '
       + (ro ? 'Past date &mdash; batches already punched in PACT are read-only; the others can still be entered. ' : '')
       + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready (more than Ideal is allowed as excess), then <b>Submit &amp; Print</b>. '
-      + 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. '
+      + (WK === 'sp' ? 'A batch already in PACT can still take <b>extra</b> challans; they are listed under Punched and count once they are in PACT. ' : 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. ')
       + (WK === 'sp'
         ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = only what is in PACT: the carton job&rsquo;s Stock Secondary Packing vouchers (SSP), read from the PACT Process Flow report. A Challan entered here shows in Punched once its SSP is in PACT. <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
         : WK === 'fg'
