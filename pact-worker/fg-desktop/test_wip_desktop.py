@@ -137,7 +137,7 @@ class Pure(unittest.TestCase):
 
     def test_wip_reads_only_stage_1_fg_reads_all(self):
         import fg_desktop as FD
-        saved = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY", "LOT_REUSE_LISTED", "NEW_DRAFT_DONE", "Stop", "WRITES", "FG_GRID_COLS")}
+        saved = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY", "LOT_REUSE_LISTED", "NEW_DRAFT_DONE", "Stop", "WRITES", "FG_GRID_COLS", "_grid_parts")}
         try:
             self.assertIsNone(FD.STAGE_ONLY)
             self.assertFalse(FD.LOT_REUSE_LISTED)
@@ -222,7 +222,10 @@ class _El:
         import types
         return types.SimpleNamespace(left=self.left, top=self.top)
 
-    def children(self): return list(self.kids)
+    def children(self):
+        if self.dead:                                            # a part PACT has thrown away answers nothing
+            raise RuntimeError("element not available")
+        return list(self.kids)
 
     def parent(self): return self.par
 
@@ -277,7 +280,7 @@ class FastReads(unittest.TestCase):
         self.FD = FD
         self.keep = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY",
                                                   "LOT_REUSE_LISTED", "NEW_DRAFT_DONE", "Stop", "WRITES", "FG_GRID_COLS",
-                                                  "line_one_empty")}
+                                                  "line_one_empty", "_grid_parts", "line_one")}
         FD._FG_GRID.clear()
 
     def tearDown(self):
@@ -429,12 +432,13 @@ class FastReads(unittest.TestCase):
     def test_test_run_times_one_read_each_way_and_leaves_nothing_remembered(self):
         FD = self.FD
         W.fd()
+        fast = FD._grid_parts
         w, grid = wip_screen()
         t = [0.0]
         plain = FD.line_one
 
-        def slow_line_one(win):                                  # whole window 12 s, remembered grid 0.5 s
-            t[0] += 0.5 if id(win) in FD._FG_GRID else 12.0
+        def slow_line_one(win):                # whole window 13.2 s, grid searched 9.5 s, rows directly 1.5 s
+            t[0] += 13.2 if id(win) not in FD._FG_GRID else (1.5 if FD._grid_parts is fast else 9.5)
             return plain(win)
         FD.line_one = slow_line_one
         logs = []
@@ -442,18 +446,138 @@ class FastReads(unittest.TestCase):
             out = W.read_speed_probe(FD, w, logs.append, clock=lambda: t[0])
         finally:
             FD.line_one = plain
-        self.assertEqual(out, {"whole_s": 12.0, "remembered": True, "direct_s": 0.5, "same": True})
-        self.assertIn("whole PACT window 12.0 s, remembered grid 0.5 s (same values)", logs[-1])
+        self.assertEqual(out, {"whole_s": 13.2, "remembered": True, "grid_s": 9.5, "direct_s": 1.5, "direct": True, "same": True})
+        self.assertIn("whole PACT window 13.2 s, remembered grid searched 9.5 s, its rows read directly 1.5 s (same values)", logs[-2])
+        self.assertEqual(logs[-1], "lines grid parts: DataGridColumnHeadersPresenter (20), DataGridRowsPresenter (1)")
         self.assertEqual(FD._FG_GRID, {})
+        self.assertIs(FD._grid_parts, fast)                      # left as the run had it
         # a form whose line 1 cannot be read: said in the log, never an error
         dead_w = _El("Window", "Window"); dead_w.dead = True
         self.assertEqual(W.read_speed_probe(FD, dead_w, logs.append), {})
         self.assertIn("not done", logs[-1])
+        self.assertIs(FD._grid_parts, fast)
         # no rows on the form: timed, not remembered
         empty_w, empty_grid = wip_screen()
         rows_part(empty_grid).kids = []
         out = W.read_speed_probe(FD, empty_w, logs.append, clock=lambda: 0.0)
         self.assertEqual(out, {"whole_s": 0.0, "remembered": False})
+
+    def test_rows_of_the_remembered_grid_are_read_directly_not_searched(self):
+        # test run 2026-12-14 16:06: whole window 13.2 s, remembered grid (searched) still 9.5 s
+        FD = self.FD
+        W.fd()
+        w, grid = wip_screen()
+        line, cells = self.first_read(w)
+        self.assertTrue(self.remembered)
+        self.assertEqual(grid.scans, 0)                          # the grid was never searched whole
+        for _ in range(4):
+            again, _c = FD.line_one(w)
+            self.assertEqual(again, line)
+            self.assertEqual(FD._grid_parts.last, "direct")
+        self.assertEqual((w.scans, grid.scans), (2, 0))
+        cells["Qty"].text = "192"                                # still read live from PACT
+        self.assertEqual(FD.line_one(w)[0]["Qty"], "192")
+        # the same read with the FG step's own search gives the same line (two searches of the grid)
+        FD._grid_parts = FD._grid_parts.plain
+        self.assertEqual(FD.line_one(w)[0], dict(line, Qty="192"))
+        self.assertEqual(grid.scans, 2)
+
+    def test_direct_read_is_only_for_a_grid_built_as_expected(self):
+        FD = self.FD
+        W.fd()
+        fast = FD._grid_parts
+        w, grid = wip_screen()
+        line, _ = self.first_read(w)
+        # the PACT window itself: always the FG step's own search
+        heads, rows = fast(w)
+        self.assertEqual(fast.last, "search")
+        self.assertEqual(len(rows), 1)
+        # rows directly in the grid (no rows presenter): search, same line
+        flat_w, flat_grid = wip_screen(flat=True)
+        self.assertEqual(FD.line_one(flat_w)[0], line)
+        FD.line_one(flat_w)
+        self.assertEqual(fast.last, "search")
+        self.assertGreater(flat_grid.scans, 0)
+        # headers one level deeper than expected: search, same line
+        deep_w, deep_grid = wip_screen()
+        hp = next(k for k in deep_grid.kids if k.element_info.class_name == "DataGridColumnHeadersPresenter")
+        hp.kids = [_El("Custom", "Extra", kids=hp.kids)]
+        self.assertEqual(FD.line_one(deep_w)[0], line)
+        # no rows (PACT cleared the form): search says the same, line 1 is blank
+        rows_part(grid).kids = []
+        self.assertTrue(FD.line_one_empty(w))
+        self.assertEqual(fast.last, "search")
+        # a part that cannot be asked: search
+        class Broken:
+            element_info = type("E", (), {"class_name": "DataGrid"})()
+            def children(self): raise RuntimeError("element not available")
+            def descendants(self, control_type=None): return []
+        self.assertEqual(fast(Broken()), ([], []))
+        self.assertEqual(fast.last, "search")
+
+    def test_wip_way_is_set_once_and_fg_keeps_its_own(self):
+        FD = self.FD
+        own = self.keep["_grid_parts"]
+        self.assertFalse(hasattr(own, "plain"))                  # FG: the step's own function
+        W.fd()
+        first = FD._grid_parts
+        self.assertIs(first.plain, own)
+        W.fd(); W.fd()
+        self.assertIs(FD._grid_parts.plain, own)                 # never a reader around a reader
+
+    def test_real_run_uses_the_new_read_only_after_it_matched_the_old_read(self):
+        FD = self.FD
+        W.fd()
+        w, grid = wip_screen()
+        line, cells = self.first_read(w)
+        logs = []
+        self.assertTrue(W.check_direct_read(FD, w, line, logs.append, first_s=13.2, clock=lambda: 0.0))
+        self.assertIn("same line; read this way from now on", logs[-1])
+        self.assertIn("rows read directly", logs[-1])
+        self.assertIn(id(w), FD._FG_GRID)
+        # a cell PACT filled in between the two reads is fine, and said
+        cells["Qty"].text = "5"
+        self.assertTrue(W.check_direct_read(FD, w, line, logs.append))
+        self.assertIn("filled in meanwhile: Qty '4,461' -> '5'", logs[-1])
+
+    def test_real_run_goes_back_to_the_old_way_when_the_new_read_differs(self):
+        FD = self.FD
+        own = self.keep["_grid_parts"]
+        for spoil in ("code", "columns", "error", "forgotten"):
+            FD._FG_GRID.clear()
+            W.fd()
+            w, grid = wip_screen()
+            line, cells = self.first_read(w)
+            want = dict(line)
+            if spoil == "code":
+                want["Product Code"] = "WP9999"                  # the whole-window read saw another item
+            elif spoil == "columns":
+                want["Stages"] = ""                              # other columns than the grid has
+            elif spoil == "error":
+                keep_line_one = FD.line_one
+                FD.line_one = lambda win: (_ for _ in ()).throw(RuntimeError("element not available"))
+            elif spoil == "forgotten":
+                FD._FG_GRID.clear()
+            logs = []
+            try:
+                self.assertFalse(W.check_direct_read(FD, w, want, logs.append), spoil)
+            finally:
+                if spoil == "error":
+                    FD.line_one = keep_line_one
+            self.assertIn("as before", logs[-1])
+            self.assertEqual(FD._FG_GRID, {})
+            self.assertIs(FD._grid_parts, own)
+            # ... and for the rest of the run nothing is remembered again, whatever the screen
+            for screen in (w, wip_screen(flat=True)[0]):
+                before = screen.scans
+                got, c = FD.line_one(screen)
+                self.assertEqual(got["Product Code"], "WP0301")
+                self.assertEqual(screen.scans, before + 2)       # the whole window, as before
+                self.assertFalse(W.remember_grid(FD, screen, c, lambda m: None))
+                self.assertEqual(FD._FG_GRID, {})
+        W.fd()                                                   # the next run starts with the new ways again
+        self.assertEqual(FD.FG_GRID_COLS, W.WIP_GRID_COLS)
+        self.assertTrue(hasattr(FD._grid_parts, "plain"))
 
     def _reader(self, answers):
         """blank_reader over a pretend FD: answers(n, grid remembered?) -> what line_one_empty says."""
