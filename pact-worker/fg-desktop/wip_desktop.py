@@ -428,6 +428,74 @@ def read_speed_probe(FD, w, log, clock=time.time):
     return out
 
 
+# Owner 2026-12-14 "WIP must finish in 2 minutes ... no fixed waits and fewer screen reads. Keep safety checks".
+# DASH-WIP-234: the Qty step took 88 s of 270. The FG step waits 10 s for a lot window, and when none comes
+# and line 1 already shows the challan qty it types 0, waits 6 s, types the qty again and waits 10 s more
+# (an FG rule of 2026-12-09, to make PACT open the lot window; PACT makes the WIP lot at Link Info Ok).
+# In all 7 past WIP runs with a lot window it was read 2-4 s after the Qty (that includes a 1.5 s pause
+# and the reading), so it is up within about a second.
+LOT_WAIT_S = 5
+
+
+def set_qty_wip(FD, w, qty, out_dir, log, dates=None, cells=None):
+    """Tested. Line 1 Qty = challan qty, for the WIP form. Typed exactly as the FG step types it (click,
+    F2, paste, Tab). Then:
+    - a pop-up: PACT's lot window, handled by the FG step's own lot functions, in the same order;
+    - no pop-up within LOT_WAIT_S and line 1 shows the challan qty: done, nothing is typed again;
+    - anything else: the FG step from its start, exactly as before.
+    Post is still refused by pre_post_problem unless line 1 Qty is the challan qty."""
+    D = FD.D
+    q = "%g" % float(qty)
+    try:
+        if not (cells and "Qty" in cells and cells["Qty"].rectangle().width() > 0):
+            cells = None
+    except Exception:
+        cells = None
+    if cells is None:
+        _, cells = FD.line_one(w)
+    if not cells or "Qty" not in cells:
+        raise Stop("FG grid line 1 / Qty cell not found")
+    l, t, r, b = FD._rect(cells["Qty"])
+    D.click((l + r) / 2, (t + b) / 2); FD.nap(0.5)
+    D.keys("{F2}"); time.sleep(0.3)
+    FD.paste(q); time.sleep(0.2)
+    D.keys("{TAB}")
+    log("Qty typed: " + q)
+    dlg = D.wait_until(lambda: D.dialogs(w), LOT_WAIT_S)
+    if not dlg:
+        line, _ = FD.line_one(w)
+        dlg = D.dialogs(w)                                   # a window that came up during the read
+        if not dlg:
+            if FD.qty_same((line or {}).get("Qty"), q):
+                D.shot(os.path.join(out_dir, "8-after-qty-no-lot-window.jpg"), w.rectangle())
+                log("no lot window after Qty; line 1 shows the challan qty %r: nothing typed again; line: %s"
+                    % ((line or {}).get("Qty"), json.dumps(line)[:400]))
+                return {"qty_typed": q, "lot_window": None, "line": line}
+            log("no lot window after Qty and line 1 Qty shows %r, not %s: the Qty step is done the long way, as before"
+                % ((line or {}).get("Qty"), q))
+            return FD.set_qty_and_lot(w, qty, out_dir, log, dates=dates, save=True, cells=None)
+    res = {"qty_typed": q}
+    FD.nap(1.5)
+    R = dlg[0].rectangle()
+    D.shot(os.path.join(out_dir, "8-lot-window.jpg"), w.rectangle())
+    D.shot(os.path.join(out_dir, "8b-lot-window-close-up.jpg"), R)
+    lines = D.ocr_rect(R)
+    res["lot_window"] = [x["text"] for x in lines]
+    log("PACT pop-up after Qty: " + " | ".join(res["lot_window"])[:600])
+    listed = FD.use_listed_lot(w, dlg[0], qty, out_dir, log, really=True) if FD.LOT_REUSE_LISTED else None
+    if listed is not None:
+        res["lot_save"] = listed
+    else:
+        if dates:
+            res["lot_dates"] = FD.fill_lot_dates(dlg[0], lines, dates, out_dir, log)
+        res["lot_save"] = FD.save_lot(w, dlg[0], qty, out_dir, log, really=True)
+    FD.nap(1.0)
+    D.shot(os.path.join(out_dir, "9-form-after-lot-saved.jpg"), w.rectangle())
+    res["line"], _ = FD.line_one(w)
+    log("line 1 after the lot: " + json.dumps(res["line"])[:400])
+    return res
+
+
 def blank_reader(FD, log, clock=time.time):
     """Tested. FD.line_one_empty for the WIP wait after Post. "Blank" still needs what it needed before
     (post_receipt: line 1 blank twice in a row AND the next Doc No); this only decides where line 1 is
@@ -633,7 +701,7 @@ def run_pact(row, mode, out_dir, log):
         res["narration"] = FD.set_narration(w, row["ref"], out_dir, log)
         dates = lot_dates(row.get("production_date"))
         log("lot dates: Mfg %s, Expiry %s (+%d days)" % (dates[0], dates[1], WIP_EXPIRY_DAYS))
-        res.update(FD.set_qty_and_lot(w, row.get("qty"), out_dir, log, dates=dates, save=True, cells=cells))
+        res.update(set_qty_wip(FD, w, row.get("qty"), out_dir, log, dates=dates, cells=cells))
         res["overhead"] = set_overhead(FD, w, log)
         uc = FD.click_unitcost(w, out_dir, log)
         res["unitcost"] = uc

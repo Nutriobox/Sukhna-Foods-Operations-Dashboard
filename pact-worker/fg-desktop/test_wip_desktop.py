@@ -761,6 +761,113 @@ class FastReads(unittest.TestCase):
         self.assertIs(again.plain, plain)
 
 
+class QtyStep(unittest.TestCase):
+    """Owner 2026-12-14 "WIP must finish in 2 minutes": the Qty step without the 0-then-qty detour.
+    In 16 of 16 past WIP runs with no lot window the detour changed nothing; in the 7 runs with a lot
+    window it was up right after the first typing."""
+
+    def make(self, shows="176", window_at=None, late_window=False, listed={"saved": True, "lot": "L1"}):
+        import types
+        ev, logs = [], []
+        state = {"waits": 0, "reads": 0}
+        cell = types.SimpleNamespace(rectangle=lambda: types.SimpleNamespace(width=lambda: 60, left=10, top=20, right=70, bottom=40))
+        win = types.SimpleNamespace(rectangle=lambda: (0, 0, 9, 9))
+        dlg = types.SimpleNamespace(rectangle=lambda: (1, 1, 5, 5))
+
+        def dialogs(w):
+            if window_at == "first" or (late_window and state["reads"] >= 1):
+                return [dlg]
+            return []
+
+        def wait_until(fn, secs):
+            state["waits"] += 1
+            ev.append(("wait", secs))
+            return fn()
+
+        def line_one(w):
+            state["reads"] += 1
+            ev.append(("read",))
+            return {"Product Code": "WP0310", "Qty": shows}, {"Qty": cell}
+        D = types.SimpleNamespace(click=lambda *a, **k: ev.append(("click",) + a), keys=lambda k: ev.append(("keys", k)),
+                                  wait_until=wait_until, dialogs=dialogs, shot=lambda *a: None,
+                                  ocr_rect=lambda R: [{"text": "Generate Batch Numbers"}])
+        FD = types.SimpleNamespace(
+            D=D, line_one=line_one, nap=lambda s: None, paste=lambda t: ev.append(("paste", t)),
+            _rect=lambda c: (10, 20, 70, 40), LOT_REUSE_LISTED=True,
+            qty_same=lambda shown, q: str(shown).replace(",", "") not in ("", "None") and float(str(shown).replace(",", "")) == float(q),
+            use_listed_lot=lambda w, d, qty, out, log, really: ev.append(("listed", really)) or listed,
+            fill_lot_dates=lambda d, lines, dates, out, log: ev.append(("dates", dates)) or {"ok": True},
+            save_lot=lambda w, d, qty, out, log, really: ev.append(("save_lot", really)) or {"saved": True, "lot": "NEW"},
+            set_qty_and_lot=lambda w, qty, out, log, dates=None, save=None, cells=None: ev.append(("long way", save, cells)) or {"qty_typed": "x", "long": True})
+        return FD, win, {"Qty": cell}, ev, logs
+
+    def run_step(self, FD, win, cells, logs, qty=176, dates=("14/12/2026", "20/12/2026")):
+        keep = W.time.sleep
+        W.time.sleep = lambda s: None
+        try:
+            return W.set_qty_wip(FD, win, qty, "out", logs.append, dates=dates, cells=cells)
+        finally:
+            W.time.sleep = keep
+
+    def test_no_lot_window_and_the_qty_is_there_nothing_is_typed_again(self):
+        FD, win, cells, ev, logs = self.make(shows="176")
+        res = self.run_step(FD, win, cells, logs)
+        self.assertEqual(res, {"qty_typed": "176", "lot_window": None, "line": {"Product Code": "WP0310", "Qty": "176"}})
+        self.assertEqual([e for e in ev if e[0] in ("keys", "paste")], [("keys", "{F2}"), ("paste", "176"), ("keys", "{TAB}")])
+        self.assertEqual([e for e in ev if e[0] == "wait"], [("wait", W.LOT_WAIT_S)])     # one wait, not 10 + 6 + 10 s
+        self.assertEqual(len([e for e in ev if e[0] == "read"]), 1)                       # one read, not four
+        self.assertFalse(any(e[0] in ("long way", "listed", "save_lot") for e in ev))
+        self.assertIn("nothing typed again", logs[-1])
+        # what the run then asks before Post: allowed only because line 1 shows the challan qty
+        import fg_desktop as FDreal
+        self.assertIsNone(FDreal.pre_post_problem(res["line"], res.get("lot_save"), 176, no_lot_window=True))
+        self.assertIn("not the challan qty", FDreal.pre_post_problem(res["line"], None, 192, no_lot_window=True))
+
+    def test_qty_that_did_not_take_goes_the_long_way_as_before(self):
+        for shows in ("3,912", "", None):
+            FD, win, cells, ev, logs = self.make(shows=shows)
+            res = self.run_step(FD, win, cells, logs)
+            self.assertEqual(res, {"qty_typed": "x", "long": True})
+            self.assertEqual(ev[-1], ("long way", True, None))       # the FG step from its start, with saving
+            self.assertIn("the long way, as before", logs[-1])
+
+    def test_lot_window_is_handled_by_the_fg_steps_own_lot_functions(self):
+        FD, win, cells, ev, logs = self.make(window_at="first")
+        res = self.run_step(FD, win, cells, logs)
+        self.assertEqual(res["lot_save"], {"saved": True, "lot": "L1"})
+        self.assertEqual(res["lot_window"], ["Generate Batch Numbers"])
+        self.assertEqual([e for e in ev if e[0] in ("listed", "dates", "save_lot", "long way")], [("listed", True)])
+        self.assertEqual(ev[-1], ("read",))                           # line 1 read after the lot, as before
+        # no lot listed: dates, then the lot window's own save, in that order
+        FD, win, cells, ev, logs = self.make(window_at="first", listed=None)
+        res = self.run_step(FD, win, cells, logs)
+        self.assertEqual([e for e in ev if e[0] in ("listed", "dates", "save_lot")],
+                         [("listed", True), ("dates", ("14/12/2026", "20/12/2026")), ("save_lot", True)])
+        self.assertEqual(res["lot_save"], {"saved": True, "lot": "NEW"})
+
+    def test_lot_window_that_comes_up_during_the_read_is_not_missed(self):
+        FD, win, cells, ev, logs = self.make(late_window=True)
+        res = self.run_step(FD, win, cells, logs)
+        self.assertEqual(res["lot_save"], {"saved": True, "lot": "L1"})
+        self.assertFalse(any(e[0] == "long way" for e in ev))
+
+    def test_no_qty_cell_stops_before_anything_is_typed(self):
+        FD, win, cells, ev, logs = self.make()
+        FD.line_one = lambda w: ({}, None)
+        with self.assertRaises(W.Stop):
+            self.run_step(FD, win, None, logs)
+        self.assertEqual(ev, [])
+
+    def test_the_real_run_uses_this_step_and_fg_keeps_its_own(self):
+        import inspect
+        import fg_desktop as FDreal
+        src = inspect.getsource(W.run_pact)
+        self.assertIn("set_qty_wip(FD, w, row.get(\"qty\")", src)
+        self.assertIn("typing 0, then", inspect.getsource(FDreal.set_qty_and_lot))      # FG step untouched
+        self.assertLessEqual(W.LOT_WAIT_S, 10)
+        self.assertGreaterEqual(W.LOT_WAIT_S, 4)
+
+
 class FakeAgent:
     """wip_agent stand-in: records claims / finishes; the real process() rules are tested in tests/test_wip_agent.py."""
     FG, QUEUE = False, "wip_pact_queue"
