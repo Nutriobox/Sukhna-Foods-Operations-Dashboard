@@ -151,6 +151,68 @@ WIP_GRID_COLS = ("Product Code", "Qty", "BatchNo", "Yield Diff")
 # this long after the first look, it may be the old draft's grid: from then on the whole window is read
 # every time, exactly as before 2026-12-14.
 BLANK_RECHECK_S = 20
+# 2026-12-14 DASH-WIP-232 (first challan with WIP_GRID_COLS, 279 s, log "lines grid NOT remembered"): on the
+# WIP form the rows of the lines grid are not directly inside the grid. Explore 2026-12-12 05:11 lists
+# DataGrid "GrdBody" > DataGridColumnHeadersPresenter (the column headers) and DataGrid > Custom
+# "PART_RowsPresenter" (DataGridRowsPresenter) > DataGridRow. The FG step looks for the column headers in
+# the row's parent only, finds none there, and so never remembers the grid. remember_grid looks a few
+# levels higher, for the DataGrid itself.
+GRID_UP = 5
+
+
+def remember_grid(FD, w, cells, log):
+    """Tested. After a read of line 1 (cells = its cells): remember the lines grid they sit in, so the
+    next reads search that grid and not the whole PACT window. Only a DataGrid with the WIP lines columns
+    (WIP_GRID_COLS) is remembered, never the window or another part. Read only; True when remembered.
+    Any problem = not remembered = line 1 is read from the whole window, exactly as before."""
+    if id(w) in FD._FG_GRID:
+        return True
+    seen = []
+    try:
+        el = next(iter((cells or {}).values()), None)
+        if el is None:
+            log("lines grid NOT remembered: line 1 has no cells to start from (whole window is read, as before)")
+            return False
+        el = el.parent()                                   # the row of line 1
+        for _ in range(GRID_UP):
+            el = el.parent() if el is not None else None
+            if el is None:
+                break
+            cls = el.element_info.class_name or "?"
+            seen.append(cls)
+            if cls == "DataGrid" and FD.is_fg_grid_heads([t for _, t in FD._grid_parts(el)[0]]):
+                FD._FG_GRID[id(w)] = el
+                return True
+    except Exception as e:
+        seen.append("error %r" % (e,))
+    log("lines grid NOT remembered: above the row of line 1 are %s (whole window is read, as before)" % (" > ".join(seen) or "nothing"))
+    return False
+
+
+def read_speed_probe(FD, w, log, clock=time.time):
+    """Tested. Test run only, read only: how long one read of line 1 takes from the whole PACT window and
+    from the remembered grid, so the speed-up can be seen without posting a challan. Never stops a run."""
+    out = {}
+    try:
+        FD._FG_GRID.pop(id(w), None)
+        t = clock()
+        line, cells = FD.line_one(w)
+        out["whole_s"] = round(clock() - t, 1)
+        out["remembered"] = remember_grid(FD, w, cells, log)
+        if out["remembered"]:
+            t = clock()
+            again, _ = FD.line_one(w)
+            out["direct_s"] = round(clock() - t, 1)
+            out["same"] = again == line
+            log("line 1 read timing: whole PACT window %.1f s, remembered grid %.1f s (%s)"
+                % (out["whole_s"], out["direct_s"], "same values" if out["same"] else "VALUES DIFFER: %r / %r" % (line, again)))
+        else:
+            log("line 1 read timing: whole PACT window %.1f s; the grid was not remembered" % out["whole_s"])
+    except Exception as e:
+        log("line 1 read timing not done: %r" % (e,))
+    finally:
+        FD._FG_GRID.pop(id(w), None)
+    return out
 
 
 def blank_reader(FD, log, clock=time.time):
@@ -315,6 +377,7 @@ def run_pact(row, mode, out_dir, log):
              "TEST RUN: nothing will be saved in PACT.") + " Challan %s, job %s, batch %s, qty %s"
             % (row.get("ref"), row.get("job_name"), row.get("batch"), row.get("qty")))
         w = D.pact_window()
+        FD._FG_GRID.clear()                  # a run never starts with a grid remembered by an earlier run
         res["window"] = show_pact(w, FD.nap, log)
         if D.dialogs(w):
             t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
@@ -335,6 +398,7 @@ def run_pact(row, mode, out_dir, log):
         li = FD.link_info(w, dlg, out_dir, log)
         res.update(stage=li["stage"], item=li["item"], by_stage=li["by_stage"])
         if not really:
+            res["read_speed"] = read_speed_probe(FD, w, log)   # read only; nothing typed or clicked
             res.update(ok=True, status="checked",
                        note="test run: job found, Link Info Stage 1 item %s ticked, then Close; nothing saved"
                        % (li["item"][0] if li.get("item") else "?"))
@@ -344,10 +408,12 @@ def run_pact(row, mode, out_dir, log):
         WRITES.append("link info ok")   # may have made the WIP lot record (SetQuickBatch)
         FD.nap(2.0)
         D.shot(os.path.join(out_dir, "6-form-after-link-info.jpg"), w.rectangle())
+        t_read = time.time()
         res["line_after_link_info"], cells = FD.line_one(w)
-        res["grid_remembered"] = id(w) in FD._FG_GRID
-        log("lines grid remembered: line 1 is read directly from now on" if res["grid_remembered"] else
-            "lines grid NOT remembered: line 1 is read from the whole window (slow, as before)")
+        t_read = time.time() - t_read
+        res["grid_remembered"] = remember_grid(FD, w, cells, log)
+        if res["grid_remembered"]:
+            log("lines grid remembered (first read took %.1f s): line 1 is read directly from now on" % t_read)
         res["batch_allocation"] = FD.set_batch_allocation(w, row.get("batch") or 1, out_dir, log)
         res["narration"] = FD.set_narration(w, row["ref"], out_dir, log)
         dates = lot_dates(row.get("production_date"))
