@@ -1080,7 +1080,7 @@
       + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready (more than Ideal is allowed as excess), then <b>Submit &amp; Print</b>. '
       + (WK === 'sp' ? 'A batch already in PACT can still take <b>extra</b> challans; they are listed under Punched and count once they are in PACT. ' : 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. ')
       + (WK === 'sp'
-        ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = only what is in PACT: the carton job&rsquo;s Stock Secondary Packing vouchers (SSP), read from the PACT Process Flow report. A Challan entered here shows in Punched once its SSP is in PACT. <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
+        ? '<b>Ideal Packing</b> = the cartons planned for the carton job: the number written in its PACT job name (&ldquo;24 Carton Secondry&rdquo; = 24). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = only what is in PACT: the carton job&rsquo;s Stock Secondary Packing vouchers (SSP), read from the PACT Process Flow report. A Challan entered here shows in Punched once its SSP is in PACT. <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
         : WK === 'fg'
         ? '<b>Punched WIP</b> = the batch&rsquo;s WIP in PACT, converted to the FG unit with the BOM ratio (Ideal FG &divide; Ideal WIP); &ldquo;FG left&rdquo; = that minus Punched FG and the Challan being typed. <b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending FG</b> = Ideal &minus; Punched.'
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
@@ -2048,7 +2048,7 @@
       var pct = t.hasIdeal ? wipPct(t.punched, t.ideal) : 0;
       var bar = document.getElementById('jbar-' + j);
       if (bar){ bar.style.width = Math.min(pct, 100) + '%'; bar.className = pct > 100 ? 'over' : pct >= 100 ? 'full' : ''; }
-      set('jpct-' + j, t.hasIdeal ? pct + '% punched' : 'No Ideal in BOM');
+      set('jpct-' + j, t.hasIdeal ? pct + '% punched' : (WK === 'sp' && spOwnShown) ? 'No carton number in the job name' : 'No Ideal in BOM');
     });
   }
   function wipJobInput(el){
