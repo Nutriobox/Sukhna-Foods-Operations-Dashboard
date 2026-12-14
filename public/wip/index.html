@@ -960,6 +960,14 @@
     // first drawn, so the table is never redrawn while a challan is being typed. Later draws use the
     // numbers already read and refresh them quietly for the next draw. WIP / FG skip this.
     if (WK === 'sp' && !wipIsSample){
+      // Its own jobs list comes first: a date opened without passing the Secondary jobs list (a link,
+      // Back / Forward) asks for it, and a request already on its way is waited for, so the table is
+      // drawn once, from the right list, and never redrawn while a challan is being typed.
+      if (spOwnBusy || !spOwnTried){
+        (spOwnBusy || spJobsFetch().then(function(d){ if (WK === 'sp' && spOwnShown && d && Array.isArray(d.jobs)) wipGroups = d.jobs; }, function(){}))
+          .then(function(){ if (WK === 'sp' && wipCurrentDate === date) wipRenderJobBatches(date); });
+        return;
+      }
       if (spPunData[date] === undefined){
         spPunLoad(date, function(){ if (WK === 'sp' && wipCurrentDate === date) wipRenderJobBatches(date); });
         return;
@@ -1153,24 +1161,31 @@
      the page leaves Secondary Packing. Nothing here runs for WIP or FG. */
   var spOwnShown = false;   // true while wipGroups holds Secondary Packing's own list
   var spSharedKeep = [];    // the shared list as it was when the own list was put in
+  var spOwnTried = false;   // true once this visit to Secondary Packing has asked for its own list
+  var spOwnBusy = null;     // the request on its way, if any
   function spJobsShared(){
     return fetch('/api/wip-jobs', { headers: { 'accept': 'application/json' } }).then(function(r){ return r.ok ? r.json() : null; });
   }
   function spJobsFetch(){
-    return fetch('/api/sp-jobs', { headers: { 'accept': 'application/json' } })
+    spOwnTried = true;
+    var slow = new Promise(function(res){ setTimeout(function(){ res(null); }, 6000); });   // never wait longer than 6 s
+    var own = fetch('/api/sp-jobs', { headers: { 'accept': 'application/json' } })
       .then(function(r){ return r.ok ? r.json() : null; })
-      .catch(function(){ return null; })
-      .then(function(d){
-        var own = WK === 'sp' && d && d.source === 'pact' && Array.isArray(d.jobs) && d.jobs.length && !wipStale(d.last_synced);
-        if (own){
-          if (!spOwnShown){ spSharedKeep = wipGroups; spOwnShown = true; }
-          return d;
-        }
-        // not readable (or the page has left Secondary Packing meanwhile): the shared list, as before
-        return spJobsShared().then(function(s){ if (WK === 'sp'){ spOwnShown = false; spSharedKeep = []; } return s; });
-      });
+      .catch(function(){ return null; });
+    var req = Promise.race([own, slow]).then(function(d){
+      var ok = WK === 'sp' && d && d.source === 'pact' && Array.isArray(d.jobs) && d.jobs.length && !wipStale(d.last_synced);
+      if (ok){
+        if (!spOwnShown){ spSharedKeep = wipGroups; spOwnShown = true; }
+        return d;
+      }
+      // not readable (or the page has left Secondary Packing meanwhile): the shared list, as before
+      return spJobsShared().then(function(s){ if (WK === 'sp'){ spOwnShown = false; spSharedKeep = []; } return s; });
+    });
+    var mine = req.then(function(){}, function(){}).then(function(){ if (spOwnBusy === mine) spOwnBusy = null; });
+    spOwnBusy = mine;
+    return req;
   }
-  function spLeave(){ if (spOwnShown){ wipGroups = spSharedKeep; spSharedKeep = []; spOwnShown = false; } }
+  function spLeave(){ spOwnTried = false; if (spOwnShown){ wipGroups = spSharedKeep; spSharedKeep = []; spOwnShown = false; } }
   /* Secondary Packing, Punched Packing from PACT (owner 2026-12-12: "Keep carton jobs, read PACT").
      PACT posts a carton job's packing as a Stock Secondary Packing voucher (SSP-26-27/4497); the
      Process Flow report lists it in its Secondary No / Unit / Qty columns. /api/sp-punched reads the
