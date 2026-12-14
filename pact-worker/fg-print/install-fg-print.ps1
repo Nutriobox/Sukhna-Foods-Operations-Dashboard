@@ -26,6 +26,10 @@ New-Item -ItemType Directory -Force $dir, "$dir\logs" | Out-Null
 foreach ($f in 'fg_print_agent.js','pdf2tspl.py','raw-print.ps1','run-fg-print.bat','README.txt') {
   Invoke-WebRequest -UseBasicParsing ($raw + $f) -OutFile (Join-Path $dir $f)
 }
+# the picture slip (same files as the WIP print program; without them the old text slip is printed)
+foreach ($f in 'slip_picture.js','slip-picture.ps1') {
+  Invoke-WebRequest -UseBasicParsing ($raw + '../wip-print/' + $f) -OutFile (Join-Path $dir $f)
+}
 # GitHub serves LF line ends; cmd.exe needs CRLF in a .bat (labels / goto)
 $bat = Join-Path $dir 'run-fg-print.bat'
 Set-Content -Encoding ascii $bat (Get-Content $bat)

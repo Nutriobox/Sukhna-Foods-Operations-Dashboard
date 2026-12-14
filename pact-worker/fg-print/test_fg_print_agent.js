@@ -152,3 +152,83 @@ test('slip ledger file: remembers per challan across restarts', () => {
   assert.deepEqual(A.fileLedger(f).get(302), {});
   require('fs').unlinkSync(f);
 });
+
+// ---- picture slip (owner 2026-12-14: "i want take same font and style WIP and FG slip") ----
+const PICTURE = Buffer.from([0x1b, 0x40, 0x1d, 0x76, 0x30, 0, 1, 0, 1, 0, 0xff, 0x1d, 0x56, 66, 0]);
+const fgValues = { fgrn: 'FGRN-26-27/8649', product: 'Spinach Corn Kebab (40 Gms/480 Gms)', batch_alloc: 'Batch 2', batch_no: 'FN0061/12122601', qty: '3.000', uom: 'Container' };
+const picJob = { ...fgJob, entry_id: 401, ref: 'DASH-FG-401', values: fgValues };
+function picRig(picture, fail = {}) {
+  const sent = [], m = {}, drawn = [];
+  return { sent, m, drawn, io: {
+    ledger: { get: (id) => m[id] || {}, set: (id, v) => { m[id] = v; } },
+    label: async () => ({ bytes: Buffer.from('SIZE 101.6 mm,101.6 mm\r\nBITMAP...\r\nPRINT 1,3\r\n') }),
+    picture: async (job) => { drawn.push(job.values); return picture(job); },
+    send: async (t, bytes) => { const kind = bytes[0] === 0x1b ? 'slip' : 'stickers'; sent.push([kind, bytes]); return fail[kind] ? { ok: false, error: fail[kind] } : { ok: true }; },
+  } };
+}
+const slipsOf = (r) => r.sent.filter((s) => s[0] === 'slip').map((s) => s[1]);
+
+test('two printers: the one slip is sent as the picture; stickers are the same as before', async () => {
+  delete process.env.FG_PRINT_STICKERS;
+  const r = picRig(async () => ({ ok: true, bytes: PICTURE }));
+  assert.equal((await A.printSet(picJob, two, r.io)).ok, true);
+  assert.equal(slipsOf(r).length, 1); assert.ok(slipsOf(r)[0].equals(PICTURE));
+  assert.deepEqual(r.drawn, [fgValues]);
+  assert.equal(r.sent.filter((s) => s[0] === 'stickers').length, 1);
+  assert.ok(r.sent.find((s) => s[0] === 'stickers')[1].toString('latin1').startsWith('SIZE 101.6 mm'));
+});
+
+test('two printers: Reprint never draws or prints a second slip', async () => {
+  delete process.env.FG_PRINT_STICKERS;
+  const r = picRig(async () => ({ ok: true, bytes: PICTURE }));
+  await A.printSet(picJob, two, r.io);
+  const again = await A.printSet(picJob, two, r.io);
+  assert.equal(again.ok, true); assert.equal(again.slipAlready, true);
+  assert.equal(slipsOf(r).length, 1); assert.equal(r.drawn.length, 1);
+});
+
+test('two printers: picture not drawn (any reason) = the text slip as before, still one slip', async () => {
+  delete process.env.FG_PRINT_STICKERS;
+  for (const picture of [async () => ({ ok: false, error: 'Font not found' }), async () => { throw new Error('powershell missing'); }, async () => null, async () => ({ ok: false, off: true })]) {
+    const r = picRig(picture);
+    assert.equal((await A.printSet(picJob, two, r.io)).ok, true);
+    assert.equal(slipsOf(r).length, 1); assert.ok(slipsOf(r)[0].equals(A.slipEscPos(picJob.slip)));
+  }
+});
+
+test('two printers: a picture slip that fails to print is owed, and Reprint prints the slip only', async () => {
+  delete process.env.FG_PRINT_STICKERS;
+  const r = picRig(async () => ({ ok: true, bytes: PICTURE }), { slip: 'printer did not answer' });
+  const out = await A.printSet(picJob, two, r.io);
+  assert.equal(out.ok, false); assert.match(out.error, /3 stickers printed, slip NOT printed/);
+  const ok = picRig(async () => ({ ok: true, bytes: PICTURE })); ok.io.ledger = r.io.ledger;
+  const again = await A.printSet(picJob, two, ok.io);
+  assert.equal(again.ok, true); assert.equal(again.stickersAlready, true);
+  assert.deepEqual(ok.sent.map((s) => s[0]), ['slip']);
+});
+
+test('one label printer for both (slip as a label): the picture is never drawn', async () => {
+  delete process.env.FG_PRINT_STICKERS;
+  const r = picRig(async () => ({ ok: true, bytes: PICTURE }));
+  assert.equal((await A.printSet(picJob, { ...two, slip_format: 'label' }, r.io)).ok, true);
+  assert.equal(r.drawn.length, 0);
+  assert.equal(r.sent.length, 2); assert.ok(r.sent.every((s) => s[1].toString('latin1').startsWith('SIZE')));
+});
+
+test('stickers off on this PC: the slip alone, as the picture', async () => {
+  process.env.FG_PRINT_STICKERS = '0';
+  try {
+    const r = picRig(async () => ({ ok: true, bytes: PICTURE }));
+    const out = await A.printSet(picJob, two, r.io);
+    assert.equal(out.ok, true); assert.equal(out.slipOnly, true);
+    assert.equal(r.sent.length, 1); assert.ok(r.sent[0][1].equals(PICTURE));
+  } finally { delete process.env.FG_PRINT_STICKERS; }
+});
+
+test('values that do not match PACT, or no PACT sticker: nothing drawn, nothing printed', async () => {
+  delete process.env.FG_PRINT_STICKERS;
+  const r = picRig(async () => ({ ok: true, bytes: PICTURE }));
+  assert.equal((await A.printSet({ ...picJob, ready: false, problems: ['quantity differs: challan 5, PACT 6'] }, two, r.io)).ok, false);
+  assert.equal((await A.printSet({ ...picJob, pact_label: false, pact_label_error: 'Barcode button not found' }, two, r.io)).ok, false);
+  assert.equal(r.drawn.length, 0); assert.equal(r.sent.length, 0);
+});
