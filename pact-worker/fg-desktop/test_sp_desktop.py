@@ -750,11 +750,13 @@ class LineWalk(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         fakes = _line_fakes(p)
         old = {k: sys.modules.get(k) for k in fakes}
-        old_time, old_file = S.time, S.FORM_FILE
+        old_time, old_file, old_li = S.time, S.FORM_FILE, S.link_info_ssp
         import types
         import time as _t
         S.time = types.SimpleNamespace(sleep=lambda s: None, time=_t.time, strftime=_t.strftime)
         S.FORM_FILE = os.path.join(self.tmp.name, "sp-form.txt")
+        # the Link Info step itself has its own tests (LinkInfo below); here it is the pretend one
+        S.link_info_ssp = lambda w, dlg, FD, D, out_dir, log, line: FD.link_info(w, dlg, out_dir, log)
         if form_text:
             with open(S.FORM_FILE, "w") as f:
                 f.write(form_text)
@@ -768,7 +770,7 @@ class LineWalk(unittest.TestCase):
             except S.Stop as e:
                 return getattr(e, "res", {}), str(e), notes
         finally:
-            S.time, S.FORM_FILE = old_time, old_file
+            S.time, S.FORM_FILE, S.link_info_ssp = old_time, old_file, old_li
             for k, v in old.items():
                 if v is None:
                     sys.modules.pop(k, None)
@@ -905,6 +907,164 @@ class LineWalk(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertIn("pop-up is still open", res["left_open"])
         self.assertIn("Something PACT wants", res["pop_up_at_end"])
+
+
+# ---- a pretend Link Info (the Stock Secondary Packing screen's), laid out as on the box 2026-12-14
+class _LinkInfo:
+    """stages: what the Stages list holds; selected: what its box shows; items: the selected stage's
+    rows (code, qty, received, balance) with None = that number is not read from the screen."""
+
+    def __init__(self, stages=("Stage 1",), selected="Stage 1", items=(("FG01233", "25", None, "25.0000"),), add_works=True):
+        self.stages, self.selected, self.items, self.add_works = list(stages), selected, list(items), add_works
+        self.list_open, self.ticked, self.added, self.open, self.did = False, False, False, True, []
+
+    def words(self):
+        wd = lambda text, x, y, w=None, h=10: {"text": text, "x": x, "y": y, "w": w or 7 * len(text), "h": h}
+        rows = [[wd("Link", 30, 30), wd("Info", 62, 30)],
+                [wd("Boms", 33, 64), wd("Stages", 250, 64, 38), wd("Input/Output", 467, 64)],
+                [wd("Select", 41, 126), wd("All", 80, 126), wd("Product", 104, 126), wd("Code", 150, 126), wd("Contains", 320, 126),
+                 wd("Search", 751, 123), wd("Filter", 798, 123)],
+                [wd("Add", 829, 139, 18, 8), wd("Rows", 850, 139, 22, 8)],
+                [wd("#", 34, 158), wd("Product", 88, 158, 42), wd("Code", 134, 158), wd("Product", 226, 158), wd("Name", 273, 158),
+                 wd("QOH", 382, 158, 26), wd("Qty", 465, 158, 20), wd("Recieved", 531, 158, 48), wd("Balance", 615, 158, 41),
+                 wd("Yield/Reci...", 683, 158, 63), wd("Units", 781, 158)],
+                [wd("Bom", 64, 321), wd("Stage", 140, 321), wd("Product", 198, 321), wd("Code", 244, 321), wd("Qty", 481, 321, 20)],
+                [wd("Ok", 434, 506, 12, 8), wd("Close", 467, 506, 24, 8)]]
+        if self.selected:
+            rows.append([wd("Stage", 254, 83), wd(self.selected.split()[1], 292, 83)])
+        if self.list_open:   # the selected entry is white on blue: not read
+            rows += [[wd("Stage", 254, 105 + 20 * i), wd(n.split()[1], 292, 105 + 20 * i)]
+                     for i, n in enumerate(self.stages) if n != self.selected]
+        for i, (code, qty, rec, bal) in enumerate(self.items if self.selected else ()):
+            y = 184 + 22 * i
+            row = [wd(code, 79, y, 42), wd("Inactive", 179, y), wd("Paneer", 240, y), wd("0.0000", 360, y), wd("carton", 758, y)]
+            row += [wd(v, x, y) for v, x in ((qty, 440), (rec, 520), (bal, 600)) if v is not None]
+            rows.append(row)
+            if self.added:
+                rows.append([wd("PANEER", 40, 347 + 22 * i), wd(code, 200, 347 + 22 * i, 42), wd(qty or "", 470, 347 + 22 * i)])
+        return rows
+
+    def ocr(self, left, top, right, bottom, scale=2):
+        out = []
+        for row in self.words():
+            ws = [w for w in row if w["text"] and left <= w["x"] <= right and top <= w["y"] <= bottom]
+            if ws:
+                out.append({"text": " ".join(w["text"] for w in ws), "x": ws[0]["x"], "y": min(w["y"] for w in ws),
+                            "w": ws[-1]["x"] + ws[-1]["w"] - ws[0]["x"], "h": 10, "words": ws})
+        return out
+
+    def click(self, x, y, double=False):
+        if 250 < x < 450 and 76 < y < 100:
+            self.did.append("stages box")
+            self.list_open = not self.list_open
+        elif 50 < x < 70 and any(abs(y - (189 + 22 * i)) < 8 for i in range(len(self.items))):
+            self.did.append("tick")
+            self.ticked = not self.ticked
+        elif 838 < x < 860 and 112 < y < 134:
+            self.did.append("Add Rows")
+            self.added = self.ticked and self.add_works
+        elif 425 < x < 456 and 474 < y < 500:
+            self.did.append("Ok")
+            self.open = False
+        elif 464 < x < 496 and 474 < y < 500:
+            self.did.append("Close")
+            self.open = False
+        else:
+            self.did.append("xy %d,%d" % (x, y))
+
+    def keys(self, seq):
+        self.did.append(seq)
+        if seq == "{ESC}":
+            if self.list_open:
+                self.list_open = False
+            else:
+                self.open = False
+
+
+class LinkInfo(unittest.TestCase):
+    """The Secondary robot's own Link Info step: the Stages list is opened once and never searched
+    again, the item is ticked only when PACT leaves no choice, and Add Rows / Ok only in a job test."""
+
+    def li(self, p, line):
+        import types
+        import desk_lib
+        import fg_desktop
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        dlg = types.SimpleNamespace(rectangle=lambda: types.SimpleNamespace(left=0, top=0, right=911, bottom=542))
+        D = types.SimpleNamespace(ocr=p.ocr, ocr_rect=lambda r, **kw: p.ocr(r.left, r.top, r.right, r.bottom),
+                                  find_text=desk_lib.find_text, center=desk_lib.center, click=p.click, keys=p.keys,
+                                  shot=lambda name, rect=None: name, dialogs=lambda w: [dlg] if p.open else [],
+                                  wait_until=lambda fn, timeout=20, step=0.4: fn())
+        notes = []
+        FD = types.SimpleNamespace(nap=lambda s: None, upper_code_header=fg_desktop.upper_code_header,
+                                   grid_rows=fg_desktop.grid_rows, stage_name=fg_desktop.stage_name,
+                                   link_info_used_up=S.used_up_reader(None, D, line, notes.append))
+        S.SEEN.clear()
+        try:
+            return S.link_info_ssp(None, dlg, FD, D, self.tmp.name, notes.append, line), None, notes
+        except S.Stop as e:
+            return None, str(e), notes
+
+    def test_the_walk_reads_and_closes(self):
+        p = _LinkInfo()
+        out, stop, notes = self.li(p, line=False)
+        self.assertIsNone(stop, notes)
+        self.assertEqual(p.did, ["stages box", "{ESC}", "tick", "Close"])       # the list: opened once, closed with Esc
+        self.assertEqual((out["stage"], out["item"][0]), ("Stage 1", "FG01233"))
+        self.assertNotIn("accepted", out)
+        self.assertEqual(S.NUMS, {"Qty": 25.0, "Balance": 25.0})                # received 0 is not read: balance 25
+        self.assertFalse(p.open)
+
+    def test_a_job_test_brings_the_line_in_with_add_rows_and_ok(self):
+        p = _LinkInfo()
+        out, stop, notes = self.li(p, line=True)
+        self.assertIsNone(stop, notes)
+        self.assertEqual(p.did, ["stages box", "{ESC}", "tick", "Add Rows", "Ok"])
+        self.assertTrue(out["accepted"])
+        self.assertTrue(p.added)
+
+    def test_more_than_one_stage_or_none_selected_is_the_owners_choice(self):
+        p = _LinkInfo(stages=("Stage 1", "Stage 2"))
+        out, stop, notes = self.li(p, line=True)
+        self.assertIn("PACT offers Stage 1, Stage 2 and has Stage 1 selected", stop)
+        self.assertEqual(p.did, ["stages box", "{ESC}"])                        # nothing ticked
+        self.assertEqual(sorted(S.SEEN), ["Stage 1", "Stage 2"])
+        p = _LinkInfo(selected=None)
+        out, stop, notes = self.li(p, line=True)
+        self.assertIn("has no stage selected", stop)
+        self.assertEqual(p.did, ["stages box", "{ESC}"])
+        p = _LinkInfo(items=(("FG01233", "25", None, "25.0000"), ("FG01234", "10", None, "10.0000")))
+        out, stop, notes = self.li(p, line=True)
+        self.assertIn("nothing ticked", stop)                                   # two items: no guess
+        self.assertEqual(p.did, ["stages box", "{ESC}"])
+
+    def test_nothing_left_or_not_read_means_no_add_rows(self):
+        p = _LinkInfo(items=(("FG0917", "117", "117", None),))
+        out, stop, notes = self.li(p, line=True)
+        self.assertIn("PACT already has 117 of 117 received", stop)
+        self.assertEqual(p.did, ["stages box", "{ESC}", "tick", "Close"])
+        for item in (("FG0917", None, None, None), ("FG0917", "25", "5", None)):
+            p = _LinkInfo(items=(item,))
+            out, stop, notes = self.li(p, line=True)
+            self.assertRegex(stop, "were not read|do not add up")
+            self.assertEqual(p.did, ["stages box", "{ESC}", "tick"])            # no Add Rows, no Ok
+        p = _LinkInfo(items=(("FG0917", None, None, None),))                     # the walk: goes on to its Close
+        out, stop, notes = self.li(p, line=False)
+        self.assertIsNone(stop, notes)
+        self.assertEqual(p.did, ["stages box", "{ESC}", "tick", "Close"])
+
+    def test_ok_only_when_the_row_is_seen_below(self):
+        p = _LinkInfo(add_works=False)
+        out, stop, notes = self.li(p, line=True)
+        self.assertIn("not seen in the lower grid after Add Rows", stop)
+        self.assertEqual(p.did, ["stages box", "{ESC}", "tick", "Add Rows"])    # Ok is not pressed
+
+    def test_stages_offered(self):
+        self.assertEqual(S.stages_offered("Stage 1", []), ["Stage 1"])
+        self.assertEqual(S.stages_offered("Stage 2", ["Stage 1", "Stage 2", "Stage 1"]), ["Stage 1", "Stage 2"])
+        self.assertEqual(S.stages_offered(None, ["Stage 1"]), ["Stage 1"])
+        self.assertEqual(S.stages_offered(None, []), [])
 
 
 class Runs(unittest.TestCase):

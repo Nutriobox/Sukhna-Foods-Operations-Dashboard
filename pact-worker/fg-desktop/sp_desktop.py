@@ -959,9 +959,9 @@ def draft_look(look, w, form_el, FD, D, out_dir, log):
 
 
 def used_up_reader(w, D, line, log):
-    """-> the question fg_desktop.link_info asks right after ticking the item ("is anything left to
-    receive?"), answered for THIS screen from the numbers under their headers (see LI_HEADS), in
-    place of the FG form's word-order rule. The numbers are kept in NUMS for the result. When they
+    """-> the question asked right after ticking the item ("is anything left to receive?"),
+    answered for THIS screen from the numbers under their headers (see LI_HEADS), in place of the
+    FG form's word-order rule. The numbers are kept in NUMS for the result. When they
     cannot be read: a job test's step 2 stops (no line is brought into a draft on a guess); the
     walk goes on to its Close as before."""
     def used(words):
@@ -987,6 +987,109 @@ def used_up_reader(w, D, line, log):
                 raise
             return None
     return used
+
+
+def stages_offered(shown, listed):
+    """Pure, tested. The stage written in the Stages box and the entries read from its open list ->
+    the stages PACT offers, in order, each once. The selected entry is white on blue in the list
+    and is often not read there: the box's own text stands for it."""
+    out = []
+    for name in list(listed or ()) + [shown]:
+        if name and name not in out:
+            out.append(name)
+    return sorted(out, key=lambda n: int(re.sub(r"\D", "", n) or 0))
+
+
+def link_info_ssp(w, dlg, FD, D, out_dir, log, line):
+    """Link Info on the Stock Secondary Packing screen, read as fg_desktop.link_info reads it (same
+    places, same helpers) with one difference. That step re-opens the Stages list for every stage
+    and looks for the entry in it; on this screen PACT has the job's only stage already selected,
+    the selected entry is white on blue, and on 2026-12-14 08:33 UTC it was not read: run stopped.
+    Here the list is opened ONCE, only to see which stages PACT offers, and closed with Esc. With
+    exactly one stage, already selected, the grid on screen is that stage's: its one item is
+    ticked, its Qty / Recieved / Balance are read by position, then
+        line=False: Close (nothing brought into the draft);
+        line=True:  Add Rows, the row seen in the lower grid, Ok  (the same presses as the FG
+                    robot's own no-save test; they bring the line into the draft and save nothing).
+    More than one stage, no stage selected, more than one item, nothing left, numbers not read:
+    stop. -> {"stage", "item", "by_stage", "shot"[, "accepted"]}"""
+    nap = FD.nap
+    R = dlg.rectangle()
+    lines = D.ocr_rect(R)
+    hdr = D.find_text(lines, r"Stages")
+    code_hdr = FD.upper_code_header(lines, R)
+    close_btn = D.find_text(lines, r"Close")
+    if not (hdr and code_hdr and close_btn):
+        raise Stop("Link Info layout not recognised (OCR): " + " | ".join(l["text"] for l in lines)[:300])
+    stage_box = (hdr["x"] + 60, hdr["y"] + hdr["h"] + 12)            # the box under the "Stages" label
+    grid_top = code_hdr["y"] + code_hdr["h"] + 4
+    grid_bottom = R.top + (R.bottom - R.top) * 0.38 + 120
+    lower = [l for l in lines if re.search(r"\bBom\b", l["text"]) and l["y"] > grid_top]
+    if lower:
+        grid_bottom = min(l["y"] for l in lower) - 6
+    log("Link Info read: stages box at %s, grid %d..%d" % (stage_box, grid_top, grid_bottom))
+
+    def box_text():   # what the Stages box itself says (black on white)
+        got = D.ocr(int(hdr["x"] - 20), int(stage_box[1] - 13), int(hdr["x"] + 190), int(stage_box[1] + 13))
+        return next((n for n in (FD.stage_name(l["text"]) for l in got) if n), None)
+    shown = box_text()
+    D.click(*stage_box); nap(1.2)
+    pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
+    D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
+    D.keys("{ESC}"); nap(0.8)                                         # closes the list only
+    listed = [n for n in (FD.stage_name(l["text"]) for l in pop) if n]
+    offered = stages_offered(shown, listed)
+    log("Stages box says %r; its list reads %s; stages offered: %s" % (shown, listed, ", ".join(offered) or "none"))
+    if not offered:
+        raise Stop("no Stage read in Link Info: " + " | ".join(l["text"] for l in pop)[:200])
+    if len(offered) > 1 or shown != offered[0]:
+        SEEN.clear()
+        SEEN.update({n: [] for n in offered})
+        raise Stop("Link Info read, nothing ticked: PACT offers %s and has %s selected. The owner says which stage "
+                   "the carton receipt uses (nothing saved)" % (", ".join(offered), shown or "no stage"))
+    stage = offered[0]
+    g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
+    rows = FD.grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
+    by_stage = {stage: [r["words"] for r in rows]}
+    log("rows by stage: " + json.dumps(by_stage))
+    pick_sp_stage(by_stage)                                           # exactly one item, else stop (and SEEN for the result)
+    code = rows[0]["words"][0]
+    D.click(code_hdr["x"] - 28, rows[0]["y"]); nap(1.0)               # the tick box, left of Product Code
+    shot = D.shot(os.path.join(out_dir, "3-link-info-fg-item-ticked.jpg"), R)
+    log("stage %s, item %s ticked" % (stage, code))
+    used = FD.link_info_used_up(rows[0]["words"])                     # this screen's reader (used_up_reader)
+    out = {"stage": stage, "item": rows[0]["words"], "by_stage": by_stage, "shot": shot}
+
+    def close():
+        D.click(close_btn["x"] + close_btn["w"] / 2, close_btn["y"] - 20)   # the icon above the label
+        if not D.wait_until(lambda: not D.dialogs(w), 6):
+            D.keys("{ESC}")
+            if not D.wait_until(lambda: not D.dialogs(w), 6):
+                log("Link Info still open after Close + Esc")
+    if used:
+        close()
+        raise Stop("PACT already has %s of %s received for this batch (item %s): nothing left to receive; "
+                   "nothing saved. Press Sync from PACT; do not Retry" % (used[1], used[0], code))
+    if not line:
+        close()
+        return out
+    add = D.find_text(lines, r"Add")
+    if not add:
+        raise Stop("Link Info: 'Add Rows' not read; nothing brought into a draft")
+    D.click(add["x"] + 20, add["y"] - 16); nap(2.0)                   # the icon above "Add Rows"
+    low = D.ocr(R.left, int(grid_bottom), R.right, R.bottom - 60)
+    if not any(_code_key(code) in _code_key(l["text"]) for l in low):
+        raise Stop("Link Info: item %s not seen in the lower grid after Add Rows; nothing brought into a draft" % code)
+    D.shot(os.path.join(out_dir, "3b-link-info-rows-added.jpg"), R)
+    ok = next((wd for l in D.ocr(R.left, R.bottom - 80, R.right, R.bottom) for wd in l["words"]
+               if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
+    if not ok:
+        raise Stop("Link Info: Ok not read; nothing brought into a draft")
+    log("Link Info: Add Rows done, pressing Ok (brings the line into the draft; saves nothing)")
+    D.click(ok["x"] + ok["w"] / 2, ok["y"] - 20)
+    if not D.wait_until(lambda: not D.dialogs(w), 15):
+        raise Stop("Link Info still open after Ok")
+    return dict(out, accepted=True)
 
 
 def left_open(w, D, title):
@@ -1059,7 +1162,8 @@ def run_pact(row, out_dir, log, line=False):
             FD.link_info_used_up = used_up_reader(w, D, line, log)
         try:
             try:
-                li = FD.link_info(w, dlg, out_dir, log)
+                li = (link_info_ssp(w, dlg, FD, D, out_dir, log, line) if key == SSP_FORM
+                      else FD.link_info(w, dlg, out_dir, log))
             except Stop as e:
                 if not (line and re.search(r"still open after Ok", str(e)) and len(SEEN) == 1):
                     raise
