@@ -1037,6 +1037,9 @@ def link_info_ssp(w, dlg, FD, D, out_dir, log, line):
     pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
     D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
     D.keys("{ESC}"); nap(0.8)                                         # closes the list only
+    if not D.dialogs(w):                                              # the list had not opened: Esc closed Link Info itself
+        raise Stop("Link Info closed when its Stages list was closed with Esc: nothing ticked, nothing brought "
+                   "into a draft, nothing saved")
     listed = [n for n in (FD.stage_name(l["text"]) for l in pop) if n]
     offered = stages_offered(shown, listed)
     log("Stages box says %r; its list reads %s; stages offered: %s" % (shown, listed, ", ".join(offered) or "none"))

@@ -914,8 +914,10 @@ class _LinkInfo:
     """stages: what the Stages list holds; selected: what its box shows; items: the selected stage's
     rows (code, qty, received, balance) with None = that number is not read from the screen."""
 
-    def __init__(self, stages=("Stage 1",), selected="Stage 1", items=(("FG01233", "25", None, "25.0000"),), add_works=True):
+    def __init__(self, stages=("Stage 1",), selected="Stage 1", items=(("FG01233", "25", None, "25.0000"),), add_works=True,
+                 list_opens=True):
         self.stages, self.selected, self.items, self.add_works = list(stages), selected, list(items), add_works
+        self.list_opens = list_opens
         self.list_open, self.ticked, self.added, self.open, self.did = False, False, False, True, []
 
     def words(self):
@@ -956,7 +958,7 @@ class _LinkInfo:
     def click(self, x, y, double=False):
         if 250 < x < 450 and 76 < y < 100:
             self.did.append("stages box")
-            self.list_open = not self.list_open
+            self.list_open = self.list_opens and not self.list_open
         elif 50 < x < 70 and any(abs(y - (189 + 22 * i)) < 8 for i in range(len(self.items))):
             self.did.append("tick")
             self.ticked = not self.ticked
@@ -986,14 +988,25 @@ class LinkInfo(unittest.TestCase):
     again, the item is ticked only when PACT leaves no choice, and Add Rows / Ok only in a job test."""
 
     def li(self, p, line):
+        import re
         import types
-        import desk_lib
+        # fg_desktop imports desk_lib (pywinauto / Pillow, Windows only): stand in for it as
+        # test_fg_desktop does; only fg_desktop's pure helpers are used here.
+        sys.modules.setdefault("desk_lib", types.SimpleNamespace(SHOTS="."))
         import fg_desktop
+
+        def find_text(lines, pattern):   # as desk_lib.find_text: a whole word first, then a line
+            rx = re.compile(pattern, re.I)
+            for l in lines:
+                for wd in l["words"]:
+                    if rx.fullmatch(wd["text"].strip()):
+                        return wd
+            return next((l for l in lines if rx.search(l["text"])), None)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         dlg = types.SimpleNamespace(rectangle=lambda: types.SimpleNamespace(left=0, top=0, right=911, bottom=542))
         D = types.SimpleNamespace(ocr=p.ocr, ocr_rect=lambda r, **kw: p.ocr(r.left, r.top, r.right, r.bottom),
-                                  find_text=desk_lib.find_text, center=desk_lib.center, click=p.click, keys=p.keys,
+                                  find_text=find_text, click=p.click, keys=p.keys,
                                   shot=lambda name, rect=None: name, dialogs=lambda w: [dlg] if p.open else [],
                                   wait_until=lambda fn, timeout=20, step=0.4: fn())
         notes = []
@@ -1059,6 +1072,12 @@ class LinkInfo(unittest.TestCase):
         out, stop, notes = self.li(p, line=True)
         self.assertIn("not seen in the lower grid after Add Rows", stop)
         self.assertEqual(p.did, ["stages box", "{ESC}", "tick", "Add Rows"])    # Ok is not pressed
+
+    def test_esc_that_closes_link_info_itself_stops_the_run(self):
+        p = _LinkInfo(list_opens=False)                                         # the list did not open: Esc shut the window
+        out, stop, notes = self.li(p, line=True)
+        self.assertIn("Link Info closed when its Stages list was closed with Esc", stop)
+        self.assertEqual(p.did, ["stages box", "{ESC}"])                        # nothing clicked on the screen behind
 
     def test_stages_offered(self):
         self.assertEqual(S.stages_offered("Stage 1", []), ["Stage 1"])
