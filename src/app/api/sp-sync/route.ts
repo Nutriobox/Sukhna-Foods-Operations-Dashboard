@@ -11,7 +11,7 @@
  *
  * Writes only table sp_packing_snapshots. Nothing is sent to PACT, no robot is involved.
  */
-import { DATE_RE, configured, json, latestAttempts, refresh, reportDates } from "@/lib/sp-store";
+import { DATE_RE, configured, json, latestAttempts, refresh, reportDates, sinceIso } from "@/lib/sp-store";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -38,8 +38,7 @@ export async function POST(req: Request) {
 export async function GET() {
   if (!configured()) return json({ ok: false, error: "not_connected" });
   try {
-    const dates = await reportDates();
-    const last = await latestAttempts(dates);
+    const [dates, last] = await Promise.all([reportDates(), latestAttempts(sinceIso())]);
     return json({
       ok: true,
       snapshots: dates.map((d) => {

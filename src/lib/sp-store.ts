@@ -22,6 +22,8 @@ export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** Production dates kept fresh: the page lists the last 6 days, two more for a weekend. */
 export const DAYS = 8;
 const KEEP = 3; // snapshots kept per date
+/** Oldest production date looked at (the page lists the last 6 days). */
+export const sinceIso = () => new Date(Date.now() - (DAYS + 2) * 86400000).toISOString().slice(0, 10);
 
 export const configured = () => !!(SUPABASE_URL && SERVICE_KEY);
 const auth = () => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}` });
@@ -49,7 +51,8 @@ export async function reportDates(limit = DAYS): Promise<string[]> {
   });
   if (!r.ok) throw new Error(`report list ${r.status}`);
   const items = (await r.json()) as { name?: string }[];
-  return items.map((x) => String(x.name || "")).filter((n) => DATE_RE.test(n)).sort().reverse().slice(0, limit);
+  const since = sinceIso();
+  return items.map((x) => String(x.name || "")).filter((n) => DATE_RE.test(n) && n >= since).sort().reverse().slice(0, limit);
 }
 
 export type Stamp = { etag: string; modified: string | null };
@@ -69,11 +72,10 @@ export async function reportStamp(date: string): Promise<Stamp | null> {
 export type SnapRow = { id: number; production_date: string; synced_at: string; status: string; row_count: number; source: string; error?: string; data?: SpJobRow[] };
 const etagOf = (source: unknown) => (String(source || "").match(/etag=([0-9a-f]+)/i) || [])[1] || "";
 
-/** Newest attempt (ok or failed) per date, without the data. */
-export async function latestAttempts(dates: string[]): Promise<Map<string, SnapRow>> {
+/** Newest attempt (ok or failed) per date from `since` on, without the data. */
+export async function latestAttempts(since: string): Promise<Map<string, SnapRow>> {
   const out = new Map<string, SnapRow>();
-  if (!dates.length) return out;
-  const r = await rest(`${TABLE}?select=id,production_date,synced_at,status,row_count,source,error&production_date=in.(${dates.join(",")})&order=id.desc&limit=${dates.length * (KEEP + 3)}`);
+  const r = await rest(`${TABLE}?select=id,production_date,synced_at,status,row_count,source,error&production_date=gte.${since}&order=id.desc&limit=200`);
   if (!r.ok) throw new Error(r.status === 404 ? "no_table" : `snapshots ${r.status}`);
   for (const s of (await r.json()) as SnapRow[]) if (!out.has(s.production_date)) out.set(s.production_date, s);
   return out;
@@ -93,12 +95,14 @@ export async function goodSnapshots(sinceIso: string): Promise<SpSnapshot[]> {
   return out;
 }
 
-/** PACT job code by job name for these dates (read-only; codes are shown beside the job name). */
-export async function jobCodes(dates: string[]): Promise<Record<string, string>> {
+/**
+ * PACT job code by job name, carton jobs only (read-only; the code is shown beside the job name).
+ * dateFilter: a PostgREST condition such as "production_date=eq.2026-12-10".
+ */
+export async function jobCodes(dateFilter: string): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  if (!dates.length) return out;
   try {
-    const r = await rest(`pact_jobs_cache?select=job_code,name&production_date=in.(${dates.join(",")})`);
+    const r = await rest(`pact_jobs_cache?select=job_code,name&${dateFilter}&name=ilike.*carton*sec*`);
     if (!r.ok) return out;
     for (const j of (await r.json()) as { job_code: string; name: string | null }[]) if (j.name) out[nameKey(j.name)] = j.job_code;
   } catch {
@@ -136,11 +140,21 @@ export async function refreshDate(date: string, last: SnapRow | undefined, force
   // The eTag of the copy actually read goes into `source`: if a cached copy was served, the next
   // sync sees a different eTag in the listing and reads again.
   const readTag = String(f.headers.get("etag") || stamp.etag).replace(/"/g, "");
-  const codes = await jobCodes([date]);
+  const codes = await jobCodes(`production_date=eq.${date}`);
   const data = buildSnapshot(parseCsv(await f.text()), date, codes);
   if (data === null) return fail("the saved report has no JOB column");
   await insertSnapshot({ production_date: date, status: "ok", row_count: data.length, source: `${FILE} etag=${readTag}`, error: "", data });
   return { date, result: "built", rows: data.length, modified: stamp.modified };
+}
+
+const failedBuild = (date: string) => (e: unknown): Built => ({ date, result: "failed", error: String((e as Error).message || e) });
+function newestReport(built: Built[]): string | null {
+  let newest = "";
+  for (const b of built) {
+    const t = b.modified ? new Date(b.modified) : null;
+    if (t && !isNaN(t.getTime()) && t.toISOString() > newest) newest = t.toISOString();
+  }
+  return newest || null;
 }
 
 /**
@@ -148,16 +162,36 @@ export async function refreshDate(date: string, last: SnapRow | undefined, force
  * Returns what happened per date and the newest report time (= last PACT read).
  */
 export async function refresh(opts: { date?: string; force?: boolean } = {}): Promise<{ built: Built[]; report_synced_at: string | null }> {
-  const dates = opts.date ? [opts.date] : await reportDates();
-  const last = await latestAttempts(dates);
-  const built = await Promise.all(
-    dates.map((d) => refreshDate(d, last.get(d), !!opts.force).catch((e): Built => ({ date: d, result: "failed", error: String((e as Error).message || e) }))),
-  );
+  const [dates, last] = await Promise.all([opts.date ? Promise.resolve([opts.date]) : reportDates(), latestAttempts(opts.date || sinceIso())]);
+  const built = await Promise.all(dates.map((d) => refreshDate(d, last.get(d), !!opts.force).catch(failedBuild(d))));
   if (built.some((b) => b.error === "no_table")) throw new Error("no_table");
-  let newest = "";
-  for (const b of built) {
-    const t = b.modified ? new Date(b.modified) : null;
-    if (t && !isNaN(t.getTime()) && t.toISOString() > newest) newest = t.toISOString();
-  }
-  return { built, report_synced_at: newest || null };
+  return { built, report_synced_at: newestReport(built) };
+}
+
+/**
+ * What the Secondary Packing page is served, in two rounds of parallel reads: the recent dates are
+ * brought up to the saved reports (only changed dates are rebuilt), then the newest good snapshot
+ * per date is returned with the job codes. A report that cannot be checked never hides the data
+ * already in the table (`note` says what was skipped).
+ */
+export async function serve(): Promise<{ snaps: SpSnapshot[]; codes: Record<string, string>; report_synced_at: string | null; note: string }> {
+  const since = sinceIso();
+  let note = "";
+  const [dates, last] = await Promise.all([
+    reportDates().catch((e) => {
+      note = "reports not checked: " + String((e as Error).message || e).slice(0, 100);
+      return [] as string[];
+    }),
+    latestAttempts(since),
+  ]);
+  const [built, before, codes] = await Promise.all([
+    Promise.all(dates.map((d) => refreshDate(d, last.get(d), false).catch(failedBuild(d)))),
+    goodSnapshots(since),
+    jobCodes(`production_date=gte.${since}`),
+  ]);
+  if (built.some((b) => b.error === "no_table")) throw new Error("no_table");
+  const failed = built.filter((b) => b.result === "failed").map((b) => b.date);
+  if (failed.length) note = (note ? note + "; " : "") + "not rebuilt: " + failed.join(", ");
+  const snaps = built.some((b) => b.result === "built") ? await goodSnapshots(since) : before;
+  return { snaps, codes, report_synced_at: newestReport(built), note };
 }

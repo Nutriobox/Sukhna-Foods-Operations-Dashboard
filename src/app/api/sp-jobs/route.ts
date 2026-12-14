@@ -16,31 +16,19 @@
  * { ok: true, source: "error" | "empty" } -> the page falls back to the shared jobs list.
  */
 import { groupsFrom } from "@/lib/sp-data";
-import { DAYS, configured, goodSnapshots, jobCodes, json, refresh } from "@/lib/sp-store";
+import { configured, json, serve } from "@/lib/sp-store";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
-const isoDaysAgo = (n: number) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
-
 export async function GET() {
   if (!configured()) return json({ ok: true, source: "error", error: "not_connected" });
-  let reportSyncedAt: string | null = null;
-  let note = "";
   try {
-    reportSyncedAt = (await refresh()).report_synced_at;
-  } catch (e) {
-    const msg = String((e as Error).message || e);
-    if (msg === "no_table") return json({ ok: true, source: "error", error: "no_table" });
-    note = "reports not checked: " + msg.slice(0, 120); // serve what the table already has
-  }
-  try {
-    const snaps = await goodSnapshots(isoDaysAgo(DAYS + 2));
-    if (!snaps.length) return json({ ok: true, source: "empty", last_synced: reportSyncedAt });
-    const jobs = groupsFrom(snaps, await jobCodes(snaps.map((s) => s.production_date)));
+    const { snaps, codes, report_synced_at, note } = await serve();
+    if (!snaps.length) return json({ ok: true, source: "empty", last_synced: report_synced_at });
     // last_synced = when PACT's report was last saved (the last PACT read), like the shared list.
     const newestSnap = snaps.map((s) => String(s.synced_at || "")).sort().pop() || null;
-    return json({ ok: true, source: "pact", report: "sp_packing_snapshots", last_synced: reportSyncedAt || newestSnap, jobs, ...(note ? { note } : {}) });
+    return json({ ok: true, source: "pact", report: "sp_packing_snapshots", last_synced: report_synced_at || newestSnap, jobs: groupsFrom(snaps, codes), ...(note ? { note } : {}) });
   } catch (e) {
     const msg = String((e as Error).message || e);
     return json({ ok: true, source: "error", error: msg === "no_table" ? "no_table" : "unavailable" });
