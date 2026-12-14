@@ -227,6 +227,103 @@ def grid_parts_fast(FD):
     return parts
 
 
+# 2026-12-14 16:17, no-save test run with grid_parts_fast: "whole PACT window 14.5 s, remembered grid searched
+# 12.5 s, its rows read directly 10.3 s". Where the robot looks hardly matters: a read asks PACT some 350
+# small questions (class, place and text of every header and cell, one question each, each answered by
+# PACT's own screen thread). line_one_fast asks one question per part instead (the grid, its headers, its
+# rows, row 1) and gets class, place and text of all the children in the same answer (UI Automation cache
+# request). The text is the same text as before: the name, or what the text pattern says where a part has one.
+def uia_kids(el):
+    """The children of a UIA element with their class, name, place and "has a text pattern": one question
+    to PACT for all of them (the plain way asks three to six questions per child)."""
+    from pywinauto.uia_defines import IUIA
+    u = IUIA()
+    cr = u.iuia.CreateCacheRequest()
+    for pid in ("UIA_NamePropertyId", "UIA_ClassNamePropertyId", "UIA_BoundingRectanglePropertyId",
+                "UIA_IsTextPatternAvailablePropertyId"):
+        cr.AddProperty(getattr(u.UIA_dll, pid))
+    arr = el.FindAllBuildCache(u.tree_scope["children"], u.true_condition, cr)
+    out = []
+    for i in range(arr.Length):
+        e = arr.GetElement(i)
+        r = e.CachedBoundingRectangle
+        out.append({"cls": e.CachedClassName or "", "name": e.CachedName or "", "left": r.left, "top": r.top,
+                    "text_pattern": bool(e.GetCachedPropertyValue(u.UIA_dll.UIA_IsTextPatternAvailablePropertyId)), "el": e})
+    return out
+
+
+def uia_wrap(el):
+    """A UIA element as the pywinauto part the FG steps click and read."""
+    from pywinauto.uia_element_info import UIAElementInfo
+    from pywinauto.controls.uiawrapper import UIAWrapper
+    return UIAWrapper(UIAElementInfo(el))
+
+
+class LazyCell:
+    """Tested. A cell of line 1 as line_one hands it out. The pywinauto part behind it is made when a step
+    first uses the cell (set_qty_and_lot uses "Qty"), not for all 22 cells on every read; from then on
+    everything asked of the cell (its place now, a click) goes to that part, live."""
+
+    def __init__(self, el, wrap):
+        self._el, self._wrap, self._part = el, wrap, None
+
+    def __getattr__(self, name):
+        if name in ("_el", "_wrap", "_part"):
+            raise AttributeError(name)
+        if self._part is None:
+            self._part = self._wrap(self._el)
+        return getattr(self._part, name)
+
+
+def snapshot_line(FD, g):
+    """Tested. Row 1 of the remembered lines grid exactly as FD.line_one gives it, ({column: text},
+    {column: cell}), with one question to PACT per part (grid, headers, rows, row 1). None when the grid
+    is not built as expected or has no rows (then line_one reads the way it did before)."""
+    kids, wrap = uia_kids, uia_wrap
+    raw = getattr(getattr(g, "element_info", None), "element", None) or g
+
+    def text(k):   # what window_text() gives: the name, unless the part has a class and a text pattern
+        return k["name"] if (not k["cls"] or not k["text_pattern"]) else wrap(k["el"]).window_text()
+    heads, rows = [], []
+    for part in kids(raw):
+        if part["cls"] == "DataGridColumnHeadersPresenter":
+            heads += [(h["left"], text(h)) for h in kids(part["el"]) if h["cls"] == "DataGridColumnHeader"]
+        elif part["cls"] == "DataGridRowsPresenter":
+            rows += [r for r in kids(part["el"]) if r["cls"] == "DataGridRow"]
+    if not rows or not FD.is_fg_grid_heads([t for _, t in heads]):
+        return None
+    row = min(rows, key=lambda r: r["top"])
+    out, cells = {}, {}
+    for c in kids(row["el"]):
+        name = next((t for hx, t in heads if abs(hx - c["left"]) <= 2), None)
+        if name:
+            out[name] = text(c)
+            cells[name] = LazyCell(c["el"], wrap)
+    return out, cells
+
+
+def line_one_fast(FD):
+    """Tested. FD.line_one for the WIP robot: with a grid remembered, row 1 is read by snapshot_line; with
+    none, or when that cannot be done, by the FG step itself, as before."""
+    plain = getattr(FD.line_one, "plain", FD.line_one)           # never a reader around a reader
+
+    def line_one(w):
+        g = FD._FG_GRID.get(id(w))
+        if g is not None:
+            try:
+                got = snapshot_line(FD, g)
+            except Exception:
+                got = None
+            if got is not None:
+                line_one.last = "one question per part"
+                return got
+        line_one.last = "the FG step"
+        return plain(w)
+    line_one.plain = plain
+    line_one.last = ""
+    return line_one
+
+
 def old_way_for_this_run(FD, w):
     """Tested. Nothing is remembered and nothing is read the new way for the rest of this run: every read
     of line 1 searches the whole PACT window, exactly as before 2026-12-14. fd() sets the new ways again
@@ -234,29 +331,44 @@ def old_way_for_this_run(FD, w):
     FD._FG_GRID.pop(id(w), None)
     FD.FG_GRID_COLS = NEVER_COLS
     FD._grid_parts = getattr(FD._grid_parts, "plain", FD._grid_parts)
+    FD.line_one = getattr(FD.line_one, "plain", FD.line_one)
 
 
-SAME_COLS = ("Product Code", "Product Name", "Units")
+def read_way(FD):
+    """How the last read of line 1 was done, for the log."""
+    last = getattr(FD.line_one, "last", "")
+    if last == "one question per part":
+        return last
+    return "rows read directly" if getattr(FD._grid_parts, "last", "") == "direct" else "grid searched"
 
 
 def check_direct_read(FD, w, line, log, first_s=0.0, clock=time.time):
     """Tested. Right after the grid is remembered in a real run: line 1 is read once more, the new way,
-    and must be the same line the whole-window read just gave (same columns, same Product Code, Product
-    Name and Units). Only then are the later reads done the new way; otherwise old_way_for_this_run.
-    Other cells may still be filling in PACT between the two reads: those are only said in the log."""
+    and must be the line the whole-window read just gave, column for column. If a cell differs (PACT may
+    still be filling the line), both reads are done once more back to back, the old one from the whole
+    window, and must then be equal. Only then are the later reads done the new way; otherwise
+    old_way_for_this_run. True when the new way is used."""
+    plain = getattr(FD.line_one, "plain", FD.line_one)
     try:
         t = clock()
         again, _ = FD.line_one(w)
         took = clock() - t
-        ok = (id(w) in FD._FG_GRID and isinstance(again, dict) and set(again) == set(line or {})
-              and all(again.get(c) == line.get(c) for c in SAME_COLS))
+        way = read_way(FD)
+        ok = id(w) in FD._FG_GRID and isinstance(again, dict) and bool(again) and again == line
+        second = ""
+        if not ok and id(w) in FD._FG_GRID and isinstance(again, dict) and line and set(again) == set(line):
+            changed = ", ".join("%s %r -> %r" % (k, line[k], again[k]) for k in line if again[k] != line[k])[:200]
+            FD._FG_GRID.pop(id(w), None)
+            line, cells = plain(w)                               # the whole window again, the old way
+            if remember_grid(FD, w, cells, log):
+                again, _ = FD.line_one(w)
+                ok = isinstance(again, dict) and bool(again) and again == line
+                second = "; a first look differed (%s), the second look matched" % changed
     except Exception as e:
-        again, took, ok = "error %r" % (e,), 0.0, False
+        again, took, ok, way, second = "error %r" % (e,), 0.0, False, "", ""
     if ok:
-        late = ["%s %r -> %r" % (k, line[k], again[k]) for k in line if again[k] != line[k]]
         log("lines grid remembered: line 1 read again in %.1f s (%s; the first read, whole window, took %.1f s), same line%s; read this way from now on"
-            % (took, "rows read directly" if getattr(FD._grid_parts, "last", "") == "direct" else "grid searched", first_s,
-               ("; filled in meanwhile: " + ", ".join(late)[:200]) if late else ""))
+            % (took, way, first_s, second))
         return True
     old_way_for_this_run(FD, w)
     log("line 1 read the new way does NOT match the whole-window read (%s / %s): the whole window is read for the rest of this run, as before"
@@ -266,42 +378,52 @@ def check_direct_read(FD, w, line, log, first_s=0.0, clock=time.time):
 
 def read_speed_probe(FD, w, log, clock=time.time):
     """Tested. Test run only, read only: how long one read of line 1 takes from the whole PACT window,
-    from the remembered grid searched whole, and from the remembered grid's own rows, so the speed-up can
-    be seen without posting a challan. Never stops a run."""
+    from the remembered grid searched whole, from the grid's own rows, and with one question per part;
+    and how long one small question to PACT takes. So the speed-up can be seen without posting a challan.
+    Never stops a run."""
     out = {}
-    fast = FD._grid_parts
-    plain = getattr(fast, "plain", fast)
+    fast_parts, fast_line = FD._grid_parts, FD.line_one
+    plain_parts = getattr(fast_parts, "plain", fast_parts)
+    plain_line = getattr(fast_line, "plain", fast_line)
     try:
         FD._FG_GRID.pop(id(w), None)
         t = clock()
-        line, cells = FD.line_one(w)
+        line, cells = plain_line(w)
         out["whole_s"] = round(clock() - t, 1)
         out["remembered"] = remember_grid(FD, w, cells, log)
         if not out["remembered"]:
             log("line 1 read timing: whole PACT window %.1f s; the grid was not remembered" % out["whole_s"])
             return out
         g = FD._FG_GRID[id(w)]
-        FD._grid_parts = plain
+        FD._grid_parts = plain_parts
         t = clock()
-        searched, _ = FD.line_one(w)
+        searched, _ = plain_line(w)
         out["grid_s"] = round(clock() - t, 1)
-        FD._grid_parts = fast
+        FD._grid_parts = fast_parts
         t = clock()
-        direct, _ = FD.line_one(w)
+        direct, _ = plain_line(w)
         out["direct_s"] = round(clock() - t, 1)
-        out["direct"] = getattr(fast, "last", "") == "direct"
-        out["same"] = searched == line and direct == line
-        log("line 1 read timing: whole PACT window %.1f s, remembered grid searched %.1f s, its rows read directly %.1f s%s (%s)"
-            % (out["whole_s"], out["grid_s"], out["direct_s"], "" if out["direct"] else " [not usable here: searched instead]",
-               "same values" if out["same"] else "VALUES DIFFER: %r / %r / %r" % (line, searched, direct)))
+        t = clock()
+        one, _ = fast_line(w)
+        out["one_s"] = round(clock() - t, 1)
+        out["one"] = getattr(fast_line, "last", "") == "one question per part"
+        out["same"] = searched == line and direct == line and one == line
+        log("line 1 read timing: whole PACT window %.1f s, remembered grid searched %.1f s, its rows read directly %.1f s, one question per part %.1f s%s (%s)"
+            % (out["whole_s"], out["grid_s"], out["direct_s"], out["one_s"], "" if out["one"] else " [not usable here: read the FG step's way]",
+               "same values" if out["same"] else "VALUES DIFFER: %r / %r / %r / %r" % (line, searched, direct, one)))
         try:
-            log("lines grid parts: " + ", ".join("%s (%d)" % (c.element_info.class_name or "?", len(c.children())) for c in g.children()))
+            t = clock()
+            for _ in range(20):
+                g.rectangle()
+            out["ask_ms"] = round((clock() - t) * 50)
+            log("one small question to PACT takes about %d ms; lines grid parts: %s"
+                % (out["ask_ms"], ", ".join("%s (%d)" % (c.element_info.class_name or "?", len(c.children())) for c in g.children())))
         except Exception as e:
             log("lines grid parts not read: %r" % (e,))
     except Exception as e:
         log("line 1 read timing not done: %r" % (e,))
     finally:
-        FD._grid_parts = fast
+        FD._grid_parts, FD.line_one = fast_parts, fast_line
         FD._FG_GRID.pop(id(w), None)
     return out
 
@@ -402,6 +524,7 @@ def fd():
     # 2026-12-14 speed: the WIP lines grid is remembered after the first read (see WIP_GRID_COLS)
     FD.FG_GRID_COLS = WIP_GRID_COLS
     FD._grid_parts = grid_parts_fast(FD)   # a remembered grid's headers and rows are read from its own parts
+    FD.line_one = line_one_fast(FD)        # ... and row 1 with one question per part
     FD.Stop = Stop
     FD.WRITES = WRITES
     return FD
