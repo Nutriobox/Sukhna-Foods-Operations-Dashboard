@@ -13,7 +13,9 @@
  *            jobs list uses for Issue To Production)
  *   ideal    planned cartons = the number written in the PACT job name
  *            ("... 24 Carton Secondry 10-12-2026" = 24, "... 10-12-2026 26-CARTON SECONDARY" = 26).
- *            Not known (null) when the name has no number or the job has more than one batch.
+ *            Not known (null) when the name has no number. A job with more than one batch is stored
+ *            without a number per batch; when served, its number counts for the whole job
+ *            (wholeJobIdeal).
  *   ssp      PACT's Stock Secondary Packing vouchers (columns Secondary No / Unit / SecondryQty)
  *   punched  total of ssp; pending = ideal - punched (negative = packed more than planned)
  */
@@ -156,6 +158,31 @@ export function toPageJob(r: SpJobRow, code = "") {
 }
 
 /**
+ * A job with several batches has ONE planned number in its PACT job name. Owner 2026-12-14
+ * ("Yes, show it"): that number is the Ideal for the whole job. The page adds up the batches of a
+ * job, so the number is put on the job's first batch and the other batches carry none; the job's
+ * Ideal and Pending then come out for the whole job. Applied when the list is served: the stored
+ * rows keep the plain facts (no number per batch).
+ */
+export function wholeJobIdeal(rows: SpJobRow[]): SpJobRow[] {
+  const byJob = new Map<string, SpJobRow[]>();
+  for (const r of rows) {
+    const k = nameKey(r.job_name);
+    if (!byJob.has(k)) byJob.set(k, []);
+    byJob.get(k)!.push(r);
+  }
+  return rows.map((r) => {
+    const all = byJob.get(nameKey(r.job_name))!;
+    const n = all.length > 1 ? idealFromJobName(r.job_name) : null;
+    if (n === null) return r;
+    const first = all.reduce((a, b) => (b.batch_no < a.batch_no ? b : a));
+    if (r !== first) return { ...r, ideal: null, pending: null, ideal_source: "counted on the job's first batch" };
+    const packed = r3(all.reduce((sum, x) => sum + (Number(x.punched) || 0), 0));
+    return { ...r, ideal: n, pending: r3(n - packed), ideal_source: "job name, for the whole job" };
+  });
+}
+
+/**
  * Newest snapshot per production date -> the grouped list the page expects
  * ([{ date, code, jobs }], newest date first). `snapshots` may hold several per date in any order.
  */
@@ -171,7 +198,7 @@ export function groupsFrom(snapshots: SpSnapshot[], codeByName: Record<string, s
       date: s.production_date,
       code: "",
       // same order as the shared jobs list: job name, then batch
-      jobs: (Array.isArray(s.data) ? [...s.data] : [])
+      jobs: wholeJobIdeal(Array.isArray(s.data) ? s.data : [])
         .sort((a, b) => a.job_name.localeCompare(b.job_name, "en") || a.batch_no - b.batch_no)
         .map((r) => toPageJob(r, codeByName[nameKey(r.job_name)] || "")),
     }));

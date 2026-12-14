@@ -97,6 +97,34 @@ test("what the page is served: same field names as the jobs list, newest snapsho
   assert.deepEqual([groups[1].jobs[1].punched_sp, groups[1].jobs[1].punched_sp_docs, groups[1].jobs[1].sp_challans, groups[1].jobs[1].ideal_fg, groups[1].jobs[1].sp_pending], [null, null, null, 115, 115]);
 });
 
+test("a job with several batches: its number is the Ideal for the whole job (owner 2026-12-14)", () => {
+  const PAP = "PAPRIKA & OVERLOADED CHEESE SPRING ROLL - APNI MANDI (500 GMS/12 PACK) 27 Carton secondry 08-12-2026";
+  const D8 = (b) => ({ "Production Date": "08/12/2026", "Batch Allocation": "Batch " + b });
+  const stored = D.buildSnapshot(rowsOf(
+    line({ JOB: PAP, ...D8(6) }),
+    line({ JOB: PAP, ...D8(1), "Issue No": "SIP-1" }),
+    line({ JOB: PAP, ...D8(1), "Secondary No": "SSP-26-27/4477", "Secondary Unit": "Carton", SecondryQty: 20 }),
+    line({ JOB: PAP, ...D8(7), "Secondary No": "SSP-26-27/4999", "Secondary Unit": "Carton", SecondryQty: 5 }),
+    line({ JOB: CHICKEN, ...D8(1), "Secondary No": "SSP-1", "Secondary Unit": "Carton", SecondryQty: 24 }),
+  ), "2026-12-08");
+  // stored rows: no number per batch
+  assert.deepEqual(stored.filter((r) => r.job_name === PAP).map((r) => r.ideal), [null, null, null]);
+  // served: 27 on the first batch (Batch 1), pending for the whole job = 27 - (20 + 5)
+  const jobs = D.groupsFrom([{ production_date: "2026-12-08", synced_at: "2026-12-14T06:00:00Z", data: stored }])[0].jobs;
+  assert.deepEqual(jobs.filter((j) => j.name === PAP).map((j) => [j.batch, j.ideal_fg, j.punched_sp, j.sp_pending]),
+    [["Batch 1", 27, 20, 2], ["Batch 6", null, null, null], ["Batch 7", null, 5, null]]);
+  // what the page adds up for the job: Ideal 27, Punched 25
+  const pap = jobs.filter((j) => j.name === PAP);
+  assert.equal(pap.reduce((n, j) => n + (j.ideal_fg || 0), 0), 27);
+  assert.equal(pap.reduce((n, j) => n + (j.punched_sp || 0), 0), 25);
+  // a job with one batch is untouched
+  assert.deepEqual(jobs.filter((j) => j.name === CHICKEN).map((j) => [j.ideal_fg, j.punched_sp, j.sp_pending, j.sp_ideal_source]), [[24, 24, 0, "job name"]]);
+  // several batches but no number in the name: still not known
+  const none = D.wholeJobIdeal(D.buildSnapshot(rowsOf(
+    line({ JOB: "PANEER FOR CURRIES Carton Secondary", ...D8(1) }), line({ JOB: "PANEER FOR CURRIES Carton Secondary", ...D8(2) })), "2026-12-08"));
+  assert.deepEqual(none.map((r) => r.ideal), [null, null]);
+});
+
 // Optional check against real saved reports: SP_PFR_DIR=<folder with 2026-12-10.csv ...>
 test("real saved Process Flow files (only when SP_PFR_DIR is set)", { skip: !process.env.SP_PFR_DIR }, () => {
   const dir = process.env.SP_PFR_DIR;
