@@ -137,7 +137,7 @@ class Pure(unittest.TestCase):
 
     def test_wip_reads_only_stage_1_fg_reads_all(self):
         import fg_desktop as FD
-        saved = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY", "LOT_REUSE_LISTED", "NEW_DRAFT_DONE", "Stop", "WRITES")}
+        saved = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY", "LOT_REUSE_LISTED", "NEW_DRAFT_DONE", "Stop", "WRITES", "FG_GRID_COLS")}
         try:
             self.assertIsNone(FD.STAGE_ONLY)
             self.assertFalse(FD.LOT_REUSE_LISTED)
@@ -203,6 +203,193 @@ class Pure(unittest.TestCase):
         self.assertEqual(W.failure_note("x", ["lot 61"]), "lot 61 written in PACT, RFP NOT posted: x")
         self.assertEqual(W.failure_note("x", ["lot 61", "post"]), "POSTED? check PACT: x")
         self.assertEqual(W.failure_note("POSTED? y", ["post"]), "POSTED? y")
+
+
+class _El:
+    """A pretend PACT screen part (window, grid, column header, row, cell) that counts its searches."""
+
+    def __init__(self, ctype="", cls="", text="", left=0, top=0, kids=()):
+        import types
+        self.ctype, self.text, self.left, self.top = ctype, text, left, top
+        self.element_info = types.SimpleNamespace(class_name=cls)
+        self.kids, self.par, self.scans, self.dead = list(kids), None, 0, False
+        for k in self.kids:
+            k.par = self
+
+    def window_text(self): return self.text
+
+    def rectangle(self):
+        import types
+        return types.SimpleNamespace(left=self.left, top=self.top)
+
+    def children(self): return list(self.kids)
+
+    def parent(self): return self.par
+
+    def descendants(self, control_type=None):
+        if self.dead:
+            raise RuntimeError("element not available")
+        self.scans += 1
+        out = []
+
+        def walk(e):
+            for k in e.kids:
+                if control_type is None or k.ctype == control_type:
+                    out.append(k)
+                walk(k)
+        walk(self)
+        return out
+
+
+# the WIP lines grid as the robot's Explore read it on 2026-12-12 (no "Stages" column), then two other grids
+WIP_HEADS = ["", "", "#", "Product Code", "Product Name", "UnitSelection", "YieldUnits", "ManualRate", "Units", "Warehouse",
+             "Qty", "Yield", "Yield Diff", "UnitPrice", "BOM", "BatchNo", "Gross", "Mfg.Date", "Exp.Date", "Ref No"]
+
+
+def wip_screen(code="WP0301", qty="4,461"):
+    def grid(heads, cells, x0=100):
+        hs = [_El("HeaderItem", "DataGridColumnHeader", t, left=x0 + 60 * i) for i, t in enumerate(heads)]
+        rows = []
+        if cells is not None:
+            cs = [_El("Custom", "DataGridCell", cells.get(t, ""), left=x0 + 60 * i) for i, t in enumerate(heads) if t]
+            rows = [_El("DataItem", "DataGridRow", top=520, kids=cs)]
+        return _El("DataGrid", "DataGrid", kids=hs + rows)
+    lines = grid(WIP_HEADS, {"Product Code": code, "Qty": qty, "Units": "Pcs"})
+    other = grid(["Sno", "Unit Name", "Qty"], None, x0=1500)
+    return _El("Window", "Window", kids=[other, lines]), lines
+
+
+class FastReads(unittest.TestCase):
+    """Owner 2026-12-14 "WIP is taking about 4 minutes per challan": the lines grid is remembered."""
+
+    def setUp(self):
+        import fg_desktop as FD
+        self.FD = FD
+        self.keep = {k: getattr(FD, k) for k in ("FORM", "STAGE_PICK", "LOWER_ROW_RE", "STAGE_OCR_FIX", "STAGE_ONLY",
+                                                  "LOT_REUSE_LISTED", "NEW_DRAFT_DONE", "Stop", "WRITES", "FG_GRID_COLS",
+                                                  "line_one_empty")}
+        FD._FG_GRID.clear()
+
+    def tearDown(self):
+        for k, v in self.keep.items():
+            setattr(self.FD, k, v)
+        self.FD._FG_GRID.clear()
+
+    def test_fg_columns_do_not_fit_the_wip_grid_and_wip_columns_do(self):
+        FD = self.FD
+        self.assertEqual(FD.FG_GRID_COLS, ("Product Code", "Qty", "Stages"))    # FG: unchanged
+        self.assertFalse(FD.is_fg_grid_heads(WIP_HEADS))                         # why WIP reads were slow
+        W.fd()
+        self.assertEqual(FD.FG_GRID_COLS, W.WIP_GRID_COLS)
+        self.assertTrue(FD.is_fg_grid_heads(WIP_HEADS))
+        self.assertFalse(FD.is_fg_grid_heads(["Sno", "Unit Name", "Qty"]))       # another grid on the form
+        self.assertFalse(FD.is_fg_grid_heads(["#", "Name", "Amount", "Calculated Amount", "Remarks"]))
+        self.assertFalse(FD.is_fg_grid_heads(["Product Code", "VarQty"]))        # packing window grid
+
+    def test_before_the_change_every_read_searched_the_whole_window(self):
+        FD = self.FD
+        w, grid = wip_screen()
+        for n in (1, 2, 3):
+            line, cells = FD.line_one(w)
+            self.assertEqual((line["Product Code"], line["Qty"]), ("WP0301", "4,461"))
+            self.assertEqual(w.scans, 2 * n)                    # two whole-window searches per read
+        self.assertNotIn(id(w), FD._FG_GRID)
+
+    def test_wip_grid_is_found_once_then_read_directly(self):
+        FD = self.FD
+        W.fd()
+        w, grid = wip_screen()
+        line, cells = FD.line_one(w)
+        self.assertEqual((line["Product Code"], line["Qty"]), ("WP0301", "4,461"))
+        self.assertIs(FD._FG_GRID.get(id(w)), grid)
+        self.assertEqual(w.scans, 2)
+        for _ in range(5):
+            self.assertEqual(FD.line_one(w)[0]["Qty"], "4,461")
+        self.assertEqual(w.scans, 2)                            # the whole window is not searched again
+
+    def test_only_the_place_is_remembered_never_the_values(self):
+        FD = self.FD
+        W.fd()
+        w, grid = wip_screen()
+        _, cells = FD.line_one(w)
+        cells["Qty"].text = "192"                                # the robot typed the challan qty in PACT
+        line, _ = FD.line_one(w)
+        self.assertEqual(line["Qty"], "192")
+        self.assertIsNone(FD.pre_post_problem(line, None, 192, no_lot_window=True))
+        cells["Qty"].text = "4,461"                              # typing did not take: Post is still refused
+        self.assertIn("not the challan qty", FD.pre_post_problem(FD.line_one(w)[0], None, 192, no_lot_window=True))
+
+    def test_blank_new_draft_is_seen_on_the_remembered_grid(self):
+        FD = self.FD
+        W.fd()
+        w, grid = wip_screen()
+        FD.line_one(w)
+        self.assertFalse(FD.line_one_empty(w))
+        grid.kids = [k for k in grid.kids if k.ctype != "DataItem"]     # PACT cleared the form after Post
+        self.assertTrue(FD.line_one_empty(w))
+        self.assertEqual(w.scans, 2)
+
+    def test_a_grid_that_is_gone_falls_back_to_the_whole_window(self):
+        FD = self.FD
+        W.fd()
+        w, grid = wip_screen()
+        FD.line_one(w)
+        grid.dead = True                                         # PACT replaced the form
+        new_w_grid = wip_screen(qty="7")[1]
+        w.kids = [new_w_grid]; new_w_grid.par = w
+        self.assertEqual(FD.line_one(w)[0]["Qty"], "7")
+        self.assertIs(FD._FG_GRID.get(id(w)), new_w_grid)
+
+    def _reader(self, answers):
+        """blank_reader over a pretend FD: answers(n, grid remembered?) -> what line_one_empty says."""
+        import types
+        t = [0.0]; calls = []; logs = []
+        FDx = types.SimpleNamespace(_FG_GRID={})
+        w = object()
+        FDx._FG_GRID[id(w)] = "grid"
+
+        def plain(win):
+            calls.append(id(win) in FDx._FG_GRID)
+            return answers(len(calls), calls[-1])
+        FDx.line_one_empty = plain
+        return W.blank_reader(FDx, logs.append, clock=lambda: t[0]), FDx, w, t, calls, logs
+
+    def test_post_wait_blank_from_the_remembered_grid(self):
+        empty, FDx, w, t, calls, logs = self._reader(lambda n, fast: n >= 3)
+        got = []
+        for _ in range(4):
+            got.append(empty(w)); t[0] += 1
+        self.assertEqual(got, [False, False, True, True])
+        self.assertEqual(calls, [True] * 4)                      # always the remembered grid, never dropped
+        self.assertEqual(logs, [])
+
+    def test_post_wait_goes_back_to_the_whole_window_when_line_1_stays_filled(self):
+        # the remembered grid keeps saying "filled" (an old draft's grid); the whole window says blank
+        empty, FDx, w, t, calls, logs = self._reader(lambda n, fast: not fast)
+        self.assertFalse(empty(w)); t[0] += 10
+        self.assertFalse(empty(w)); t[0] += 10                   # 20 s after the first look
+        self.assertTrue(empty(w))                                # dropped once, whole window read
+        self.assertEqual(calls, [True, True, True, False])
+        self.assertEqual(len(logs), 1)
+        FDx._FG_GRID[id(w)] = "grid again"                       # even if something remembers a grid again
+        self.assertTrue(empty(w))
+        self.assertFalse(calls[-1])                              # ... it is dropped before every read
+        self.assertEqual(len(logs), 1)
+
+    def test_post_wait_still_filled_everywhere_is_never_blank(self):
+        empty, FDx, w, t, calls, logs = self._reader(lambda n, fast: False)
+        got = []
+        for _ in range(6):
+            got.append(empty(w)); t[0] += 10
+        self.assertEqual(got, [False] * 6)
+
+    def test_reader_is_never_wrapped_twice(self):
+        import types
+        plain = lambda w: True
+        FDx = types.SimpleNamespace(_FG_GRID={}, line_one_empty=plain)
+        FDx.line_one_empty = W.blank_reader(FDx, lambda m: None)
+        again = W.blank_reader(FDx, lambda m: None)
+        self.assertIs(again.plain, plain)
 
 
 class FakeAgent:

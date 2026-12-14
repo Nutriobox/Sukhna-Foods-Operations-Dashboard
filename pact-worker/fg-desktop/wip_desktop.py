@@ -137,6 +137,48 @@ SCREENS_READY = True
 WIP_FORM = {"title": "Receipts From Production - WIP", "menu": "Receipts From Production - WIP"}
 WIP_LOWER_ROW_RE = r"\b[A-Z][A-Z0-9]{0,3}\d{3,}\b"   # an item code in Link Info's lower grid
 
+# Owner 2026-12-14 "WIP is taking about 4 minutes per challan. I want it faster. Please do not change how
+# WIP posts or its safety checks": the FG steps remember WHERE the lines grid is after the first read of
+# line 1 (fg_desktop._FG_GRID, owner 2026-12-10 "make it faster"), but only for a grid with the FG columns
+# Product Code / Qty / Stages. The WIP grid has no "Stages" column (Explore 2026-12-12 05:11: Product Code,
+# Product Name, UnitSelection, YieldUnits, ManualRate, Units, Warehouse, Qty, Yield, Yield Diff, UnitPrice,
+# BOM, BatchNo, Gross, Mfg.Date, Exp.Date, Ref No ...), so every read of line 1 searched the whole PACT
+# window: about 12 s each, about 8 times a challan (run logs DASH-WIP-213 .. 231). With the WIP grid's own
+# columns the grid is found once and then read directly. Only the place is remembered: the cells are read
+# from PACT anew every time, and every check on them is the same as before.
+WIP_GRID_COLS = ("Product Code", "Qty", "BatchNo", "Yield Diff")
+# After Post PACT clears the form for the next draft. If the remembered grid still shows a filled line 1
+# this long after the first look, it may be the old draft's grid: from then on the whole window is read
+# every time, exactly as before 2026-12-14.
+BLANK_RECHECK_S = 20
+
+
+def blank_reader(FD, log, clock=time.time):
+    """Tested. FD.line_one_empty for the WIP wait after Post. "Blank" still needs what it needed before
+    (post_receipt: line 1 blank twice in a row AND the next Doc No); this only decides where line 1 is
+    read from: the remembered grid while it answers "blank" or the wait is young, the whole window after
+    BLANK_RECHECK_S of "still filled"."""
+    plain = getattr(FD.line_one_empty, "plain", FD.line_one_empty)   # never a reader around a reader
+    st = {"t0": None, "whole": False}
+
+    def empty(w):
+        if st["t0"] is None:
+            st["t0"] = clock()
+        if st["whole"]:
+            FD._FG_GRID.pop(id(w), None)
+            return plain(w)
+        if plain(w):
+            return True
+        if clock() - st["t0"] >= BLANK_RECHECK_S and id(w) in FD._FG_GRID:
+            st["whole"] = True
+            FD._FG_GRID.pop(id(w), None)
+            log("line 1 still filled %d s after the first look: reading the whole PACT window from now on (old way)"
+                % (clock() - st["t0"]))
+            return plain(w)
+        return False
+    empty.plain = plain
+    return empty
+
 
 def pick_wip_stage(by_stage):
     """Pure, tested. Link Info rows by stage -> "Stage 1" when it lists exactly one item (the WIP
@@ -204,6 +246,8 @@ def fd():
     # 2026-12-12 DASH-WIP-192: no message after Post on this form; the robot waited 90 s for one.
     # A blank line 1 (read twice) with the next Doc No = saved: stop waiting.
     FD.NEW_DRAFT_DONE = True
+    # 2026-12-14 speed: the WIP lines grid is remembered after the first read (see WIP_GRID_COLS)
+    FD.FG_GRID_COLS = WIP_GRID_COLS
     FD.Stop = Stop
     FD.WRITES = WRITES
     return FD
@@ -301,6 +345,9 @@ def run_pact(row, mode, out_dir, log):
         FD.nap(2.0)
         D.shot(os.path.join(out_dir, "6-form-after-link-info.jpg"), w.rectangle())
         res["line_after_link_info"], cells = FD.line_one(w)
+        res["grid_remembered"] = id(w) in FD._FG_GRID
+        log("lines grid remembered: line 1 is read directly from now on" if res["grid_remembered"] else
+            "lines grid NOT remembered: line 1 is read from the whole window (slow, as before)")
         res["batch_allocation"] = FD.set_batch_allocation(w, row.get("batch") or 1, out_dir, log)
         res["narration"] = FD.set_narration(w, row["ref"], out_dir, log)
         dates = lot_dates(row.get("production_date"))
@@ -315,6 +362,7 @@ def run_pact(row, mode, out_dir, log):
             why = FD.pre_post_problem(uc.get("line") or {}, res.get("lot_save"), row.get("qty"), no_lot_window=no_lot_window)
         if why:
             raise Stop("NOT posted: %s" % why)
+        FD.line_one_empty = blank_reader(FD, log)
         res["post"] = FD.post_receipt(w, out_dir, log, True, batch=row.get("batch") or 1)
         doc = rfp_doc(res["post"].get("doc"))
         rng = res["post"].get("doc_range")
