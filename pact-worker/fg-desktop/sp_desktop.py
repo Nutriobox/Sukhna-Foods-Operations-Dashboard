@@ -43,7 +43,27 @@ job line and lines without a job. The toolbar has Save & Barcode, New, Post, Pos
 voucher has NO plain "Barcode" button (the FG receipt form has one), so PACT's own sticker for it
 was not seen. Recording 1500 elements twice took 5 of the run's 7 minutes: the cap is now 300.
 
+JOB TEST (owner 2026-12-14: "Yes, build it" = the next no-save step, "bring the job's line into a
+draft, read it, then discard it"; "Use job A003770 (Paneer Bhurji Samosa Apni Mandi), Batch 1,
+quantity 1. Do not save or post anything, and keep Secondary posting OFF."). The dashboard's test
+command carries only a ref (DASH-SP-<number>), and a challan entered just for a test would stay in
+the queue. So a test can name the PACT job itself, with no challan:
+    DASH-SP-9 S JJJJJJ BB QQQQ      14 digits: 9, step, job number, batch, quantity
+    S = 1   the walk to Link Info, then Close (as a challan's test run)
+    S = 2   the walk, then Link Info's "Add Rows" and "Ok" (the same two presses the FG robot's own
+            no-save test makes on its form: they bring the line into the draft and save nothing),
+            the draft read as PACT filled it (line 1 of the grid with every column, the header
+            boxes, Doc No), and the draft closed WITHOUT saving
+    e.g. DASH-SP-92003770010001 = step 2 on job A003770, Batch 1, quantity 1.
+The job's name and date come from the job list (pact_jobs_cache, read only). The queue is not read,
+nothing is claimed, nothing is typed into the draft (the quantity is not entered: what follows Qty
+is for the owner's recording), and a job-test ref is never saved. A challan's own test run still
+stops at Link Info with Close. One thing changes for both: "nothing left to receive" is now told
+from Link Info's Qty / Recieved / Balance read under their own headers (LI_HEADS), because this
+screen's columns differ from the FG form's and a lone 0 is often not read from the screen.
+
     python sp_desktop.py --ref DASH-SP-123          test run: nothing claimed, nothing saved
+    python sp_desktop.py --ref DASH-SP-92003770010001   job test (no challan), nothing saved
     python sp_desktop.py --ref DASH-SP-123 --save   refused until the save steps are built
 The last stdout line is one JSON result (the watcher reads it).
 """
@@ -169,6 +189,186 @@ def stage_summary(by_stage):
 def report_path(ref, stamp):
     """Pure, tested. Storage folder (bucket fg-robot) for one run's report: only SP refs."""
     return "_robot/sp/runs/%s-%s" % (valid_ref(ref), re.sub(r"[^0-9-]", "", str(stamp)) or "0")
+
+
+# ---------------------------------------------------------------- job test (no challan): pure helpers (tested)
+JOB_TEST_RE = re.compile(r"^DASH-SP-9([12])(\d{6})(\d{2})(\d{4})$")
+JOB_CACHE = "pact_jobs_cache"
+SSP_FORM = "ssp"   # the only screen a job test's step 2 (line into a draft) runs on
+
+
+def job_test(ref):
+    """Pure, tested. A job-test ref -> {"job_code", "batch", "qty", "line"}; any other ref -> None.
+    "line" is True for step 2 (the job's line brought into a draft, read, draft closed unsaved)."""
+    m = JOB_TEST_RE.match(str(ref or "").strip())
+    if not m:
+        return None
+    batch, qty = int(m.group(3)), int(m.group(4))
+    if not (1 <= batch <= 99 and 1 <= qty <= 9999):
+        raise Stop("job test ref %r: bad batch or quantity; nothing done" % ref)
+    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) == "2"}
+
+
+def job_test_ref(job_code, batch, qty, line=True):
+    """Pure, tested. ("A003770", 1, 1) -> "DASH-SP-92003770010001" (see the module text)."""
+    m = re.fullmatch(r"A(\d{6})", str(job_code or "").strip().upper())
+    if not m or not (1 <= int(batch) <= 99 and 1 <= int(qty) <= 9999):
+        raise Stop("no job-test ref for job %r, batch %r, quantity %r" % (job_code, batch, qty))
+    return "DASH-SP-9%s%s%02d%04d" % ("2" if line else "1", m.group(1), int(batch), int(qty))
+
+
+def job_test_row(ref, t, cache_rows):
+    """Pure, tested. The job list's rows for the job code -> the row a test run walks (the shape of a
+    queue row). Exactly one job with a name, else stop: the robot never picks between two."""
+    rows = [r for r in (cache_rows or []) if isinstance(r, dict)
+            and str(r.get("job_code") or "").strip().upper() == t["job_code"] and str(r.get("name") or "").strip()]
+    if len(rows) != 1:
+        raise Stop("job test %s: %d job(s) with code %s in the job list (expected 1); nothing done"
+                   % (ref, len(rows), t["job_code"]))
+    return {"ref": ref, "kind": "sp", "job_name": str(rows[0]["name"]).strip(), "batch": t["batch"],
+            "qty": t["qty"], "production_date": str(rows[0].get("production_date") or ""), "job_test": True}
+
+
+def _one_line(s):
+    return re.sub(r"\s+", " ", str(s or "")).strip()
+
+
+# Link Info on the Stock Secondary Packing screen (seen 2026-12-14, job A003855): columns
+#   # | tick | Product Code | Product Name | QOH | Qty | Recieved | Balance | Yield/Reci.. | Units
+# The screen reader often drops a lone "0" (that run read "117 117" for Qty 117, Recieved 117,
+# Balance 0). By word order alone "25 25" could be Recieved 25 / Balance 0 or Recieved 0 /
+# Balance 25, so the numbers are placed under their headers by position instead.
+LI_HEADS = (("QOH", r"[QO0][O0]H"), ("Qty", r"Qty"), ("Recieved", r"Rec[ei]{2}ved"), ("Balance", r"Balance"),
+            ("Yield", r"Yield.*"))
+LI_NUM = r"-?[\d,]+(\.\d+)?"
+NUMS = {}   # this run's Link Info numbers of the ticked item (for the result)
+
+
+def _code_key(s):
+    return re.sub(r"[^A-Z0-9]", "", str(s or "").upper()).replace("O", "0")
+
+
+def link_info_numbers(words, code):
+    """Pure, tested. Link Info's screen words [{"text", "x", "y", "w", "h"}] and the ticked item's
+    code -> {"Qty": 25.0, "Recieved": .., "Balance": 25.0} as PACT shows them on that item's row. PACT writes
+    a number at the LEFT edge of its column and the header in the MIDDLE, so a number belongs to
+    the first header whose middle is right of the number's left edge (and left of it: the header
+    before). A column whose number was not read is left out; {} when the headers or the row are
+    not found."""
+    words = [wd for wd in words or () if str(wd.get("text") or "").strip()]
+    heads = []
+    for name, rx in LI_HEADS:
+        hits = [wd for wd in words if re.fullmatch(rx, wd["text"].strip(), re.I)]
+        if hits:
+            h = min(hits, key=lambda wd: wd["y"])          # the upper grid's header (the lower grid has a Qty too)
+            heads.append((name, h["x"] + h["w"] / 2.0, h["y"]))
+    names = [n for n, _, _ in heads]
+    if not all(n in names for n in ("QOH", "Qty", "Recieved", "Balance")):
+        return {}   # QOH's header is the left limit of the Qty column: without it a number of the name could pass as Qty
+    head_y = max(y for _, _, y in heads)
+    rows = [wd for wd in words if wd["y"] > head_y and _code_key(wd["text"]) == _code_key(code)]
+    if not rows:
+        return {}
+    row = min(rows, key=lambda wd: wd["y"])                 # the upper grid's row (Add Rows copies it below)
+    cy = row["y"] + row["h"] / 2.0
+    heads.sort(key=lambda h: h[1])
+    out = {}
+    for wd in sorted(words, key=lambda wd: wd["x"]):
+        t = wd["text"].strip()
+        if abs(wd["y"] + wd["h"] / 2.0 - cy) >= 8 or wd["x"] <= row["x"] or not re.fullmatch(LI_NUM, t):
+            continue
+        before = None
+        for name, mid, _ in heads:
+            if wd["x"] <= mid:
+                if (before is None or wd["x"] > before) and name not in out:
+                    out[name] = float(t.replace(",", ""))
+                break
+            before = mid
+    out.pop("Yield", None)
+    out.pop("QOH", None)   # only a limit here: a number inside the product name can land under it
+    return out
+
+
+def sp_used_up(nums):
+    """Pure, tested. Link Info numbers of the ticked item -> (qty, received) as text when PACT has
+    nothing left to receive, None when a balance is left. An unread Recieved or Balance counts as 0
+    only when the numbers then add up (Qty = Recieved + Balance); anything else stops: no guess."""
+    qty = (nums or {}).get("Qty")
+    if qty is None or qty <= 0:
+        raise Stop("Link Info: the item's Qty / Recieved / Balance were not read from the screen (%s); "
+                   "nothing brought into a draft, nothing saved" % json.dumps(nums or {}))
+    rec, bal = nums.get("Recieved") or 0.0, nums.get("Balance") or 0.0
+    if abs(rec + bal - qty) > 1e-6 and not (bal == 0 and rec > qty):
+        raise Stop("Link Info numbers do not add up (Qty %g, Recieved %g, Balance %g); nothing brought into a "
+                   "draft, nothing saved" % (qty, rec, bal))
+    return ("%g" % qty, "%g" % rec) if bal <= 0 else None
+
+
+def numbers_note(nums):
+    """Pure, tested. {"Qty": 25, "Balance": 25} -> "PACT shows Qty 25, received 0, balance 25"."""
+    if not nums or nums.get("Qty") is None:
+        return "PACT's Qty / received / balance not read"
+    return "PACT shows Qty %g, received %g, balance %g" % (nums["Qty"], nums.get("Recieved") or 0, nums.get("Balance") or 0)
+
+
+def line_from_cells(heads, cells):
+    """Pure, tested. Column headers [(left, name)] and one grid row's cells [(left, text)] ->
+    {column: text} for the filled cells. A cell belongs to the header that starts at the same x;
+    PACT's hidden cells (no place on screen) and empty cells are left out."""
+    named = [(hx, _one_line(t)) for hx, t in heads or () if _one_line(t)]
+    out = {}
+    for x, text in cells or ():
+        text = _one_line(text)
+        name = next((t for hx, t in named if abs(hx - x) <= 2), None)
+        if text and name and name not in out:
+            out[name] = text
+    return out
+
+
+HEAD_LABELS = ("Doc Date", "Narration", "Batch Allocation", "Location", "MaterialCost", "OverHeadCost",
+               "TotalCost", "TotalPrecQty", "UnitCost", "TotalRecQty")
+
+
+def head_values(labels, boxes):
+    """Pure, tested. The form's labels [(text, left, top, right, bottom)] and its boxes
+    [(kind, value, left, top)] -> {label: value of the box right below it}. "" = the box is there
+    and empty. PACT's inner type names (System.Data..., PACT.COMMON...) are not values."""
+    out = {}
+    for text, L, T, R, B in labels or ():
+        name = re.sub(r"\s*\*$", "", _one_line(text))
+        if name not in HEAD_LABELS or name in out:
+            continue
+        near = [(kind, _one_line(v)) for kind, v, l, t in boxes or () if abs(l - L) < 25 and B - 5 <= t <= B + 40]
+        if not near:
+            continue
+        real = [(k, v) for k, v in near if v and not re.match(r"(System|PACT)\.", v)]
+        out[name] = ([v for k, v in real if k == "Edit"] or [v for _, v in real] or [""])[0]
+    return out
+
+
+NOTE_COLS = ("Product Code", "Stages", "Units", "Qty", "ManualBatch", "BatchNo", "Mfg.Date", "Exp.Date",
+             "Warehouse", "UnitPrice")
+
+
+def draft_note(draft):
+    """Pure, tested. What a job test read from the draft -> one line for the result."""
+    draft = draft or {}
+    line = draft.get("line") or {}
+    if not line:
+        return "the line was not read from the draft"
+    parts = []
+    filled = ["%s %s" % (c, line[c]) for c in NOTE_COLS if line.get(c)]
+    if filled:
+        parts.append("PACT filled: " + ", ".join(filled))
+    empty = [c for c in NOTE_COLS if not line.get(c)]
+    if empty:
+        parts.append("left empty: " + ", ".join(empty))
+    head = draft.get("head") or {}
+    if "Batch Allocation" in head:
+        parts.append("Batch Allocation box: %s" % (head["Batch Allocation"] or "empty"))
+    if draft.get("pop_up"):
+        parts.append("a pop-up came after Ok and was closed without Ok / Save: %s" % str(draft["pop_up"])[:80])
+    return "; ".join(parts)
 
 
 # ---------------------------------------------------------------- look at Stock Secondary Packing: pure helpers (tested)
@@ -622,25 +822,159 @@ def fd(form):
     return FD
 
 
-def run_pact(row, out_dir, log):
+def grid_lines(form_el, w, FD, D, log, most=3):
+    """The voucher grid's first lines as PACT shows them: [{column: text}] (UIA, read only). Every
+    column is read, also those right of the visible part (BatchNo, Mfg.Date, Exp.Date ...)."""
+    grid = None
+    for root in (form_el, w):
+        try:
+            grid = D.by_id(root, "GrdBody", "DataGrid")
+        except Exception:
+            grid = None
+        if grid is not None:
+            break
+    if grid is None:
+        log("voucher grid (GrdBody) not found: line 1 read with the FG robot's reader")
+        line, _ = FD.line_one(w)
+        return [line] if line else []
+    heads, rows = FD._grid_parts(grid)
+    seen = [r for r in rows if r.rectangle().bottom > r.rectangle().top] or rows
+    out = []
+    for r in sorted(seen, key=lambda r: r.rectangle().top)[:most]:
+        cells = []
+        for c in r.children():
+            try:
+                cells.append((c.rectangle().left, c.window_text()))
+            except Exception:
+                pass
+        line = line_from_cells(heads, cells)
+        if set(line) - {"#"}:
+            out.append(line)
+    return out
+
+
+def head_read(root, log):
+    """The form's header boxes by their labels (UIA, read only): Doc Date, Narration, Batch
+    Allocation, Location and the cost boxes."""
+    try:
+        labels = []
+        for d in root.descendants(control_type="Text"):
+            r = d.rectangle()
+            labels.append((d.window_text(), r.left, r.top, r.right, r.bottom))
+        boxes = []
+        for kind in ("Edit", "ComboBox"):
+            for d in root.descendants(control_type=kind):
+                r = d.rectangle()
+                boxes.append((kind, _text(d), r.left, r.top))
+        return head_values(labels, boxes)
+    except Exception as e:
+        log("header boxes not read: %s" % e)
+        return {}
+
+
+def draft_look(look, w, form_el, FD, D, out_dir, log):
+    """Job test step 2, after Link Info's Add Rows / Ok: the draft as PACT filled it, into `look`.
+    Picture, the grid's first lines (every column), the header boxes, Doc No and status. Read only:
+    nothing is typed, no button of the voucher is pressed. A pop-up PACT opens after Ok is kept
+    (picture + text) and closed with Esc / Cancel / Close, never with Ok / Yes / Save."""
+    look["pressed"] = ["Add Rows (Link Info)", "Ok (Link Info)"]
+    FD.nap(2.0)
+    ds = D.dialogs(w)
+    if ds:
+        R = ds[0].rectangle()
+        D.shot(os.path.join(out_dir, "3c-pop-up-after-ok.jpg"), R)
+        look["pop_up"] = " | ".join(l["text"] for l in D.ocr_rect(R))[:600]
+        log("after Link Info's Ok PACT shows a pop-up: %s" % look["pop_up"][:300])
+        if not close_popups(w, D, log):
+            raise Stop("after Link Info's Ok PACT shows a pop-up that Esc / Cancel / Close did not close (%s); "
+                       "left for a person, nothing saved" % look["pop_up"][:160])
+    D.shot(os.path.join(out_dir, "3d-draft-line.jpg"), w.rectangle())
+    try:
+        look["doc"] = FD.doc_state(w)
+    except Exception as e:
+        log("Doc No / status not read: %s" % e)
+    look["lines"] = grid_lines(form_el, w, FD, D, log)
+    look["line"] = look["lines"][0] if look["lines"] else {}
+    look["head"] = head_read(form_el, log)
+    try:
+        look["screen"] = [l["text"] for l in D.ocr_rect(w.rectangle())][:140]
+    except Exception as e:
+        log("screen text not read: %s" % e)
+    log("draft line as PACT filled it: %s" % json.dumps(look["line"]))
+    log("header boxes: %s; doc %s" % (json.dumps(look["head"]), json.dumps(look.get("doc"))))
+    return look
+
+
+def used_up_reader(w, D, line, log):
+    """-> the question fg_desktop.link_info asks right after ticking the item ("is anything left to
+    receive?"), answered for THIS screen from the numbers under their headers (see LI_HEADS), in
+    place of the FG form's word-order rule. The numbers are kept in NUMS for the result. When they
+    cannot be read: a job test's step 2 stops (no line is brought into a draft on a guess); the
+    walk goes on to its Close as before."""
+    def used(words):
+        code = str((list(words or [])[:1] or [""])[0])
+        nums = {}
+        try:
+            boxes = [wd for l in D.ocr_rect(D.dialogs(w)[0].rectangle()) for wd in l.get("words") or ()]
+            nums = link_info_numbers(boxes, code)
+        except Exception as e:
+            log("Link Info numbers not read: %s" % e)
+        NUMS.clear()
+        NUMS.update(nums)
+        log("Link Info numbers of %s by position: %s" % (code, json.dumps(nums)))
+        if not nums:   # for the next look at it: what the screen reader gave
+            try:
+                log("Link Info words read: %s" % " ".join(str(wd.get("text")) for wd in boxes)[:500])
+            except Exception:
+                pass
+        try:
+            return sp_used_up(nums)
+        except Stop:
+            if line:
+                raise
+            return None
+    return used
+
+
+def left_open(w, D, title):
+    """After a run's cleanup: what is still open in PACT from it, in words, else None."""
+    try:
+        if D.dialogs(w):
+            return "a PACT pop-up is still open on the box (close it there with Cancel / No; nothing was saved)"
+        if any(t == title for _, t, _ in D.screen_tabs(w)):
+            return "the unsaved '%s' draft is still open on the box (close it there without saving)" % title
+    except Exception as e:
+        return "PACT's screen after the run was not read (%s)" % e
+    return None
+
+
+def run_pact(row, out_dir, log, line=False):
     """TEST RUN of one challan: receipt form opened, job found by Pending List Search, Link Info
-    read (every stage), Close, draft closed without saving. Returns a result dict or raises Stop."""
+    read (every stage), Close, draft closed without saving. Returns a result dict or raises Stop.
+    line=True (a job test's step 2, Stock Secondary Packing screen only): Link Info is left with
+    Add Rows / Ok instead of Close, the draft is read as PACT filled it, then closed without saving."""
     try:
         with open(FORM_FILE, encoding="utf-8") as f:
             text = f.read()
     except OSError:
         text = ""
     key, form = form_of(text)
+    if line and key != SSP_FORM:
+        raise Stop("the draft-line test runs only on the Stock Secondary Packing screen (sp-form.txt says %s); "
+                   "nothing done" % key)
     if key == "ssp-look":   # 2026-12-14: look at PACT's own Stock Secondary Packing screen (nothing typed or saved)
         return look_ssp(row, out_dir, log, form)
     import wip_desktop as W
     FD = fd(form)
+    FD.PAST_LINK_INFO = bool(line)   # True only here: Add Rows / Ok of Link Info (no save), never a voucher button
     D = FD.D
     res = {"form": form["title"]}
     w = None
+    mine = False   # True once this run may have pop-ups of its own (a pop-up found at the start is not ours)
     try:
-        log("TEST RUN: nothing will be saved in PACT. Challan %s, job %s, batch %s, qty %s; form '%s'"
-            % (row.get("ref"), row.get("job_name"), row.get("batch"), row.get("qty"), form["title"]))
+        log("TEST RUN: nothing will be saved in PACT. Challan %s, job %s, batch %s, qty %s; form '%s'%s"
+            % (row.get("ref"), row.get("job_name"), row.get("batch"), row.get("qty"), form["title"],
+               "; job test: the line is brought into a draft, read, and the draft closed unsaved" if line else ""))
         w = D.pact_window()
         try:
             res["window"] = W.show_pact(w, FD.nap, log)
@@ -652,6 +986,7 @@ def run_pact(row, out_dir, log):
                 D.keys("{ESC}"); FD.nap(1.5)   # Link Info / Search left from an earlier run: Esc = cancel
         if D.dialogs(w):
             raise Stop("a PACT pop-up is already open; close it first")
+        mine = True
         FD.close_fg_tabs(w)
         D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
         form_el, lst = FD.open_fg_receipt(w, log)
@@ -662,13 +997,39 @@ def run_pact(row, out_dir, log):
         D.shot(os.path.join(out_dir, "2-search-open.jpg"), dlg.rectangle())
         dlg = FD.search_pick_job(w, dlg, code, row["job_name"], out_dir, log)
         D.shot(os.path.join(out_dir, "2-link-info-open.jpg"), dlg.rectangle())
+        NUMS.clear()
+        if key == SSP_FORM:   # this screen's columns, read by position (the fg / wip forms keep the FG robot's rule)
+            FD.link_info_used_up = used_up_reader(w, D, line, log)
         try:
-            li = FD.link_info(w, dlg, out_dir, log)
+            try:
+                li = FD.link_info(w, dlg, out_dir, log)
+            except Stop as e:
+                if not (line and re.search(r"still open after Ok", str(e)) and len(SEEN) == 1):
+                    raise
+                # Ok was pressed and a pop-up is open: it may be a new one PACT opened, not Link Info.
+                # draft_look keeps what it is, closes it without Ok / Save, then reads the draft.
+                log("%s: reading what is open" % e)
+                stage = next(iter(SEEN))
+                li = {"stage": stage, "item": (SEEN[stage] or [[]])[0], "by_stage": dict(SEEN), "accepted": True}
         finally:
             res["by_stage"] = dict(SEEN)
-        res.update(stage=li["stage"], item=li["item"], ok=True, status="checked",
+            if NUMS:
+                res["link_numbers"] = dict(NUMS)
+        item = li["item"][0] if li.get("item") else "?"
+        res.update(stage=li["stage"], item=li["item"])
+        if line:
+            if not li.get("accepted"):
+                raise Stop("Link Info was closed without Add Rows / Ok: no line to read (nothing saved)")
+            res["draft"] = {}
+            draft_look(res["draft"], w, form_el, FD, D, out_dir, log)
+            res.update(ok=True, status="checked",
+                       note="job test (no save): job found on '%s'; Link Info %s item %s, %s; its line brought into a "
+                            "draft with Add Rows and Ok and read; %s; draft closed without saving, nothing saved"
+                       % (form["title"], li["stage"], item, numbers_note(NUMS), draft_note(res["draft"])))
+            return res
+        res.update(ok=True, status="checked",
                    note="test run: job found on '%s'; Link Info offers %s; %s item %s ticked, then Close; nothing saved"
-                   % (form["title"], stage_summary(li["by_stage"]), li["stage"], li["item"][0] if li.get("item") else "?"))
+                   % (form["title"], stage_summary(li["by_stage"]), li["stage"], item))
         return res
     except Stop as e:
         if SEEN:   # the walk reached Link Info: say what PACT offers there, whatever stopped it
@@ -679,17 +1040,44 @@ def run_pact(row, out_dir, log):
         try:
             if w is not None:
                 if D.dialogs(w):
-                    c = D.find_text(D.ocr_rect(D.dialogs(w)[0].rectangle()), r"Close|Cancel")
+                    R = D.dialogs(w)[0].rectangle()
+                    lines = D.ocr_rect(R)
+                    if line:   # a job test keeps what was open when it ended (picture + text)
+                        D.shot(os.path.join(out_dir, "4a-pop-up-at-end.jpg"), R)
+                        res["pop_up_at_end"] = " | ".join(l["text"] for l in lines)[:600]
+                    c = D.find_text(lines, r"Close|Cancel")
                     if c:
                         FD.press(*D.center(c), label=c["text"]); FD.nap(1.5)
+                    if mine and D.dialogs(w):   # still there (Link Info's buttons are icons above their
+                        close_popups(w, D, log)   # labels): Esc, then its Cancel / Close; never Ok / Yes / Save
                 D.shot(os.path.join(out_dir, "4-end.jpg"), w.rectangle())
                 if not D.dialogs(w):
-                    FD.close_fg_tabs(w)   # unsaved draft: closed with "No" to a save question
+                    try:
+                        FD.close_fg_tabs(w)   # unsaved draft: closed with "No" to a save question
+                    except Stop as e:
+                        if not line:
+                            raise
+                        # PACT asked something the robot does not answer: the question is cancelled
+                        # (Esc / Cancel), so no pop-up blocks the other robots; the draft stays, unsaved
+                        log("closing the draft: %s" % e)
+                        res["close_question"] = str(e)[:300]
+                        close_popups(w, D, log)
                     D.shot(os.path.join(out_dir, "5-draft-closed.jpg"), w.rectangle())
                 else:
                     log("a PACT pop-up is still open: draft left for a person")
+                if line:
+                    why = left_open(w, D, form["title"])
+                    if why:
+                        res["left_open"] = why
+                        res["ok"] = False
+                        log("NOT CLEAN: " + why)
+                    else:
+                        res["draft_closed"] = True
         except Exception as e:
             log("cleanup: %s" % e)
+            if line:
+                res["left_open"] = "the cleanup after the job test failed (%s): look at PACT on the box" % e
+                res["ok"] = False
         try:
             D.flush_shots()
         except Exception:
@@ -782,8 +1170,15 @@ def test_main(ref):
     js = None
     try:
         js = queue()
-        row = valid_row(load_row(js, ref))
-        res.update(run_pact(row, out_dir, log))
+        t = job_test(ref)
+        if t:   # a test on the PACT job itself: no challan, the queue is not read (see the module text)
+            res["job_test"] = t
+            cache = js.sb("GET", "%s?select=job_code,name,production_date&job_code=eq.%s" % (JOB_CACHE, t["job_code"])) or []
+            row = valid_row(job_test_row(ref, t, cache))
+            res.update(run_pact(row, out_dir, log, line=True) if t["line"] else run_pact(row, out_dir, log))
+        else:
+            row = valid_row(load_row(js, ref))
+            res.update(run_pact(row, out_dir, log))
     except Stop as e:
         res.update(getattr(e, "res", {}) or {})
         res["error"] = str(e)
@@ -792,6 +1187,9 @@ def test_main(ref):
     except Exception:
         res["error"] = traceback.format_exc().strip().splitlines()[-1]
         log(traceback.format_exc())
+    if res.get("left_open"):   # a job test that could not close what it opened says so first
+        res["ok"] = False
+        res["note"] = "NOT CLEAN: %s. %s" % (res["left_open"], res.get("note") or res.get("error") or "")
     if js is not None:
         res["log"] = notes[-60:]
         upload_run(js, ref, res, out_dir, log)
@@ -804,6 +1202,8 @@ def save_main(ref):
     res = {"ok": False, "mode": "save", "saved": False, "ref": ref, "writes": []}
     try:
         valid_ref(ref)
+        if job_test(ref):
+            raise Stop("%s is a job-test ref: it is never saved (nothing done)" % ref)
         why = save_refusal(SAVE_READY, os.path.exists(ARM_FILE), None)
         res["not_ready"] = why == NOT_READY
         raise Stop(why or NOT_READY)

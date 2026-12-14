@@ -454,6 +454,425 @@ class LookWalk(unittest.TestCase):
         self.assertEqual(len(p.tabs), 1)                                       # the screen is not closed over a pop-up
 
 
+JOB_REF = "DASH-SP-92003770010001"   # job test, step 2, job A003770, Batch 1, quantity 1
+JOB_NAME = "PANEER BHURJI SAMOSA APNI MANDI ( 300 GMS 12 CARTON) 25 CARTON SECONDRY 07-12-2026"
+
+
+class JobTest(unittest.TestCase):
+    """A test on the PACT job itself (no challan): the ref, the row it walks, what is read from the draft."""
+
+    def test_ref(self):
+        self.assertEqual(S.job_test(JOB_REF), {"job_code": "A003770", "batch": 1, "qty": 1, "line": True})
+        self.assertFalse(S.job_test("DASH-SP-91003770010001")["line"])            # step 1: the walk only
+        for ref in ("DASH-SP-215", "DASH-SP-9200377001000", "DASH-SP-920037700100011", "DASH-SP-93003770010001",
+                    "DASH-FG-92003770010001", "DASH-WIP-92003770010001", "", None):
+            self.assertIsNone(S.job_test(ref), ref)                               # a challan ref is never a job test
+        for bad in ("DASH-SP-92003770000001", "DASH-SP-92003770010000"):          # batch 0, quantity 0
+            with self.assertRaises(S.Stop):
+                S.job_test(bad)
+        self.assertEqual(S.job_test_ref("A003770", 1, 1), JOB_REF)
+        self.assertEqual(S.job_test_ref("a003870", 2, 15, line=False), "DASH-SP-91003870020015")
+        for bad in (("3770", 1, 1), ("B003770", 1, 1), ("A003770", 0, 1), ("A003770", 1, 10000)):
+            with self.assertRaises(S.Stop):
+                S.job_test_ref(*bad)
+
+    def test_ref_goes_through_the_secondary_command_channel_only(self):
+        import robot_admin as RA
+        self.assertEqual(S.valid_ref(JOB_REF), JOB_REF)
+        self.assertEqual(RA.command_ref({"ref": JOB_REF}, "sp"), JOB_REF)
+        self.assertIsNone(RA.command_ref({"ref": JOB_REF}, "fg"))
+        self.assertIsNone(RA.command_ref({"ref": JOB_REF}, "wip"))
+        self.assertTrue(S.report_path(JOB_REF, "20261214-101500").startswith("_robot/sp/runs/%s-" % JOB_REF))
+
+    def test_row_from_the_job_list(self):
+        t = S.job_test(JOB_REF)
+        cache = [{"job_code": "A003770", "name": " %s " % JOB_NAME, "production_date": "2026-12-07"}]
+        r = S.valid_row(S.job_test_row(JOB_REF, t, cache))
+        self.assertEqual((r["job_name"], r["batch"], r["qty"], r["production_date"], r["kind"]),
+                         (JOB_NAME, 1, 1, "2026-12-07", "sp"))
+        for rows in ([], None, cache * 2, [{"job_code": "A003771", "name": "other"}], [{"job_code": "A003770", "name": " "}]):
+            with self.assertRaises(S.Stop):                                       # none or two: never a guess
+                S.job_test_row(JOB_REF, t, rows)
+        with self.assertRaises(S.Stop):                                           # a job without a date is not walked
+            S.valid_row(S.job_test_row(JOB_REF, t, [{"job_code": "A003770", "name": JOB_NAME, "production_date": None}]))
+
+    HEADS = [(15, ""), (15, "#"), (60, "Product Alias Code"), (184, "Product Code"), (277, "Stages"), (361, "Product Name"),
+             (570, "ManualBatch"), (693, "Units"), (793, "Qty"), (893, "Production Order"), (1016, "UnitPrice"),
+             (1116, "Warehouse"), (1457, "Ref No  Job No"), (1810, "BatchNo"), (1995, "Mfg.Date"), (2095, "Exp.Date")]
+
+    def test_line_from_cells(self):
+        cells = [(15, "1"), (0, "2591330"), (0, "JOB"), (60, "FNO828"), (184, "FGO828"), (277, "Stage 1"), (0, ""),
+                 (361, "Egg Curry (1 Kg) - Apni Mandi"), (570, "FNO827/12122601."), (693, "Carton"), (793, "26"),
+                 (1016, "8000"), (1117, "Ante cold room warehouse"), (1457, "EGG  CURRY job"), (1810, ""), (1995, "12/12/2026")]
+        self.assertEqual(S.line_from_cells(self.HEADS, cells),
+                         {"#": "1", "Product Alias Code": "FNO828", "Product Code": "FGO828", "Stages": "Stage 1",
+                          "Product Name": "Egg Curry (1 Kg) - Apni Mandi", "ManualBatch": "FNO827/12122601.", "Units": "Carton",
+                          "Qty": "26", "UnitPrice": "8000", "Warehouse": "Ante cold room warehouse",
+                          "Ref No Job No": "EGG CURRY job", "Mfg.Date": "12/12/2026"})
+        self.assertEqual(S.line_from_cells(self.HEADS, [(15, "2")]), {"#": "2"})   # an empty grid line
+        self.assertEqual(S.line_from_cells([], cells), {})
+
+    def test_head_values(self):
+        labels = [("Doc Date *", 15, 193, 80, 209), ("Batch Allocation *", 816, 393, 930, 409), ("Location", 1212, 393, 1260, 409),
+                  ("Narration", 15, 251, 70, 267), ("Some other label", 15, 600, 90, 616), ("TotalRecQty", 419, 393, 480, 409)]
+        boxes = [("ComboBox", "12/14/2026 12:00:00 AM", 15, 214), ("Edit", "14/12/2026", 16, 215),
+                 ("ComboBox", "System.Data.DataRowView", 816, 411), ("Edit", "", 819, 414),
+                 ("ComboBox", "System.Data.DataRowView", 1212, 411), ("Edit", "Factory", 1215, 414),
+                 ("Edit", "816800", 419, 411), ("Edit", "far away", 900, 900)]
+        self.assertEqual(S.head_values(labels, boxes),
+                         {"Doc Date": "14/12/2026", "Batch Allocation": "", "Location": "Factory", "TotalRecQty": "816800"})
+
+    @staticmethod
+    def li_words(qty=None, rec=None, bal=None, code="FG0917", lower=False):
+        """Link Info's screen words as on the box 2026-12-14 (job A003855): headers in the middle of
+        their columns, numbers at the left edge. None = that number is not read (a lone 0)."""
+        wd = lambda text, x, y, w=30: {"text": text, "x": x, "y": y, "w": w, "h": 12}
+        out = [wd("Product", 104, 131), wd("Code", 150, 131), wd("Contains", 320, 131),      # the filter row above
+               wd("Product", 88, 163), wd("Code", 134, 163), wd("Product", 226, 163), wd("Name", 272, 163),
+               wd("QOH", 382, 163, 26), wd("Qty", 466, 163, 20), wd("Recieved", 532, 163, 47), wd("Balance", 615, 163, 42),
+               wd("Yield/Reci...", 684, 163, 62), wd("Units", 782, 163),
+               wd(code, 80, 189, 42), wd("Paneer", 180, 189), wd("(", 300, 189, 4), wd("300", 310, 189, 20),
+               wd("804,000.0000", 360, 189, 70), wd("Carton", 760, 189),
+               wd("Bom", 64, 326), wd("Stage", 140, 326), wd("Qty", 481, 326, 20), wd("Units", 541, 326)]
+        for v, x in ((qty, 440), (rec, 520), (bal, 600)):
+            if v is not None:
+                out.append(wd(v, x, 189, 22))
+        if lower:   # after Add Rows the item is also listed in the lower grid
+            out += [wd(code, 200, 352, 42), wd("25", 470, 352, 14)]
+        return out
+
+    def test_link_info_numbers_go_under_their_own_headers(self):
+        n = S.link_info_numbers
+        # the run on the box: "117 117" on the screen = Qty 117, Recieved 117, Balance 0 (the 0 not read)
+        self.assertEqual(n(self.li_words("117", "117"), "FGO917"), {"Qty": 117.0, "Recieved": 117.0})
+        # the same two words for a job with nothing received yet: Qty 25, Balance 25 (Recieved 0 not read)
+        self.assertEqual(n(self.li_words("25", None, "25"), "FG0917"), {"Qty": 25.0, "Balance": 25.0})
+        self.assertEqual(n(self.li_words("115", "40", "75", lower=True), "FG0917"),
+                         {"Qty": 115.0, "Recieved": 40.0, "Balance": 75.0})
+        self.assertEqual(n(self.li_words("1,150.5", "0", "1,150.5"), "FG0917")["Balance"], 1150.5)
+        self.assertEqual(n(self.li_words("25", None, "25"), "FG0999"), {})        # another item's row: nothing
+        self.assertEqual(n([w for w in self.li_words("25", None, "25") if w["text"] != "Balance"], "FG0917"), {})
+        self.assertEqual(n([], "FG0917"), {})
+
+    def test_used_up_never_guesses(self):
+        self.assertEqual(S.sp_used_up({"Qty": 117.0, "Recieved": 117.0}), ("117", "117"))
+        self.assertEqual(S.sp_used_up({"Qty": 117.0, "Recieved": 120.0, "Balance": 0.0}), ("117", "120"))
+        self.assertIsNone(S.sp_used_up({"Qty": 25.0, "Balance": 25.0}))
+        self.assertIsNone(S.sp_used_up({"Qty": 115.0, "Recieved": 40.0, "Balance": 75.0}))
+        for nums in ({}, None, {"Recieved": 5.0}, {"Qty": 25.0}, {"Qty": 25.0, "Recieved": 5.0},
+                     {"Qty": 25.0, "Balance": 5.0}, {"Qty": 25.0, "Recieved": 20.0, "Balance": 20.0}):
+            with self.assertRaises(S.Stop):
+                S.sp_used_up(nums)
+        self.assertEqual(S.numbers_note({"Qty": 25.0, "Balance": 25.0}), "PACT shows Qty 25, received 0, balance 25")
+        self.assertEqual(S.numbers_note({}), "PACT's Qty / received / balance not read")
+
+    def test_draft_note(self):
+        d = {"line": {"Product Code": "FG0700", "Stages": "Stage 1", "Units": "Carton", "Qty": "25", "UnitPrice": "9000"},
+             "head": {"Batch Allocation": "", "Location": "Factory"}}
+        n = S.draft_note(d)
+        self.assertIn("PACT filled: Product Code FG0700, Stages Stage 1, Units Carton, Qty 25, UnitPrice 9000", n)
+        self.assertIn("left empty: ManualBatch, BatchNo, Mfg.Date, Exp.Date, Warehouse", n)
+        self.assertIn("Batch Allocation box: empty", n)
+        self.assertIn("pop-up came after Ok", S.draft_note(dict(d, pop_up="Generate Batch Numbers")))
+        self.assertEqual(S.draft_note({}), "the line was not read from the draft")
+
+
+# ---- a pretend PACT for a job test: the walk, Link Info, the draft with its line, the tab's X
+class _Draft:
+    """close_asks: what PACT asks when the draft tab is closed (None = nothing). pop_after_ok: a
+    pop-up PACT opens right after Link Info's Ok. pop_closes: Esc closes that pop-up."""
+    SAVE_Q = "Do you want to save the changes? | Yes | No | Cancel"
+
+    def __init__(self, close_asks=SAVE_Q, pop_after_ok=None, pop_closes=True, li=("25", None, "25"), ok_stalls=False):
+        self.close_asks, self.pop_after_ok, self.pop_closes = close_asks, pop_after_ok, pop_closes
+        self.li, self.ok_stalls = li, ok_stalls   # Link Info's Qty / Recieved / Balance as read; Ok "still open"
+        self.dialogs, self.tab, self.line, self.did, self.past = [], False, False, [], None
+        self.w = self.thing("pact", "Stock Secondary Packing [Draft] | Doc Date * | Batch Allocation *")
+
+    def thing(self, name, text, esc=True):
+        import types
+        t = types.SimpleNamespace(name=name, text=text, esc=esc)
+        t.rectangle = lambda: t
+        return t
+
+    def open(self, name, text, esc=True):
+        self.dialogs.append(self.thing(name, text, esc))
+        return self.dialogs[-1]
+
+    def label(self, label):
+        """A click on a pop-up's label: Cancel / Close / No close it; anything else is only noted."""
+        self.did.append(label)
+        if self.dialogs and label in ("Cancel", "Close", "No") and (self.dialogs[-1].esc or label == "No"):
+            self.dialogs.pop()
+
+
+def _line_fakes(p):
+    import types
+    cell = lambda left, text: types.SimpleNamespace(rectangle=lambda: types.SimpleNamespace(left=left), window_text=lambda: text)
+    grow = lambda top, cells: types.SimpleNamespace(
+        rectangle=lambda: types.SimpleNamespace(left=15, top=top, right=2951, bottom=top + 25), children=lambda: cells)
+
+    def el(text, left, top, right, bottom):
+        return types.SimpleNamespace(window_text=lambda: text, get_value=lambda: text,
+                                     rectangle=lambda: types.SimpleNamespace(left=left, top=top, right=right, bottom=bottom))
+    form = types.SimpleNamespace(descendants=lambda control_type=None: {
+        "Text": [el("Batch Allocation *", 816, 393, 930, 409), el("Location", 1212, 393, 1260, 409)],
+        "Edit": [el("", 819, 414, 1175, 430), el("Factory", 1215, 414, 1571, 430)],
+        "ComboBox": [el("System.Data.DataRowView", 816, 411, 1195, 433)]}.get(control_type, []))
+
+    def lines(rect):
+        out = [{"text": t, "x": i, "y": 0, "w": 0, "h": 0} for i, t in enumerate(str(rect.text).split(" | "))]
+        if rect.name == "link info":   # the words of its grid, with their places (for the balance read)
+            out[0]["words"] = JobTest.li_words(*p.li, code="FG0700")
+        return out
+
+    def find_text(found, pattern):
+        return next((l for l in found if re.fullmatch(pattern, l["text"])), None)
+
+    def click(x, y, double=False):
+        p.label(str(p.dialogs[-1].text).split(" | ")[x] if p.dialogs else "xy %s" % x)
+
+    def keys(seq):
+        p.did.append(seq)
+        if seq == "{ESC}" and p.dialogs and p.dialogs[-1].esc:
+            p.dialogs.pop()
+    D = types.SimpleNamespace(
+        pact_window=lambda: p.w, dialogs=lambda w: list(p.dialogs), shot=lambda name, rect=None: name, flush_shots=lambda: None,
+        screen_tabs=lambda w: [(object(), "Stock Secondary Packing", True)] if p.tab else [],
+        ocr_rect=lambda rect, **kw: lines(rect), center=lambda box: (box["x"], box["y"]), find_text=find_text, click=click,
+        keys=keys, by_id=lambda root, auto_id, control_type=None: "grid" if auto_id == "GrdBody" else None)
+    FD = types.ModuleType("fg_desktop")
+    FD.D, FD.nap = D, (lambda s: None)
+    FD.job_code = lambda name: "A003770"
+    FD.link_info_used_up = lambda words: p.did.append("the FG form's rule was asked") or None
+    FD.doc_state = lambda w: {"prefix": "26-27/", "no": "4515", "badge": "Draft"}
+    FD.press = lambda x, y, label: p.label(label)
+
+    def open_fg_receipt(w, log):
+        p.tab = True
+        return form, object()
+
+    def open_pending_search(w, form_el, log):
+        return p.open("search", "Detailed Search | Ok | Close")
+
+    def search_pick_job(w, dlg, code, job, out_dir, log):
+        p.dialogs.pop()
+        return p.open("link info", "Stages | Add Rows | Ok | Close")
+
+    def link_info(w, dlg, out_dir, log):
+        p.past = FD.PAST_LINK_INFO
+        item = ["FG0700", "Paneer", "Bhurji", "Samosa", "25", "0", "25", "Carton"]
+        stage = FD.STAGE_PICK({"Stage 1": [item]})
+        p.did.append("tick")
+        out = {"stage": stage, "item": item, "by_stage": {"Stage 1": [item]}, "shot": ""}
+        used = FD.link_info_used_up(item)   # asked as the real step does, right after the tick
+        if used:
+            p.did.append("Close")
+            p.dialogs.pop()
+            raise S.Stop("PACT already has %s of %s received for this batch (item %s): nothing left to receive; "
+                         "nothing saved" % (used[1], used[0], item[0]))
+        p.dialogs.pop()
+        if not FD.PAST_LINK_INFO:
+            p.did.append("Close")
+            return out
+        p.did += ["Add Rows", "Ok"]
+        p.line = True
+        if p.pop_after_ok:
+            p.open("after ok", p.pop_after_ok, esc=p.pop_closes)
+            if p.ok_stalls:   # the real step waits for "no pop-up" after Ok and stops when one is open
+                raise S.Stop("Link Info still open after Ok")
+        return dict(out, accepted=True)
+
+    def close_fg_tabs(w):
+        if not p.tab:
+            return
+        p.did.append("tab X")
+        if p.line and p.close_asks:
+            p.open("question", p.close_asks)
+            if re.search("save", p.close_asks, re.I):      # the FG robot's step: "No" to a save question
+                p.label("No")
+            if p.dialogs:
+                raise S.Stop("PACT asked something when closing the FG draft; left open for a person: " + p.close_asks)
+        p.tab = False
+
+    def grid_parts(grid):
+        full = [cell(15, "1"), cell(0, "2591330"), cell(184, "FG0700"), cell(277, "Stage 1"), cell(693, "Carton"),
+                cell(793, "25"), cell(570, ""), cell(1016, "9000")]
+        return JobTest.HEADS, [grow(501, [cell(15, "2")]), grow(476, full if p.line else [cell(15, "1")])]
+    FD.open_fg_receipt, FD.open_pending_search, FD.search_pick_job = open_fg_receipt, open_pending_search, search_pick_job
+    FD.link_info, FD.close_fg_tabs, FD._grid_parts = link_info, close_fg_tabs, grid_parts
+    W = types.ModuleType("wip_desktop")
+    W.Stop, W.show_pact = type("Stop", (Exception,), {}), (lambda w, nap, log: "1920x1040")
+    return {"fg_desktop": FD, "wip_desktop": W}
+
+
+class LineWalk(unittest.TestCase):
+    """A job test's step 2 against a pretend PACT: the line comes into a draft through Link Info's
+    Add Rows / Ok only, is read, and the draft is closed without saving, whatever PACT answers."""
+    NEVER = ("Yes", "Save", "Save & Add", "Save & Barcode", "Post", "Post & Print", "Submit", "Delete", "New")
+
+    def go(self, p, line=True, form_text=None):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        fakes = _line_fakes(p)
+        old = {k: sys.modules.get(k) for k in fakes}
+        old_time, old_file = S.time, S.FORM_FILE
+        import types
+        import time as _t
+        S.time = types.SimpleNamespace(sleep=lambda s: None, time=_t.time, strftime=_t.strftime)
+        S.FORM_FILE = os.path.join(self.tmp.name, "sp-form.txt")
+        if form_text:
+            with open(S.FORM_FILE, "w") as f:
+                f.write(form_text)
+        sys.modules.update(fakes)
+        notes = []
+        try:
+            try:
+                r = row(ref=JOB_REF, job_name=JOB_NAME, batch=1, qty=1)
+                return (S.run_pact(r, self.tmp.name, notes.append, line=True) if line
+                        else S.run_pact(r, self.tmp.name, notes.append)), None, notes
+            except S.Stop as e:
+                return getattr(e, "res", {}), str(e), notes
+        finally:
+            S.time, S.FORM_FILE = old_time, old_file
+            for k, v in old.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+    def clean(self, p):
+        for never in self.NEVER:
+            self.assertNotIn(never, p.did)
+
+    def test_line_into_a_draft_read_and_the_draft_closed_unsaved(self):
+        p = _Draft()
+        res, stop, notes = self.go(p)
+        self.assertIsNone(stop, notes)
+        self.assertTrue(p.past)                                                # Add Rows / Ok only in this run
+        self.assertEqual(p.did, ["tick", "Add Rows", "Ok", "tab X", "No"])     # "No" = close without saving
+        self.clean(p)
+        self.assertEqual(res["draft"]["line"], {"#": "1", "Product Code": "FG0700", "Stages": "Stage 1", "Units": "Carton",
+                                                "Qty": "25", "UnitPrice": "9000"})
+        self.assertEqual(res["draft"]["lines"], [res["draft"]["line"]])        # the empty grid lines are left out
+        self.assertEqual(res["draft"]["head"], {"Batch Allocation": "", "Location": "Factory"})
+        self.assertEqual(res["draft"]["doc"]["no"], "4515")
+        self.assertIn("PACT filled: Product Code FG0700", res["note"])
+        self.assertIn("left empty: ManualBatch, BatchNo, Mfg.Date, Exp.Date, Warehouse", res["note"])
+        self.assertIn("nothing saved", res["note"])
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["draft_closed"])
+        self.assertNotIn("left_open", res)
+        self.assertEqual((p.dialogs, p.tab), ([], False))
+
+    def test_a_challan_test_run_still_stops_at_link_info(self):
+        p = _Draft()
+        res, stop, notes = self.go(p, line=False)
+        self.assertIsNone(stop, notes)
+        self.assertFalse(p.past)
+        self.assertEqual(p.did, ["tick", "Close", "tab X"])                    # no Add Rows, no Ok
+        self.assertNotIn("draft", res)
+        self.assertIn("then Close; nothing saved", res["note"])
+        self.assertEqual((p.dialogs, p.tab), ([], False))
+
+    def test_only_on_the_secondary_packing_screen(self):
+        for text in ("fg", "wip", "ssp-look"):
+            p = _Draft()
+            res, stop, notes = self.go(p, form_text=text)
+            self.assertIn("only on the Stock Secondary Packing screen", stop)
+            self.assertEqual((p.did, p.tab), ([], False))                      # PACT not touched
+
+    def test_a_question_the_robot_does_not_know_is_cancelled_not_answered(self):
+        p = _Draft(close_asks="Lines are linked to a job. Continue? | Yes | No")
+        res, stop, notes = self.go(p)
+        self.assertIsNone(stop, notes)
+        self.assertEqual(p.did, ["tick", "Add Rows", "Ok", "tab X", "{ESC}"])  # the question is cancelled
+        self.clean(p)
+        self.assertEqual(p.dialogs, [])                                        # no pop-up left to block the other robots
+        self.assertTrue(p.tab)                                                 # the draft is still there, unsaved
+        self.assertFalse(res["ok"])
+        self.assertIn("draft is still open", res["left_open"])
+        self.assertIn("Continue?", res["close_question"])
+        self.assertEqual(res["draft"]["line"]["Qty"], "25")                    # what was read is kept
+
+    def test_a_pop_up_after_ok_is_kept_and_closed_without_ok(self):
+        p = _Draft(pop_after_ok="Generate Batch Numbers | Save & Add | Save | Close")
+        res, stop, notes = self.go(p)
+        self.assertIsNone(stop, notes)
+        self.assertEqual(p.did, ["tick", "Add Rows", "Ok", "{ESC}", "tab X", "No"])
+        self.clean(p)
+        self.assertIn("Generate Batch Numbers", res["draft"]["pop_up"])
+        self.assertIn("pop-up came after Ok", res["note"])
+        self.assertEqual(res["draft"]["line"]["Product Code"], "FG0700")
+        self.assertTrue(res["ok"])
+        self.assertEqual((p.dialogs, p.tab), ([], False))
+
+    def test_balance_is_read_by_column_before_anything_is_brought_in(self):
+        p = _Draft()
+        res, stop, notes = self.go(p)
+        self.assertEqual(res["link_numbers"], {"Qty": 25.0, "Balance": 25.0})  # "25 25" = received 0, balance 25
+        self.assertIn("PACT shows Qty 25, received 0, balance 25", res["note"])
+        self.assertNotIn("the FG form's rule was asked", p.did)
+        p = _Draft(li=("25", "25", None))                                      # the same two words, nothing left
+        res, stop, notes = self.go(p)
+        self.assertIn("PACT already has 25 of 25 received", stop)
+        self.assertEqual(p.did, ["tick", "Close", "tab X"])                    # no Add Rows, no Ok
+        self.assertEqual(res["link_numbers"], {"Qty": 25.0, "Recieved": 25.0})
+        self.assertEqual((p.dialogs, p.tab), ([], False))
+        for li in ((None, None, None), ("25", "5", None), ("25", None, None)): # not read, or does not add up
+            p = _Draft(li=li)
+            res, stop, notes = self.go(p)
+            self.assertRegex(stop, "were not read|do not add up")
+            self.assertNotIn("Add Rows", p.did)
+            self.assertNotIn("Ok", p.did)
+            self.clean(p)
+            self.assertEqual((p.dialogs, p.tab), ([], False))                  # Link Info and the screen closed
+            self.assertNotIn("left_open", res)
+        p = _Draft(li=(None, None, None))                                      # a challan's walk goes on to its Close
+        res, stop, notes = self.go(p, line=False)
+        self.assertIsNone(stop, notes)
+        self.assertEqual(p.did, ["tick", "Close", "tab X"])
+
+    def test_the_fg_and_wip_forms_keep_the_fg_robots_rule(self):
+        p = _Draft()
+        res, stop, notes = self.go(p, line=False, form_text="fg")
+        self.assertIsNone(stop, notes)
+        self.assertIn("the FG form's rule was asked", p.did)
+        self.assertNotIn("link_numbers", res)
+
+    def test_a_pop_up_right_after_ok_does_not_hide_the_line(self):
+        p = _Draft(pop_after_ok="Generate Batch Numbers | Save & Add | Save | Close", ok_stalls=True)
+        res, stop, notes = self.go(p)
+        self.assertIsNone(stop, notes)
+        self.assertEqual(p.did, ["tick", "Add Rows", "Ok", "{ESC}", "tab X", "No"])
+        self.clean(p)
+        self.assertIn("Generate Batch Numbers", res["draft"]["pop_up"])
+        self.assertEqual(res["draft"]["line"]["Qty"], "25")
+        self.assertEqual(res["stage"], "Stage 1")
+        self.assertTrue(res["ok"])
+        self.assertEqual((p.dialogs, p.tab), ([], False))
+
+    def test_a_pop_up_found_at_the_start_is_not_touched(self):
+        p = _Draft()
+        p.open("someone else's", "A message from an earlier run | Ok")
+        res, stop, notes = self.go(p)
+        self.assertIn("already open; close it first", stop)
+        self.assertEqual(p.did, [])                                            # no Esc, no click: it is not this run's
+        self.assertEqual(len(p.dialogs), 1)
+        self.assertIn("pop-up is still open", res["left_open"])
+
+    def test_a_pop_up_that_will_not_close_is_left_and_said(self):
+        p = _Draft(pop_after_ok="Something PACT wants | Ok", pop_closes=False)
+        res, stop, notes = self.go(p)
+        self.assertIn("left for a person", stop)
+        self.clean(p)
+        self.assertNotIn("Ok", p.did[3:])                                      # its Ok is never pressed
+        self.assertNotIn("tab X", p.did)                                       # the screen is not closed over a pop-up
+        self.assertFalse(res["ok"])
+        self.assertIn("pop-up is still open", res["left_open"])
+        self.assertIn("Something PACT wants", res["pop_up_at_end"])
+
+
 class Runs(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -461,10 +880,13 @@ class Runs(unittest.TestCase):
         S.HERE = self.tmp.name
         S.upload_run = lambda *a, **k: None
         self.calls = []
+        self.cache = [{"job_code": "A003770", "name": JOB_NAME, "production_date": "2026-12-07"}]
 
         class JS:
             def sb(js, method, path, body=None):
                 self.calls.append((method, path))
+                if "pact_jobs_cache" in path:
+                    return list(self.cache)
                 return [row()] if "DASH-SP-30" in path else []
         S.queue = lambda: JS()
 
@@ -513,6 +935,55 @@ class Runs(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("nothing ticked", res["note"])
         self.assertEqual(res["by_stage"]["Stage 2"], [["B"]])
+
+    def test_job_test_reads_the_job_list_and_never_the_queue(self):
+        seen = {}
+
+        def fake(r, out_dir, log, line=False):
+            seen.update(row=r, line=line)
+            return {"ok": True, "status": "checked", "note": "job test (no save): ok"}
+        S.run_pact = fake
+        code, res = self.run_main(["--ref", JOB_REF])
+        self.assertEqual(code, 0)
+        self.assertTrue(seen["line"])                                         # step 2: the line into a draft
+        self.assertEqual((seen["row"]["job_name"], seen["row"]["batch"], seen["row"]["qty"]), (JOB_NAME, 1, 1))
+        self.assertEqual(res["job_test"]["job_code"], "A003770")
+        self.assertFalse(res["saved"])
+        self.assertEqual(res["writes"], [])
+        self.assertEqual([m for m, _ in self.calls], ["GET"])                 # one read of the job list ...
+        self.assertIn("pact_jobs_cache", self.calls[0][1])
+        self.assertIn("job_code=eq.A003770", self.calls[0][1])
+        self.assertFalse(any("sp_pact_queue" in p for _, p in self.calls))    # ... and the queue is not touched
+        code, res = self.run_main(["--ref", "DASH-SP-91003770010001"])        # step 1: the walk only
+        self.assertEqual(code, 0)
+        self.assertFalse(seen["line"])
+
+    def test_job_test_needs_exactly_one_job(self):
+        S.run_pact = lambda *a, **k: self.fail("PACT must not be opened")
+        for cache in ([], self.cache * 2):
+            self.cache = cache
+            code, res = self.run_main(["--ref", JOB_REF])
+            self.assertEqual(code, 1)
+            self.assertIn("%d job(s) with code A003770" % len(cache), res["error"])
+
+    def test_job_test_is_never_saved(self):
+        S.ARM_FILE = os.path.join(self.tmp.name, "ARM_SP_DESKTOP")
+        open(S.ARM_FILE, "w").close()                       # even armed
+        S.run_pact = lambda *a, **k: self.fail("PACT must not be opened by a save run")
+        code, res = self.run_main(["--ref", JOB_REF, "--save"])
+        self.assertEqual(code, 1)
+        self.assertIn("never saved", res["error"])
+        self.assertFalse(res["saved"])
+        self.assertEqual(self.calls, [])
+
+    def test_job_test_that_leaves_something_open_says_so_first(self):
+        S.run_pact = lambda r, out_dir, log, line=False: {
+            "ok": False, "status": "checked", "note": "job test (no save): line read",
+            "left_open": "the unsaved 'Stock Secondary Packing' draft is still open on the box (close it there without saving)"}
+        code, res = self.run_main(["--ref", JOB_REF])
+        self.assertEqual(code, 1)
+        self.assertTrue(res["note"].startswith("NOT CLEAN: the unsaved 'Stock Secondary Packing' draft is still open"))
+        self.assertIn("line read", res["note"])
 
     def test_unknown_or_foreign_ref(self):
         S.run_pact = lambda *a, **k: self.fail("PACT must not be opened")
