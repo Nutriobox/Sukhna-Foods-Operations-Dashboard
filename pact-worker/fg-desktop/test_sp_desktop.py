@@ -38,8 +38,9 @@ class Pure(unittest.TestCase):
             S.valid_row(None)
 
     def test_form(self):
-        self.assertEqual(S.form_of("")[0], "ssp")              # 2026-12-14: default = look at PACT's SSP screen
+        self.assertEqual(S.form_of("")[0], "ssp")              # 2026-12-14: default = PACT's own SSP screen
         self.assertEqual(S.form_of(None)[1]["title"], "Stock Secondary Packing")
+        self.assertEqual(S.form_of("ssp-look\n")[0], "ssp-look")
         self.assertEqual(S.form_of(" FG\n")[1]["title"], "FG Receipt from Production")
         self.assertEqual(S.form_of(" WIP\n")[1]["title"], "Receipts From Production - WIP")
         with self.assertRaises(S.Stop):
@@ -151,16 +152,28 @@ class Look(unittest.TestCase):
         self.assertIn("OK not pressed", n)
         self.assertIn("nothing saved", S.look_note(None))
 
-    def test_the_test_run_goes_to_the_look_by_default(self):
-        old = (S.look_ssp, S.FORM_FILE)
+    def test_which_test_run(self):
+        """No sp-form.txt -> the walk on the Stock Secondary Packing screen; ssp-look -> the look."""
+        old = (S.look_ssp, S.FORM_FILE, S.fd)
         seen = {}
-        try:
-            S.FORM_FILE = os.path.join(tempfile.gettempdir(), "no-such-sp-form.txt")
-            S.look_ssp = lambda r, out_dir, log, form: seen.update(form=form["title"], ref=r["ref"]) or {"ok": True}
-            self.assertEqual(S.run_pact(row(), "x", lambda m: None), {"ok": True})
-            self.assertEqual(seen, {"form": "Stock Secondary Packing", "ref": "DASH-SP-30"})
-        finally:
-            S.look_ssp, S.FORM_FILE = old
+        with tempfile.TemporaryDirectory() as d:
+            try:
+                S.FORM_FILE = os.path.join(d, "sp-form.txt")
+                S.look_ssp = lambda r, out_dir, log, form: seen.update(look=form["title"]) or {"ok": True}
+
+                def fake_fd(form):
+                    seen["walk"] = form["title"]
+                    raise S.Stop("pretend PACT: stop here")
+                S.fd = fake_fd
+                with self.assertRaises(S.Stop):
+                    S.run_pact(row(), d, lambda m: None)
+                self.assertEqual(seen, {"walk": "Stock Secondary Packing"})
+                with open(S.FORM_FILE, "w") as f:
+                    f.write("ssp-look\n")
+                self.assertEqual(S.run_pact(row(), d, lambda m: None), {"ok": True})
+                self.assertEqual(seen, {"walk": "Stock Secondary Packing", "look": "Stock Secondary Packing"})
+            finally:
+                S.look_ssp, S.FORM_FILE, S.fd = old
 
 
 
@@ -364,7 +377,9 @@ class LookWalk(unittest.TestCase):
         import types
         import time as _t
         S.time = types.SimpleNamespace(sleep=lambda s: None, time=_t.time, strftime=_t.strftime)
-        S.FORM_FILE = os.path.join(self.tmp.name, "no-sp-form.txt")
+        S.FORM_FILE = os.path.join(self.tmp.name, "sp-form.txt")
+        with open(S.FORM_FILE, "w") as f:
+            f.write("ssp-look")
         sys.modules.update(fakes)
         notes = []
         try:

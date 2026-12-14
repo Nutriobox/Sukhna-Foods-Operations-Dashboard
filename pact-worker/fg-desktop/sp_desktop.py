@@ -16,8 +16,12 @@ follows Post are the owner's to show (screen recording); the robot does not gues
 
 2026-12-14: PACT's own Process Flow report shows that a carton job is closed by a Stock Secondary
 Packing voucher (SSP-26-27/NNNN), not by an FG receipt, and PACT's menu has a "Stock Secondary
-Packing" screen in the same drop-down as the FG receipt form. So the TEST RUN now LOOKS at that
-screen (form key "ssp", the default; sp-form.txt = fg / wip gives the 2026-12-12 walk instead):
+Packing" screen in the same drop-down as the FG receipt form. The TEST RUN therefore walks THAT
+screen by default (form key "ssp"): job found by Pending List Search, Link Info read, Close, draft
+closed without saving, exactly as the 2026-12-12 walk did on the receipt forms (sp-form.txt = fg /
+wip still gives those).
+
+sp-form.txt = ssp-look gives a LOOK at the screen instead (first run 2026-12-14, DASH-SP-215):
     1. the blank form: picture, every field and button, the screen text;
     2. its Pending List Search with the product part of the job name pasted (search by name, never
        scroll): picture and rows, then Cancel (the Search window's Ok is never pressed);
@@ -29,6 +33,15 @@ screen (form key "ssp", the default; sp-form.txt = fg / wip gives the 2026-12-12
 A look presses only Previous and Barcode on the form (look_may_press). It types nothing into a
 voucher, and never presses Save / Post / Submit / Approve / Delete. Owner 2026-12-14: "Please start
 with a no-save test and a print preview, then one real voucher with me watching."
+
+What that first look found (voucher 26-27/4514, Posted): header Doc Date, Doc No, Narration, Link =
+Jobs with a Pending List (Search lists every job of the product, "Linked NO", no balance column),
+Batch Allocation * (e.g. "Batch 1"), Location; lines Product Alias Code / Product Code / Stages /
+Product Name / ManualBatch (a lot number, e.g. FNO827/12122601.) / Units Carton / Qty / Production
+Order / UnitPrice / Warehouse / Gross / Production Batch / Ref No / Job No. One voucher can hold a
+job line and lines without a job. The toolbar has Save & Barcode, New, Post, Post & Print; a posted
+voucher has NO plain "Barcode" button (the FG receipt form has one), so PACT's own sticker for it
+was not seen. Recording 1500 elements twice took 5 of the run's 7 minutes: the cap is now 300.
 
     python sp_desktop.py --ref DASH-SP-123          test run: nothing claimed, nothing saved
     python sp_desktop.py --ref DASH-SP-123 --save   refused until the save steps are built
@@ -53,10 +66,12 @@ NOT_READY = ("Secondary Packing robot: the save steps are not built yet (test ru
              "owner's PACT recording); nothing claimed, typed or saved")
 # The PACT screen of a test run. Owner 2026-12-11: "Receipt From Production on the carton job"; PACT's
 # own report (2026-12-12/14) shows the carton job closed by a Stock Secondary Packing voucher, so the
-# default is now a LOOK at that screen (ssp). A file sp-form.txt (ssp | fg | wip) in the robot folder
-# switches it without new code. A test run saves nothing on any of them.
+# default is now that screen (ssp): the same walk as on the receipt forms. A file sp-form.txt
+# (ssp | ssp-look | fg | wip) in the robot folder switches it without new code; ssp-look = the look
+# at the screen (see the module text). A test run saves nothing on any of them.
 FORMS = {
     "ssp": {"title": "Stock Secondary Packing", "menu": "Stock Secondary Packing"},
+    "ssp-look": {"title": "Stock Secondary Packing", "menu": "Stock Secondary Packing"},
     "fg": {"title": "FG Receipt from Production", "menu": "FG Receipt from Production"},
     "wip": {"title": "Receipts From Production - WIP", "menu": "Receipts From Production - WIP"},
 }
@@ -102,11 +117,11 @@ def valid_row(row):
 
 
 def form_of(text):
-    """Pure, tested. Content of sp-form.txt -> (key, form). Empty / missing -> ssp (the look at PACT's
-    Stock Secondary Packing screen). Anything else stops."""
+    """Pure, tested. Content of sp-form.txt -> (key, form). Empty / missing -> ssp (PACT's Stock
+    Secondary Packing screen). Anything else stops."""
     k = str(text or "").strip().lower() or DEFAULT_FORM
     if k not in FORMS:
-        raise Stop("sp-form.txt says %r (use ssp, fg or wip); nothing done" % k)
+        raise Stop("sp-form.txt says %r (use ssp, ssp-look, fg or wip); nothing done" % k)
     return k, dict(FORMS[k])
 
 
@@ -303,7 +318,7 @@ def open_ssp(w, D, form, nap, log):
     return got
 
 
-def record_screen(scope, w, D, X, out_dir, name, log, cap=1500):
+def record_screen(scope, w, D, X, out_dir, name, log, cap=300):
     """Picture of PACT + its screen text + the screen's elements (boxes with their values)."""
     R = w.rectangle()
     D.shot(os.path.join(out_dir, name + ".jpg"), R)
@@ -611,10 +626,12 @@ def run_pact(row, out_dir, log):
     """TEST RUN of one challan: receipt form opened, job found by Pending List Search, Link Info
     read (every stage), Close, draft closed without saving. Returns a result dict or raises Stop."""
     try:
-        key, form = form_of(open(FORM_FILE, encoding="utf-8").read())
+        with open(FORM_FILE, encoding="utf-8") as f:
+            text = f.read()
     except OSError:
-        key, form = form_of("")
-    if key == "ssp":   # 2026-12-14: look at PACT's own Stock Secondary Packing screen (nothing typed or saved)
+        text = ""
+    key, form = form_of(text)
+    if key == "ssp-look":   # 2026-12-14: look at PACT's own Stock Secondary Packing screen (nothing typed or saved)
         return look_ssp(row, out_dir, log, form)
     import wip_desktop as W
     FD = fd(form)
