@@ -782,8 +782,8 @@
       wipGroups = SAMPLE_JOBS; wipIsSample = true; wipSetMode('sample', null, null); wipRenderList(); return;
     }
     // Real mode: accept ONLY fresh PACT rows; anything else => unavailable (never sample).
-    fetch('/api/wip-jobs', { headers: { 'accept': 'application/json' } })
-      .then(function(r){ return r.ok ? r.json() : null; })
+    (WK === 'sp' ? spJobsFetch() : fetch('/api/wip-jobs', { headers: { 'accept': 'application/json' } })
+      .then(function(r){ return r.ok ? r.json() : null; }))
       .then(function(d){
         if (d && d.source === 'pact' && Array.isArray(d.jobs) && d.jobs.length && !wipStale(d.last_synced)){
           wipGroups = d.jobs; wipIsSample = false; wipSetMode('pact', d.last_synced, null);
@@ -947,8 +947,8 @@
   function wipRenderJobBatches(date){
     if (!wipGroups.length){
       // Opened directly by URL: load the jobs list first, then render.
-      fetch('/api/wip-jobs', { headers:{ accept:'application/json' } })
-        .then(function(r){ return r.ok ? r.json() : null; })
+      (WK === 'sp' ? spJobsFetch() : fetch('/api/wip-jobs', { headers:{ accept:'application/json' } })
+        .then(function(r){ return r.ok ? r.json() : null; }))
         .then(function(d){
           if (d && d.source === 'pact' && Array.isArray(d.jobs) && d.jobs.length && !wipStale(d.last_synced)){ wipGroups = d.jobs; wipMode = 'pact'; }
           if (wipGroups.length) wipRenderJobBatches(date); else wipRenderJobBatchesEmpty(date);
@@ -960,6 +960,14 @@
     // first drawn, so the table is never redrawn while a challan is being typed. Later draws use the
     // numbers already read and refresh them quietly for the next draw. WIP / FG skip this.
     if (WK === 'sp' && !wipIsSample){
+      // Its own jobs list comes first: a date opened without passing the Secondary jobs list (a link,
+      // Back / Forward) asks for it, and a request already on its way is waited for, so the table is
+      // drawn once, from the right list, and never redrawn while a challan is being typed.
+      if (spOwnBusy || !spOwnTried){
+        (spOwnBusy || spJobsFetch().then(function(d){ if (WK === 'sp' && spOwnShown && d && Array.isArray(d.jobs)) wipGroups = d.jobs; }, function(){}))
+          .then(function(){ if (WK === 'sp' && wipCurrentDate === date) wipRenderJobBatches(date); });
+        return;
+      }
       if (spPunData[date] === undefined){
         spPunLoad(date, function(){ if (WK === 'sp' && wipCurrentDate === date) wipRenderJobBatches(date); });
         return;
@@ -1072,7 +1080,7 @@
       + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready (more than Ideal is allowed as excess), then <b>Submit &amp; Print</b>. '
       + (WK === 'sp' ? 'A batch already in PACT can still take <b>extra</b> challans; they are listed under Punched and count once they are in PACT. ' : 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. ')
       + (WK === 'sp'
-        ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = only what is in PACT: the carton job&rsquo;s Stock Secondary Packing vouchers (SSP), read from the PACT Process Flow report. A Challan entered here shows in Punched once its SSP is in PACT. <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
+        ? '<b>Ideal Packing</b> = the cartons planned for the carton job: the number written in its PACT job name (&ldquo;24 Carton Secondry&rdquo; = 24). A job with no number in its name, or with more than one batch, shows no Ideal. A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = only what is in PACT: the carton job&rsquo;s Stock Secondary Packing vouchers (SSP), read from the PACT Process Flow report. A Challan entered here shows in Punched once its SSP is in PACT. <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
         : WK === 'fg'
         ? '<b>Punched WIP</b> = the batch&rsquo;s WIP in PACT, converted to the FG unit with the BOM ratio (Ideal FG &divide; Ideal WIP); &ldquo;FG left&rdquo; = that minus Punched FG and the Challan being typed. <b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending FG</b> = Ideal &minus; Punched.'
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
@@ -1145,6 +1153,39 @@
   function wkLs(k){ return k === 'fg' ? 'sukhna_fg_jobs_v1' : k === 'sp' ? 'sukhna_sp_jobs_v1' : 'sukhna_wip_jobs_v2'; }
   function wkSecondary(j){ return /carton\s*-?\s*sec/i.test(String(j && j.name || '')); }
   function wkJobs(g){ return !g ? [] : WK === 'sp' ? g.jobs.filter(wkSecondary) : g.jobs; }
+  /* Secondary Packing, its own jobs list (owner 2026-12-14: "fetch from Supabase the same way as
+     PMR; new, separate tables, routes and code"). /api/sp-jobs serves the carton jobs from table
+     sp_packing_snapshots in the same shape as the shared list, with Ideal Packing (cartons planned
+     in the job name) and PACT's SSP vouchers. If it cannot be read the page uses the shared list as
+     before. The shared list shown on WIP / FG is kept aside meanwhile and put back, untouched, when
+     the page leaves Secondary Packing. Nothing here runs for WIP or FG. */
+  var spOwnShown = false;   // true while wipGroups holds Secondary Packing's own list
+  var spSharedKeep = [];    // the shared list as it was when the own list was put in
+  var spOwnTried = false;   // true once this visit to Secondary Packing has asked for its own list
+  var spOwnBusy = null;     // the request on its way, if any
+  function spJobsShared(){
+    return fetch('/api/wip-jobs', { headers: { 'accept': 'application/json' } }).then(function(r){ return r.ok ? r.json() : null; });
+  }
+  function spJobsFetch(){
+    spOwnTried = true;
+    var slow = new Promise(function(res){ setTimeout(function(){ res(null); }, 6000); });   // never wait longer than 6 s
+    var own = fetch('/api/sp-jobs', { headers: { 'accept': 'application/json' } })
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .catch(function(){ return null; });
+    var req = Promise.race([own, slow]).then(function(d){
+      var ok = WK === 'sp' && d && d.source === 'pact' && Array.isArray(d.jobs) && d.jobs.length && !wipStale(d.last_synced);
+      if (ok){
+        if (!spOwnShown){ spSharedKeep = wipGroups; spOwnShown = true; }
+        return d;
+      }
+      // not readable (or the page has left Secondary Packing meanwhile): the shared list, as before
+      return spJobsShared().then(function(s){ if (WK === 'sp'){ spOwnShown = false; spSharedKeep = []; } return s; });
+    });
+    var mine = req.then(function(){}, function(){}).then(function(){ if (spOwnBusy === mine) spOwnBusy = null; });
+    spOwnBusy = mine;
+    return req;
+  }
+  function spLeave(){ spOwnTried = false; if (spOwnShown){ wipGroups = spSharedKeep; spSharedKeep = []; spOwnShown = false; } }
   /* Secondary Packing, Punched Packing from PACT (owner 2026-12-12: "Keep carton jobs, read PACT").
      PACT posts a carton job's packing as a Stock Secondary Packing voucher (SSP-26-27/4497); the
      Process Flow report lists it in its Secondary No / Unit / Qty columns. /api/sp-punched reads the
@@ -1229,6 +1270,7 @@
   function wkHash(rest){ return '#' + (WK !== 'wip' ? WK + (rest ? '&' : '') : '') + (rest || ''); }
   function wipSetKind(k){
     WK = (k === 'fg' || k === 'sp') ? k : 'wip';
+    if (WK !== 'sp') spLeave();   // only does something right after Secondary Packing showed its own list
     wipServer = wipServerAll[WK];
     LS_JOBS = wkLs(WK);
     document.querySelectorAll('.wkName').forEach(function(e){ e.textContent = wkTitle(); });
@@ -2006,7 +2048,7 @@
       var pct = t.hasIdeal ? wipPct(t.punched, t.ideal) : 0;
       var bar = document.getElementById('jbar-' + j);
       if (bar){ bar.style.width = Math.min(pct, 100) + '%'; bar.className = pct > 100 ? 'over' : pct >= 100 ? 'full' : ''; }
-      set('jpct-' + j, t.hasIdeal ? pct + '% punched' : 'No Ideal in BOM');
+      set('jpct-' + j, t.hasIdeal ? pct + '% punched' : (WK === 'sp' && spOwnShown) ? 'Ideal not known' : 'No Ideal in BOM');
     });
   }
   function wipJobInput(el){
