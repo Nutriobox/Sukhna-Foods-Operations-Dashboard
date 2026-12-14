@@ -585,6 +585,18 @@ class JobTest(unittest.TestCase):
                          {"Qty": 115.0, "Recieved": 40.0, "Balance": 75.0})
         self.assertEqual(n(self.li_words("1,150.5", "0", "1,150.5"), "FG0917")["Balance"], 1150.5)
         self.assertEqual(n(self.li_words("25", None, "25"), "FG0999"), {})        # another item's row: nothing
+        # the box, 2026-12-14 08:42 UTC: the upper grid's header "Qty" was not read (the lower grid's was)
+        no_qty = lambda *a, **k: [w for w in self.li_words(*a, **k) if not (w["text"] == "Qty" and w["y"] == 163)]
+        said = []
+        self.assertEqual(n(no_qty("25", None, "25"), "FG0917", said), {"Qty": 25.0, "Balance": 25.0})
+        self.assertIn("'Qty' was not read", said[0])
+        self.assertEqual(n(no_qty("117", "117"), "FG0917"), {"Qty": 117.0, "Recieved": 117.0})
+        self.assertEqual(n(no_qty("115", "40", "75", lower=True), "FG0917"), {"Qty": 115.0, "Recieved": 40.0, "Balance": 75.0})
+        said = []
+        n(self.li_words("25", None, "25"), "FG0917", said)
+        self.assertEqual(said, [])                                                # read as usual: nothing to say
+        for gone in ("QOH", "Recieved"):                                          # these two must be read
+            self.assertEqual(n([w for w in self.li_words("25", None, "25") if w["text"] != gone], "FG0917"), {})
         self.assertEqual(n([w for w in self.li_words("25", None, "25") if w["text"] != "Balance"], "FG0917"), {})
         self.assertEqual(n([], "FG0917"), {})
 

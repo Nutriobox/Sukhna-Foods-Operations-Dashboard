@@ -300,23 +300,37 @@ def _code_key(s):
     return re.sub(r"[^A-Z0-9]", "", str(s or "").upper()).replace("O", "0")
 
 
-def link_info_numbers(words, code):
+def link_info_numbers(words, code, note=None):
     """Pure, tested. Link Info's screen words [{"text", "x", "y", "w", "h"}] and the ticked item's
     code -> {"Qty": 25.0, "Recieved": .., "Balance": 25.0} as PACT shows them on that item's row. PACT writes
     a number at the LEFT edge of its column and the header in the MIDDLE, so a number belongs to
     the first header whose middle is right of the number's left edge (and left of it: the header
     before). A column whose number was not read is left out; {} when the headers or the row are
-    not found."""
+    not found.
+    The headers are the ones on QOH's line (the lower grid has a Qty of its own). QOH, Recieved and
+    Balance must be read. The short word "Qty" was not read on 2026-12-14 08:42 UTC: its column is
+    the one between QOH and Recieved, so its header is then placed half-way between those two
+    (said in `note`); the caller's check Qty = Recieved + Balance still has to hold."""
     words = [wd for wd in words or () if str(wd.get("text") or "").strip()]
-    heads = []
-    for name, rx in LI_HEADS:
-        hits = [wd for wd in words if re.fullmatch(rx, wd["text"].strip(), re.I)]
-        if hits:
-            h = min(hits, key=lambda wd: wd["y"])          # the upper grid's header (the lower grid has a Qty too)
-            heads.append((name, h["x"] + h["w"] / 2.0, h["y"]))
-    names = [n for n, _, _ in heads]
-    if not all(n in names for n in ("QOH", "Qty", "Recieved", "Balance")):
+    mid = lambda wd: wd["x"] + wd["w"] / 2.0
+    rx = dict(LI_HEADS)
+    qoh = [wd for wd in words if re.fullmatch(rx["QOH"], wd["text"].strip(), re.I)]
+    if not qoh:
         return {}   # QOH's header is the left limit of the Qty column: without it a number of the name could pass as Qty
+    qoh = min(qoh, key=lambda wd: wd["y"])                  # the upper grid's header line
+    on_line = lambda name: next((wd for wd in sorted(words, key=lambda wd: wd["x"]) if abs(wd["y"] - qoh["y"]) < 10
+                                 and wd["x"] > qoh["x"] and re.fullmatch(rx[name], wd["text"].strip(), re.I)), None)
+    rec, bal, qty, yld = on_line("Recieved"), on_line("Balance"), on_line("Qty"), on_line("Yield")
+    if not (rec and bal and mid(qoh) < mid(rec) < mid(bal)):
+        return {}
+    if qty and not (mid(qoh) < mid(qty) < mid(rec)):
+        return {}
+    if not qty and note is not None:
+        note.append("the header 'Qty' was not read: its column is taken as the one between QOH and Recieved")
+    heads = [("QOH", mid(qoh), qoh["y"]), ("Qty", mid(qty) if qty else (mid(qoh) + mid(rec)) / 2.0, qoh["y"]),
+             ("Recieved", mid(rec), rec["y"]), ("Balance", mid(bal), bal["y"])]
+    if yld and mid(yld) > mid(bal):
+        heads.append(("Yield", mid(yld), yld["y"]))
     head_y = max(y for _, _, y in heads)
     rows = [wd for wd in words if wd["y"] > head_y and _code_key(wd["text"]) == _code_key(code)]
     if not rows:
@@ -966,12 +980,18 @@ def used_up_reader(w, D, line, log):
     walk goes on to its Close as before."""
     def used(words):
         code = str((list(words or [])[:1] or [""])[0])
-        nums = {}
-        try:
-            boxes = [wd for l in D.ocr_rect(D.dialogs(w)[0].rectangle()) for wd in l.get("words") or ()]
-            nums = link_info_numbers(boxes, code)
-        except Exception as e:
-            log("Link Info numbers not read: %s" % e)
+        nums, boxes = {}, []
+        for scale in (2, 3):   # a second look, enlarged more, when the first gives no Qty
+            said = []
+            try:
+                boxes = [wd for l in D.ocr_rect(D.dialogs(w)[0].rectangle(), scale=scale) for wd in l.get("words") or ()]
+                nums = link_info_numbers(boxes, code, said)
+            except Exception as e:
+                log("Link Info numbers not read: %s" % e)
+            for s in said:
+                log("Link Info: " + s)
+            if nums.get("Qty") is not None:
+                break
         NUMS.clear()
         NUMS.update(nums)
         log("Link Info numbers of %s by position: %s" % (code, json.dumps(nums)))
