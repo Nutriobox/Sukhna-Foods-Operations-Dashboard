@@ -1072,7 +1072,7 @@
       + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready (more than Ideal is allowed as excess), then <b>Submit &amp; Print</b>. '
       + 'A batch already in PACT can still take <b>extra</b> challans; they are added to Punched and lower Pending. '
       + (WK === 'sp'
-        ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = what PACT has for the carton job: its Stock Secondary Packing vouchers (SSP), read from the PACT Process Flow report. Challans entered here after that are added on top; when PACT has none yet, the Challan entries here are shown. <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
+        ? '<b>Ideal Packing</b> is per batch from the PACT BOM of the carton job (its output, e.g. cartons). A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = only what is in PACT: the carton job&rsquo;s Stock Secondary Packing vouchers (SSP), read from the PACT Process Flow report. A Challan entered here shows in Punched once its SSP is in PACT. <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
         : WK === 'fg'
         ? '<b>Punched WIP</b> = the batch&rsquo;s WIP in PACT, converted to the FG unit with the BOM ratio (Ideal FG &divide; Ideal WIP); &ldquo;FG left&rdquo; = that minus Punched FG and the Challan being typed. <b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending FG</b> = Ideal &minus; Punched.'
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
@@ -1177,6 +1177,9 @@
     var d = spPunData[date];
     return d && d.ok ? (d.map[spPunKey(b.name, b.batch)] || null) : null;
   }
+  // Secondary Packing with PACT's report read for the open date: Punched Packing is PACT's figure
+  // only (owner 2026-12-12: "read from PACT instead of counting the challans typed on the dashboard").
+  function spPactKnown(){ var d = WK === 'sp' ? spPunData[wipCurrentDate] : null; return !!(d && d.ok); }
   function wkB(b, date){
     var n = function(v){ return v === undefined ? null : v; };
     var sp = WK === 'sp' && date ? spPun(date, b) : null;
@@ -1873,11 +1876,12 @@
   // (e.pact = PACT total at that moment). Counted on top of PACT; earlier challans are not.
   function wipIsExtra(e){ return e && e.pact !== null && e.pact !== undefined && e.pact !== ''; }
   function wipExtraSum(r){ return r.entries.reduce(function(s, e){ return s + (wipIsExtra(e) ? Number(e.qty) : 0); }, 0); }
-  function wipShownEntries(r){ return r.pact !== null ? r.entries.filter(function(e){ return wipIsExtra(e) || wipQ(e); }) : r.entries; }
+  function wipShownEntries(r){ if (spPactKnown()) return r.entries; return r.pact !== null ? r.entries.filter(function(e){ return wipIsExtra(e) || wipQ(e); }) : r.entries; }
   // Does a submitted challan count on top of PACT's total? A challan sent to PACT by the robot
   // counts until its RFP shows up in PACT's own list (then PACT's total has it); a challan not
   // sent counts when the batch has no PACT receipts, or when it is an extra (see wipIsExtra).
   function wipEntryCounts(r, e){
+    if (spPactKnown()) return false;   // Secondary Packing: Punched = PACT's SSP vouchers only
     var q = wipQ(e);
     if (q) return !(q.pact_doc && r.docSet && r.docSet[q.pact_doc]);
     return r.pact === null ? true : wipIsExtra(e);
@@ -1972,13 +1976,14 @@
           note = 'PACT &middot; ' + ((r.pact !== null ? r.pactDocs : 0) + robo.length) + (WK === 'fg' ? ' FGRN' : WK === 'sp' ? ' SSP' : ' RFP');
         var lists = wipPunchedLists(r, robo);
         var pct = r.ideal !== null ? wipPct(punched, r.ideal) : null;
-        if (!wkPactOnly() && r.pact === null && r.entries.length) note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's');
-        pc.innerHTML = (r.pact !== null || robo.length || (!wkPactOnly() && (punched || r.entries.length)))
+        var fromPact = wkPactOnly() || spPactKnown();
+        if (!fromPact && r.pact === null && r.entries.length) note = r.entries.length + ' challan' + (r.entries.length === 1 ? '' : 's');
+        pc.innerHTML = (r.pact !== null || robo.length || (!fromPact && (punched || r.entries.length)))
           ? '<div class="pq">' + wipQty(punched, r.unit) + '</div>'
             + (pct !== null ? '<div class="mbar' + (pct > 100 ? ' over' : pct >= 100 ? ' full' : '') + '"><i style="width:' + Math.min(pct, 100) + '%"></i></div>' : '')
             + (note ? '<div class="pnote">' + note + (pct !== null ? ' &middot; ' + pct + '%' : '') + '</div>' : '')
             + lists.rfp + lists.rest
-          : '<span class="mut">&mdash;</span>' + (wkPactOnly() && r.entries.length ? '<div class="pnote">not in PACT yet</div>' : '') + lists.rest;
+          : '<span class="mut">&mdash;</span>' + (fromPact && r.entries.length ? '<div class="pnote">not in PACT yet</div>' : '') + lists.rest;
       }
       var wc = r.wip ? document.getElementById('jwip-' + i) : null;
       if (wc) wc.innerHTML = wkWipCell(r, punched || 0, typed);
