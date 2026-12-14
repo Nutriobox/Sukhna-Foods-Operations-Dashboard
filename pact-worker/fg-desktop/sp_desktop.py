@@ -233,6 +233,58 @@ def _one_line(s):
     return re.sub(r"\s+", " ", str(s or "")).strip()
 
 
+# PACT's Search window (Pending List). The FG robot accepts the row with the job's code only when
+# the first 10 letters of the name shown are exactly the job's. On 2026-12-14 the screen reader gave
+# "PANEER BHIJRJI SAMOSA APNI M..." for PANEER BHURJI ...: one letter misread, run stopped. Here the
+# code must still be on exactly one row, and the name may differ by a misread letter or two.
+NAME_READ = {}   # this run's Search row, when its name was accepted with a misread letter (for the log / result)
+NAME_LIKE = 0.85
+
+
+def _name_key(s):
+    return re.sub(r"[^A-Z0-9]", "", str(s or "").upper()).translate(str.maketrans("OIL", "011"))
+
+
+def name_like(job, shown):
+    """Pure, tested. The job's name and the (cut-off) name the Search row shows -> how alike their
+    first letters are, 0..1: 1.0 = the FG robot's rule holds (first 10 letters equal). The row's
+    text ends at PACT's "..." (the Production date follows it). Fewer than 8 letters = 0."""
+    import difflib
+    want, got = _name_key(job), _name_key(re.split(r"\.{2,}|\u2026", str(shown or ""))[0])
+    if want and want[:10] == got[:10]:
+        return 1.0
+    n = min(len(want), len(got), 24)
+    if n < 8 or want[:4] != got[:4]:
+        return 0.0
+    return round(difflib.SequenceMatcher(None, want[:n], got[:n]).ratio(), 3)
+
+
+def search_hit_sp(lines, code, job, header_y):
+    """Pure, tested. As fg_desktop.search_hit: the Search window's screen lines -> the one row whose
+    Code is `code` (its word box), and the name on that row must be the job's. Differs only in
+    the name check (name_like): a misread letter does not stop the run, another product does."""
+    NAME_READ.clear()
+    hits = []
+    for l in lines:
+        if l["y"] <= header_y:
+            continue
+        for wd in l["words"]:
+            if wd["text"].strip().upper() == str(code).upper():
+                cy = wd["y"] + wd["h"] / 2
+                right = sorted((x for l2 in lines for x in l2["words"]
+                                if abs(x["y"] + x["h"] / 2 - cy) < 7 and x["x"] > wd["x"] + wd["w"]), key=lambda x: x["x"])
+                hits.append((wd, " ".join(x["text"] for x in right)))
+    if len(hits) != 1:
+        raise Stop("Search shows %d rows with code %s (expected 1)" % (len(hits), code))
+    wd, name = hits[0]
+    like = name_like(job, name)
+    if like < NAME_LIKE:
+        raise Stop("Search row %s name %r does not start like the job %r" % (code, name, job))
+    if like < 1.0:
+        NAME_READ.update(code=code, shown=name, like=like)
+    return wd
+
+
 # Link Info on the Stock Secondary Packing screen (seen 2026-12-14, job A003855): columns
 #   # | tick | Product Code | Product Name | QOH | Qty | Recieved | Balance | Yield/Reci.. | Units
 # The screen reader often drops a lone "0" (that run read "117 117" for Qty 117, Recieved 117,
@@ -818,6 +870,7 @@ def fd(form):
     FD.STAGE_OCR_FIX = True      # keep the Stages list picture and what was read from it
     FD.STAGE_ONLY = None         # read every stage: the test run is how the owner sees what PACT offers
     FD.PAST_LINK_INFO = False    # never Add Rows / Ok here
+    FD.search_hit = search_hit_sp   # the Search row: code on exactly one row, name alike (a misread letter is not a stop)
     FD.Stop = Stop
     return FD
 
@@ -996,6 +1049,10 @@ def run_pact(row, out_dir, log, line=False):
         dlg = FD.open_pending_search(w, form_el, log)   # owner: search by name, never scroll
         D.shot(os.path.join(out_dir, "2-search-open.jpg"), dlg.rectangle())
         dlg = FD.search_pick_job(w, dlg, code, row["job_name"], out_dir, log)
+        if NAME_READ:
+            res["search_name"] = dict(NAME_READ)
+            log("Search row %s: name read from the screen as %r, taken as the job (%d%% alike, code on one row only)"
+                % (code, NAME_READ.get("shown"), round(100 * NAME_READ.get("like", 0))))
         D.shot(os.path.join(out_dir, "2-link-info-open.jpg"), dlg.rectangle())
         NUMS.clear()
         if key == SSP_FORM:   # this screen's columns, read by position (the fg / wip forms keep the FG robot's rule)

@@ -523,6 +523,40 @@ class JobTest(unittest.TestCase):
                          {"Doc Date": "14/12/2026", "Batch Allocation": "", "Location": "Factory", "TotalRecQty": "816800"})
 
     @staticmethod
+    def search_lines(*rows):
+        """PACT's Search window as the screen reader gives it: a header line, then (code, name) rows."""
+        wd = lambda text, x, y: {"text": text, "x": x, "y": y, "w": 8 * len(text), "h": 12}
+        out = [{"text": "Linked Code Name Production", "y": 150, "words": [wd("Linked", 31, 150), wd("Code", 111, 150)]}]
+        for i, (code, name) in enumerate(rows):
+            y, x, words = 175 + 22 * i, 311, []
+            for part in name.split():
+                words.append(wd(part, x, y))
+                x += 8 * len(part) + 6
+            out.append({"text": "NO " + code, "y": y, "words": [wd("NO", 78, y), wd(code, 111, y)]})
+            out.append({"text": name, "y": y, "words": words})     # each column comes back as its own line
+        return out
+
+    def test_search_row_a_misread_letter_is_not_another_job(self):
+        seen = "PANEER BHIJRJI SAMOSA APNI M... 07/Dec/202i"                      # the box, 2026-12-14 08:28 UTC
+        self.assertEqual(S.name_like(JOB_NAME, "PANEER BHURJI SAMOSA APNI M... 07/Dec/2026"), 1.0)
+        self.assertGreaterEqual(S.name_like(JOB_NAME, seen), S.NAME_LIKE)
+        for other in ("PANEER TIKKA SAMOSA APNI MAN... 07/Dec/2026", "PANEER BUTTER MASALA (1 KG)... 07/Dec/2026",
+                      "LAL MIRCH PARANTHA-APNI MAN... 07/Dec/2026", "PANEER... 07/Dec/2026", "", None):
+            self.assertLess(S.name_like(JOB_NAME, other), S.NAME_LIKE, other)
+        hit = S.search_hit_sp(self.search_lines(("A003770", seen)), "A003770", JOB_NAME, 160)
+        self.assertEqual((hit["text"], hit["x"]), ("A003770", 111))
+        self.assertEqual(S.NAME_READ["shown"], seen)                              # said in the log and the result
+        S.search_hit_sp(self.search_lines(("A003770", "PANEER BHURJI SAMOSA APNI M... 07/Dec/2026")), "A003770", JOB_NAME, 160)
+        self.assertEqual(S.NAME_READ, {})                                         # read exactly: nothing to say
+        with self.assertRaises(S.Stop) as e:                                      # the code on another product's row
+            S.search_hit_sp(self.search_lines(("A003770", "PANEER TIKKA SAMOSA APNI MAN... 07/Dec/2026")), "A003770", JOB_NAME, 160)
+        self.assertIn("does not start like the job", str(e.exception))
+        for rows in ((), (("A003771", seen),), (("A003770", seen), ("A003770", seen))):   # none, another code, two rows
+            with self.assertRaises(S.Stop) as e:
+                S.search_hit_sp(self.search_lines(*rows), "A003770", JOB_NAME, 160)
+            self.assertIn("rows with code A003770 (expected 1)", str(e.exception))
+
+    @staticmethod
     def li_words(qty=None, rec=None, bal=None, code="FG0917", lower=False):
         """Link Info's screen words as on the box 2026-12-14 (job A003855): headers in the middle of
         their columns, numbers at the left edge. None = that number is not read (a lone 0)."""
