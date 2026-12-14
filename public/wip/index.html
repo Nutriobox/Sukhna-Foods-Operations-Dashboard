@@ -782,8 +782,8 @@
       wipGroups = SAMPLE_JOBS; wipIsSample = true; wipSetMode('sample', null, null); wipRenderList(); return;
     }
     // Real mode: accept ONLY fresh PACT rows; anything else => unavailable (never sample).
-    fetch('/api/wip-jobs', { headers: { 'accept': 'application/json' } })
-      .then(function(r){ return r.ok ? r.json() : null; })
+    (WK === 'sp' ? spJobsFetch() : fetch('/api/wip-jobs', { headers: { 'accept': 'application/json' } })
+      .then(function(r){ return r.ok ? r.json() : null; }))
       .then(function(d){
         if (d && d.source === 'pact' && Array.isArray(d.jobs) && d.jobs.length && !wipStale(d.last_synced)){
           wipGroups = d.jobs; wipIsSample = false; wipSetMode('pact', d.last_synced, null);
@@ -947,8 +947,8 @@
   function wipRenderJobBatches(date){
     if (!wipGroups.length){
       // Opened directly by URL: load the jobs list first, then render.
-      fetch('/api/wip-jobs', { headers:{ accept:'application/json' } })
-        .then(function(r){ return r.ok ? r.json() : null; })
+      (WK === 'sp' ? spJobsFetch() : fetch('/api/wip-jobs', { headers:{ accept:'application/json' } })
+        .then(function(r){ return r.ok ? r.json() : null; }))
         .then(function(d){
           if (d && d.source === 'pact' && Array.isArray(d.jobs) && d.jobs.length && !wipStale(d.last_synced)){ wipGroups = d.jobs; wipMode = 'pact'; }
           if (wipGroups.length) wipRenderJobBatches(date); else wipRenderJobBatchesEmpty(date);
@@ -1145,6 +1145,32 @@
   function wkLs(k){ return k === 'fg' ? 'sukhna_fg_jobs_v1' : k === 'sp' ? 'sukhna_sp_jobs_v1' : 'sukhna_wip_jobs_v2'; }
   function wkSecondary(j){ return /carton\s*-?\s*sec/i.test(String(j && j.name || '')); }
   function wkJobs(g){ return !g ? [] : WK === 'sp' ? g.jobs.filter(wkSecondary) : g.jobs; }
+  /* Secondary Packing, its own jobs list (owner 2026-12-14: "fetch from Supabase the same way as
+     PMR; new, separate tables, routes and code"). /api/sp-jobs serves the carton jobs from table
+     sp_packing_snapshots in the same shape as the shared list, with Ideal Packing (cartons planned
+     in the job name) and PACT's SSP vouchers. If it cannot be read the page uses the shared list as
+     before. The shared list shown on WIP / FG is kept aside meanwhile and put back, untouched, when
+     the page leaves Secondary Packing. Nothing here runs for WIP or FG. */
+  var spOwnShown = false;   // true while wipGroups holds Secondary Packing's own list
+  var spSharedKeep = [];    // the shared list as it was when the own list was put in
+  function spJobsShared(){
+    return fetch('/api/wip-jobs', { headers: { 'accept': 'application/json' } }).then(function(r){ return r.ok ? r.json() : null; });
+  }
+  function spJobsFetch(){
+    return fetch('/api/sp-jobs', { headers: { 'accept': 'application/json' } })
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .catch(function(){ return null; })
+      .then(function(d){
+        var own = WK === 'sp' && d && d.source === 'pact' && Array.isArray(d.jobs) && d.jobs.length && !wipStale(d.last_synced);
+        if (own){
+          if (!spOwnShown){ spSharedKeep = wipGroups; spOwnShown = true; }
+          return d;
+        }
+        // not readable (or the page has left Secondary Packing meanwhile): the shared list, as before
+        return spJobsShared().then(function(s){ if (WK === 'sp'){ spOwnShown = false; spSharedKeep = []; } return s; });
+      });
+  }
+  function spLeave(){ if (spOwnShown){ wipGroups = spSharedKeep; spSharedKeep = []; spOwnShown = false; } }
   /* Secondary Packing, Punched Packing from PACT (owner 2026-12-12: "Keep carton jobs, read PACT").
      PACT posts a carton job's packing as a Stock Secondary Packing voucher (SSP-26-27/4497); the
      Process Flow report lists it in its Secondary No / Unit / Qty columns. /api/sp-punched reads the
@@ -1229,6 +1255,7 @@
   function wkHash(rest){ return '#' + (WK !== 'wip' ? WK + (rest ? '&' : '') : '') + (rest || ''); }
   function wipSetKind(k){
     WK = (k === 'fg' || k === 'sp') ? k : 'wip';
+    if (WK !== 'sp') spLeave();   // only does something right after Secondary Packing showed its own list
     wipServer = wipServerAll[WK];
     LS_JOBS = wkLs(WK);
     document.querySelectorAll('.wkName').forEach(function(e){ e.textContent = wkTitle(); });
