@@ -2012,6 +2012,12 @@ def packing_rows_uia(pk):
     return packing_rows_from_grid(uia_grid_rows(pk))
 
 
+def packing_problem_dash(rows):
+    """Pure, tested. Owner 2026-12-15: the PM issue is checked on the dashboard, so only 'no product
+    row read at all' stops the packing Ok; unread or negative Var Qty is logged. None = fine, else why."""
+    return None if rows else "Packing Material Consumptions: no product rows read"
+
+
 def packing_problem(rows):
     """Pure, tested. Owner 2026-12-09: Ok only when every VarQty is positive. None = fine, else why."""
     if not rows:
@@ -2065,32 +2071,30 @@ def packing_ok(w, pk, batch, out_dir, log):
     ls = D.ocr_rect(R)
     words = [wd for l in ls for wd in l["words"]]
     D.shot(os.path.join(out_dir, "11d-packing-batch-set.jpg"), R)
-    # owner 2026-12-10 "make it faster": the UIA read of this grid took ~37 s on the Lightsail box; the
-    # OCR words are already read above -> OCR first, UIA only when OCR misses a VarQty
+    # Owner 2026-12-15 ("validation is on dashboard level and in PACT only entry need to be posted"):
+    # the FG page locks a batch until PACT's Process Flow shows its packing material issue (ISP2-...),
+    # so Var Qty is read ONCE here (OCR, for the log only). No zoomed re-reads, no UIA read of the
+    # grid (together 1.5-2.3 min a challan, DASH-FG-225 / 227), and an unread cell no longer stops.
+    # Only "no product row read at all" (UIA tried once then) stops the receipt.
     rows, how = packing_var_rows(words), "ocr"
-    if rows and any(v is None for _, v in rows):
-        # 2026-12-11 DASH-FG-155: one row's VarQty was not read -> re-read only that row's VarQty
-        # cell, zoomed (the full UIA read below took 26 s)
-        rows = packing_reread_missing(words, rows, log)
-        how = "ocr+row"
-    if not rows or any(v is None for _, v in rows):
-        log("Packing grid (OCR): %s; reading VarQty by UIA instead" % rows)
+    if not rows:
+        log("Packing grid (OCR): no product row read; reading it by UIA once")
         try:
             rows, how = packing_rows_uia(pk), "uia"
         except Exception as e:
             log("Packing grid (UIA) not read: %r" % (e,))
-    log("Packing Material Consumptions after Batch %s: VarQty (%s) %s" % (batch or 1, how, rows))
+    unread = [c for c, v in rows if v is None]
+    log("Packing Material Consumptions after Batch %s: VarQty (%s) %s%s" % (
+        batch or 1, how, rows, "; not read for %s (PM issue is checked on the dashboard)" % unread if unread else ""))
     top = R.top + (R.bottom - R.top) * 0.25
     oks = [wd for wd in words if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I) and wd["y"] < top]
     cancels = [wd for wd in words if wd["text"].strip().lower() == "cancel" and wd["y"] < top]
-    why = packing_problem(rows)
     neg = [(c, v) for c, v in rows if v is not None and v <= 0]
-    if why and rows and not any(v is None for _, v in rows):
+    if neg:
         # owner 2026-12-10 ("i want to click the post, but currently click the cut"): a negative
-        # VarQty no longer stops the receipt -> logged as a warning, Ok and Post go ahead.
-        # Unread rows still stop (Cancel).
+        # VarQty does not stop the receipt -> logged as a warning, Ok and Post go ahead.
         log("WARNING: VarQty not positive for %s; owner 2026-12-10: Ok and Post anyway" % neg)
-        why = None
+    why = packing_problem_dash(rows)
     test = os.path.exists(PACK_TEST_FILE)
     if why or test:
         if len(cancels) != 1:
@@ -2108,7 +2112,8 @@ def packing_ok(w, pk, batch, out_dir, log):
         raise Stop("POSTED? check PACT: Packing Material Consumptions Ok not read once (%d); left open" % len(oks))
     press(oks[0]["x"] + oks[0]["w"] / 2, oks[0]["y"] - 12, label="Ok")
     WRITES.append("packing ok")
-    log("Packing Material Consumptions: Batch %s, VarQty %s, Ok pressed" % (batch or 1, "all positive" if not neg else "negative for %s (owner: post anyway)" % neg))
+    log("Packing Material Consumptions: Batch %s, VarQty %s, Ok pressed" % (
+        batch or 1, "negative for %s (owner: post anyway)" % neg if neg else "not all read (dashboard PM check)" if unread else "all positive"))
 
 
 def line_one_empty(w):

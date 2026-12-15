@@ -379,6 +379,12 @@ class Packing(unittest.TestCase):
         self.assertIsNotNone(F.packing_problem([]))
         self.assertIsNotNone(F.packing_problem([("RM0270", None)]))
 
+    def test_dashboard_rule_only_stops_when_no_row_read(self):
+        # owner 2026-12-15: PM issue checked on the dashboard; unread / negative Var Qty go ahead
+        self.assertIsNone(F.packing_problem_dash([("RM0393", None), ("RM0270", 1.0)]))
+        self.assertIsNone(F.packing_problem_dash([("RM0270", -5.0)]))
+        self.assertIsNotNone(F.packing_problem_dash([]))
+
     def test_grid_rows(self):
         g = [{"Product Code": "WP0105", "VarQty": "22643.02"}, {"Product Code": "RM0393", "VarQty": "155796.41"},
              {"Product Code": "", "VarQty": ""}]
