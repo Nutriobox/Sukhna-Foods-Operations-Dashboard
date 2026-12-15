@@ -1231,11 +1231,40 @@ def line_one(w):
     if not LINE_COMPARE:
         return got
     t1 = time.time()
+    _FG_GRID.pop(id(w), None)          # the old way = the whole PACT window, as real runs read today
     old = line_one_plain(w)
+    _FG_GRID[id(w)] = g
     diff = line_diff(got[0], old[0])
     LINE_NOTES.append(time.strftime("%H:%M:%S ") + "line 1 read: fast %.1f s, old way %.1f s, %s" % (
         fast_s, time.time() - t1, "same values (%d columns)" % len(old[0]) if not diff else "DIFFERENT in %s" % diff))
     return old
+
+
+GRID_UP = 5
+
+
+def remember_grid_up(w, row):
+    """2026-12-15 (as the WIP robot's remember_grid, 42f69ab): the rows of PACT's lines grid sit in a
+    rows presenter one level below the DataGrid, so the row's parent never had the column headers and
+    the grid was never remembered. Look up to GRID_UP levels above the row for a DataGrid with the FG
+    columns. Read only; only for check runs / FAST_LINE_SAVE."""
+    seen = []
+    try:
+        el = row
+        for _ in range(GRID_UP):
+            el = el.parent() if el is not None else None
+            if el is None:
+                break
+            cls = el.element_info.class_name or "?"
+            seen.append(cls)
+            if cls == "DataGrid" and is_fg_grid_heads([t for _, t in _grid_parts(el)[0]]):
+                _FG_GRID[id(w)] = el
+                LINE_NOTES.append(time.strftime("%H:%M:%S ") + "lines grid remembered (%s)" % " > ".join(seen))
+                return True
+    except Exception as e:
+        seen.append("error %r" % (e,))
+    LINE_NOTES.append(time.strftime("%H:%M:%S ") + "lines grid NOT remembered: above the row are %s" % (" > ".join(seen) or "nothing"))
+    return False
 
 
 def line_one_plain(w):
@@ -1263,6 +1292,8 @@ def line_one_plain(w):
                 _FG_GRID[id(w)] = par
         except Exception:
             pass
+    if id(w) not in _FG_GRID and (LINE_COMPARE or FAST_LINE_SAVE):
+        remember_grid_up(w, row)
     out, cells = {}, {}
     for c in row.children():
         x = c.rectangle().left
