@@ -377,6 +377,7 @@
           <button class="btn prim wipSyncBtn" onclick="wipSyncPact()" title="Read PACT now (read-only)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Sync from PACT</button>
           <span class="refreshnote wipSyncNote"></span>
           <span class="refreshnote" id="wipRefreshNote"></span>
+          <span class="refreshnote wipAutoNote"></span>
         </div>
         <div id="wipUnavailable" class="empty" style="display:none"></div>
         <table class="jtab" id="wipTable">
@@ -397,7 +398,7 @@
         <div class="h2"><span id="wipEntryTitle">Receipt From Production &mdash; WIP</span> <span class="chip" id="wipEntryChip">sample data &middot; local draft</span></div>
 
         <div id="wipDayNote" class="foot" style="margin:2px 0 8px"></div>
-        <div class="pfrow noprint"><button class="btn wipSyncBtn" onclick="wipSyncPact()" title="Read PACT now (read-only)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Sync from PACT</button><span class="refreshnote wipSyncNote"></span><span id="wipPfLink"></span></div>
+        <div class="pfrow noprint"><button class="btn wipSyncBtn" onclick="wipSyncPact()" title="Read PACT now (read-only)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Sync from PACT</button><span class="refreshnote wipSyncNote"></span><span id="wipPfLink"></span> <span class="refreshnote wipAutoNote"></span></div>
 
         <div class="fnote" id="wipFnote">
           <b>Pending</b> = <code id="wipFormulaLabel">&ndash;</code>
@@ -1911,6 +1912,42 @@
     var d = wipQd(wipCurrentDate), busy = Object.keys(d.items).some(function(k){ var s = d.items[k].status; return s === 'pending' || s === 'processing'; });
     if (busy) wipQueueLoad(wipCurrentDate, wipJobRefreshLists);
   }, 10000);
+  // Auto refresh (owner 2026-12-15): WIP receipts reload their data every 5 minutes and show when.
+  // A round is skipped (the next one tries again) while a challan is typed but not submitted, a box
+  // is being edited, Submit / PACT sync is running or a window is open, so typing is never lost.
+  // FG receipts and Secondary Packing are not changed (owner: "not change any thing in FG").
+  var WIP_AUTO_MS = 5 * 60 * 1000, wipAutoAt = null;
+  function wipAutoTime(d){ return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+  function wipAutoNote(t){ document.querySelectorAll('.wipAutoNote').forEach(function(e){ e.textContent = WK === 'wip' ? t : ''; }); }
+  function wipAutoMark(){ wipAutoAt = new Date(); wipAutoNote('Last refreshed ' + wipAutoTime(wipAutoAt) + ' · auto every 5 min'); }
+  function wipAutoBlocked(){
+    if (wipLockBusy || wipSyncBusy) return 'a submit or PACT sync is running';
+    if (wipJobMode && wipJobRows.some(function(r){ return r.dirty; })) return 'a typed challan is not submitted yet';
+    var a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.id !== 'wipSearch') return 'a box is being edited';
+    if (document.getElementById('fgPrSet') || document.getElementById('wipLock')) return 'a window is open';
+    return '';
+  }
+  function wipAutoRefresh(){
+    if (WK !== 'wip' || wipIsSample || document.hidden) return;
+    var view = document.getElementById('view-wip'), entry = document.getElementById('wipEntry');
+    if (!view || !view.classList.contains('on') || !entry) return;
+    var why = wipAutoBlocked();
+    if (why){ wipAutoNote('Auto refresh waiting (' + why + ')' + (wipAutoAt ? ' · last refreshed ' + wipAutoTime(wipAutoAt) : '')); return; }
+    if (entry.style.display === 'none') wipLoadJobs();
+    else if (wipJobMode && wipCurrentDate){
+      var date = wipCurrentDate;
+      wipGroups = []; delete wipServer[date];
+      wipRenderJobBatches(date);
+      wipPfLink(date);
+    } else return;
+    wipAutoMark();
+  }
+  setInterval(wipAutoRefresh, WIP_AUTO_MS);
+  // A tab that was in the background longer than 5 minutes refreshes as soon as it is shown again.
+  document.addEventListener('visibilitychange', function(){
+    if (!document.hidden && wipAutoAt && Date.now() - wipAutoAt.getTime() >= WIP_AUTO_MS) wipAutoRefresh();
+  });
   function wipJobEntries(v){ return Array.isArray(v) ? v.filter(function(e){ return e && isFinite(Number(e.qty)); }) : []; }
   function wipJobVal(i){ var el = document.getElementById('jchal-' + i); return (!el || el.value === '') ? null : Number(el.value); }
   function wipJobSum(r){ return r.entries.reduce(function(s, e){ return s + Number(e.qty); }, 0); }
@@ -2250,6 +2287,7 @@
       wipCurrentJob = job;
       wipShowEntry(m[2]);
     } else { wipCurrentJob = null; wipShowList(); }
+    if (WK === 'wip') wipAutoMark(); else wipAutoNote('');
   }
   function wipShowList(){
     document.getElementById('wipEntry').style.display = 'none';
@@ -2402,6 +2440,7 @@
 
   function wipRefresh(){
     wipLoadJobs();       // re-pull from the read-only cache API
+    if (WK === 'wip') wipAutoMark();
     var n = document.getElementById('wipRefreshNote'); n.textContent = 'Refreshed ' + new Date().toLocaleTimeString();
     setTimeout(function(){ if (n.textContent.indexOf('Refreshed') === 0) n.textContent = ''; }, 2500);
   }
