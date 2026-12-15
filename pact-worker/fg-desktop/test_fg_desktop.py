@@ -586,3 +586,40 @@ class StageKey(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FastLine(unittest.TestCase):
+    """2026-12-15: line 1 of a remembered grid, one question per part (fake UIA parts)."""
+
+    def kids_of(self, tree):
+        return lambda el: tree.get(el, [])
+
+    def k(self, cls, name, left, top, el, tp=False):
+        return {"cls": cls, "name": name, "left": left, "top": top, "text_pattern": tp, "el": el}
+
+    def test_row_one_by_header_place(self):
+        k = self.k
+        tree = {
+            "grid": [k("DataGridColumnHeadersPresenter", "", 0, 0, "heads"), k("DataGridRowsPresenter", "", 0, 20, "rows")],
+            "heads": [k("DataGridColumnHeader", "Product Code", 10, 0, "h1"), k("DataGridColumnHeader", "Qty", 100, 0, "h2"),
+                      k("DataGridColumnHeader", "Stages", 200, 0, "h3")],
+            "rows": [k("DataGridRow", "", 0, 60, "r2"), k("DataGridRow", "", 0, 40, "r1")],
+            "r1": [k("DataGridCell", "FG0061", 10, 40, "c1"), k("DataGridCell", "5", 101, 40, "c2"),
+                   k("DataGridCell", "Stage 2", 200, 40, "c3"), k("DataGridCell", "x", 400, 40, "c4")],
+        }
+        out, cells = F.snapshot_line("grid", kids=self.kids_of(tree), wrap=lambda el: el)
+        self.assertEqual(out, {"Product Code": "FG0061", "Qty": "5", "Stages": "Stage 2"})
+        self.assertEqual(sorted(cells), ["Product Code", "Qty", "Stages"])
+
+    def test_not_the_fg_grid(self):
+        k = self.k
+        tree = {"grid": [k("DataGridColumnHeadersPresenter", "", 0, 0, "heads"), k("DataGridRowsPresenter", "", 0, 20, "rows")],
+                "heads": [k("DataGridColumnHeader", "Name", 10, 0, "h1")], "rows": [k("DataGridRow", "", 0, 40, "r1")]}
+        self.assertIsNone(F.snapshot_line("grid", kids=self.kids_of(tree), wrap=lambda el: el))
+
+    def test_line_diff(self):
+        self.assertEqual(F.line_diff({"Qty": "5 ", "A": "x"}, {"Qty": "5", "A": "x"}), [])
+        self.assertEqual(F.line_diff({"Qty": "5"}, {"Qty": "6", "B": "1"}), ["B", "Qty"])
+
+    def test_real_runs_keep_the_old_read(self):
+        self.assertFalse(F.FAST_LINE_SAVE)

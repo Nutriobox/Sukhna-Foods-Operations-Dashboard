@@ -1120,8 +1120,113 @@ def _grid_parts(scope):
     return heads, rows
 
 
+# 2026-12-15 (owner "check and update the code"): FG check run DASH-FG-227 took 26 s and 27 s for the two
+# reads of line 1. A read asks PACT some 350 small questions (class, place, text of every header and cell).
+# snapshot_line (same as the WIP robot's, 9a21e37) asks one question per part of a REMEMBERED grid (grid,
+# headers, rows, row 1) with all children's class, name and place in the same answer.
+# Step 1: a no-save check run reads line 1 both ways, logs both times and whether every column is equal,
+# and keeps using the old result. Real runs use the fast read only when FAST_LINE_SAVE is True.
+FAST_LINE_SAVE = False
+LINE_COMPARE = False    # set by main() for --check-save
+LINE_NOTES = []         # comparison lines, added to the check run's log
+
+
+def uia_kids(el):
+    """The children of a UIA element with class, name, place and 'has a text pattern', one question for all."""
+    from pywinauto.uia_defines import IUIA
+    u = IUIA()
+    cr = u.iuia.CreateCacheRequest()
+    for pid in ("UIA_NamePropertyId", "UIA_ClassNamePropertyId", "UIA_BoundingRectanglePropertyId",
+                "UIA_IsTextPatternAvailablePropertyId"):
+        cr.AddProperty(getattr(u.UIA_dll, pid))
+    arr = el.FindAllBuildCache(u.tree_scope["children"], u.true_condition, cr)
+    out = []
+    for i in range(arr.Length):
+        e = arr.GetElement(i)
+        r = e.CachedBoundingRectangle
+        out.append({"cls": e.CachedClassName or "", "name": e.CachedName or "", "left": r.left, "top": r.top,
+                    "text_pattern": bool(e.GetCachedPropertyValue(u.UIA_dll.UIA_IsTextPatternAvailablePropertyId)), "el": e})
+    return out
+
+
+def uia_wrap(el):
+    from pywinauto.uia_element_info import UIAElementInfo
+    from pywinauto.controls.uiawrapper import UIAWrapper
+    return UIAWrapper(UIAElementInfo(el))
+
+
+class LazyCell:
+    """A cell of line 1; the pywinauto part behind it is made when a step first uses it."""
+
+    def __init__(self, el, wrap):
+        self._el, self._wrap, self._part = el, wrap, None
+
+    def __getattr__(self, name):
+        if name in ("_el", "_wrap", "_part"):
+            raise AttributeError(name)
+        if self._part is None:
+            self._part = self._wrap(self._el)
+        return getattr(self._part, name)
+
+
+def snapshot_line(g, kids=None, wrap=None):
+    """Tested. Row 1 of the remembered lines grid as line_one gives it, ({column: text}, {column: cell}),
+    one question per part. None when the grid is not built as expected or has no rows."""
+    kids, wrap = kids or uia_kids, wrap or uia_wrap
+    raw = getattr(getattr(g, "element_info", None), "element", None) or g
+
+    def text(k):   # what window_text() gives: the name, unless the part has a class and a text pattern
+        return k["name"] if (not k["cls"] or not k["text_pattern"]) else wrap(k["el"]).window_text()
+    heads, rows = [], []
+    for part in kids(raw):
+        if part["cls"] == "DataGridColumnHeadersPresenter":
+            heads += [(h["left"], text(h)) for h in kids(part["el"]) if h["cls"] == "DataGridColumnHeader"]
+        elif part["cls"] == "DataGridRowsPresenter":
+            rows += [r for r in kids(part["el"]) if r["cls"] == "DataGridRow"]
+    if not rows or not is_fg_grid_heads([t for _, t in heads]):
+        return None
+    row = min(rows, key=lambda r: r["top"])
+    out, cells = {}, {}
+    for c in kids(row["el"]):
+        name = next((t for hx, t in heads if abs(hx - c["left"]) <= 2), None)
+        if name:
+            out[name] = text(c)
+            cells[name] = LazyCell(c["el"], wrap)
+    return out, cells
+
+
+def line_diff(a, b):
+    """Pure, tested. Columns whose text differs between two reads of line 1 ([] = same)."""
+    a, b = a or {}, b or {}
+    return sorted(k for k in set(a) | set(b) if str(a.get(k, "")).strip() != str(b.get(k, "")).strip())
+
+
 def line_one(w):
-    """Row 1 of the FG grid as {column header: cell value} (UIA, read only)."""
+    """Row 1 of the FG grid as {column header: cell value} (UIA, read only). See FAST_LINE_SAVE."""
+    g = _FG_GRID.get(id(w))
+    if g is None or not (FAST_LINE_SAVE or LINE_COMPARE):
+        return line_one_plain(w)
+    t0 = time.time()
+    try:
+        got = snapshot_line(g)
+    except Exception as e:
+        got = None
+        LINE_NOTES.append(time.strftime("%H:%M:%S ") + "line 1 fast read failed: %r" % (e,))
+    fast_s = time.time() - t0
+    if got is None:
+        return line_one_plain(w)
+    if not LINE_COMPARE:
+        return got
+    t1 = time.time()
+    old = line_one_plain(w)
+    diff = line_diff(got[0], old[0])
+    LINE_NOTES.append(time.strftime("%H:%M:%S ") + "line 1 read: fast %.1f s, old way %.1f s, %s" % (
+        fast_s, time.time() - t1, "same values (%d columns)" % len(old[0]) if not diff else "DIFFERENT in %s" % diff))
+    return old
+
+
+def line_one_plain(w):
+    """Row 1 of the FG grid as {column header: cell value} (UIA, read only), the way before 2026-12-15."""
     heads = rows = None
     g = _FG_GRID.get(id(w))
     if g is not None:
@@ -2474,6 +2579,8 @@ def main(argv=None):
     PAST_LINK_INFO = a.past_link_info or a.to_lot or a.check_save
     if a.check_save:
         a.to_lot = True
+        global LINE_COMPARE
+        LINE_COMPARE = True   # 2026-12-15: line 1 read both ways, compared and timed (log only)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out_dir, log, notes = new_run_dir(stamp)
     res = {"ok": False, "mode": "check" if a.check_save else "test", "saved": False}
@@ -2483,6 +2590,7 @@ def main(argv=None):
                             qty=a.qty, unitcost=a.unitcost, to_lot=a.to_lot))
     except Stop as e:
         res["error"] = str(e)
+    notes.extend(LINE_NOTES)
     if a.check_save and a.ref:
         upload_check_log(a.ref, stamp, res, notes)
     return finish_run(res, notes, out_dir)
