@@ -93,8 +93,9 @@ export async function GET(req: Request) {
       else return json({ ok: true, standby: true, active_pc: lease.active, active_seen_s: lease.ago_s, jobs: [] });
       if (!s.enabled) return json({ ok: true, settings: s, jobs: [], off: true });
       // Challans the robot posted after WIP print was turned on get their job here (wip_pact_queue is only read).
+      // Newest 50 (2026-12-15): oldest-first stopped at row 150, so later challans never got a print job.
       const since = encodeURIComponent(s.enabled_at || "");
-      const done = (await rows<WipQueueRow>(`${QUEUE}?select=${QCOLS}&status=eq.done&finished_at=gte.${since}&order=id.asc&limit=50`)) || [];
+      const done = (await rows<WipQueueRow>(`${QUEUE}?select=${QCOLS}&status=eq.done&finished_at=gte.${since}&order=id.desc&limit=50`)) || [];
       const fresh = done.filter((q) => autoPrintable(q, s));
       if (fresh.length) {
         const r = await sb(`${JOBS}?on_conflict=entry_id`, {
