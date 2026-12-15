@@ -54,6 +54,96 @@ FG_CODE = re.compile(r"^FGO?\d{3,}$", re.I)
 # 2026-12-12 WIP robot (wip_desktop.py) drives the same form layout: it sets these for its own form.
 # FG runs keep the defaults below.
 FORM = {"title": "FG Receipt from Production", "menu": "FG Receipt from Production"}
+
+# Owner 2026-12-15 ("all in dashboard are approved, you just need to do entry and give print out; you not
+# need to check and read anything"): FG check / save runs skip the slow UIA reads of PACT (line 1 three
+# times, Doc No boxes, cost boxes, the rate check, the packing Var Qty grid) and find boxes by one OCR of
+# the form instead. FG only: run_pact sets FAST; the WIP / Secondary robots import this file and keep
+# FAST = False. The file fg-fast.off next to this script turns it off on a box (old steps, no update).
+FAST = False
+FAST_OFF_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fg-fast.off")
+FAST_NARRATION = "Created by AI"   # owner 2026-12-15: narration = "Created by AI" only, pasted
+
+
+def _digits(t):
+    """'FG0061' / 'FGO061' (OCR O for 0) / 'FN0061' -> '0061'."""
+    t = str(t or "").strip().upper()
+    return re.sub(r"\D", "", t[2:].replace("O", "0") if t[:2] in ("FG", "FN") else t)
+
+
+def qty_cell_at(lines, code):
+    """Pure, tested. OCR of the FG form + the item code (Link Info) -> (x, y) of line 1's Qty cell:
+    x = the grid's "Qty" column header (on the header row with Units / JobSize), y = the first row below
+    it that shows the item code. None when either is not read."""
+    words = [wd for l in lines or [] for wd in l["words"]]
+    hy = [wd["y"] for wd in words if wd["text"].strip() in ("Units", "JobSize")]
+    heads = [wd for wd in words if wd["text"].strip() == "Qty" and any(abs(wd["y"] - y) <= 6 for y in hy)]
+    want = _digits(code)
+    if len(heads) != 1 or not want:
+        return None
+    h = heads[0]
+    rows = [wd for wd in words if wd["y"] > h["y"] + 8 and wd["y"] < h["y"] + 70
+            and re.fullmatch(r"F[GN]O?\d{3,}", wd["text"].strip(), re.I) and _digits(wd["text"]) == want]
+    if not rows:
+        return None
+    r = min(rows, key=lambda wd: wd["y"])
+    return int(h["x"] + h["w"] / 2), int(r["y"] + r["h"] / 2)
+
+
+def doc_state_from(lines):
+    """Pure, tested. OCR of the form's top part -> {"prefix", "no", "badge"} (Draft / Posted / Approved)."""
+    m = doc_no_in(" | ".join(l["text"] for l in lines or []))
+    badge = ""
+    for l in lines or []:
+        b = (re.search(r"\[\s*(Draft|Posted|Approved)\s*\]", l["text"], re.I)
+             or re.fullmatch(r"\s*\[?\s*(Draft|Posted|Approved)\s*\]?\s*", l["text"], re.I))
+        if b:
+            badge = b.group(1).title()
+            break
+    return {"prefix": m[0] if m else "", "no": m[1] if m else "", "badge": badge}
+
+
+def post_from_words(words):
+    """Pure, tested. OCR words of the form toolbar -> (x, y) of the Post icon, or None. The toolbar reads
+    Barcode | Save & Barcode | New | Post | Delete | Post & Print: the Post wanted is left of Delete."""
+    posts = [wd for wd in words if wd["text"].strip() == "Post"]
+    dels = [wd for wd in words if wd["text"].strip() == "Delete"]
+    def amp(wd):
+        return any(o is not wd and 0 < o["x"] - (wd["x"] + wd["w"]) < 25 and abs(o["y"] - wd["y"]) < 6
+                   and o["text"].strip().startswith("&") for o in words)
+    posts = [wd for wd in posts if not amp(wd)]
+    if dels:
+        posts = [wd for wd in posts if any(abs(d["y"] - wd["y"]) < 8 and 0 < d["x"] - wd["x"] < 150 for d in dels)]
+    if len(posts) != 1:
+        return None
+    return wd_center_icon(posts[0])
+
+
+def wd_center_icon(wd):
+    return int(wd["x"] + wd["w"] / 2), int(wd["y"] - 20)   # the icon sits above its label
+
+
+def form_is_blank(lines):
+    """Pure, tested. OCR of the FG form -> True when it is a Draft and no FG item shows below the lines
+    grid header (a blank draft that the next challan can use)."""
+    st = doc_state_from(lines)
+    words = [wd for l in lines or [] for wd in l["words"]]
+    hy = [wd["y"] for wd in words if wd["text"].strip() in ("JobSize", "Units")]
+    if not st["badge"].startswith("Draft") or not hy:
+        return False
+    y0 = min(hy)
+    return not any(re.fullmatch(r"F[GN]O?\d{3,}", wd["text"].strip(), re.I) and wd["y"] > y0 + 8 for wd in words)
+
+
+def product_name(job_name):
+    """Pure, tested. 'SPINACH CORN KEBAB (40 GMS/480 GMS)  - SUKHNA FOODS  12-12-2026 Batch - 2' ->
+    'Spinach Corn Kebab (40 Gms/480 Gms)' (the slip's product line when line 1 is not read)."""
+    return str(job_name or "").split(" - ")[0].strip().title()
+
+
+def unit_of(words):
+    """Pure, tested. Link Info row words -> the unit (last word made of letters only, e.g. 'Container')."""
+    return next((t for t in reversed([str(x).strip() for x in words or []]) if re.fullmatch(r"[A-Za-z]{2,}", t)), "")
 LOWER_ROW_RE = r"FGO?\d{3,}"   # a Link Info lower-grid row after Add Rows
 
 
@@ -724,70 +814,84 @@ def link_info(w, dlg, out_dir, log):
         grid_bottom = min(l["y"] for l in lower) - 6
     log("Link Info read: stages combo at %s, grid %d..%d" % (stage_box, grid_top, grid_bottom))
 
-    # Open the Stages list and read its entries.
-    D.click(*stage_box); nap(1.2)
-    pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
-    if STAGE_OCR_FIX:   # WIP robot: keep the Stages list picture and what OCR read from it
-        D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
-        log("Stages list OCR: %s" % [l["text"] for l in pop][:8])
-    stages = []
-    for l in pop:
-        name = stage_name(l["text"])
-        if name:
-            stages.append((name, D.center(l)))
-    if not stages:
-        # Run 2026-12-08 12:22 (Aloo Samosa): the list showed no entries. Look again, slower, and keep a picture.
-        nap(2.0)
-        D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
+    shown_only, rows0 = None, []
+    if FAST:
+        # owner 2026-12-15 speed: PACT already shows the job's only FG row -> use it; the Stages list
+        # is opened (as before) only when the grid shows something else
+        g0 = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
+        rows0 = grid_rows(g0, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
+        if len(rows0) == 1 and rows0[0]["words"] and FG_CODE.match(rows0[0]["words"][0]):
+            sl = D.ocr(int(hdr["x"] - 20), int(stage_box[1] - 14), int(hdr["x"] + 260), int(stage_box[1] + 14))
+            shown_only = next((stage_name(l["text"]) for l in sl if stage_name(l["text"])), None) or "shown stage"
+            log("fast: Link Info shows one FG row (%s, %s): Stages list not opened" % (shown_only, rows0[0]["words"][0]))
+    if shown_only:
+        by_stage, row_pos = {shown_only: [rows0[0]["words"]]}, {shown_only: rows0}
+        read, stage = [shown_only], shown_only
+    else:
+        # Open the Stages list and read its entries.
+        D.click(*stage_box); nap(1.2)
         pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
+        if STAGE_OCR_FIX:   # WIP robot: keep the Stages list picture and what OCR read from it
+            D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
+            log("Stages list OCR: %s" % [l["text"] for l in pop][:8])
+        stages = []
         for l in pop:
             name = stage_name(l["text"])
             if name:
                 stages.append((name, D.center(l)))
-    D.keys("{ESC}"); nap(0.6)
-    if not stages:
-        raise Stop("no Stage entries read in Link Info: " + " | ".join(l["text"] for l in pop)[:200])
-    log("stages offered: " + ", ".join(s for s, _ in stages))
-
-    by_stage, row_pos = {}, {}
-    def open_stage(name):
-        # 2026-12-11 DASH-FG-176 (Aloo Samosa, Stage 1 + Stage 2): "Stage 1" was not read when the list
-        # was opened again -> OCR digit mix-ups (l / I / |) allowed, and one more try after a longer wait
-        # 2026-12-15 DASH-FG-227 check run: the list did not open twice (OCR read the grid headers) ->
-        # a third, slower try
-        for wait in (1.0, 2.0, 3.5):
-            D.click(*stage_box); nap(wait)
+        if not stages:
+            # Run 2026-12-08 12:22 (Aloo Samosa): the list showed no entries. Look again, slower, and keep a picture.
+            nap(2.0)
+            D.shot(os.path.join(out_dir, "2c-stages-list.jpg"), R)
             pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
-            hits = [l for l in pop if stage_key(l["text"]) == stage_key(name)]
-            if len(hits) == 1:
-                D.click(*D.center(hits[0])); nap(2.5)
-                return
-            if any(re.search(r"stage", l["text"], re.I) for l in pop):
-                D.keys("{ESC}"); nap(0.8)   # the list is open: close it (Esc only then, not on Link Info)
-        raise Stop("stage %s not found when re-opening the list (read: %s)" % (name, [l["text"] for l in pop][:6]))
+            for l in pop:
+                name = stage_name(l["text"])
+                if name:
+                    stages.append((name, D.center(l)))
+        D.keys("{ESC}"); nap(0.6)
+        if not stages:
+            raise Stop("no Stage entries read in Link Info: " + " | ".join(l["text"] for l in pop)[:200])
+        log("stages offered: " + ", ".join(s for s, _ in stages))
 
-    read = [name for name, _ in stages if not STAGE_ONLY or stage_key(name) == stage_key(STAGE_ONLY)]
-    if not read:
-        raise Stop("Link Info offers no %s: %s" % (STAGE_ONLY, ", ".join(n for n, _ in stages)))
-    if len(stages) == 1 and len(read) == 1:
-        # 2026-12-15: PACT offers ONE stage and the grid already shows its row -> no re-open of the list
-        # (re-opening it is what failed on the DASH-FG-227 check run); an empty grid -> picked as before
-        g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
-        rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
-        if rows:
-            log("one stage offered (%s) and its row is already shown: list not re-opened" % read[0])
-            by_stage[read[0]] = [r["words"] for r in rows]
-            row_pos[read[0]] = rows
-    for name in read:
-        if name in by_stage:
-            continue
-        open_stage(name)
-        g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
-        rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
-        by_stage[name] = [r["words"] for r in rows]
-        row_pos[name] = rows
-    log("rows by stage: " + json.dumps(by_stage))
-    stage = STAGE_PICK(by_stage)
+        by_stage, row_pos = {}, {}
+        def open_stage(name):
+            # 2026-12-11 DASH-FG-176 (Aloo Samosa, Stage 1 + Stage 2): "Stage 1" was not read when the list
+            # was opened again -> OCR digit mix-ups (l / I / |) allowed, and one more try after a longer wait
+            # 2026-12-15 DASH-FG-227 check run: the list did not open twice (OCR read the grid headers) ->
+            # a third, slower try
+            for wait in (1.0, 2.0, 3.5):
+                D.click(*stage_box); nap(wait)
+                pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
+                hits = [l for l in pop if stage_key(l["text"]) == stage_key(name)]
+                if len(hits) == 1:
+                    D.click(*D.center(hits[0])); nap(2.5)
+                    return
+                if any(re.search(r"stage", l["text"], re.I) for l in pop):
+                    D.keys("{ESC}"); nap(0.8)   # the list is open: close it (Esc only then, not on Link Info)
+            raise Stop("stage %s not found when re-opening the list (read: %s)" % (name, [l["text"] for l in pop][:6]))
+
+        read = [name for name, _ in stages if not STAGE_ONLY or stage_key(name) == stage_key(STAGE_ONLY)]
+        if not read:
+            raise Stop("Link Info offers no %s: %s" % (STAGE_ONLY, ", ".join(n for n, _ in stages)))
+        if len(stages) == 1 and len(read) == 1:
+            # 2026-12-15: PACT offers ONE stage and the grid already shows its row -> no re-open of the list
+            # (re-opening it is what failed on the DASH-FG-227 check run); an empty grid -> picked as before
+            g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
+            rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
+            if rows:
+                log("one stage offered (%s) and its row is already shown: list not re-opened" % read[0])
+                by_stage[read[0]] = [r["words"] for r in rows]
+                row_pos[read[0]] = rows
+        for name in read:
+            if name in by_stage:
+                continue
+            open_stage(name)
+            g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
+            rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
+            by_stage[name] = [r["words"] for r in rows]
+            row_pos[name] = rows
+        log("rows by stage: " + json.dumps(by_stage))
+        stage = STAGE_PICK(by_stage)
 
     # Select the FG stage again and tick its row (the "√" column sits left of Product Code).
     # 2026-12-11 DASH-FG-176: with one stage (or the FG stage read last) the grid already shows it;
@@ -873,20 +977,42 @@ LAST_BATCH_LIST = []   # the Batch Allocation list as last read (OCR), for pick_
 BATCH_SEARCH_FILE = os.path.join(HERE, "batch-search.txt")   # option 4 switch (off unless the file exists)
 
 
-def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False):
+def combo_at(x, y):
+    """The ComboBox under a screen point (UIA from point: no walk of the PACT window), or None."""
+    try:
+        from pywinauto import Desktop
+        el = Desktop(backend="uia").from_point(int(x), int(y))
+        for _ in range(4):
+            if el is None:
+                return None
+            if el.element_info.control_type == "ComboBox":
+                r = el.rectangle()
+                return el if r.left <= x <= r.right and r.top <= y <= r.bottom else None
+            el = el.parent()
+    except Exception:
+        return None
+    return None
+
+
+def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False, at=None):
     """Header 'Batch Allocation *' = "Batch N" (same as the web robot's setBatch). Picking a list
-    entry is a screen change only; PACT saves nothing here."""
+    entry is a screen change only; PACT saves nothing here. at = (x, y) inside the box (FG fast flow,
+    found by OCR of its label); without it the label and box are searched by UIA as before."""
     want = "Batch %s" % int(batch)
-    lab = next((d for d in w.descendants(control_type="Text") if re.match(r"^\s*Batch Allocation", d.window_text() or "")), None) \
-        or next((d for d in w.descendants() if re.match(r"^\s*Batch Allocation", d.window_text() or "")), None)
-    if lab is None:
-        raise Stop("'Batch Allocation' label not found on the FG form")
-    L, T, Rr, B = _rect(lab)
-    combos = [c for c in w.descendants(control_type="ComboBox")
-              if abs(c.rectangle().left - L) < 25 and B - 5 <= c.rectangle().top <= B + 45]
-    if len(combos) != 1:
-        raise Stop("Batch Allocation box: %d found (expected 1)" % len(combos))
-    combo = combos[0]
+    combo = combo_at(*at) if at else None
+    if combo is not None:
+        log("Batch Allocation box found at %s (no UIA search)" % (at,))
+    else:
+        lab = next((d for d in w.descendants(control_type="Text") if re.match(r"^\s*Batch Allocation", d.window_text() or "")), None) \
+            or next((d for d in w.descendants() if re.match(r"^\s*Batch Allocation", d.window_text() or "")), None)
+        if lab is None:
+            raise Stop("'Batch Allocation' label not found on the FG form")
+        L, T, Rr, B = _rect(lab)
+        combos = [c for c in w.descendants(control_type="ComboBox")
+                  if abs(c.rectangle().left - L) < 25 and B - 5 <= c.rectangle().top <= B + 45]
+        if len(combos) != 1:
+            raise Stop("Batch Allocation box: %d found (expected 1)" % len(combos))
+        combo = combos[0]
     cl, ct, cr, cb = _rect(combo)
     # 11:06 run: a mouse click did not open the list -> open it through UIA (ExpandCollapse)
     from pywinauto.uia_defines import IUIA
@@ -2226,7 +2352,9 @@ def packing_ok(w, pk, batch, out_dir, log):
     # grid (together 1.5-2.3 min a challan, DASH-FG-225 / 227), and an unread cell no longer stops.
     # Only "no product row read at all" (UIA tried once then) stops the receipt.
     rows, how = packing_var_rows(words), "ocr"
-    if not rows:
+    if not rows and FAST:
+        log("Packing grid (OCR): no product row read; fast flow: not read again (PM issue checked on the dashboard)")
+    elif not rows:
         log("Packing grid (OCR): no product row read; reading it by UIA once")
         try:
             rows, how = packing_rows_uia(pk), "uia"
@@ -2243,7 +2371,7 @@ def packing_ok(w, pk, batch, out_dir, log):
         # owner 2026-12-10 ("i want to click the post, but currently click the cut"): a negative
         # VarQty does not stop the receipt -> logged as a warning, Ok and Post go ahead.
         log("WARNING: VarQty not positive for %s; owner 2026-12-10: Ok and Post anyway" % neg)
-    why = packing_problem_dash(rows)
+    why = None if FAST else packing_problem_dash(rows)
     test = os.path.exists(PACK_TEST_FILE)
     if why or test:
         if len(cancels) != 1:
@@ -2298,15 +2426,19 @@ def new_draft_after_post(before, st, blank):
 PACKED_WAIT = 3   # s with no pop-up and a Draft form after the packing Ok before the 2nd Post (was 8)
 
 
-def post_receipt(w, out_dir, log, really, batch=None):
+def post_receipt(w, out_dir, log, really, batch=None, pre=None):
     """Draft check -> one press of Post -> PACT's answers: a confirm question gets Yes once, a
     'Saved as ...' message gets Ok; anything else stops with 'POSTED? check PACT'.
     really=False: only checks Draft + finds the Post button."""
-    before = doc_state(w)
+    if pre:   # FG fast flow: Doc No, badge and the Post icon already read by OCR
+        before, (how, x, y) = pre
+    else:
+        before = doc_state(w)
     log("before Post: " + json.dumps(before))
     if not before["badge"].startswith("Draft"):
         raise Stop("form is not a Draft before Post (badge %r; nothing posted)" % before["badge"])
-    how, x, y = post_button(w)
+    if not pre:
+        how, x, y = post_button(w)
     log("Post button found by %s at %d,%d" % (how, x, y))
     if not really:
         return {"before": before, "post_at": [how, x, y], "note": "no-save check: Post not pressed"}
@@ -2338,6 +2470,25 @@ def post_receipt(w, out_dir, log, really, batch=None):
                     log("line 1 is empty after the re-Post: PACT saved the receipt and opened a new draft")
                     blank_seen = True
                     break
+                if FAST and packed:
+                    # owner 2026-12-15 speed: one OCR of the form's top part instead of UIA reads
+                    st = doc_state_ocr(w)
+                    if st["badge"] and not st["badge"].startswith("Draft"):
+                        break
+                    if new_draft_after_post(before, st, True):
+                        log("Doc No moved on to %s after the packing Ok: PACT saved the receipt (%d s after Post)"
+                            % (st["no"], time.time() - posted_at))
+                        blank_seen = True
+                        break
+                    if not reposted and time.time() - packed_at > PACKED_WAIT and st["badge"].startswith("Draft") \
+                            and st["no"] and st["no"] == before.get("no"):
+                        how2, x2, y2 = post_button_fast(w)
+                        log("FG form still the same Draft %s after the packing Ok: pressing Post again (%s at %d,%d)"
+                            % (st["no"], how2, x2, y2))
+                        press(x2, y2, label="Post")
+                        reposted, reposted_at = True, time.time()
+                        end = max(end, time.time() + 60)
+                    continue
                 st = doc_state(w, badge_only=True)
                 if st["badge"] and not st["badge"].startswith("Draft"):
                     break
@@ -2410,8 +2561,10 @@ def post_receipt(w, out_dir, log, really, batch=None):
             log("PACT answers again after %d s" % (time.time() - busy_since))
             busy_since = 0.0
     wait_pact_back(w, log)
-    after = doc_state(w)
-    if after.get("no") and after.get("no") == before.get("no"):
+    after = doc_state_ocr(w) if FAST else doc_state(w)
+    if FAST and not after.get("no"):
+        after = doc_state(w)
+    if after.get("no") and after.get("no") == before.get("no") and not (FAST and after["badge"].startswith("Posted")):
         _DOCNO.pop(id(w), None)   # same number as before Post: read the Doc No boxes afresh to be sure
         after = doc_state(w)
     D.shot(os.path.join(out_dir, "12-after-post.jpg"), w.rectangle())
@@ -2421,11 +2574,11 @@ def post_receipt(w, out_dir, log, really, batch=None):
     if not doc and after["badge"].startswith("Draft") and before.get("no", "").isdigit()             and after.get("no", "").isdigit() and int(after["no"]) == int(before["no"]) + 1:
         # 2026-12-10 owner's PC (DASH-FG-145): after the packing Ok + Post PACT saved the receipt and
         # opened a NEW blank draft with the next Doc No -> the receipt is the Doc No we had
-        if blank_seen or line_one_empty(w):
+        if blank_seen or FAST or line_one_empty(w):
             doc = (before.get("prefix") or after.get("prefix") or "26-27/") + before["no"]
             log("PACT opened a new blank draft %s%s: the receipt was saved as %s" % (after.get("prefix", ""), after["no"], doc))
     if not doc:
-        rng = saved_range(before, after, blank_seen or (after["badge"].startswith("Draft") and line_one_empty(w)))
+        rng = saved_range(before, after, blank_seen or (after["badge"].startswith("Draft") and (FAST or line_one_empty(w))))
         if rng:
             # 2026-12-11 DASH-FG-153 / 155: saved (line 1 empty, a new draft) but the next Doc No jumped by
             # more than 1 (other receipts took numbers meanwhile) -> saved, number = one of the range;
@@ -2491,7 +2644,7 @@ def range_text(rng):
 CONFIRM_TAG = "receipt number to confirm:"
 
 
-def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None, cells=None):
+def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None, cells=None, qty_at=None, fast=False):
     """Line 1 Qty = challan qty; PACT then opens its lot window (Generate Batch Numbers) for a
     lot-tracked FG item. The window is read (screenshot + OCR) and CLOSED: its Save & Add is the
     first real write (SetQuickBatch), so it is never pressed here."""
@@ -2501,12 +2654,16 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None, cells=None):
             cells = None
     except Exception:
         cells = None
-    if cells is None:
-        _, cells = line_one(w)
-    if not cells or "Qty" not in cells:
-        raise Stop("FG grid line 1 / Qty cell not found")
-    l, t, r, b = _rect(cells["Qty"])
-    D.click((l + r) / 2, (t + b) / 2); nap(0.5)
+    if qty_at:
+        # FG fast flow (owner 2026-12-15): the Qty cell found by OCR of the form, not by a UIA read of line 1
+        D.click(*qty_at); nap(0.5)
+    else:
+        if cells is None:
+            _, cells = line_one(w)
+        if not cells or "Qty" not in cells:
+            raise Stop("FG grid line 1 / Qty cell not found")
+        l, t, r, b = _rect(cells["Qty"])
+        D.click((l + r) / 2, (t + b) / 2); nap(0.5)
     D.keys("{F2}"); time.sleep(0.3)
     paste(q); time.sleep(0.2)   # 2026-12-10 speed: pasted; line 1 Qty is read back before any save
     D.keys("{TAB}")
@@ -2576,6 +2733,8 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None, cells=None):
         if save:
             nap(1.0)
             D.shot(os.path.join(out_dir, "9-form-after-lot-saved.jpg"), w.rectangle())
+            if fast:
+                return res   # owner 2026-12-15: no read of line 1 after the lot
             res["line"], _ = line_one(w)
             log("line 1 after the lot: " + json.dumps(res["line"])[:400])
             return res
@@ -2594,6 +2753,8 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None, cells=None):
     nap(1.0)
     log("lot window closed without saving")
     D.shot(os.path.join(out_dir, "9-form-after-lot-window.jpg"), w.rectangle())
+    if fast:
+        return res
     res["line"], _ = line_one(w)
     res["extra_fields"] = extra_fields(w)
     log("cost boxes now: " + json.dumps(res["extra_fields"]))
@@ -2792,15 +2953,183 @@ def finish_run(res, notes, out_dir):
     return 0 if res.get("ok") else 1
 
 
+def form_map(w):
+    """One OCR of the FG form: header boxes, the lines grid header and its first rows."""
+    R = w.rectangle()
+    return D.ocr(R.left, R.top + 60, R.left + int((R.right - R.left) * 0.75), R.top + int((R.bottom - R.top) * 0.75))
+
+
+def doc_state_ocr(w):
+    """Doc No + badge by one OCR of the form's top part (FG fast flow; doc_state reads UIA boxes)."""
+    R = w.rectangle()
+    return doc_state_from(D.ocr(R.left, R.top + 60, R.left + int((R.right - R.left) * 0.6), R.top + 260))
+
+
+def post_button_fast(w):
+    """The Post icon by one OCR of the toolbar (left of Delete); UIA search only when OCR is unsure."""
+    R = w.rectangle()
+    words = [wd for l in D.ocr(R.left + (R.right - R.left) // 2, R.top + 60, R.right, R.top + 330) for wd in l["words"]]
+    at = post_from_words(words)
+    if at:
+        return ("ocr",) + at
+    return post_button(w)
+
+
+def open_pending_search_fast(w, form, log):
+    """Pending List link by OCR (form.descendants took ~9 s); the old search when OCR does not find it."""
+    R = w.rectangle()
+    hit = D.find_text(D.ocr(R.left + (R.right - R.left) // 3, R.top + 60, R.right, R.top + 360), r"Pending\s*List")
+    if hit:
+        D.click(*D.center(hit))
+        dlg = D.wait_until(lambda: D.dialogs(w), 12)
+        if dlg:
+            nap(0.5)
+            log("Pending List clicked (OCR): Search window open")
+            return dlg[0]
+        log("fast: Search window not open after the OCR click; the old way")
+    return open_pending_search(w, form, log)
+
+
+def open_fg_receipt_fast(w, log):
+    """FG Receipt form via the ribbon found by OCR + UIA-from-point (the UIA walks of the whole PACT window
+    took ~15 s). Any doubt -> Esc and the old open_fg_receipt."""
+    from pywinauto import Desktop
+    from pywinauto.uia_defines import IUIA
+    try:
+        R = w.rectangle()
+        top = D.ocr(R.left, R.top, R.left + 1100, R.top + 130)
+        tab = D.find_text(top, r"PRODUCTION")
+        if not tab:
+            raise Stop("PRODUCTION tab not read")
+        D.click(*D.center(tab)); nap(0.8)
+        top = D.ocr(R.left, R.top + 40, R.left + 1100, R.top + 130)
+        wip = next((wd for l in top for wd in l["words"] if wd["text"].strip() == "WIP"), None)
+        if not wip:
+            raise Stop("'Receipts From Production - WIP' not read on the ribbon")
+        el = Desktop(backend="uia").from_point(*D.center(wip))
+        for _ in range(4):
+            if el is None or (el.element_info.class_name == "RibbonSplitButton"
+                              and el.element_info.element.CurrentHelpText == "Receipts From Production - WIP"):
+                break
+            el = el.parent()
+        if el is None or el.element_info.class_name != "RibbonSplitButton":
+            raise Stop("ribbon split button not found at the WIP label")
+        dll = IUIA().UIA_dll
+        el.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(
+            dll.IUIAutomationExpandCollapsePattern).Expand()
+        r = el.rectangle()
+        item = None
+        for _ in range(6):
+            nap(0.5)
+            menu = D.ocr(max(R.left, r.left - 60), r.bottom, r.left + 520, r.bottom + 320)
+            item = D.find_text(menu, r"FG\s*Receipt\s*from\s*Production")
+            if item:
+                break
+        if not item:
+            raise Stop("menu item %r not read" % FORM["menu"])
+        D.click(*D.center(item))
+        form = D.wait_until(lambda: next((t for t, title, sel in D.screen_tabs(w) if title == FORM["title"] and sel), None), 30)
+        if not form:
+            raise Stop("%s form did not open" % FORM["title"])
+        if not D.wait_until(lambda: D.find_text(form_map(w), r"Pending\s*List"), 20, 0.5):
+            raise Stop("Pending List not shown on the new FG form")
+        log("FG Receipt draft open (fast)")
+        return form, None
+    except Exception as e:
+        log("fast open of the FG form: %s; the old way" % e)
+        try:
+            D.keys("{ESC}"); nap(0.5)
+        except Exception:
+            pass
+        return open_fg_receipt(w, log)
+
+
+def reuse_fg_form_fast(w, log):
+    """FAST: the FG Receipt tab kept from the last posted challan, used when OCR shows a blank Draft."""
+    tabs = [(t, sel) for t, title, sel in D.screen_tabs(w) if title == FORM["title"]]
+    if len(tabs) != 1:
+        return None
+    t, sel = tabs[0]
+    if not sel:
+        t.select(); nap(1.0)
+    if not form_is_blank(form_map(w)):
+        return None
+    log("FG Receipt form kept open from the last challan: blank draft (OCR), used again")
+    return t, None
+
+
+def fast_narration(w, fm, log):
+    """Narration = "Created by AI" (owner 2026-12-15), pasted into the box under the OCR'd label. One OCR
+    of the box after (0.3 s): a paste that landed elsewhere stops the run before anything is saved."""
+    lab = D.find_text(fm, r"Narration")
+    if not lab:
+        raise Stop("Narration label not read on the FG form (nothing saved)")
+    x, y = lab["x"] + 40, lab["y"] + lab["h"] + 14
+    D.click(x, y); time.sleep(0.3)
+    paste(FAST_NARRATION); time.sleep(0.2)
+    D.keys("{TAB}"); time.sleep(0.3)
+    got = " ".join(l["text"] for l in D.ocr(int(lab["x"]) - 4, int(y - 13), int(lab["x"]) + 760, int(y + 13)))
+    if not re.search(r"Created\s*by\s*A[I1l]", got, re.I):
+        raise Stop("Narration box shows %r after the paste, expected %r (nothing saved)" % (got, FAST_NARRATION))
+    log("Narration pasted: %r" % FAST_NARRATION)
+    return FAST_NARRATION
+
+
+def fast_fill(w, row, li, res, really, out_dir, log):
+    """Owner 2026-12-15 FG fast flow after Link Info Ok: Batch Allocation (pasted from the dashboard),
+    Narration, Qty, lot window -- boxes found by one OCR of the form, nothing of line 1 read back.
+    Returns (Doc No state, Post icon) for post_receipt."""
+    t0 = time.time()
+    words = li.get("item") or []
+    code = (words[0] if words else "").strip()
+    fm = D.wait_until(lambda: (lambda ls: ls if qty_cell_at(ls, code) else None)(form_map(w)), 20, 0.5)
+    if not fm:
+        raise Stop("FG line 1 (%s) not seen on the form after Link Info (nothing saved)" % code)
+    log("fast: line 1 %s on the form %.1f s after Link Info Ok" % (code, time.time() - t0))
+    res["line_before_post"] = {"Product Code": code, "Product Name": product_name(row.get("job_name")),
+                               "Units": unit_of(words), "from": "dashboard + Link Info (fast flow: line 1 not read)"}
+    dates = lot_dates(row.get("production_date"), FG_EXPIRY_DAYS)
+    log("lot dates: Mfg %s, Expiry %s (%d days)" % (dates[0], dates[1], FG_EXPIRY_DAYS))
+    ba = D.find_text(fm, r"Batch\s*Allocation")
+    if not ba:
+        raise Stop("Batch Allocation label not read on the FG form (nothing saved)")
+    res["batch_allocation"] = set_batch_allocation(w, row.get("batch") or 1, out_dir, log,
+                                                   search=os.path.exists(BATCH_SEARCH_FILE),
+                                                   at=(ba["x"] + 40, ba["y"] + ba["h"] + 12))
+    res["narration"] = fast_narration(w, fm, log)
+    res.update(set_qty_and_lot(w, row.get("qty"), out_dir, log, dates=dates, save=really,
+                               qty_at=qty_cell_at(fm, code), fast=True))
+    if "lot_window" in res and res["lot_window"] is None:
+        # rare: PACT opened no lot window, so nothing confirmed the Qty -> the old line 1 check, once
+        final, _ = line_one(w)
+        why = pre_post_problem(final, res.get("lot_save"), row.get("qty"), no_lot_window=True)
+        if why:
+            if really:
+                close_fg_tabs(w)
+            raise Stop("NOT posted: %s (nothing saved for the receipt)" % why)
+        log("PACT opened no lot window for line 1; line 1 checked once; posting without a lot (owner 2026-12-09)")
+    before = doc_state_ocr(w)
+    if not (before["no"] and before["badge"]):
+        log("fast: Doc No / badge not read by OCR (%s): reading them the old way" % json.dumps(before))
+        before = doc_state(w)
+    post = post_button_fast(w)
+    log("fast: form filled in %.1f s after Link Info Ok" % (time.time() - t0))
+    return before, post
+
+
 def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on_posted=None, on_sticker=None):
     """The PACT screens for one challan. mode: "test" (old test steps), "check" (every save step
     located and checked, nothing pressed) or "save" (armed: lot Save & Add + Save, Post).
     Returns a result dict; Stop / errors are put in it as "error"."""
+    global FAST
     res = {}
     w = None
     really = mode == "save"
     if really and not ARMED:
         raise Stop("save mode without arm()")
+    FAST = mode in ("check", "save") and not os.path.exists(FAST_OFF_FILE)
+    res["fast"] = FAST
+    pre = None
     try:
         if not row.get("job_name"):
             raise Stop("no job name")
@@ -2822,19 +3151,22 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                 D.keys("{ESC}"); nap(1.5)
         if D.dialogs(w):
             raise Stop("a PACT pop-up is already open; close it first")
-        kept = reuse_fg_form(w, log) if (really and os.path.exists(KEEP_FORM_FILE)) else None
+        if FAST:
+            kept = reuse_fg_form_fast(w, log) if really else None
+        else:
+            kept = reuse_fg_form(w, log) if (really and os.path.exists(KEEP_FORM_FILE)) else None
         if kept:
             form, lst = kept
             D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
         else:
             close_fg_tabs(w)
             D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
-            form, lst = open_fg_receipt(w, log)
+            form, lst = open_fg_receipt_fast(w, log) if FAST else open_fg_receipt(w, log)
         D.shot(os.path.join(out_dir, "1-fg-receipt-draft.jpg"), w.rectangle())
         code = job_code(row["job_name"])
         log("PACT job code " + code)
         # Owner 2026-12-08: Pending List -> paste the job name -> pick it (no scrolling the list)
-        dlg = open_pending_search(w, form, log)
+        dlg = open_pending_search_fast(w, form, log) if FAST else open_pending_search(w, form, log)
         D.shot(os.path.join(out_dir, "2-search-open.jpg"), dlg.rectangle())
         dlg = search_pick_job(w, dlg, code, row["job_name"], out_dir, log)
         D.shot(os.path.join(out_dir, "2-link-info-open.jpg"), dlg.rectangle())
@@ -2845,67 +3177,70 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         if not li.get("accepted"):
             res.update(ok=True, status="dry", note="test mode: stopped before Link Info Add Rows; nothing saved")
             return res
-        nap(2.0)
-        D.shot(os.path.join(out_dir, "6-form-after-link-info.jpg"), w.rectangle())
-        if mode == "test":
-            res["form_dump"] = dump_form(w)
-            log("form after Link Info dumped (%d elements)" % len(res["form_dump"]))
-        res["line_after_link_info"], li_cells = line_one(w)
-        if not to_lot:
-            res.update(ok=True, status="dry", note="test mode: Link Info Ok pressed, FG line on the form; stopped before Qty/lot; nothing saved")
-            return res
-        # owner 2026-12-08 "Yes, build it": Batch Allocation + Qty + lot window
-        # owner 2026-12-08 "Yes, build dates": lot Mfg = challan date, Expiry = + shelf life
-        line = res["line_after_link_info"] or {}
-        fg_code = line.get("Product Code", "").strip()
-        # owner 2026-12-09 (screenshot FG0889: Mfg 09/12/2026, Expiry 08/12/2027): every FG item
-        # Expiry = Manufactury Date + 364 days; the per-item fg-shelf-life.json list is not used.
-        days = FG_EXPIRY_DAYS
-        dates = lot_dates(row.get("production_date"), days)
-        log("lot dates for %s: Mfg %s, Expiry %s (%d days)" % (fg_code, dates[0], dates[1], days))
-        if mode != "test":
-            # Rate first: a wrong / empty FG rate stops the run before anything is written.
-            try:
-                res["rate"] = rate_check(fg_code, line.get("UnitPrice"), load_rates())
-                log(rate_note(fg_code, res["rate"], load_rates()))
-            except Stop as e:
-                if really:
-                    raise
-                res["rate_problem"] = str(e)   # check run: report it and keep checking the other steps
-                log("RATE CHECK WOULD STOP A SAVE: %s" % e)
-        res["batch_allocation"] = set_batch_allocation(w, row.get("batch") or 1, out_dir, log,
-                                                       search=os.path.exists(BATCH_SEARCH_FILE))
-        if mode != "test":
-            res["narration"] = set_narration(w, row.get("ref") or "TEST", out_dir, log)
-        if not really:   # 2026-12-11 speed (option 8): logged only, never checked -> skipped in a real save
-            res["extra_fields_before_qty"] = extra_fields(w)
-            log("cost boxes before Qty: " + json.dumps(res["extra_fields_before_qty"]))
-        res.update(set_qty_and_lot(w, qty if (qty and mode == "test") else row.get("qty"), out_dir, log, dates=dates,
-                                   save=None if mode == "test" else really, cells=li_cells))
-        if unitcost and mode == "test":
-            res["unitcost"] = click_unitcost(w, out_dir, log)
-        if mode == "test":
-            res.update(ok=True, status="dry", note="test mode: Batch Allocation + Qty set, lot dates typed, lot window closed (no Save & Add); nothing saved")
-            return res
-        # Rate again on the final line (PACT may re-price after the lot), then Post.
-        final = res.get("line") or {}
-        if really:
-            # 2026-12-11 speed (option 2): the line read just after the lot (nothing typed since) is the
-            # final line; read again only when that read is missing. Same checks below.
-            final = res.get("line") if (res.get("line") or {}).get("Product Code") else None
-            if final is None:
-                final, _ = line_one(w)
-            res["line_before_post"] = final
-            no_lot_window = "lot_window" in res and res["lot_window"] is None
-            why = pre_post_problem(final, res.get("lot_save"), row.get("qty"), no_lot_window=no_lot_window)
-            if not why and no_lot_window:
-                log("PACT opened no lot window for line 1; posting without a lot (owner 2026-12-09)")
-            if why:
-                close_fg_tabs(w)
-                log("NOT posting: %s; FG draft closed without saving" % why)
-                raise Stop("NOT posted: %s (nothing saved for the receipt)" % why)
-            res["rate_final"] = rate_check(fg_code, final.get("UnitPrice"), load_rates())
-        res["post"] = post_receipt(w, out_dir, log, really, batch=row.get("batch") or 1)
+        if FAST:
+            pre = fast_fill(w, row, li, res, really, out_dir, log)
+        else:
+            nap(2.0)
+            D.shot(os.path.join(out_dir, "6-form-after-link-info.jpg"), w.rectangle())
+            if mode == "test":
+                res["form_dump"] = dump_form(w)
+                log("form after Link Info dumped (%d elements)" % len(res["form_dump"]))
+            res["line_after_link_info"], li_cells = line_one(w)
+            if not to_lot:
+                res.update(ok=True, status="dry", note="test mode: Link Info Ok pressed, FG line on the form; stopped before Qty/lot; nothing saved")
+                return res
+            # owner 2026-12-08 "Yes, build it": Batch Allocation + Qty + lot window
+            # owner 2026-12-08 "Yes, build dates": lot Mfg = challan date, Expiry = + shelf life
+            line = res["line_after_link_info"] or {}
+            fg_code = line.get("Product Code", "").strip()
+            # owner 2026-12-09 (screenshot FG0889: Mfg 09/12/2026, Expiry 08/12/2027): every FG item
+            # Expiry = Manufactury Date + 364 days; the per-item fg-shelf-life.json list is not used.
+            days = FG_EXPIRY_DAYS
+            dates = lot_dates(row.get("production_date"), days)
+            log("lot dates for %s: Mfg %s, Expiry %s (%d days)" % (fg_code, dates[0], dates[1], days))
+            if mode != "test":
+                # Rate first: a wrong / empty FG rate stops the run before anything is written.
+                try:
+                    res["rate"] = rate_check(fg_code, line.get("UnitPrice"), load_rates())
+                    log(rate_note(fg_code, res["rate"], load_rates()))
+                except Stop as e:
+                    if really:
+                        raise
+                    res["rate_problem"] = str(e)   # check run: report it and keep checking the other steps
+                    log("RATE CHECK WOULD STOP A SAVE: %s" % e)
+            res["batch_allocation"] = set_batch_allocation(w, row.get("batch") or 1, out_dir, log,
+                                                           search=os.path.exists(BATCH_SEARCH_FILE))
+            if mode != "test":
+                res["narration"] = set_narration(w, row.get("ref") or "TEST", out_dir, log)
+            if not really:   # 2026-12-11 speed (option 8): logged only, never checked -> skipped in a real save
+                res["extra_fields_before_qty"] = extra_fields(w)
+                log("cost boxes before Qty: " + json.dumps(res["extra_fields_before_qty"]))
+            res.update(set_qty_and_lot(w, qty if (qty and mode == "test") else row.get("qty"), out_dir, log, dates=dates,
+                                       save=None if mode == "test" else really, cells=li_cells))
+            if unitcost and mode == "test":
+                res["unitcost"] = click_unitcost(w, out_dir, log)
+            if mode == "test":
+                res.update(ok=True, status="dry", note="test mode: Batch Allocation + Qty set, lot dates typed, lot window closed (no Save & Add); nothing saved")
+                return res
+            # Rate again on the final line (PACT may re-price after the lot), then Post.
+            final = res.get("line") or {}
+            if really:
+                # 2026-12-11 speed (option 2): the line read just after the lot (nothing typed since) is the
+                # final line; read again only when that read is missing. Same checks below.
+                final = res.get("line") if (res.get("line") or {}).get("Product Code") else None
+                if final is None:
+                    final, _ = line_one(w)
+                res["line_before_post"] = final
+                no_lot_window = "lot_window" in res and res["lot_window"] is None
+                why = pre_post_problem(final, res.get("lot_save"), row.get("qty"), no_lot_window=no_lot_window)
+                if not why and no_lot_window:
+                    log("PACT opened no lot window for line 1; posting without a lot (owner 2026-12-09)")
+                if why:
+                    close_fg_tabs(w)
+                    log("NOT posting: %s; FG draft closed without saving" % why)
+                    raise Stop("NOT posted: %s (nothing saved for the receipt)" % why)
+                res["rate_final"] = rate_check(fg_code, final.get("UnitPrice"), load_rates())
+        res["post"] = post_receipt(w, out_dir, log, really, batch=row.get("batch") or 1, pre=pre)
         if really and not res["post"]["doc"] and res["post"].get("doc_range"):
             rng = res["post"]["doc_range"]
             if rng[1] == rng[2]:
@@ -2942,7 +3277,8 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                         log("early report upload failed (sent again at the end): %r" % (e,))
         else:
             res.update(ok=not res.get("rate_problem"), status="checked",
-                       note="no-save check: rate, narration, lot window and Post button checked; nothing saved"
+                       note=("no-save check (fast flow): batch, narration, Qty, lot window and Post button; nothing saved"
+                             if FAST else "no-save check: rate, narration, lot window and Post button checked; nothing saved")
                        + ("; BUT " + res["rate_problem"] if res.get("rate_problem") else ""))
         return res
     except Stop as e:
@@ -2962,8 +3298,11 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                     if c:
                         press(*D.center(c), label=c["text"]); nap(1.5)
                 D.shot(os.path.join(out_dir, "4-end.jpg"), w.rectangle())
-                keep = (really and res.get("saved") and os.path.exists(KEEP_FORM_FILE)
-                        and not D.dialogs(w) and line_one_empty(w))
+                if FAST:   # owner 2026-12-15 speed: a blank new draft (OCR) is kept for the next challan
+                    keep = bool(really and res.get("saved") and not D.dialogs(w) and form_is_blank(form_map(w)))
+                else:
+                    keep = (really and res.get("saved") and os.path.exists(KEEP_FORM_FILE)
+                            and not D.dialogs(w) and line_one_empty(w))
                 if keep:
                     log("FG Receipt form left open (blank draft) for the next challan (keep-form)")
                 elif not D.dialogs(w):

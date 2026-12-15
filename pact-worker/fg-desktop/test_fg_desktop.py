@@ -584,6 +584,55 @@ class StageKey(unittest.TestCase):
         self.assertNotEqual(F.stage_key("Stage 2"), F.stage_key("Stage 1"))
 
 
+def wd(t, x, y, w=40, h=12):
+    return {"text": t, "x": x, "y": y, "w": w, "h": h}
+
+
+def ln(*ws):
+    return {"text": " ".join(w["text"] for w in ws), "x": ws[0]["x"], "y": ws[0]["y"], "w": 100, "h": 12, "words": list(ws)}
+
+
+class FastFlow(unittest.TestCase):
+    """Owner 2026-12-15: FG enters by one OCR of the form, nothing of line 1 read back."""
+    FORM = [ln(wd("[Draft]", 331, 154)), ln(wd("Doc", 417, 199), wd("No", 445, 199), wd("*", 470, 199)),
+            ln(wd("26-27/", 421, 221)), ln(wd("8586", 616, 221)), ln(wd("Narration", 15, 257, 55)),
+            ln(wd("Batch", 816, 396), wd("Allocation", 860, 396), wd("*", 920, 396)),
+            ln(wd("TotalPrecQty", 816, 352)),
+            ln(wd("Units", 687, 459), wd("Qty", 775, 459, 20, 12), wd("JobSize", 864, 459)),
+            ln(wd("FN0061", 70, 485), wd("FG0061", 196, 485), wd("Stage", 308, 485), wd("5", 800, 485))]
+
+    def test_qty_cell(self):
+        self.assertEqual(F.qty_cell_at(self.FORM, "FG0061"), (785, 491))
+        self.assertEqual(F.qty_cell_at(self.FORM, "FGO061"), (785, 491))   # OCR O for 0
+        self.assertIsNone(F.qty_cell_at(self.FORM, "FG0099"))               # not the line's item
+        self.assertIsNone(F.qty_cell_at(self.FORM[:7], "FG0061"))           # no grid header read
+
+    def test_doc_state(self):
+        self.assertEqual(F.doc_state_from(self.FORM), {"prefix": "26-27/", "no": "8586", "badge": "Draft"})
+        self.assertEqual(F.doc_state_from([ln(wd("[Posted]", 331, 154))])["badge"], "Posted")
+
+    def test_blank_form(self):
+        self.assertFalse(F.form_is_blank(self.FORM))                         # line 1 shows FG0061
+        self.assertTrue(F.form_is_blank(self.FORM[:8]))                      # Draft, nothing under the header
+        self.assertFalse(F.form_is_blank([ln(wd("[Posted]", 331, 154))] + self.FORM[1:8]))
+        self.assertFalse(F.form_is_blank(self.FORM[:7]))                     # header not read: not sure
+
+    def test_post_left_of_delete(self):
+        ws = [wd("Barcode", 1300, 176), wd("New", 1430, 176), wd("Post", 1475, 176, 20), wd("Delete", 1514, 176),
+              wd("Post", 1554, 176, 20)]
+        self.assertEqual(F.post_from_words(ws), (1485, 156))
+        self.assertIsNone(F.post_from_words([wd("Post", 1475, 176), wd("Post", 1554, 176)]))
+
+    def test_slip_values(self):
+        self.assertEqual(F.product_name("SPINACH CORN KEBAB (40 GMS/480 GMS)  - SUKHNA FOODS  12-12-2026 Batch - 2"),
+                         "Spinach Corn Kebab (40 Gms/480 Gms)")
+        self.assertEqual(F.unit_of(["FG0061", "Spinach", "(40", "559,640.0000", "7.0000", "Container"]), "Container")
+
+    def test_fast_is_off_by_default(self):
+        self.assertFalse(F.FAST)   # the WIP / Secondary robots import this file: only run_pact turns it on
+        self.assertEqual(F.FAST_NARRATION, "Created by AI")
+
+
 if __name__ == "__main__":
     unittest.main()
 
