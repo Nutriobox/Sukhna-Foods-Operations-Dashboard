@@ -623,6 +623,11 @@ class FastFlow(unittest.TestCase):
         self.assertEqual(F.post_from_words(ws), (1485, 156))
         self.assertIsNone(F.post_from_words([wd("Post", 1475, 176), wd("Post", 1554, 176)]))
 
+    def test_new_left_of_post(self):
+        ws = [wd("Barcode", 1300, 176), wd("New", 1430, 176, 20), wd("Post", 1475, 176, 20), wd("Delete", 1514, 176)]
+        self.assertEqual(F.new_from_words(ws), (1440, 156))
+        self.assertIsNone(F.new_from_words([wd("New", 1430, 176)]))   # no Post next to it: not the toolbar
+
     def test_slip_values(self):
         self.assertEqual(F.product_name("SPINACH CORN KEBAB (40 GMS/480 GMS)  - SUKHNA FOODS  12-12-2026 Batch - 2"),
                          "Spinach Corn Kebab (40 Gms/480 Gms)")

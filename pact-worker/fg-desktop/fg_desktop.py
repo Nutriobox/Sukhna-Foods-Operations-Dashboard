@@ -119,6 +119,14 @@ def post_from_words(words):
     return wd_center_icon(posts[0])
 
 
+def new_from_words(words):
+    """Pure, tested. OCR words of the form toolbar -> (x, y) of the "New" icon (just left of Post), or None."""
+    posts = [wd for wd in words if wd["text"].strip() == "Post"]
+    news = [wd for wd in words if wd["text"].strip() == "New"
+            and any(abs(p["y"] - wd["y"]) < 8 and 0 < p["x"] - wd["x"] < 120 for p in posts)]
+    return wd_center_icon(news[0]) if len(news) == 1 else None
+
+
 def wd_center_icon(wd):
     return int(wd["x"] + wd["w"] / 2), int(wd["y"] - 20)   # the icon sits above its label
 
@@ -3093,10 +3101,29 @@ def reuse_fg_form_fast(w, log):
     t, sel = tabs[0]
     if not sel:
         t.select(); nap(1.0)
-    if not form_is_blank(form_map(w)):
+    lines = form_map(w)
+    if not form_is_blank(lines) and doc_state_from(lines)["badge"].startswith("Posted"):
+        # the PACT sticker step leaves the posted receipt on screen -> PACT's own "New" gives a blank draft
+        words = [wd for l in D.ocr(*_toolbar_box(w)) for wd in l["words"]]
+        new = new_from_words(words)
+        if not new:
+            return None
+        D.click(*new)
+        if not D.wait_until(lambda: form_is_blank(form_map(w)), 8, 0.6):
+            if D.dialogs(w):
+                D.keys("{ESC}"); nap(0.8)
+            return None
+        log("FG Receipt form kept open from the last challan: 'New' pressed on the posted receipt, blank draft")
+        return t, None
+    if not form_is_blank(lines):
         return None
     log("FG Receipt form kept open from the last challan: blank draft (OCR), used again")
     return t, None
+
+
+def _toolbar_box(w):
+    R = w.rectangle()
+    return R.left + (R.right - R.left) // 2, R.top + 60, R.right, R.top + 330
 
 
 def fast_narration(w, fm, log):
@@ -3212,7 +3239,9 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         else:
             close_fg_tabs(w)
             D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
-            form, lst = open_fg_receipt_fast(w, log) if FAST else open_fg_receipt(w, log)
+            # (open_fg_receipt_fast: check runs 2026-12-15 13:27 / 13:31 did not find the ribbon split button by
+            # UIA from point -> the old open; the fast flow keeps the form open between challans instead)
+            form, lst = open_fg_receipt(w, log)
         D.shot(os.path.join(out_dir, "1-fg-receipt-draft.jpg"), w.rectangle())
         code = job_code(row["job_name"])
         log("PACT job code " + code)
@@ -3349,8 +3378,10 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                     if c:
                         press(*D.center(c), label=c["text"]); nap(1.5)
                 D.shot(os.path.join(out_dir, "4-end.jpg"), w.rectangle())
-                if FAST:   # owner 2026-12-15 speed: a blank new draft (OCR) is kept for the next challan
-                    keep = bool(really and res.get("saved") and not D.dialogs(w) and form_is_blank(form_map(w)))
+                if FAST:   # owner 2026-12-15 speed: the form stays open (blank draft, or the posted receipt the
+                    # sticker step left: the next challan presses PACT's "New" on it)
+                    fm_end = form_map(w) if (really and res.get("saved") and not D.dialogs(w)) else []
+                    keep = bool(fm_end) and (form_is_blank(fm_end) or doc_state_from(fm_end)["badge"].startswith("Posted"))
                 else:
                     keep = (really and res.get("saved") and os.path.exists(KEEP_FORM_FILE)
                             and not D.dialogs(w) and line_one_empty(w))
