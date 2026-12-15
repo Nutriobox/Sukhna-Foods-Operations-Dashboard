@@ -70,6 +70,7 @@ type JobOut = {
   name: string;
   batch?: string;
   issue_to_production?: boolean;
+  issue_whole_job?: boolean;
   stock_production?: boolean; // jobs list colour (owner 2026-12-05); absent until the column exists
   ideal_wip?: number | null; // per batch, from the BOM's Stage-1 output (pact_bom_ideal)
   ideal_unit?: string | null;
@@ -210,6 +211,11 @@ async function fromProcessFlow() {
     punchedByJobBatch("pact_fg_receipts?select=job_name,batch_no,qty,docs,entries"),
     wipEnteredByDateJobBatch(dates),
   ]);
+  // Owner 2026-12-15: MIS issues the material for ALL batches of a job in one store issue,
+  // which PACT books to Batch 1 / 2 only. So a job counts as issued for every batch once any
+  // of its batches has a store issue (SIP-...) in the Process Flow report (WIP page only).
+  const jobIssued = new Set<string>();
+  for (const r of rows) if (r.issued) jobIssued.add(`${r.production_date}|${r.job_name.trim().toUpperCase()}`);
   const byDate = new Map<string, { date: string; code: string; jobs: JobOut[] }>();
   let lastSynced = "";
   for (const r of rows) {
@@ -226,6 +232,8 @@ async function fromProcessFlow() {
       name: r.job_name,
       batch: r.batch,
       issue_to_production: !!r.issued,
+      // WIP page only (FG / Secondary keep the per-batch issue_to_production).
+      issue_whole_job: jobIssued.has(`${r.production_date}|${r.job_name.trim().toUpperCase()}`),
       ...(typeof r.produced === "boolean" ? { stock_production: r.produced } : {}),
       ideal_wip: bom ? Number(bom.ideal_qty) : null,
       ideal_unit: bom ? bom.unit : null,
