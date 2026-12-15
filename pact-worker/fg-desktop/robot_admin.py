@@ -63,7 +63,7 @@ BACKUP_DIR = os.path.join(HERE, "backup")
 STAGE_DIR = os.path.join(HERE, "update")
 AUTO_MAX = 2
 COMMANDS = ("restart", "update", "rollback", "explore", "dry")   # dry = test run (no save) of one challan
-DRY_REF = {"wip": r"DASH-WIP-\d+", "sp": r"DASH-SP-\d+"}   # modules whose robot has a test run for a challan ref (2026-12-11)
+DRY_REF = {"wip": r"DASH-WIP-\d+", "sp": r"DASH-SP-\d+", "fg": r"DASH-FG-\d+"}   # fg: 2026-12-15 (no-save check)   # modules whose robot has a test run for a challan ref (2026-12-11)
 
 # box file name -> path in the repo. Only the robot's own files.
 FILES = {

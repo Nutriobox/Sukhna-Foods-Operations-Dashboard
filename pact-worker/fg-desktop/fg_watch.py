@@ -43,7 +43,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # module (module.txt) -> its own queue, robot script and arm file (owner 2026-12-10: one box + robot per
 # module). A module not listed here (mr until its robot is built) reads no queue.
 ROBOTS = {
-    "fg": {"queue": "fg_pact_queue", "script": "fg_desktop.py", "arm": "ARM_FG_DESKTOP"},
+    # fg dry_args (2026-12-15): the FG test run is the no-save check (rate, narration, lot window read,
+    # Post button found; nothing pressed), not the short test that stops at Link Info.
+    "fg": {"queue": "fg_pact_queue", "script": "fg_desktop.py", "arm": "ARM_FG_DESKTOP", "dry_args": ["--check-save"]},
     "sp": {"queue": "sp_pact_queue", "script": "sp_desktop.py", "arm": "ARM_SP_DESKTOP"},
     # 2026-12-11 (WIP-ROBOT-PLAN.md): WIP challans move from the office Chrome robot to this box. Both
     # read wip_pact_queue, so this one claims only while wip_robot_settings.poster = "aws" (handover).
@@ -402,7 +404,7 @@ def dry_cmd(doc):
     ref = RA.command_ref(doc, RA.MODULE)
     if not ref or not SCRIPT or not os.path.exists(os.path.join(HERE, SCRIPT)):
         return False, "test run: no challan ref for this module, or no robot script (nothing done)"
-    p = subprocess.run([PY, os.path.join(HERE, SCRIPT), "--ref", ref], cwd=HERE,
+    p = subprocess.run([PY, os.path.join(HERE, SCRIPT), "--ref", ref] + list(ROBOT.get("dry_args") or []), cwd=HERE,
                        capture_output=True, text=True, timeout=RUN_TIMEOUT, creationflags=0x08000000)
     out = (p.stdout or "").strip().splitlines()
     try:

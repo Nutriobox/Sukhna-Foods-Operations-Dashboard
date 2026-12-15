@@ -60,7 +60,8 @@ class ConfirmNumbers(unittest.TestCase):
 
 class RobotFor(unittest.TestCase):
     def test_per_module_queue(self):
-        self.assertEqual(W.robot_for("fg"), {"queue": "fg_pact_queue", "script": "fg_desktop.py", "arm": "ARM_FG_DESKTOP"})
+        self.assertEqual(W.robot_for("fg"), {"queue": "fg_pact_queue", "script": "fg_desktop.py", "arm": "ARM_FG_DESKTOP",
+                                              "dry_args": ["--check-save"]})
         self.assertEqual(W.robot_for("sp")["queue"], "sp_pact_queue")
         self.assertEqual(W.robot_for("sp")["script"], "sp_desktop.py")
         self.assertNotEqual(W.robot_for("sp")["arm"], W.robot_for("fg")["arm"])   # own kill switch

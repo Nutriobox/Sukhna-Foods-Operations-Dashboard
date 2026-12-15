@@ -71,7 +71,8 @@ class DryCommand(unittest.TestCase):
         self.assertEqual(RA.new_command({"id": "a", "cmd": "dry", "ref": "DASH-WIP-5"}, ""), ("a", "dry"))
         self.assertEqual(RA.command_ref({"cmd": "dry", "ref": " DASH-WIP-5 "}, "wip"), "DASH-WIP-5")
         self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-FG-5"}, "wip"))
-        self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-WIP-5"}, "fg"))   # FG has no test-run command
+        self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-WIP-5"}, "fg"))
+        self.assertEqual(RA.command_ref({"cmd": "dry", "ref": "DASH-FG-7"}, "fg"), "DASH-FG-7")   # 2026-12-15
         self.assertIsNone(RA.command_ref({"cmd": "dry", "ref": "DASH-WIP-5; rm"}, "wip"))
         self.assertIsNone(RA.command_ref(None, "wip"))
         self.assertEqual(RA.command_ref({"cmd": "dry", "ref": "DASH-SP-9"}, "sp"), "DASH-SP-9")   # 2026-12-12
