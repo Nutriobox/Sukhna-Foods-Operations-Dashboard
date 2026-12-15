@@ -2483,7 +2483,30 @@ def main(argv=None):
                             qty=a.qty, unitcost=a.unitcost, to_lot=a.to_lot))
     except Stop as e:
         res["error"] = str(e)
+    if a.check_save and a.ref:
+        upload_check_log(a.ref, stamp, res, notes)
     return finish_run(res, notes, out_dir)
+
+
+def upload_check_log(ref, stamp, res, notes):
+    """2026-12-15: a no-save check run (dashboard test run) uploads its step log to
+    <bucket>/_robot/fg/dry/<ref>-<stamp>.json, so its timings can be read without the box. Never
+    touches the challan's own report (<ref>/report.json). Best effort."""
+    if not re.fullmatch(r"DASH-FG-\d+", str(ref or "")):
+        return
+    try:
+        import urllib.request
+        os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, ".env.local"))
+        import jobs_sync as js
+        body = {"ref": ref, "stamp": stamp, "ok": bool(res.get("ok")), "note": res.get("note"),
+                "error": res.get("error"), "ocr": res.get("ocr"), "screen": res.get("screen"), "log": notes}
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/dry/%s-%s.json" % (js.SB_URL, REPORT_BUCKET, ref, stamp),
+                                     data=json.dumps(body, default=str).encode("utf-8"), method="POST",
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY,
+                                              "Content-Type": "application/json", "x-upsert": "true"})
+        urllib.request.urlopen(req, timeout=30).read()
+    except Exception as e:
+        notes.append(time.strftime("%H:%M:%S ") + "check log upload failed: %s" % e)
 
 
 def new_run_dir(stamp):
