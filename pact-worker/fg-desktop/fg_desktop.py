@@ -753,7 +753,9 @@ def link_info(w, dlg, out_dir, log):
     def open_stage(name):
         # 2026-12-11 DASH-FG-176 (Aloo Samosa, Stage 1 + Stage 2): "Stage 1" was not read when the list
         # was opened again -> OCR digit mix-ups (l / I / |) allowed, and one more try after a longer wait
-        for wait in (1.0, 2.0):
+        # 2026-12-15 DASH-FG-227 check run: the list did not open twice (OCR read the grid headers) ->
+        # a third, slower try
+        for wait in (1.0, 2.0, 3.5):
             D.click(*stage_box); nap(wait)
             pop = D.ocr(int(hdr["x"] - 20), int(stage_box[1] + 8), int(hdr["x"] + 260), int(stage_box[1] + 220))
             hits = [l for l in pop if stage_key(l["text"]) == stage_key(name)]
@@ -767,7 +769,18 @@ def link_info(w, dlg, out_dir, log):
     read = [name for name, _ in stages if not STAGE_ONLY or stage_key(name) == stage_key(STAGE_ONLY)]
     if not read:
         raise Stop("Link Info offers no %s: %s" % (STAGE_ONLY, ", ".join(n for n, _ in stages)))
+    if len(stages) == 1 and len(read) == 1:
+        # 2026-12-15: PACT offers ONE stage and the grid already shows its row -> no re-open of the list
+        # (re-opening it is what failed on the DASH-FG-227 check run); an empty grid -> picked as before
+        g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
+        rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
+        if rows:
+            log("one stage offered (%s) and its row is already shown: list not re-opened" % read[0])
+            by_stage[read[0]] = [r["words"] for r in rows]
+            row_pos[read[0]] = rows
     for name in read:
+        if name in by_stage:
+            continue
         open_stage(name)
         g = D.ocr(R.left, int(grid_top), R.right, int(grid_bottom))
         rows = grid_rows(g, grid_top, grid_bottom, code_hdr["x"] - 25, code_hdr["x"] + 90)
