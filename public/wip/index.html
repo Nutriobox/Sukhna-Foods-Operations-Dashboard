@@ -1261,7 +1261,9 @@
       + '<div class="pnote">from ' + wipQty(w.qty, w.unit) + ' WIP</div>'
       + '<div class="pnote">' + (left < 0 ? '<b class="wover">+' + wipQty(-left, w.fgUnit) + ' FG over WIP</b>' : 'FG left: ' + wipQty(left, w.fgUnit)) + '</div>';
   }
-  function wkIssued(b){ return b.issue_to_production === true || b.issue_to_production === 'Yes'; }
+  // Owner 2026-12-15: on the WIP page one store issue unlocks every batch of the job (MIS issues all
+  // batches at once; PACT books it to Batch 1/2). FG and Secondary keep the per-batch rule.
+  function wkIssued(b){ return b.issue_to_production === true || b.issue_to_production === 'Yes' || (WK === 'wip' && b.issue_whole_job === true); }
   function wkWipDone(b){ return (Number(b.punched_wip) || 0) > 0 || (Number(b.wip_entered) || 0) > 0; }
   // WIP (owner 2026-12-05, jobs list screenshot: "if row is red then not editable, only stock
   // production data editable"): a WIP batch opens only once PACT has its Stock Production
