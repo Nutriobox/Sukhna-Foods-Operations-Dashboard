@@ -1160,7 +1160,12 @@
   function wkTitle(){ return WK === 'fg' ? 'FG receipts' : WK === 'sp' ? 'Stock Secondary Packing' : 'WIP receipts'; }
   function wkLs(k){ return k === 'fg' ? 'sukhna_fg_jobs_v1' : k === 'sp' ? 'sukhna_sp_jobs_v1' : 'sukhna_wip_jobs_v2'; }
   function wkSecondary(j){ return /carton\s*-?\s*sec/i.test(String(j && j.name || '')); }
-  function wkJobs(g){ return !g ? [] : WK === 'sp' ? g.jobs.filter(wkSecondary) : g.jobs; }
+  /* Owner 2026-12-15: "why in WIP you add secondary carton box, in FG as well - this is not correct" ->
+     carton (Secondary Packing) jobs are listed on Secondary Packing only, never on WIP or FG. Wider than
+     wkSecondary: PACT names also read "33 Secondary Carton", "76-carrton secondary", "26 Carton sec",
+     "87-carton scondary", "30 secondry" (checked on all 1,000 cached PACT job names: 115 hidden, all secondary). */
+  function wkCartonJob(j){ var n = String(j && j.name || ''); return wkSecondary(j) || /\b(?:secondary|secondry|secondery|scondary|seconadry|second|sec)\b|carr?ton\s*-?\s*sec|sec\w*\s+carr?ton/i.test(n); }
+  function wkJobs(g){ return !g ? [] : WK === 'sp' ? g.jobs.filter(wkSecondary) : g.jobs.filter(function(j){ return !wkCartonJob(j); }); }
   /* Secondary Packing, its own jobs list (owner 2026-12-14: "fetch from Supabase the same way as
      PMR; new, separate tables, routes and code"). /api/sp-jobs serves the carton jobs from table
      sp_packing_snapshots in the same shape as the shared list, with Ideal Packing (cartons planned
