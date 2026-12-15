@@ -160,6 +160,8 @@
   .bst.open{background:#dcfce7;color:#15803d}
   .bst.pact{background:#e0f2fe;color:#0369a1}
   .bst.lock{background:#fde8e8;color:#a3262b}
+  .pmtag{font-size:11px;color:#0f7a3d;margin-top:2px}
+  .pmtag.no{color:#a3262b;font-weight:600}
   .lockb{margin-top:6px;border:1px solid #f1c4c6;background:#fff;color:#a3262b;border-radius:8px;padding:3px 9px;font-size:11.5px;font-weight:800;cursor:pointer;font-family:inherit}
   .lockb:hover{background:#fdf2f2}
   .pfrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 10px}
@@ -975,7 +977,12 @@
       }
       if (Date.now() - spPunData[date].at > 120000) spPunLoad(date, null);
     }
+    if (WK === 'fg' && !wipIsSample && fgPm[date] === undefined){
+      fgPmLoad(date, function(){ if (WK === 'fg' && wipCurrentDate === date) wipRenderJobBatches(date); });
+      return;
+    }
     var g = wipGroups.filter(function(x){ return x.date === date; })[0];
+    fgPmMark(date, g);
     var byName = {}, order = [];
     wkJobs(g).forEach(function(j){
       if (wipCurrentJob && j.name !== wipCurrentJob) return;
@@ -1037,11 +1044,11 @@
           + '>';
           // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
-          : !issued ? ['lock', !wkIssued(b) ? 'Not issued' : WK === 'fg' ? 'WIP not done' : 'No stock production']
+          : !issued ? ['lock', !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
           : ['open', 'Open'];
         body += '<tr class="brow b-' + state[0] + '">'
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
-          + '<span class="bst ' + state[0] + '">' + state[1] + '</span></div></div></td>'
+          + '<span class="bst ' + state[0] + '">' + state[1] + '</span>' + fgPmTag(b) + '</div></div></td>'
           + (WK === 'fg' ? '<td class="num wcell" id="jwip-' + idx + '">' + dash + '</td>' : '')
           + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + '</td>'
           + '<td class="pcell" id="jpunch-' + idx + '">' + dash + '</td>'
@@ -1269,7 +1276,48 @@
   // production data editable"): a WIP batch opens only once PACT has its Stock Production
   // (RMIssueNo ITP-...) as well as the store issue. Older cache without the flag: store issue only.
   function wkProduced(b){ return typeof b.stock_production === 'boolean' ? b.stock_production : true; }
-  function wkOpen(b){ return wkIssued(b) && (WK === 'fg' ? wkWipDone(b) : WK === 'sp' ? true : wkProduced(b)); }
+  // Owner 2026-12-15 (FG only): the packing material (PM) must be issued in PACT for the batch:
+  // Process Flow "PMIssue No" (ISP2-...) read per date by /api/fg-pm. 'batch' = issued on this
+  // batch, 'job' = issued on another batch of the job (MIS often books it to Batch 1), 'no' = no PM
+  // issue on any batch of the job -> locked. Unknown (file not read) never locks. The FG robot no
+  // longer checks Var Qty in PACT's packing window; this check replaces it.
+  var fgPm = {}, fgPmBusy = {};   // date -> { jobs, at } (or { error, at }); a read on its way
+  function fgPmLoad(date, cb){
+    if (fgPmBusy[date]) return;
+    fgPmBusy[date] = true;
+    fetch('/api/fg-pm?date=' + encodeURIComponent(date), { headers: { accept: 'application/json' } })
+      .then(function(r){ return r.ok ? r.json() : null; }, function(){ return null; })
+      .then(function(d){
+        fgPmBusy[date] = false;
+        // a failed read keeps the last good one; with none, nothing is locked by PM
+        if (d && d.ok && d.jobs){ d.at = Date.now(); fgPm[date] = d; }
+        else if (!fgPm[date] || fgPm[date].error) fgPm[date] = { error: true, at: Date.now() };
+        if (cb) cb();
+      });
+  }
+  // Marks each job of the date with pm_issued / pm_note (the jobs list is re-read now and then)
+  // and asks for a fresh PM read every 2 min, used on the next draw.
+  function fgPmMark(date, g){
+    if (WK !== 'fg' || !g) return;
+    var d = fgPm[date];
+    if (d && Date.now() - d.at > 120000) fgPmLoad(date, null);
+    g.jobs.forEach(function(j){ var p = d && d.jobs ? fgPmOf(j, date) : null; j.pm_issued = p ? p.state : null; j.pm_note = p ? p.note : ''; });
+  }
+  function fgPmOf(j, date){
+    var d = fgPm[date], m = d && d.jobs ? d.jobs[String(j.name || '').trim().toUpperCase()] : null;
+    if (!m) return null;
+    var bn = String(parseInt(String(j.batch || '').replace(/\D+/g, ''), 10) || 1);
+    if (m[bn] && m[bn].length) return { state: 'batch', note: m[bn].join(', ') };
+    var other = Object.keys(m).filter(function(k){ return m[k] && m[k].length; });
+    if (other.length) return { state: 'job', note: 'on Batch ' + other.join(', ') + ': ' + other.map(function(k){ return m[k].join(', '); }).join(', ') };
+    return { state: 'no', note: '' };
+  }
+  function fgPmTag(b){
+    if (WK !== 'fg' || !b.pm_issued) return '';
+    return b.pm_issued === 'no' ? '<div class="pmtag no">PM not issued</div>'
+      : '<div class="pmtag" title="' + (b.pm_note || '') + '">PM issued' + (b.pm_issued === 'job' ? ' (job)' : '') + '</div>';
+  }
+  function wkOpen(b){ return wkIssued(b) && (WK === 'fg' ? wkWipDone(b) && b.pm_issued !== 'no' : WK === 'sp' ? true : wkProduced(b)); }
   function wkHash(rest){ return '#' + (WK !== 'wip' ? WK + (rest ? '&' : '') : '') + (rest || ''); }
   function wipSetKind(k){
     WK = (k === 'fg' || k === 'sp') ? k : 'wip';
@@ -2388,11 +2436,15 @@
       tr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date); });
 
       if (expanded){
+        if (WK === 'fg' && !wipIsSample){   // owner 2026-12-15: PM issued (FG only), read once per date
+          if (fgPm[g.date] === undefined) fgPmLoad(g.date, function(){ if (WK === 'fg') wipRenderList(); });
+          fgPmMark(g.date, g);
+        }
         // One row per job + status (owner, 2026-12-03): batches of the same job with the same
         // colour collapse into one row, e.g. "Batch 1 to 5" green, "Batch 1, 6" red.
         var merged = [], byKey = {};
         (q ? jobMatches : wkJobs(g)).forEach(function(j){
-          var iss = wkOpen(j), why = iss ? '' : !wkIssued(j) ? 'issue' : WK === 'fg' ? 'wip' : 'prod';
+          var iss = wkOpen(j), why = iss ? '' : !wkIssued(j) ? 'issue' : WK === 'fg' ? (wkWipDone(j) ? 'pm' : 'wip') : 'prod';
           var green = wipRowGreen(j, iss);
           var k = (j.name || '') + '|' + (iss ? 1 : 0) + why + '|' + (green ? 'g' : 'r');
           if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, green: green, why: why, batches: [] }; merged.push(byKey[k]); }
@@ -2410,7 +2462,7 @@
             + '<td class="batchno">'+wipBatchLabel(j.batches)+'</td>'
             + '<td>' + (issued
                 ? '<span class="issue-yes">Yes <button type="button" class="editpost">Edit Post</button></span>'
-                : '<span class="issue-no">' + (j.why === 'wip' ? 'WIP not done (locked)' : j.why === 'prod' ? 'No Stock Production (locked)' : 'No (locked)') + '</span>') + '</td>'
+                : '<span class="issue-no">' + (j.why === 'wip' ? 'WIP not done (locked)' : j.why === 'pm' ? 'PM not issued (locked)' : j.why === 'prod' ? 'No Stock Production (locked)' : 'No (locked)') + '</span>') + '</td>'
             + '<td>'+fmtDate(g.date)+'</td>';
           if (issued){
             jr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date + '&job=' + encodeURIComponent(j.name)); });
