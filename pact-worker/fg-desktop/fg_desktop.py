@@ -1139,7 +1139,7 @@ def _grid_parts(scope):
 # headers, rows, row 1) with all children's class, name and place in the same answer.
 # Step 1: a no-save check run reads line 1 both ways, logs both times and whether every column is equal,
 # and keeps using the old result. Real runs use the fast read only when FAST_LINE_SAVE is True.
-FAST_LINE_SAVE = False
+FAST_LINE_SAVE = False   # 2026-12-15: measured in PACT, no faster (23.4 s vs 21.6 s) -> stays off
 LINE_COMPARE = False    # set by main() for --check-save
 LINE_NOTES = []         # comparison lines, added to the check run's log
 
@@ -2624,7 +2624,9 @@ def main(argv=None):
     if a.check_save:
         a.to_lot = True
         global LINE_COMPARE
-        LINE_COMPARE = True   # 2026-12-15: line 1 read both ways, compared and timed (log only)
+        # 2026-12-15 check run DASH-FG-227 (12:51 UTC): "fast 23.4 s, old way 21.6 s, same values (31 columns)"
+        # -> no gain in PACT (each answer is slow, however it is asked). Off unless FG_LINE_COMPARE=1.
+        LINE_COMPARE = os.environ.get("FG_LINE_COMPARE") == "1"
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out_dir, log, notes = new_run_dir(stamp)
     res = {"ok": False, "mode": "check" if a.check_save else "test", "saved": False}
