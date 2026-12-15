@@ -994,6 +994,22 @@ def combo_at(x, y):
     return None
 
 
+def edit_at(x, y):
+    """The Edit (text box) under a screen point (UIA from point), or None."""
+    try:
+        from pywinauto import Desktop
+        el = Desktop(backend="uia").from_point(int(x), int(y))
+        for _ in range(3):
+            if el is None:
+                return None
+            if el.element_info.control_type == "Edit":
+                return el
+            el = el.parent()
+    except Exception:
+        return None
+    return None
+
+
 def set_batch_allocation(w, batch, out_dir, log, row_shift=0, search=False, at=None):
     """Header 'Batch Allocation *' = "Batch N" (same as the web robot's setBatch). Picking a list
     entry is a screen change only; PACT saves nothing here. at = (x, y) inside the box (FG fast flow,
@@ -2799,11 +2815,11 @@ def main(argv=None):
         res["error"] = str(e)
     notes.extend(LINE_NOTES)
     if a.check_save and a.ref:
-        upload_check_log(a.ref, stamp, res, notes)
+        upload_check_log(a.ref, stamp, res, notes, out_dir)
     return finish_run(res, notes, out_dir)
 
 
-def upload_check_log(ref, stamp, res, notes):
+def upload_check_log(ref, stamp, res, notes, out_dir=None):
     """2026-12-15: a no-save check run (dashboard test run) uploads its step log to
     <bucket>/_robot/fg/dry/<ref>-<stamp>.json, so its timings can be read without the box. Never
     touches the challan's own report (<ref>/report.json). Best effort."""
@@ -2820,6 +2836,20 @@ def upload_check_log(ref, stamp, res, notes):
                                      headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY,
                                               "Content-Type": "application/json", "x-upsert": "true"})
         urllib.request.urlopen(req, timeout=30).read()
+        if out_dir:   # 2026-12-15: the end picture and the last step's picture, to see where a check run stopped
+            D.flush_shots()
+            names = os.listdir(out_dir)
+            for src in [n for n in ("4-end.jpg", last_step_shot(names)) if n and n in names]:
+                from PIL import Image
+                import io as _io
+                im = Image.open(os.path.join(out_dir, src)).convert("RGB")
+                im.thumbnail((1800, 1800))
+                b = _io.BytesIO(); im.save(b, "JPEG", quality=75)
+                req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/dry/%s-%s-%s" % (js.SB_URL, REPORT_BUCKET, ref, stamp, src),
+                                             data=b.getvalue(), method="POST",
+                                             headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY,
+                                                      "Content-Type": "image/jpeg", "x-upsert": "true"})
+                urllib.request.urlopen(req, timeout=30).read()
     except Exception as e:
         notes.append(time.strftime("%H:%M:%S ") + "check log upload failed: %s" % e)
 
@@ -3006,14 +3036,18 @@ def open_fg_receipt_fast(w, log):
         wip = next((wd for l in top for wd in l["words"] if wd["text"].strip() == "WIP"), None)
         if not wip:
             raise Stop("'Receipts From Production - WIP' not read on the ribbon")
-        el = Desktop(backend="uia").from_point(*D.center(wip))
-        for _ in range(4):
-            if el is None or (el.element_info.class_name == "RibbonSplitButton"
-                              and el.element_info.element.CurrentHelpText == "Receipts From Production - WIP"):
+        el, chain = Desktop(backend="uia").from_point(*D.center(wip)), []
+        for _ in range(10):
+            if el is None:
+                break
+            chain.append("%s/%s" % (el.element_info.control_type, el.element_info.class_name))
+            if el.element_info.class_name == "RibbonSplitButton":
                 break
             el = el.parent()
         if el is None or el.element_info.class_name != "RibbonSplitButton":
-            raise Stop("ribbon split button not found at the WIP label")
+            raise Stop("ribbon split button not found at the WIP label (%s)" % " > ".join(chain))
+        if (el.element_info.element.CurrentHelpText or "") != "Receipts From Production - WIP":
+            raise Stop("split button at the WIP label is %r" % el.element_info.element.CurrentHelpText)
         dll = IUIA().UIA_dll
         el.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(
             dll.IUIAutomationExpandCollapsePattern).Expand()
@@ -3064,12 +3098,22 @@ def fast_narration(w, fm, log):
     lab = D.find_text(fm, r"Narration")
     if not lab:
         raise Stop("Narration label not read on the FG form (nothing saved)")
-    x, y = lab["x"] + 40, lab["y"] + lab["h"] + 14
-    D.click(x, y); time.sleep(0.3)
+    box, seen = None, []
+    for dy in (14, 20, 8, 26):   # the box sits just under its label: UIA from point, no walk of the form
+        x, y = lab["x"] + 40, lab["y"] + lab["h"] + dy
+        el = edit_at(x, y)
+        seen.append("%d,%d:%s" % (x, y, "Edit" if el is not None else "-"))
+        if el is not None:
+            box = el
+            break
+    if box is None:
+        raise Stop("Narration box not found under its label %s (nothing saved)" % seen)
+    r = box.rectangle()
+    D.click(r.left + 40, (r.top + r.bottom) / 2); time.sleep(0.3)
     paste(FAST_NARRATION); time.sleep(0.2)
     D.keys("{TAB}"); time.sleep(0.3)
-    got = " ".join(l["text"] for l in D.ocr(int(lab["x"]) - 4, int(y - 13), int(lab["x"]) + 760, int(y + 13)))
-    if not re.search(r"Created\s*by\s*A[I1l]", got, re.I):
+    got = _value(box)
+    if FAST_NARRATION not in got:
         raise Stop("Narration box shows %r after the paste, expected %r (nothing saved)" % (got, FAST_NARRATION))
     log("Narration pasted: %r" % FAST_NARRATION)
     return FAST_NARRATION
