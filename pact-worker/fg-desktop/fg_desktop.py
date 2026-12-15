@@ -3043,6 +3043,13 @@ def open_fg_receipt_fast(w, log):
             chain.append("%s/%s" % (el.element_info.control_type, el.element_info.class_name))
             if el.element_info.class_name == "RibbonSplitButton":
                 break
+            if el.element_info.class_name == "RibbonTab":
+                # check run 2026-12-15 13:27: from-point gives the PRODUCTION RibbonTab itself -> search only
+                # that tab's own parts for the split button (small, not the whole PACT window)
+                el = next((d for d in el.descendants() if d.element_info.class_name == "RibbonSplitButton"
+                           and (d.element_info.element.CurrentHelpText or "") == "Receipts From Production - WIP"), None)
+                chain.append("searched the tab: %s" % ("found" if el is not None else "not found"))
+                break
             el = el.parent()
         if el is None or el.element_info.class_name != "RibbonSplitButton":
             raise Stop("ribbon split button not found at the WIP label (%s)" % " > ".join(chain))
