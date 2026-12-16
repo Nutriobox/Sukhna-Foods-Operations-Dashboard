@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bill, Item } from "@/lib/types";
 import { validate, allUploaded, canUpload, BUYER_GST, BUYER_NAME } from "@/lib/validate";
-import { resolveLine, productByName, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, idealWarehouse, type PactLine } from "@/lib/pact";
+import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, idealWarehouse, type PactLine } from "@/lib/pact";
 import { inr, inrShort } from "@/lib/format";
 import { supabase } from "@/lib/supabaseClient";
 import { rowToBill, billToRow } from "@/lib/data";
@@ -811,8 +811,8 @@ function Combobox({ value, options, onChange, disabled, placeholder, codeFor }: 
           <div className="cbx-search"><Icon n="search" size={14} /><input autoFocus placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
           <div className="cbx-list">
             {filtered.length === 0 && <div className="cbx-empty">No matches</div>}
-            {filtered.slice(0, 400).map((o) => (
-              <button type="button" key={o} className={"cbx-opt" + (o === value ? " sel" : "")} onClick={() => { onChange(o); setOpen(false); }}>{o}{codeFor && codeFor(o) ? <span className="cbx-code"> ({codeFor(o)})</span> : null}</button>
+            {filtered.slice(0, 400).map((o, oi) => (
+              <button type="button" key={o + "\u0000" + oi} className={"cbx-opt" + (o === value ? " sel" : "")} onClick={() => { onChange(o); setOpen(false); }}>{o}{codeFor && codeFor(o) ? <span className="cbx-code"> ({codeFor(o)})</span> : null}</button>
             ))}
             {filtered.length > 400 && <div className="cbx-empty">Showing first 400 — keep typing to narrow.</div>}
           </div>
@@ -839,6 +839,11 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const [editing, setEditing] = useState<Record<number, boolean>>({});
   const [selProduct, setSelProduct] = useState<Record<number, string>>(() =>
     Object.fromEntries(b.items.map((it, i) => [i, it.pactProduct || lines[i].product])));
+  // Product for line i: the code picked with "Add bill" wins (PACT names are not unique),
+  // as long as the line still shows that product.
+  const prodFor = (i: number, billName: string) =>
+    (b.items[i].pactCode && selProduct[i] === b.items[i].pactProduct ? productByCode(b.items[i].pactCode) : undefined)
+    || productByName(selProduct[i]) || matchProduct(billName).product;
   const [selUnit, setSelUnit] = useState<Record<number, string>>(() =>
     Object.fromEntries(b.items.map((it, i) => [i, it.pactUnit ?? (lines[i].unit || "")])));
   // Packaging level + manual packing size are per batch row, keyed `${i}:${batchId}`.
@@ -881,7 +886,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const bs2 = batches[i2] || [];
     if (bs2.length <= 1) return true;
     const q = lines[i2].qty;
-    const prod2 = productByName(selProduct[i2]) || matchProduct(lines[i2].billName).product;
+    const prod2 = prodFor(i2, lines[i2].billName);
     const f2 = convFactor(prod2, itm.uom, selUnit[i2] || "");
     const dq = q != null ? q * (f2 ?? 1) : null;
     const sum2 = bs2.reduce((a, x) => a + (typeof x.qty === "number" ? x.qty : 0), 0);
@@ -902,7 +907,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const items: PactStockInwardItem[] = [];
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
-      const prod = productByName(selProduct[i]) || matchProduct(l.billName).product;
+      const prod = prodFor(i, l.billName);
       const code = prod.code || productCode(prod.name);
       if (!code) return `Line ${i + 1}: "${prod.name}" has no PACT product code.`;
       const bs = batches[i] || [];
@@ -993,7 +998,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
             const done = it.uploaded;
             const ed = !!editing[i] && !done;
             const bs = batches[i] || [];
-            const prod = productByName(selProduct[i]) || matchProduct(l.billName).product;
+            const prod = prodFor(i, l.billName);
             const levelKeys = Object.keys(prod.levels);
             const l1Uom = prod.levels.L1 ? prod.levels.L1.u : (prod.units[0] || "—");
             const unit = selUnit[i] || "";
@@ -2635,13 +2640,15 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload }: { nextId: numb
   const [rows, setRows] = useState<AddRow[]>([{ product: "", level: "", qty: "", price: "", rate: "5", mfg: today }]);
   const [tried, setTried] = useState(false);
   const supNames = useMemo(() => ALL_SUPPLIERS.map((x) => x.name), []);
-  const prodNames = useMemo(() => CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => p.name), []);
+  // label "Name [CODE]": PACT names repeat (e.g. three "Quinoa"), codes do not
+  const prodByLabel = useMemo(() => new Map(CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => [`${p.name} [${p.code}]`, p])), []);
+  const prodLabels = useMemo(() => Array.from(prodByLabel.keys()), [prodByLabel]);
   const supRec = ALL_SUPPLIERS.find((x) => x.name === sup) || null;
   const num = (v: string) => { const n = parseFloat(v); return isFinite(n) ? n : NaN; };
   const setRow = (i: number, patch: Partial<AddRow>) => setRows((prev) => prev.map((r, j) => (j === i ? { ...r, ...patch } : r)));
 
   const rowInfo = rows.map((r) => {
-    const prod = r.product ? productByName(r.product) : undefined;
+    const prod = r.product ? prodByLabel.get(r.product) : undefined;
     const levels = prod ? (Object.keys(prod.levels).sort() as string[]) : [];
     const lv = prod && r.level ? prod.levels[r.level] : undefined;
     const qty = num(r.qty);
@@ -2675,7 +2682,8 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload }: { nextId: numb
       const price = r.price === "" ? null : num(r.price);
       const net = price == null ? 0 : Math.round(inf.qty * price * 100) / 100;
       const gst = Math.round(net * (num(r.rate) || 0)) / 100;
-      return { name: r.product, hsn: "", qty: inf.qty, uom: inf.lv!.u, price, net, taxRate: `${num(r.rate) || 0}%`, gst, gross: Math.round((net + gst) * 100) / 100, uploaded: false, pactProduct: r.product, pactUnit: inf.lv!.u, mfg: r.mfg };
+      const pr = inf.prod!;
+      return { name: pr.name, hsn: "", qty: inf.qty, uom: inf.lv!.u, price, net, taxRate: `${num(r.rate) || 0}%`, gst, gross: Math.round((net + gst) * 100) / 100, uploaded: false, pactProduct: pr.name, pactCode: pr.code || undefined, pactUnit: inf.lv!.u, mfg: r.mfg };
     });
     const taxable = Math.round(items.reduce((a, x) => a + x.net, 0) * 100) / 100;
     const gstTotal = Math.round(items.reduce((a, x) => a + x.gst, 0) * 100) / 100;
@@ -2724,8 +2732,8 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload }: { nextId: numb
                 return (
                   <div key={i}>
                     <div className="beir" style={{ gridTemplateColumns: "minmax(0,2.6fr) .8fr .8fr 1fr .8fr .6fr 1fr 34px" }}>
-                      <Combobox value={r.product} options={prodNames} placeholder="Search product or code…" codeFor={(o) => productCode(o)}
-                        onChange={(v) => { const p2 = productByName(v); const lv = p2 ? (p2.printLevel && p2.levels[p2.printLevel] ? p2.printLevel : Object.keys(p2.levels).sort()[0]) : ""; setRow(i, { product: v, level: lv || "" }); }} />
+                      <Combobox value={r.product} options={prodLabels} placeholder="Search product or code…"
+                        onChange={(v) => { const p2 = prodByLabel.get(v); const lv = p2 ? (p2.printLevel && p2.levels[p2.printLevel] ? p2.printLevel : Object.keys(p2.levels).sort()[0]) : ""; setRow(i, { product: v, level: lv || "" }); }} />
                       <select value={r.level} onChange={(e) => setRow(i, { level: e.target.value })} disabled={!inf.prod} style={{ border: "1px solid var(--border)", borderRadius: 9, padding: "9px 6px", fontSize: 13 }}>
                         <option value="">—</option>
                         {inf.levels.map((k) => <option key={k} value={k}>{k} · {inf.prod!.levels[k].u}</option>)}

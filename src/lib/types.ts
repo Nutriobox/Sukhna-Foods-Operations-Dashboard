@@ -11,6 +11,7 @@ export type Item = {
   uploaded: boolean;
   pactProduct?: string; // product chosen in the Upload-to-PACT modal (overrides auto-match)
   pactUnit?: string;    // purchase unit chosen in the Upload-to-PACT modal (overrides auto-match)
+  pactCode?: string;    // PACT product code chosen with "Add bill" (names are not unique in PACT)
   mfg?: string;         // manufactured date (YYYY-MM-DD) entered with "Add bill"
   pactDocNo?: string;   // PACT Stock Inward voucher this line was posted in
 };
