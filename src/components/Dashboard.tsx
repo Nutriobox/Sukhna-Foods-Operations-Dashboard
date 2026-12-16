@@ -12,7 +12,7 @@ import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
 import { matchSupplier, ALL_SUPPLIERS } from "@/lib/suppliers";
-import { postStockInward, pactExtensionVersion, isoToDMY, dateFullToDMY, EXTENSION_ZIP, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
+import { postStockInward, billVoucher, pactExtensionVersion, isoToDMY, dateFullToDMY, EXTENSION_ZIP, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
 
 type SalesOrder = { id: string; name: string; at: number; sheets: { name: string; rows: (string | number | null)[][] }[] };
 
@@ -455,7 +455,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                       {up
                         ? <span className="upcol">
                             <button className="btn btn-done" onClick={(e) => { e.stopPropagation(); setPactId(b.id); }} title="View what was uploaded to PACT (read-only)"><Icon n="eye" size={14} />Uploaded to Pact · View</button>
-                            <span className="upfrac">{upCount}/{b.items.length} items to Pact</span>
+                            <span className="upfrac">{billVoucher(b.items) ? <b title="PACT Stock Inward voucher">{billVoucher(b.items)}</b> : `${upCount}/${b.items.length} items to Pact`}</span>
                           </span>
                         : b.voided
                           ? <button className="btn btn-done"><Icon n="ban" size={14} />Voided</button>
@@ -828,6 +828,7 @@ function Combobox({ value, options, onChange, disabled, placeholder, codeFor }: 
 }
 
 function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill; onClose: () => void; onConfirm: () => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void }) {
+  const [vEdit, setVEdit] = useState<string | null>(null);   // PACT voucher correction (posted bills)
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
   const sup = useMemo(() => matchSupplier(b.vendorGst, b.vendor), [b]);
   const [ackNoSupplier, setAckNoSupplier] = useState(false);
@@ -994,6 +995,18 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
           <div className="pmi"><span className="pmk">Bill number</span><span className="pmv">{b.invoice}</span></div>
           <div className="pmi"><span className="pmk">Bill date</span><span className="pmv">{b.dateFull}</span></div>
           <div className="pmi"><span className="pmk">Delivery date</span><span className="pmv">{(b as any).deliveryDate || "—"}</span></div>
+          {allUp && (
+            <div className="pmi"><span className="pmk">PACT voucher</span>
+              {vEdit === null
+                ? <span className="pmv">{billVoucher(b.items) || "—"} <button className="mini" onClick={() => setVEdit(billVoucher(b.items))} title="Correct the voucher number to match PACT">Edit</button></span>
+                : <span className="pmv">
+                    <input value={vEdit} onChange={(e) => setVEdit(e.target.value.toUpperCase())} placeholder="STI-26-27/2853" style={{ width: 140 }} />
+                    <button className="mini" disabled={!/^STI-\d{2}-\d{2}\/\d+$/.test(vEdit.trim())}
+                      onClick={() => { const v = vEdit.trim(); b.items.forEach((_, i) => patchItem(b.id, i, { pactDocNo: v })); setVEdit(null); }}>Save</button>
+                    <button className="mini" onClick={() => setVEdit(null)}>Cancel</button>
+                  </span>}
+            </div>
+          )}
         </div>
 
 

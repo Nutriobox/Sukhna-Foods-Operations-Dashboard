@@ -82,3 +82,10 @@ export const dateFullToDMY = (v: string) => {
   const mi = M.indexOf(m[2].toLowerCase());
   return mi < 0 ? "" : `${m[1].padStart(2, "0")}/${String(mi + 1).padStart(2, "0")}/${m[3]}`;
 };
+
+/** PACT Stock Inward voucher number saved on a bill ("26-27/2851" from the form -> "STI-26-27/2851"). "" when none. */
+export const billVoucher = (items: { pactDocNo?: string }[]): string => {
+  const raw = (items.find((it) => it.pactDocNo)?.pactDocNo || "").trim();
+  if (!raw) return "";
+  return /^\d{2}-\d{2}\/\d+$/.test(raw) ? `STI-${raw}` : raw;
+};
