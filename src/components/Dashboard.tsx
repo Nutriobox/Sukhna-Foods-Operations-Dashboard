@@ -1077,7 +1077,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const helper = await localHelper();
     if (!helper) {
       setPushing(false);
-      setPushErr("The PACT helper is not running on this PC. Double-click run-si-helper.bat (pact-worker folder) and keep its window open, then press Confirm & Post again. First time on this PC? Use \"PACT helper\" at the top of Stock Inward for the setup.");
+      setPushErr("Cannot reach the PACT helper on this PC. If Chrome shows a box asking to allow access to devices on your local network, press Allow. Otherwise double-click run-si-helper.bat (pact-worker folder), keep its window open, and press Confirm & Post again. First time on this PC? See \"PACT helper\" at the top of Stock Inward.");
       return;
     }
     say(`Opening a PACT window on this PC (${helper.host})\u2026`);
