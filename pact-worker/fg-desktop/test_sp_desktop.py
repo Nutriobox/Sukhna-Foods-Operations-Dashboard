@@ -462,9 +462,12 @@ class JobTest(unittest.TestCase):
     """A test on the PACT job itself (no challan): the ref, the row it walks, what is read from the draft."""
 
     def test_ref(self):
-        self.assertEqual(S.job_test(JOB_REF), {"job_code": "A003770", "batch": 1, "qty": 1, "line": True})
+        self.assertEqual(S.job_test(JOB_REF), {"job_code": "A003770", "batch": 1, "qty": 1, "line": True, "fill": False})
+        self.assertEqual(S.job_test("DASH-SP-93003770010001")["fill"], True)      # step 3: draft filled, no save
+        self.assertTrue(S.job_test("DASH-SP-93003770010001")["line"])
+        self.assertEqual(S.job_test_ref("A003770", 1, 2, fill=True), "DASH-SP-93003770010002")
         self.assertFalse(S.job_test("DASH-SP-91003770010001")["line"])            # step 1: the walk only
-        for ref in ("DASH-SP-215", "DASH-SP-9200377001000", "DASH-SP-920037700100011", "DASH-SP-93003770010001",
+        for ref in ("DASH-SP-215", "DASH-SP-9200377001000", "DASH-SP-920037700100011", "DASH-SP-94003770010001",
                     "DASH-FG-92003770010001", "DASH-WIP-92003770010001", "", None):
             self.assertIsNone(S.job_test(ref), ref)                               # a challan ref is never a job test
         for bad in ("DASH-SP-92003770000001", "DASH-SP-92003770010000"):          # batch 0, quantity 0
@@ -1217,6 +1220,46 @@ class Runs(unittest.TestCase):
         self.assertIn("0 found", res["error"])
         code, res = self.run_main(["--ref", "DASH-FG-30"])
         self.assertIn("bad Secondary Packing challan ref", res["error"])
+
+
+class FillRules(unittest.TestCase):
+    """Owner 2026-12-16 "Use FG's rules": Qty = challan cartons, lot alias/DDMMYYBB, Mfg = challan date, Exp + 364."""
+    LINE = {"Product Alias Code": "FNO1233", "Product Code": "FGO1233", "Qty": "25"}
+    ROW = {"qty": 2, "batch": 1, "challan_date": "2026-12-16", "production_date": "2026-12-07"}
+
+    def test_lot(self):
+        self.assertEqual(S.sp_lot("FNO1233", "2026-12-16", 1), "FNO1233/16122601")
+        self.assertEqual(S.sp_lot(" fno668 ", "2026-12-11", 12), "FNO668/11122612")
+        for bad in (("", "2026-12-16", 1), ("FNO1233", "16/12/2026", 1), ("FNO1233", "2026-12-16", 0), ("A B/C", "2026-12-16", 1)):
+            with self.assertRaises(S.Stop):
+                S.sp_lot(*bad)
+
+    def test_plan(self):
+        self.assertEqual(S.sp_fill_plan(self.LINE, self.ROW), [
+            ("Qty", "2"), ("ManualBatch", "FNO1233/16122601"), ("Mfg.Date", "16/12/2026"), ("Exp.Date", "15/12/2027")])
+        r = dict(self.ROW); r.pop("challan_date")          # a real challan: its own production date
+        self.assertEqual(S.sp_fill_plan(self.LINE, r)[2], ("Mfg.Date", "07/12/2026"))
+        with self.assertRaises(S.Stop):                     # more than PACT's balance on the line
+            S.sp_fill_plan(self.LINE, dict(self.ROW, qty=26))
+        with self.assertRaises(S.Stop):                     # not the job's line (no alias code)
+            S.sp_fill_plan({"Qty": "25"}, self.ROW)
+        self.assertNotIn("Warehouse", [c for c, _ in S.sp_fill_plan(self.LINE, self.ROW)])   # owner names it first
+
+    def test_read_back(self):
+        self.assertTrue(S.cell_shows("Mfg.Date", "16-12-2026 00:00", "16/12/2026"))
+        self.assertFalse(S.cell_shows("Exp.Date", "16/12/2027", "15/12/2027"))
+        self.assertTrue(S.cell_shows("Qty", "2.000", "2"))
+        self.assertFalse(S.cell_shows("Qty", "25", "2"))
+        self.assertTrue(S.cell_shows("ManualBatch", "fno1233/16122601 ", "FNO1233/16122601"))
+        self.assertFalse(S.cell_shows("ManualBatch", "FNO1233/1612260", "FNO1233/16122601"))
+
+    def test_note(self):
+        n = S.fill_note({"cells": {"Qty": {"typed": "2", "shown": "2", "ok": True},
+                                   "Exp.Date": {"typed": "15/12/2027", "shown": "", "ok": False}},
+                         "batch_allocation": "Batch 1 chosen"})
+        self.assertIn("typed and read back: Qty", n)
+        self.assertIn("NOT as typed: Exp.Date", n)
+        self.assertIn("Warehouse left as PACT has it", n)
 
 
 if __name__ == "__main__":

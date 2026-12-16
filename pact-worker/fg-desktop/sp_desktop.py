@@ -192,7 +192,7 @@ def report_path(ref, stamp):
 
 
 # ---------------------------------------------------------------- job test (no challan): pure helpers (tested)
-JOB_TEST_RE = re.compile(r"^DASH-SP-9([12])(\d{6})(\d{2})(\d{4})$")
+JOB_TEST_RE = re.compile(r"^DASH-SP-9([123])(\d{6})(\d{2})(\d{4})$")
 JOB_CACHE = "pact_jobs_cache"
 SSP_FORM = "ssp"   # the only screen a job test's step 2 (line into a draft) runs on
 
@@ -206,15 +206,17 @@ def job_test(ref):
     batch, qty = int(m.group(3)), int(m.group(4))
     if not (1 <= batch <= 99 and 1 <= qty <= 9999):
         raise Stop("job test ref %r: bad batch or quantity; nothing done" % ref)
-    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) == "2"}
+    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) in "23",
+            "fill": m.group(1) == "3"}
 
 
-def job_test_ref(job_code, batch, qty, line=True):
-    """Pure, tested. ("A003770", 1, 1) -> "DASH-SP-92003770010001" (see the module text)."""
+def job_test_ref(job_code, batch, qty, line=True, fill=False):
+    """Pure, tested. ("A003770", 1, 1) -> "DASH-SP-92003770010001" (see the module text);
+    fill=True -> step 3 "DASH-SP-93..." (the draft line filled by FG's rules, closed unsaved)."""
     m = re.fullmatch(r"A(\d{6})", str(job_code or "").strip().upper())
     if not m or not (1 <= int(batch) <= 99 and 1 <= int(qty) <= 9999):
         raise Stop("no job-test ref for job %r, batch %r, quantity %r" % (job_code, batch, qty))
-    return "DASH-SP-9%s%s%02d%04d" % ("2" if line else "1", m.group(1), int(batch), int(qty))
+    return "DASH-SP-9%s%s%02d%04d" % ("3" if fill else "2" if line else "1", m.group(1), int(batch), int(qty))
 
 
 def job_test_row(ref, t, cache_rows):
@@ -226,7 +228,8 @@ def job_test_row(ref, t, cache_rows):
         raise Stop("job test %s: %d job(s) with code %s in the job list (expected 1); nothing done"
                    % (ref, len(rows), t["job_code"]))
     return {"ref": ref, "kind": "sp", "job_name": str(rows[0]["name"]).strip(), "batch": t["batch"],
-            "qty": t["qty"], "production_date": str(rows[0].get("production_date") or ""), "job_test": True}
+            "qty": t["qty"], "production_date": str(rows[0].get("production_date") or ""), "job_test": True,
+            "challan_date": t.get("challan_date") or "", "fill": bool(t.get("fill"))}
 
 
 def _one_line(s):
@@ -434,6 +437,87 @@ def draft_note(draft):
         parts.append("Batch Allocation box: %s" % (head["Batch Allocation"] or "empty"))
     if draft.get("pop_up"):
         parts.append("a pop-up came after Ok and was closed without Ok / Save: %s" % str(draft["pop_up"])[:80])
+    return "; ".join(parts)
+
+
+# ---------------------------------------------------------------- the voucher's own fields (owner 2026-12-16): pure helpers (tested)
+# Owner 2026-12-16: "Use FG's rules, I'll tell you the warehouse". So, as on the FG receipt:
+#   Mfg.Date = the challan date, Exp.Date = Mfg + 364 days (fg_desktop.FG_EXPIRY_DAYS),
+#   Batch Allocation = "Batch N" of the job, lot no (ManualBatch) in PACT's FG form
+#   <alias code>/<DDMMYY><BB> (e.g. FNO668/11122601), alias = the SSP line's own Product Alias Code.
+#   Qty = the challan's cartons (PACT puts the whole balance there by itself).
+# Warehouse: the owner names it; until then WAREHOUSE is "" and the field is left as PACT has it
+# (a save run refuses to start without it).
+SP_EXPIRY_DAYS = 364
+WAREHOUSE = ""
+
+
+def sp_lot(alias, iso_date, batch):
+    """Pure, tested. ("FNO1233", "2026-12-16", 1) -> "FNO1233/16122601"."""
+    a = re.sub(r"\s+", "", str(alias or "")).upper()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(iso_date or ""))
+    if not re.fullmatch(r"[A-Z0-9]{3,12}", a):
+        raise Stop("lot no: the line's Product Alias Code %r is not a code; nothing typed" % alias)
+    if not m or not (isinstance(batch, int) and 1 <= batch <= 99):
+        raise Stop("lot no: bad date %r or batch %r; nothing typed" % (iso_date, batch))
+    return "%s/%s%s%s%02d" % (a, m.group(3), m.group(2), m.group(1)[2:], batch)
+
+
+def sp_fill_plan(line, row):
+    """Pure, tested. The draft line as PACT filled it + the challan row -> [(column, value)] in the
+    order they are typed. Stops when the line is not the job's (no alias) or the qty is more than
+    PACT's balance on the line."""
+    import datetime as dt
+    alias = (line or {}).get("Product Alias Code")
+    date = str(row.get("challan_date") or row.get("production_date") or "")
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", date)
+    if not m:
+        raise Stop("challan date %r is not a date; nothing typed" % date)
+    d = dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    qty = float(row["qty"])
+    bal = _num((line or {}).get("Qty"))
+    if bal is not None and qty > bal + 1e-9:
+        raise Stop("challan %g cartons is more than PACT's balance %g on the line; nothing typed" % (qty, bal))
+    f = lambda x: x.strftime("%d/%m/%Y")
+    plan = [("Qty", "%g" % qty), ("ManualBatch", sp_lot(alias, date, int(row["batch"]))),
+            ("Mfg.Date", f(d)), ("Exp.Date", f(d + dt.timedelta(days=SP_EXPIRY_DAYS)))]
+    if WAREHOUSE:
+        plan.append(("Warehouse", WAREHOUSE))
+    return plan
+
+
+def _num(s):
+    try:
+        return float(str(s).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def cell_shows(col, shown, want):
+    """Pure, tested. Does the read-back cell show what was typed? Dates by their digits (PACT may
+    show 16/12/2026 or 16-12-2026 or with a time), numbers by value, text exactly (case / spaces aside)."""
+    if col.endswith("Date"):
+        a = re.sub(r"\D", "", str(shown or ""))
+        return re.sub(r"\D", "", want) in a
+    if col == "Qty":
+        a = _num(shown)
+        return a is not None and abs(a - float(want)) < 1e-6
+    return re.sub(r"\s+", "", str(shown or "")).upper() == re.sub(r"\s+", "", want).upper()
+
+
+def fill_note(fill):
+    """Pure, tested. A step-3 fill result -> one line."""
+    fill = fill or {}
+    ok = [c for c, v in (fill.get("cells") or {}).items() if v.get("ok")]
+    bad = ["%s (typed %s, PACT shows %r)" % (c, v.get("typed"), v.get("shown"))
+           for c, v in (fill.get("cells") or {}).items() if not v.get("ok")]
+    parts = ["typed and read back: " + (", ".join(ok) or "none")]
+    if bad:
+        parts.append("NOT as typed: " + "; ".join(bad))
+    ba = fill.get("batch_allocation")
+    if ba:
+        parts.append("Batch Allocation %s" % ba)
+    parts.append("Warehouse " + ("typed" if WAREHOUSE else "left as PACT has it (owner to name it)"))
     return "; ".join(parts)
 
 
@@ -1115,6 +1199,88 @@ def link_info_ssp(w, dlg, FD, D, out_dir, log, line):
     return dict(out, accepted=True)
 
 
+def _grid_of(form_el, w, D):
+    for root in (form_el, w):
+        try:
+            g = D.by_id(root, "GrdBody", "DataGrid")
+        except Exception:
+            g = None
+        if g is not None:
+            return g
+    return None
+
+
+def _row1_cell(grid, FD, col):
+    """Row 1's cell under header `col` (UIA), its rectangle, and the grid's visible rectangle."""
+    heads, rows = FD._grid_parts(grid)
+    if not rows:
+        return None, None
+    r1 = min(rows, key=lambda r: r.rectangle().top)
+    hx = next((x for x, t in heads if _one_line(t) == col), None)
+    if hx is None:
+        return None, None
+    c = next((c for c in r1.children() if abs(c.rectangle().left - hx) <= 2), None)
+    return c, (c.rectangle() if c is not None else None)
+
+
+def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
+    """Job test step 3 (NO SAVE): the draft line PACT made from Link Info gets the challan's values
+    by FG's rules (sp_fill_plan): each cell clicked, its value PASTED (owner: paste, never type),
+    Tab, then read back from the grid. Then the header's Batch Allocation = "Batch N" (the FG
+    robot's own step). No voucher button is pressed; the caller closes the draft without saving."""
+    out = {"cells": {}}
+    plan = sp_fill_plan(line, row)
+    out["plan"] = plan
+    log("fill plan (FG rules, owner 2026-12-16): %s" % json.dumps(plan))
+    grid = _grid_of(form_el, w, D)
+    if grid is None:
+        raise Stop("voucher grid (GrdBody) not found: nothing typed")
+    G = grid.rectangle()
+    for col, val in plan:
+        c, r = _row1_cell(grid, FD, col)
+        if c is None:
+            raise Stop("column %s / row 1 not found on the draft: stopped, nothing saved" % col)
+        tabs = 0
+        while r.right > G.right - 4 and tabs < 14:   # right of the visible part: Tab along row 1 until it shows
+            if tabs == 0:
+                q, qr = _row1_cell(grid, FD, "Qty")
+                D.click((qr.left + qr.right) / 2, (qr.top + qr.bottom) / 2); FD.nap(0.3)
+            D.keys("{TAB}"); FD.nap(0.3); tabs += 1
+            c, r = _row1_cell(grid, FD, col)
+        if r.right > G.right - 4 or r.right <= r.left:
+            raise Stop("column %s is not on screen after %d Tabs: stopped, nothing saved" % (col, tabs))
+        x, y = (r.left + r.right) / 2, (r.top + r.bottom) / 2
+        D.click(x, y); FD.nap(0.3)
+        D.click(x, y, double=True); FD.nap(0.4)
+        FD.paste(val); FD.nap(0.3)
+        D.keys("{TAB}"); FD.nap(0.6)
+        if D.dialogs(w):
+            R = D.dialogs(w)[0].rectangle()
+            D.shot(os.path.join(out_dir, "3e-pop-up-%s.jpg" % re.sub(r"\W+", "-", col)), R)
+            said = " | ".join(l["text"] for l in D.ocr_rect(R))[:400]
+            out["cells"][col] = {"typed": val, "shown": None, "ok": False, "pop_up": said}
+            raise Stop("PACT answered %s = %s with a pop-up: %s (nothing saved)" % (col, val, said[:200]))
+        c, r = _row1_cell(grid, FD, col)
+        shown = c.window_text() if c is not None else None
+        ok = cell_shows(col, shown, val)
+        out["cells"][col] = {"typed": val, "shown": shown, "ok": ok, "tabs": tabs}
+        log("%s: pasted %s, PACT shows %r%s" % (col, val, shown, "" if ok else "  <-- NOT AS TYPED"))
+        tick("cell " + col)
+    try:
+        FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
+        out["batch_allocation"] = "Batch %d chosen" % int(row["batch"])
+    except Exception as e:
+        out["batch_allocation"] = "not chosen: %s" % e
+        log("Batch Allocation: %s" % e)
+    tick("Batch Allocation")
+    D.shot(os.path.join(out_dir, "3f-draft-filled.jpg"), w.rectangle())
+    out["lines"] = grid_lines(form_el, w, FD, D, log)
+    out["head"] = head_read(form_el, log)
+    tick("filled draft read")
+    log("filled line: %s; header %s" % (json.dumps((out["lines"] or [{}])[0]), json.dumps(out["head"])))
+    return out
+
+
 def left_open(w, D, title):
     """After a run's cleanup: what is still open in PACT from it, in words, else None."""
     try:
@@ -1147,7 +1313,13 @@ def run_pact(row, out_dir, log, line=False):
     FD = fd(form)
     FD.PAST_LINK_INFO = bool(line)   # True only here: Add Rows / Ok of Link Info (no save), never a voucher button
     D = FD.D
-    res = {"form": form["title"]}
+    res = {"form": form["title"], "timing": []}
+    t0 = [time.time(), time.time()]
+
+    def tick(name):   # owner 2026-12-16: every step timed (seconds since the step before, and since the start)
+        now = time.time()
+        res["timing"].append([name, round(now - t0[1], 1), round(now - t0[0], 1)])
+        t0[1] = now
     w = None
     mine = False   # True once this run may have pop-ups of its own (a pop-up found at the start is not ours)
     try:
@@ -1168,18 +1340,22 @@ def run_pact(row, out_dir, log, line=False):
         mine = True
         FD.close_fg_tabs(w)
         D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
+        tick("PACT ready")
         form_el, lst = FD.open_fg_receipt(w, log)
         D.shot(os.path.join(out_dir, "1-sp-draft.jpg"), w.rectangle())
+        tick("form open")
         code = FD.job_code(row["job_name"])
         log("PACT job code " + code)
         dlg = FD.open_pending_search(w, form_el, log)   # owner: search by name, never scroll
         D.shot(os.path.join(out_dir, "2-search-open.jpg"), dlg.rectangle())
+        tick("Search open")
         dlg = FD.search_pick_job(w, dlg, code, row["job_name"], out_dir, log)
         if NAME_READ:
             res["search_name"] = dict(NAME_READ)
             log("Search row %s: name read from the screen as %r, taken as the job (%d%% alike, code on one row only)"
                 % (code, NAME_READ.get("shown"), round(100 * NAME_READ.get("like", 0))))
         D.shot(os.path.join(out_dir, "2-link-info-open.jpg"), dlg.rectangle())
+        tick("job picked, Link Info open")
         NUMS.clear()
         if key == SSP_FORM:   # this screen's columns, read by position (the fg / wip forms keep the FG robot's rule)
             FD.link_info_used_up = used_up_reader(w, D, line, log)
@@ -1199,6 +1375,7 @@ def run_pact(row, out_dir, log, line=False):
             res["by_stage"] = dict(SEEN)
             if NUMS:
                 res["link_numbers"] = dict(NUMS)
+        tick("Link Info done")
         item = li["item"][0] if li.get("item") else "?"
         res.update(stage=li["stage"], item=li["item"])
         if line:
@@ -1206,6 +1383,14 @@ def run_pact(row, out_dir, log, line=False):
                 raise Stop("Link Info was closed without Add Rows / Ok: no line to read (nothing saved)")
             res["draft"] = {}
             draft_look(res["draft"], w, form_el, FD, D, out_dir, log)
+            tick("draft line read")
+            if row.get("fill"):
+                res["fill"] = fill_draft(w, form_el, FD, D, row, res["draft"]["line"], out_dir, log, tick)
+                res.update(ok=all(v.get("ok") for v in res["fill"]["cells"].values()), status="checked",
+                           note="job test step 3 (no save): job found, Link Info %s item %s, %s; line brought into a "
+                                "draft and filled by FG's rules: %s; draft closed without saving, nothing saved"
+                           % (li["stage"], item, numbers_note(NUMS), fill_note(res["fill"])))
+                return res
             res.update(ok=True, status="checked",
                        note="job test (no save): job found on '%s'; Link Info %s item %s, %s; its line brought into a "
                             "draft with Add Rows and Ok and read; %s; draft closed without saving, nothing saved"
@@ -1358,6 +1543,8 @@ def test_main(ref):
         if t:   # a test on the PACT job itself: no challan, the queue is not read (see the module text)
             res["job_test"] = t
             cache = js.sb("GET", "%s?select=job_code,name,production_date&job_code=eq.%s" % (JOB_CACHE, t["job_code"])) or []
+            if t.get("fill"):   # no challan: the date a challan entered today would carry (IST)
+                t["challan_date"] = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5.5 * 3600))
             row = valid_row(job_test_row(ref, t, cache))
             res.update(run_pact(row, out_dir, log, line=True) if t["line"] else run_pact(row, out_dir, log))
         else:
