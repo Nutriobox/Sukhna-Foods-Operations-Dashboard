@@ -2061,7 +2061,7 @@
       });
     });
     if (!best || best.q.status !== 'failed') return null;
-    return /0 stages with one FG item|already has .* received/i.test(String(best.q.note || '')) ? best : null;
+    return /0 stages with one FG item|already has .* received|Search shows 0 rows with code/i.test(String(best.q.note || '')) ? best : null;
   }
   function wipJobFullNote(){
     var seen = {};
