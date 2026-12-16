@@ -1359,6 +1359,19 @@ def alias_from_clip(text, ocr_alias):
     return None
 
 
+def steady_rect(dlg, FD, most=4.0):
+    """The window's outline once it stops changing (two reads 0.3 s apart the same)."""
+    end = time.time() + most
+    r = dlg.rectangle()
+    while time.time() < end:
+        FD.nap(0.3)
+        n = dlg.rectangle()
+        if (n.left, n.top, n.right, n.bottom) == (r.left, r.top, r.right, r.bottom):
+            return n
+        r = n
+    return r
+
+
 def exact_alias(w, form_el, FD, D, row, log):
     """Line 1's Product Alias Code exactly: the cell clicked (its place from the screen read), Ctrl+C,
     clipboard read. Else UIA of that one cell. Read only."""
@@ -1427,7 +1440,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         out["cells"]["Qty"] = {"typed": plan["Qty"], "shown": c.window_text() if c else None, "ok": False}
         raise Stop("no lot window after Qty %s (line shows %r): stopped, nothing saved" % (plan["Qty"], out["cells"]["Qty"]["shown"]))
     dlg = dlg[0]
-    R = dlg.rectangle()
+    R = steady_rect(dlg, FD)   # 16 Dec 09:51: read while still opening (top part missing)
     lines = split_lines(D.ocr_rect(R))
     if not lot_dates_open(lines):
         ab = D.find_text(lines, r"Add\s*Batch")
@@ -1436,11 +1449,11 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
             raise Stop("lot window: neither the date boxes nor 'Add Batch' read: stopped, nothing saved")
         x, y = D.center(ab)
         D.click(ab["x"] - 10, y); FD.nap(0.6)      # the fold icon left of the words
-        R = dlg.rectangle()                        # the window grows when Add Batch opens (16 Dec 09:13)
+        R = steady_rect(dlg, FD)                        # the window grows when Add Batch opens (16 Dec 09:13)
         lines = split_lines(D.ocr_rect(R))
         if not lot_dates_open(lines):
             D.click(x, y); FD.nap(0.6)             # else the words themselves
-            R = dlg.rectangle()
+            R = steady_rect(dlg, FD)
             lines = split_lines(D.ocr_rect(R))
         if not lot_dates_open(lines):
             for sc in (2, 3):   # small bold labels: a closer look before deciding
