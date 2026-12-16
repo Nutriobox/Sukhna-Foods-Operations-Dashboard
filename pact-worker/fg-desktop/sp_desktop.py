@@ -676,6 +676,12 @@ def row1_from_ocr(lines):
     if mh and band:
         ry = sum(wd["y"] + wd["h"] / 2 for wd in band) / len(band)
         out["manual"] = ("", mh["x"] + mh["w"] / 2, ry)
+    nm = next((wd for wd in head if wd["text"].strip() == "Name"), None)   # the "Name" of "Product Name"
+    nh = nm and max((wd for wd in head if wd["text"].strip() == "Product" and wd["x"] < nm["x"]),
+                    key=lambda wd: wd["x"], default=None)
+    if nh and band:   # "Product Name" (read-only cell): a safe place to click to leave an edited cell
+        ry = sum(wd["y"] + wd["h"] / 2 for wd in band) / len(band)
+        out["name"] = ("", nh["x"] + 40, ry)
     wh = next((wd for wd in head if wd["text"].strip() == "Warehouse"), None)
     if wh and band:
         ry = sum(wd["y"] + wd["h"] / 2 for wd in band) / len(band)
@@ -1552,8 +1558,15 @@ def set_warehouse(w, FD, D, row, out_dir, log):
     D.click(box[0] + hit["x"] + 20, box[1] + hit["y"] + hit["h"] / 2); FD.nap(0.6)
     D.keys("{TAB}"); FD.nap(0.6)
     strip = " ".join(l["text"] for l in D.ocr(x - 70, y - 12, x + 70, y + 12, scale=3))
+    if not warehouse_shows(strip, "Ante cold room"):
+        # 16 Dec 11:59: still in edit, the cell showed its END ("m warehouse"). Leave the cell by a click on
+        # the line's Product Name (read-only), then read the cell again from its left edge.
+        pn = (row.get("_row1_at") or {}).get("name")
+        if pn:
+            D.click(pn[1], pn[2]); FD.nap(0.6)
+        strip = " ".join(l["text"] for l in D.ocr(x - 85, y - 12, x + 85, y + 12, scale=3))
     D.shot(os.path.join(out_dir, "3g2-warehouse-set.jpg"), w.rectangle())
-    ok = warehouse_shows(strip) or warehouse_shows(strip.replace(" ", ""), "Antecold")
+    ok = warehouse_shows(strip, "Ante cold room")
     log("Warehouse picked %r, cell shows %r: %s" % (hit["text"], strip, "OK" if ok else "NOT SEEN"))
     return {"ok": ok, "picked": hit["text"], "shown": strip, "list": seen}
 
