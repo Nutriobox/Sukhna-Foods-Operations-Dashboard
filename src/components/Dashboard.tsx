@@ -1360,6 +1360,11 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
       setPbDoc(q.pact_doc || "");
     }).catch(() => {});
   }, [b]);
+  // Stickers carry the PACT batch number, so a bill must be in PACT first.
+  const [pbLoaded, setPbLoaded] = useState(b.items.every((it) => !!it.pactBatch));
+  useEffect(() => { if (Object.keys(pb).length) setPbLoaded(true); }, [pb]);
+  useEffect(() => { const t = setTimeout(() => setPbLoaded(true), 2500); return () => clearTimeout(t); }, []);
+  const notInPact = pbLoaded && b.items.some((it, i) => !(it.pactBatch || pb[i]));
   const billForPrint = (): Bill => ({ ...b, items: b.items.map((it, i) => (it.pactBatch || !pb[i] ? it : { ...it, pactBatch: pb[i].batch, pactMfg: pb[i].mfg, pactExp: pb[i].exp, pactDocNo: it.pactDocNo || pbDoc })) });
   const anyReview = rows.some((r) => !r.ok);
   const [counts, setCounts] = useState<Record<number, number | "">>(() =>
@@ -1400,11 +1405,11 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
           </table>
         </div>
         <div className="pfoot">
-          <span className={"pstatus " + (anyReview ? "bad" : "ok")}>{anyReview ? <><Icon n="alert" size={16} />A product's purchase unit is in review — fix it in Upload to PACT before printing</> : printed ? <><Icon n="check" size={16} />Already printed · {totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</> : <><Icon n="printer" size={16} />{totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</>}</span>
+          <span className={"pstatus " + (anyReview || notInPact ? "bad" : "ok")}>{!anyReview && notInPact ? <><Icon n="alert" size={16} />{b.items.every((it) => it.uploaded) ? "This bill is in PACT, but its PACT batch number was not recorded here, so labels cannot be printed from this page." : "Not in PACT yet: post this bill in PACT first. The labels carry the PACT batch number."}</> : anyReview ? <><Icon n="alert" size={16} />A product's purchase unit is in review — fix it in Upload to PACT before printing</> : printed ? <><Icon n="check" size={16} />Already printed · {totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</> : <><Icon n="printer" size={16} />{totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</>}</span>
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button>
           {printed
-            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} title="Already printed: click to print the stickers again" onClick={() => printSiStickers(billForPrint(), rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)))}><Icon n="printer" size={14} />Printed · Reprint</button>
-            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={anyReview} title={anyReview ? "Resolve the purchase unit(s) in review first" : ""} onClick={() => { if (anyReview) return; printSiStickers(billForPrint(), rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)), () => onPrinted(b.id)); }}><Icon n="printer" size={14} />Print 50×50 stickers</button>}
+            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded} title="Already printed: click to print the labels again" onClick={() => printSiStickers(billForPrint(), rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)))}><Icon n="printer" size={14} />Printed · Print again</button>
+            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={anyReview || notInPact || !pbLoaded} title={anyReview ? "Resolve the purchase unit(s) in review first" : notInPact ? "Post this bill in PACT first" : "Prints the 50 x 50 labels on this PC's printer"} onClick={() => { if (anyReview || notInPact) return; printSiStickers(billForPrint(), rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)), () => onPrinted(b.id)); }}><Icon n="printer" size={14} />Print labels</button>}
         </div>
       </div>
     </div>
