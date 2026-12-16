@@ -12,7 +12,7 @@ import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
 import { matchSupplier, ALL_SUPPLIERS } from "@/lib/suppliers";
-import { postStockInward, billVoucher, pactExtensionVersion, isoToDMY, dateFullToDMY, EXTENSION_ZIP, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
+import { billVoucher, isoToDMY, dateFullToDMY, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
 
 type SalesOrder = { id: string; name: string; at: number; sheets: { name: string; rows: (string | number | null)[][] }[] };
 
@@ -275,6 +275,18 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     return true;
   }).sort((a, b) => b.id - a.id);
 
+  // PACT robot queue status per bill (/api/si-inbox), for bills not yet uploaded. Refreshed every 15 s.
+  const [siQ, setSiQ] = useState<Record<string, { status: string; pact_doc: string | null; note: string | null }>>({});
+  const siIds = useMemo(() => bills.filter((x) => !x.items.every((it) => it.uploaded)).map((x) => x.id).join(","), [bills]);
+  useEffect(() => {
+    if (!siIds) return;
+    let live = true;
+    const load = () => fetch(`/api/si-inbox?ids=${siIds}`, { cache: "no-store" }).then((r) => r.json()).then((d) => { if (live && d && d.ok) setSiQ(d.items || {}); }).catch(() => {});
+    load();
+    const t = setInterval(load, 15000);
+    return () => { live = false; clearInterval(t); };
+  }, [siIds]);
+
   // 5-check gate: run the stamp vision check only on bills that already pass the 3 offline checks.
   useEffect(() => {
     visible.forEach((b) => {
@@ -470,7 +482,13 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                                   return <button className="btn btn-primary" onClick={(e) => { e.stopPropagation(); setPactId(b.id); }} title="Added by hand (no scanned bill): the Gate No. and Store Checked stamp checks were not run"><Icon n="upload" size={14} />Upload to Pact</button>;
                                 return <button className="btn btn-primary" disabled title={st === "CHECKING" ? "Verifying bill stamps…" : "All 5 checks must pass before upload"}><Icon n="upload" size={14} />Upload to Pact</button>;
                               })()}
-                              <span className="upfrac">{upCount}/{b.items.length} items to Pact</span>
+                              {siQ[b.id] && siQ[b.id].status !== "done"
+                                ? <span className="upfrac" title={siQ[b.id].note || ""} style={siQ[b.id].status === "failed" ? { color: "#b42318" } : undefined}>
+                                    {siQ[b.id].status === "pending" ? "In PACT queue" : siQ[b.id].status === "processing" ? "Posting in PACT\u2026" : "PACT: not posted (open to retry)"}
+                                  </span>
+                                : siQ[b.id] && siQ[b.id].status === "done"
+                                  ? <span className="upfrac">Posted {siQ[b.id].pact_doc || ""} (refresh)</span>
+                                  : <span className="upfrac">{upCount}/{b.items.length} items to Pact</span>}
                             </span>}
                       {(up || !b.voided) && (printedIds.has(b.id)
                         ? <button className="btn btn-printed" onClick={(e) => { e.stopPropagation(); setPrintId(b.id); }} title="View the labels printed for this bill"><Icon n="check" size={14} />Printed</button>
@@ -901,13 +919,13 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const supplierOk = chosenSup != null || ackNoSupplier;
   const canConfirm = unmatched === 0 && datesReady && !allUp && qtyAllOK && supplierOk;
 
-  // Posting runs in THIS Chrome through the "Sukhna PACT Poster" extension: it
-  // opens PACT web in a tab, fills the Stock Inward exactly as a person would,
-  // posts it once and reports every step back here.
+  // Posting works like WIP (owner 2026-12-16): the bill goes into the PACT queue (/api/si-inbox) and
+  // the Stock Inward robot on the PACT PC (pact-worker/si_agent.js, run-si-local.bat) posts it in the
+  // PACT Chrome window, then marks the bill uploaded. No browser extension.
   const [pushSteps, setPushSteps] = useState<string[]>([]);
   const [pushDone, setPushDone] = useState<string>("");
-  const [extVersion, setExtVersion] = useState<string>("");
-  useEffect(() => { const t = setTimeout(() => setExtVersion(pactExtensionVersion()), 300); return () => clearTimeout(t); }, []);
+  const pollRef = useRef(0);
+  useEffect(() => () => { pollRef.current = -1; }, []);
 
   function buildJob(dryRun: boolean): PactStockInwardJob | string {
     const items: PactStockInwardItem[] = [];
@@ -952,27 +970,49 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     };
   }
 
-  async function doPush(dryRun = false) {
+  async function doPush() {
     if (!canConfirm || pushing) return;
     setPushErr(""); setPushDone(""); setPushSteps([]);
-    const job = buildJob(dryRun);
+    const job = buildJob(false);
     if (typeof job === "string") { setPushErr(job); return; }
-    if (!pactExtensionVersion()) { setExtVersion(""); setPushErr("Install the Sukhna PACT Poster extension in this Chrome first (link below)."); return; }
     setPushing(true);
-    const fin = await postStockInward(job, (s) => {
-      if (s.message) setPushSteps((prev) => (prev[prev.length - 1] === s.message ? prev : [...prev.slice(-11), s.message]));
-    });
-    setPushing(false);
-    if (fin.state === "done" && fin.posted) {
-      const sure = fin.docNoConfirmed !== false && !!fin.docNo;
-      setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo}` : "Posted in PACT. PACT did not show the voucher number; see PACT's Stock Inward list.");
-      // keep the voucher number with the bill (only one PACT itself confirmed), then mark every line uploaded
-      try { if (sure) b.items.forEach((_, i) => patchItem(b.id, i, { pactDocNo: fin.docNo || "" })); } catch { /* ignore */ }
-      setTimeout(onConfirm, 2500);
+    const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
+    let r: { ok?: boolean; error?: string; pact_doc?: string } = {};
+    try {
+      r = await (await fetch("/api/si-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ billId: b.id, job }) })).json();
+    } catch { r = { ok: false, error: "unavailable" }; }
+    if (!r.ok) {
+      setPushing(false);
+      setPushErr(r.error === "posted" ? `Already in PACT${r.pact_doc ? " as " + r.pact_doc : ""}; not sent again.`
+        : r.error === "busy" ? "The PACT robot is posting this bill right now. Wait a minute and reopen it."
+        : r.error === "table_missing" ? "The PACT queue table is not set up yet (sql/si_pact_queue.sql)."
+        : "Could not send to the PACT queue: " + (r.error || "unknown error"));
       return;
     }
-    if (fin.state === "done" && fin.dryRun) { setPushDone("Dry run OK: everything filled in PACT, nothing was saved."); return; }
-    setPushErr((fin.duplicate ? "" : "Not posted: ") + fin.message);
+    say("Sent to the PACT robot. It posts within about a minute; you can close this window.");
+    const my = ++pollRef.current;
+    const until = Date.now() + 8 * 60 * 1000;
+    while (pollRef.current === my && Date.now() < until) {
+      await new Promise((res) => setTimeout(res, 3000));
+      let q: { status?: string; pact_doc?: string | null; note?: string | null } | undefined;
+      try { q = ((await (await fetch(`/api/si-inbox?ids=${b.id}`, { cache: "no-store" })).json()).items || {})[b.id]; } catch { continue; }
+      if (!q) continue;
+      if (q.status === "pending") say("Waiting for the PACT robot\u2026");
+      else if (q.status === "processing") say("The robot is posting it in PACT\u2026");
+      else if (q.status === "done") {
+        setPushing(false);
+        const doc = q.pact_doc || "";
+        setPushDone(doc ? `Posted in PACT as Stock Inward ${doc}` : `Posted in PACT. ${q.note || ""}`);
+        try { if (doc) b.items.forEach((_, i) => patchItem(b.id, i, { pactDocNo: doc })); } catch { /* ignore */ }
+        setTimeout(onConfirm, 2500);
+        return;
+      } else if (q.status === "failed") {
+        setPushing(false);
+        setPushErr("Not posted: " + (q.note || "PACT stopped") + " \u2014 fix it and press Confirm & Post again to retry.");
+        return;
+      }
+    }
+    if (pollRef.current === my) { setPushing(false); say("Still in the PACT queue. Is the Stock Inward robot (run-si-local.bat) running on the PACT PC? The bill will be posted when it runs."); }
   }
 
   return (
@@ -1155,26 +1195,16 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
           )}
           {(pushing || pushSteps.length > 0) && (
             <span className="pstatus" style={{ maxWidth: 460, flexDirection: "column", alignItems: "flex-start", gap: 2, fontSize: 12 }} title={pushSteps.join("\n")}>
-              <b>PACT (Chrome){pushing ? " \u2014 working, don\u2019t close the PACT tab" : ""}</b>
-              <span>{pushSteps[pushSteps.length - 1] || "Starting\u2026"}</span>
+              <b>PACT robot</b>
+              <span>{pushSteps[pushSteps.length - 1] || "Sending\u2026"}</span>
             </span>
           )}
           {pushDone && <span className="pstatus ok" style={{ maxWidth: 420 }}><Icon n="checkCircle" size={16} />{pushDone}</span>}
           {pushErr && <span className="pstatus bad" style={{ maxWidth: 420 }}><Icon n="alert" size={16} />{pushErr}</span>}
-          {!extVersion && !pushing && (
-            <a className="pstatus" style={{ maxWidth: 300, fontSize: 12 }} href={EXTENSION_ZIP} download>
-              <Icon n="alert" size={14} />Posting needs the Sukhna PACT Poster Chrome extension &mdash; download it here
-            </a>
-          )}
-          <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose} disabled={pushing}>Cancel</button>
-          <button className="btn btn-ghost" style={{ padding: "10px 15px" }} disabled={!canConfirm || pushing}
-            title="Fill the Stock Inward in PACT without saving it, to check everything matches"
-            onClick={() => doPush(true)}>
-            Dry run in PACT
-          </button>
+          <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>{pushing ? "Close" : "Cancel"}</button>
           <button className="btn btn-primary" style={{ padding: "10px 15px" }} disabled={!canConfirm || pushing}
-            title={canConfirm ? "Posts this Stock Inward in PACT, in a Chrome tab on this PC" : "Every item must have a purchase unit and a manufactured date"}
-            onClick={() => doPush(false)}>
+            title={canConfirm ? "Sends this bill to the PACT robot, which posts it as a Stock Inward in PACT" : "Every item must have a purchase unit and a manufactured date"}
+            onClick={() => doPush()}>
             <Icon n="upload" size={14} />{pushing ? "Posting in PACT\u2026" : "Confirm & Post in PACT"}
           </button>
         </div>
@@ -2787,9 +2817,9 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload }: { nextId: numb
 const FLOW_ARCH: string[] = [
   "1) A supplier bill arrives and AI reads it into line items, which land in the Invoice Inbox (stored in our database).",
   "2) You open Upload to PACT, confirm the party, products, units, quantities and manufactured dates, then click Confirm & Push.",
-  "3) The Sukhna PACT Poster Chrome extension on your PC takes the bill and opens PACT web in a Chrome tab.",
+  "3) The bill goes into the PACT queue. The Stock Inward robot on the PACT PC (run-si-local.bat, like the WIP robot) takes it and opens PACT web in a tab of the PACT Chrome window.",
   "4) In that tab it opens Flows > Stock Inward and fills the supplier, bill and every line (product by code, unit level, quantity, batch) exactly as a person would. You can watch it.",
-  "5) It presses Post once, waits for PACT to confirm, and shows the voucher number (or PACT's own error message) on the dashboard.",
+  "5) It presses Post once, waits for PACT to confirm, and marks the bill Uploaded with the STI voucher number (or shows PACT's own error message, with Retry).",
 ];
 
 const FLOW_STEPS: { n: number; dash: { t: string; d: string }; pact: { t: string; d: string }; how: string; notes: string[] }[] = [
@@ -2854,9 +2884,9 @@ const FLOW_STEPS: { n: number; dash: { t: string; d: string }; pact: { t: string
   },
   {
     n: 7,
-    dash: { t: 'Click "Confirm & Post in PACT"', d: "The Sukhna PACT Poster Chrome extension opens PACT web in a tab on this PC and posts the entry there. Use \"Dry run in PACT\" first to fill without saving." },
+    dash: { t: 'Click "Confirm & Post in PACT"', d: "The bill goes into the PACT queue. The Stock Inward robot on the PACT PC (run-si-local.bat, like the WIP robot) posts it in the PACT Chrome window and marks the bill Uploaded with its STI number." },
     pact: { t: "Login → Stock Inward → Post", d: 'Playwright logs in (button labelled "Select"), opens Flows → Stock Inward, sets the location (Factory), fills vendor, bill no and bill date, adds the products and batches, then clicks Post.' },
-    how: "How it works: the dashboard hands the bill to the Sukhna PACT Poster extension (chrome-extension/ in the repo). The extension opens or reuses a PACT web tab, waits for you to be logged in, and runs pact-filler.js inside that page: supplier picked by exact name and checked against its code, product picked by PACT code and its name read back, unit level, Approve Qty, then the Generate Batch Numbers box (manufactured date; PACT fills expiry). Any PACT Error! box stops the run with PACT's own message.",
+    how: "How it works: the dashboard puts the bill in the si_pact_queue table (/api/si-inbox). The Stock Inward robot (pact-worker/si_agent.js, loop run-si-local.bat) opens a tab in the PACT Chrome window with the remembered PACT login and runs pact-filler.js inside that page: supplier picked by exact name and checked against its code, product picked by PACT code and its name read back, unit level, Approve Qty, then the Generate Batch Numbers box (manufactured date; PACT fills expiry). Any PACT Error! box stops the run with PACT's own message.",
     notes: [
       "A Voucher Prefix / Location popup asks for the location = Factory first.",
       "The old Goods Gate Entry step was removed — this is Stock-Inward only.",
