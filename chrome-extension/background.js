@@ -89,7 +89,7 @@ async function runJob(job, dashTabId) {
     await chrome.storage.local.set({ posted });
   }
   if (out.ok) {
-    send('done', out.dryRun ? 'Dry run OK: everything filled in PACT, nothing saved.' : (out.docNoConfirmed === false ? `Posted in PACT. PACT did not show the number (form said ${out.docNo}); check PACT's list.` : `Posted in PACT as ${out.docNo}.`), { docNo: out.docNo, docNoConfirmed: out.docNoConfirmed !== false, posted: !!out.posted, dryRun: !!out.dryRun, summary: out.summary, log: out.log });
+    send('done', out.dryRun ? 'Dry run OK: everything filled in PACT, nothing saved.' : (out.docNoConfirmed === false ? `Posted in PACT. PACT did not show the number (form said ${out.docNo}); check PACT's list.` : `Posted in PACT as ${out.docNo}.`), { docNo: out.docNo, docNoConfirmed: out.docNoConfirmed !== false, posted: !!out.posted, dryRun: !!out.dryRun, summary: out.summary, batches: out.batches || [], log: out.log });
     await sleep(2500);
     chrome.windows.remove(win.id).catch(() => {});   // done: close this bill's window
   } else {

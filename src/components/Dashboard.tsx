@@ -12,7 +12,7 @@ import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
 import { matchSupplier, ALL_SUPPLIERS } from "@/lib/suppliers";
-import { billVoucher, isoToDMY, dateFullToDMY, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
+import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
 
 type SalesOrder = { id: string; name: string; at: number; sheets: { name: string; rows: (string | number | null)[][] }[] };
 
@@ -60,6 +60,11 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [smOpen, setSmOpen] = useState(false);
   const [billOpen, setBillOpen] = useState<false | "upload" | "add">(false);
   // Stock Inward Chrome extension (owner 2026-12-16): download + install steps, and whether this Chrome has it.
+  // Stock Inward Chrome extension (owner 2026-12-16 17:08): when THIS Chrome has it, posting happens here
+  // (new PACT window, Remember me, Save & Barcode, print here); otherwise the robot PC posts.
+  const [extOpen, setExtOpen] = useState(false);
+  const [extVer, setExtVer] = useState("");
+  useEffect(() => { const t = setTimeout(() => setExtVer(pactExtensionVersion()), 400); return () => clearTimeout(t); }, []);
   // Stock Inward robot heartbeat (si_robot_status via /api/si-inbox), refreshed every 15 s.
   const [siRobot, setSiRobot] = useState<{ host: string; age_s: number; armed: boolean } | null>(null);
   useEffect(() => {
@@ -382,6 +387,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                 ping("Sync queued but hasn't finished yet — try again in a minute.");
               } catch (e) { ping("Sync failed: " + ((e as Error).message || "unknown")); }
             }}><Icon n="refresh" size={14} />Sync product master from PACT</button>
+            <button className="pmbtn" onClick={() => setExtOpen(true)} title="Post and print in this Chrome: install the Stock Inward extension (once per Chrome)"><Icon n="download" size={14} />{extVer ? "This Chrome posts \u2713" : "Chrome extension"}</button>
             <span className="pmbtn" title={siRobot ? `Stock Inward robot on ${siRobot.host}, last seen ${siRobot.age_s} s ago${siRobot.armed ? "" : " (TEST mode: fills PACT, does not save)"}` : "The Stock Inward robot has not started on any PC yet"}
               style={{ cursor: "default", color: siRobot && siRobot.age_s <= 40 ? "#067647" : "#b42318" }}>
               <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 4, background: siRobot && siRobot.age_s <= 40 ? "#17b26a" : "#f04438" }} />
@@ -533,6 +539,33 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
 
       {/* Manual bill entry */}
       <OnScreenKeyboard />
+      {extOpen && (
+        <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) setExtOpen(false); }}>
+          <div className="pmodal" style={{ maxWidth: 620 }}>
+            <div className="phead">
+              <span className="pbadge"><Icon n="download" size={15} /></span>
+              <div className="pttl"><h2>Stock Inward Chrome extension</h2>
+                <span className="sub">{extVer ? `Installed in this Chrome (version ${extVer}).` : "Not installed in this Chrome yet."} Install it once on every PC / laptop that posts Stock Inward.</span></div>
+              <button className="mclose" onClick={() => setExtOpen(false)}><Icon n="x" size={16} /></button>
+            </div>
+            <div className="pbody" style={{ lineHeight: 1.7, fontSize: 14 }}>
+              <ol style={{ paddingLeft: 20, margin: "4px 0 12px" }}>
+                <li><a href={EXTENSION_ZIP} download><b>Download the extension</b></a> (a small .zip file).</li>
+                <li>Right-click the downloaded file → <b>Extract All</b> → Extract. Keep that folder (for example in Documents); do not delete it.</li>
+                <li>In Chrome open <b>chrome://extensions</b> (type it in the address bar).</li>
+                <li>Turn on <b>Developer mode</b> (top right).</li>
+                <li>Click <b>Load unpacked</b> and choose the extracted folder.</li>
+                <li>Come back here and reload this page. The button at the top then shows <b>Chrome extension ✓</b>.</li>
+              </ol>
+              <p style={{ margin: "0 0 6px" }}>With the extension, <b>Confirm &amp; Post in PACT</b> posts in THIS Chrome: a new PACT window opens, logs in with PACT’s Remember me, presses Save &amp; Barcode, and prints here. Without it, the bill goes to the Stock Inward robot PC.</p>
+              <p style={{ margin: 0, color: "#667085" }}>First time on a PC: log in to PACT once in this Chrome with <b>Remember me</b> ticked. To update the extension later: download again, replace the folder, and press the reload icon on the extension in chrome://extensions.</p>
+            </div>
+            <div className="pfoot" style={{ justifyContent: "flex-end" }}>
+              <a className="btn btn-primary" style={{ padding: "10px 15px" }} href={EXTENSION_ZIP} download><Icon n="download" size={14} />Download extension</a>
+            </div>
+          </div>
+        </div>
+      )}
       {billOpen && <BillEntry startMode={billOpen === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
@@ -999,11 +1032,25 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     setPushErr(""); setPushDone(""); setPushSteps([]);
     const job = buildJob(false);
     if (typeof job === "string") { setPushErr(job); return; }
-    // Owner 2026-12-16 (15:43): post through the Stock Inward robot PC (like WIP), in its own
-    // Stock Inward Chrome window. No browser extension needed on this PC.
     setPushing(true);
     const t0 = Date.now(); setPushStart(t0);
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
+    if (pactExtensionVersion()) {
+      // This Chrome has the Stock Inward extension: post HERE (new PACT window, Remember me, Save & Barcode).
+      const fin = await postStockInward(job, (st) => { if (st.message) say(st.message); });
+      setPushing(false);
+      const took = elapsed(t0);
+      if (fin.state === "done" && fin.posted) {
+        const sure = fin.docNoConfirmed !== false && !!fin.docNo;
+        setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took})` : `Posted in PACT in ${took}. PACT did not show the voucher number; see PACT's Stock Inward list.`);
+        try { if (sure) b.items.forEach((_, i) => patchItem(b.id, i, { pactDocNo: fin.docNo || "" })); } catch { /* ignore */ }
+        setTimeout(onConfirm, 2500);
+        return;
+      }
+      setPushErr(`Not posted (after ${took}): ` + fin.message);
+      return;
+    }
+    // No extension in this Chrome: the Stock Inward robot PC posts it (like WIP), in its own Chrome window.
     let r: { ok?: boolean; error?: string; pact_doc?: string } = {};
     try {
       r = await (await fetch("/api/si-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ billId: b.id, job }) })).json();

@@ -167,6 +167,7 @@ async function sukhnaFillStockInward(job) {
 
     // ---------- 3. product lines ----------
     const items = bill.items || [];
+    const batches = [];   // per line: PACT batch number + dates, for the stickers
     for (let r = 0; r < items.length; r++) {
       const it = items[r];
       const tag = `line ${r + 1} ${it.code}`;
@@ -243,6 +244,7 @@ async function sukhnaFillStockInward(job) {
       if (cellText(r, 13) !== it.mfgDate) fail(`${tag}: Mfg Date on the line shows "${cellText(r, 13)}", expected ${it.mfgDate}`);
       if (it.expDate && cellText(r, 14) !== it.expDate) fail(`${tag}: Exp Date on the line shows "${cellText(r, 14)}", expected ${it.expDate}`);
       if (document.activeElement && document.activeElement.closest && document.activeElement.closest('.slick-cell')) { key(document.activeElement, 'Escape'); await sleep(200); }
+      batches.push({ line: r + 1, code: it.code, name: cellText(r, 4), batch: lineBatch, mfg: cellText(r, 13), exp: cellText(r, 14), qty: num(cellText(r, 8)), unit: cellText(r, 7), baseQty: num(cellText(r, 9)), baseUnit: cellText(r, 10) });
       step(`${tag}: batch saved ${lineBatch} (mfg ${cellText(r, 13)}, exp ${cellText(r, 14)})`, { batch: made });
     }
 
@@ -266,8 +268,12 @@ async function sukhnaFillStockInward(job) {
 
     // ---------- 5. Post (once) ----------
     step(`Posting ${docNo}`);
-    const postBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
-    if (!postBtn) fail('Post button not found');
+    // Owner 2026-12-16: use "Save & Barcode" (in PACT web it saves and posts exactly like Post:
+    // STI-26-27/2860 was saved this way). Post only if that button is not on the screen.
+    const sbBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && /^\s*Save\s*&\s*Barcode\s*$/i.test(b.innerText || ''));
+    const postBtn = sbBtn || [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
+    if (!postBtn) fail('Save & Barcode / Post button not found');
+    step(sbBtn ? 'Pressing Save & Barcode' : 'Pressing Post');
     // PACT confirms with a short banner "Saved as STI-26-27/2851 [Posted]" and then clears the
     // form for the next entry. The banner is gone in a few seconds, so watch for it from before the click.
     // The number shown on the open form is only PACT's NEXT number: if someone else posts first, this
@@ -317,7 +323,7 @@ async function sukhnaFillStockInward(job) {
     // close the posted voucher's tab so the next entry starts on a fresh form
     await sleep(1500);
     try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
-    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, expectedNo, title: result.title, toast: result.toast || '', summary, log };
+    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, expectedNo, title: result.title, toast: result.toast || '', summary, batches, log };
   } catch (e) {
     try { if (typeof window.__sukhnaUnhook === 'function') window.__sukhnaUnhook(); } catch (x) { /* ignore */ }
     const msg = e && e.message ? e.message : String(e);
