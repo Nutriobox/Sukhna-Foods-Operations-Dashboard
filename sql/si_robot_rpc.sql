@@ -73,3 +73,33 @@ grant execute on function public.si_robot_finish(text, bigint, text, text, text,
 
 -- the robot token (the token itself is only in pact-worker\.env.local on the robot PC):
 -- insert into public.si_robot_keys (key_hash, label) values (encode(sha256(convert_to('<token>', 'UTF8')), 'hex'), 'robot PC');
+
+-- 2026-12-16 (stickers): the robot also reports each line's PACT batch (number, mfg, exp), kept on the
+-- queue row and on the dashboard bill's items (pactBatch / pactMfg / pactExp), so the Stock Inward page
+-- can print the 50 x 50 stickers in the user's own Chrome (like the WIP page prints its slip).
+alter table public.si_pact_queue add column if not exists batches jsonb;
+create or replace function public.si_robot_finish(p_token text, p_id bigint, p_status text, p_note text, p_doc text, p_log text, p_batches jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare v_bill bigint;
+begin
+  if not public.si_robot_ok(p_token) then raise exception 'bad robot token'; end if;
+  if p_status not in ('done', 'failed') then raise exception 'bad status'; end if;
+  update public.si_pact_queue q set status = p_status, note = left(coalesce(p_note, ''), 400), pact_doc = nullif(p_doc, ''),
+         log = left(coalesce(p_log, ''), 4000), batches = p_batches, finished_at = now(), updated_at = now()
+   where q.id = p_id and q.status = 'processing'
+  returning q.bill_id into v_bill;
+  if v_bill is not null and p_status = 'done' then
+    update public.bills b set voided = true,
+           items = (select jsonb_agg(
+                      e || jsonb_build_object('uploaded', true)
+                        || case when coalesce(p_doc, '') = '' then '{}'::jsonb else jsonb_build_object('pactDocNo', p_doc) end
+                        || coalesce((select jsonb_build_object('pactBatch', x->>'batch', 'pactMfg', x->>'mfg', 'pactExp', x->>'exp')
+                                       from jsonb_array_elements(coalesce(p_batches, '[]'::jsonb)) x
+                                      where (x->>'line')::int = n.ord limit 1), '{}'::jsonb)
+                      order by n.ord)
+                      from jsonb_array_elements(b.items::jsonb) with ordinality as n(e, ord))
+     where b.id = v_bill;
+  end if;
+end $$;
+revoke all on function public.si_robot_finish(text, bigint, text, text, text, text, jsonb) from public;
+grant execute on function public.si_robot_finish(text, bigint, text, text, text, text, jsonb) to anon;
