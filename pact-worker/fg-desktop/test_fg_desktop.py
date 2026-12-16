@@ -650,6 +650,20 @@ class OwnReceipt(unittest.TestCase):
             self.find({8795: self.DAL, 8796: self.DAL}, 8796, 8795)
 
 
+class OwnReceiptOcr(unittest.TestCase):
+    def test_both_read(self):
+        L = [{"text": "FGO640 Whole Wheat Roti F2B042/16122601 1", "words": [{"text": "FGO640"}, {"text": "F2B042/16122601"}]}]
+        self.assertTrue(F.ours_by_ocr(L, {"code": "FG0640", "lot": "F2B042/16122601"}))
+
+    def test_lot_misread_falls_back(self):
+        L = [{"text": "FG0640 28042/16122601", "words": [{"text": "FG0640"}, {"text": "28042/16122601"}]}]
+        self.assertFalse(F.ours_by_ocr(L, {"code": "FG0640", "lot": "F2B042/16122601"}))
+
+    def test_other_item(self):
+        L = [{"text": "FG0668 F2B042/16122601", "words": []}]
+        self.assertFalse(F.ours_by_ocr(L, {"code": "FG0640", "lot": "F2B042/16122601"}))
+
+
 class FastFlow(unittest.TestCase):
     """Owner 2026-12-15: FG enters by one OCR of the form, nothing of line 1 read back."""
     FORM = [ln(wd("[Draft]", 331, 154)), ln(wd("Doc", 417, 199), wd("No", 445, 199), wd("*", 470, 199)),

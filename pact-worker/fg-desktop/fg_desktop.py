@@ -953,7 +953,7 @@ def manual_line_look(w, row, out_dir, log):
 USED_UP_SEEN = []
 
 
-def link_info(w, dlg, out_dir, log):
+def link_info(w, dlg, out_dir, log, _again=False):
     """Read Link Info by OCR, choose the FG stage + item. Returns the chosen stage and row."""
     R = dlg.rectangle()
     lines = D.ocr_rect(R)
@@ -1050,6 +1050,13 @@ def link_info(w, dlg, out_dir, log):
         try:
             stage = STAGE_PICK(by_stage)
         except Stop as e:
+            if not _again and FAST and not LOOK_EXTRA:
+                # 2026-12-16 DASH-FG-329/343/344/347/349/351: the first try read Link Info before PACT had
+                # loaded it (only the WIP stage, or the FG stage with an empty grid); a person's Retry then
+                # worked. Wait and read the whole stage list once more before stopping. Nothing was written.
+                log("Link Info not ready (%s): reading it again in 4 s" % e)
+                nap(4.0)
+                return link_info(w, dlg, out_dir, log, _again=True)
             if not LOOK_EXTRA:
                 raise
             # owner 2026-12-16 "Test the manual line": in a no-save test, Link Info with no FG row is closed
@@ -3607,6 +3614,17 @@ STICKER_OFF_FILE = os.path.join(HERE, "fg-sticker.off")   # this file present = 
 OWN_LOOK = 8
 
 
+def ours_by_ocr(lines, want):
+    """Pure, tested. One OCR of a posted receipt's form -> True only when both our item code and our lot
+    number are read on it (I/L/O mix-ups allowed). Anything else -> False: the exact line-1 read decides."""
+    words = [lot_key(wd.get("text")) for l in lines or [] for wd in l.get("words", [])]
+    words += [lot_key(l.get("text")) for l in lines or []]
+    code, lot = lot_key(want.get("code")), lot_key(want.get("lot"))
+    if not code or not lot:
+        return False
+    return any(code in t for t in words) and any(lot in t for t in words)
+
+
 def find_own_receipt(w, guess, want, log):
     """2026-12-16 DASH-FG-289 / 311 / 313: the number on the draft before Post is only PACT's next free number;
     when another person saves first, their receipt gets it and ours the next one. So: Previous to the
@@ -3643,6 +3661,11 @@ def find_own_receipt(w, guess, want, log):
         raise Stop("receipt %s not reached with Previous" % guess)
     looked = []
     for _ in range(OWN_LOOK):
+        if FAST and ours_by_ocr(form_map(w), want):
+            # owner 2026-12-16 "sticker also within 3 min": item + lot read on the form by one OCR (~1 s)
+            # instead of the exact line-1 read (~25 s); not both read -> the exact read below, as before
+            log("receipt %s is ours (item %s, lot %s read on the form)" % (cur, want.get("code"), want.get("lot")))
+            return cur
         why = own_receipt_problem(line_one_plain(w)[0], want)
         if why is None:
             return cur
@@ -3682,8 +3705,15 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
         log("sticker: Barcode on posted receipt %s" % doc)
         r = bc.rectangle()
         D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-        lay = D.wait_until(lambda: next((x for x in D.dialogs(w)
-                                         if PX.is_print_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle())))), None), 20, 1.0)
+        def print_window():
+            # 2026-12-16 DASH-FG-351: PACT was busy after Barcode and its window could not be looked up for a
+            # while (pywinauto 'PACT RevenU' not found) -> that ended the sticker; now it only means "not yet"
+            try:
+                return next((x for x in D.dialogs(w)
+                             if PX.is_print_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle())))), None)
+            except Exception:
+                return None
+        lay = D.wait_until(print_window, 60, 1.0)
         if lay is None:
             raise Stop("PACT's Print window (FG Label) did not open")
         try:
