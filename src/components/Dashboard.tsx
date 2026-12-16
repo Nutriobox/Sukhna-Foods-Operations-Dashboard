@@ -560,15 +560,14 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
             </div>
             <div className="pbody" style={{ lineHeight: 1.7, fontSize: 14 }}>
               <p style={{ margin: "0 0 8px" }}>When you press <b>Confirm &amp; Post in PACT</b>, a PACT Chrome window opens <b>on this same PC</b>, the bill is posted there, and PACT prints the labels (Save &amp; Barcode) on this PC&rsquo;s label printer. Nothing goes to a server or another PC.</p>
-              <p style={{ margin: "0 0 4px" }}><b>Every day:</b> double-click <b>run-si-helper.bat</b> and keep its window open (minimised is fine).</p>
-              <p style={{ margin: "10px 0 4px" }}><b>First time on a PC</b> (once):</p>
+              <p style={{ margin: "10px 0 4px" }}><b>Set up a PC (once per PC, about 3 minutes):</b></p>
               <ol style={{ paddingLeft: 20, margin: "0 0 10px" }}>
-                <li>Install <b>Node.js LTS</b> from nodejs.org (if not installed).</li>
-                <li><a href={HELPER_ZIP} download><b>Download the PACT helper</b></a>, right-click it → <b>Extract All</b>, put the folder in Documents.</li>
-                <li>Double-click <b>run-si-helper.bat</b> in that folder. The first start installs itself (about a minute).</li>
+                <li><a href={HELPER_ZIP} download><b>Download the PACT helper</b></a>, right-click it → <b>Extract All</b>, and keep the folder in Documents.</li>
+                <li>Double-click <b>install-pact-helper.bat</b> in that folder. It installs what it needs and makes the helper start by itself every time the PC is switched on.</li>
+                <li>Reload this page. If Chrome asks to let this site reach devices on your local network, press <b>Allow</b> (it only talks to this PC).</li>
                 <li>Press Post to PACT once: in the PACT window that opens, log in with <b>Remember me</b> ticked. After that it logs in by itself.</li>
-                <li>If Chrome asks to let this site reach devices on your network, press <b>Allow</b> (it only talks to this PC).</li>
               </ol>
+              <p style={{ margin: "0 0 8px" }}>Every PC works on its own: no other PC or server has to be on. Labels print on the printer PACT uses from that PC.</p>
               <p style={{ margin: 0, color: "#667085" }}>The PACT PC already has it in Documents\GitHub\Sukhna-Foods-Operations-Dashboard\pact-worker.</p>
             </div>
             <div className="pfoot" style={{ justifyContent: "flex-end" }}>
@@ -1077,7 +1076,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const helper = await localHelper();
     if (!helper) {
       setPushing(false);
-      setPushErr("Cannot reach the PACT helper on this PC. If Chrome shows a box asking to allow access to devices on your local network, press Allow. Otherwise double-click run-si-helper.bat (pact-worker folder), keep its window open, and press Confirm & Post again. First time on this PC? See \"PACT helper\" at the top of Stock Inward.");
+      setPushErr("Cannot reach the PACT helper on this PC. If Chrome shows a box asking to allow access to devices on your local network, press Allow. Not set up on this PC yet? Use \"PACT helper\" at the top of Stock Inward.");
       return;
     }
     say(`Opening a PACT window on this PC (${helper.host})\u2026`);
