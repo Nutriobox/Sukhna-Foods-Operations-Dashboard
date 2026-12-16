@@ -454,7 +454,7 @@ def draft_note(draft):
 # (a save run refuses to start without it).
 SP_EXPIRY_DAYS = 364
 WRITES_SP = []   # what a watched test wrote in PACT (step 4 only)
-WAREHOUSE = ""
+WAREHOUSE = "Ante cold room"   # owner 2026-12-16 (PACT name starts so: "Ante cold room w..." on SSP 4514)
 
 
 def sp_lot(alias, iso_date, batch):
@@ -486,7 +486,11 @@ def sp_fill_plan(line, row):
     if bal is not None and qty > bal + 1e-9:
         raise Stop("challan %g cartons is more than PACT's balance %g on the line; nothing typed" % (qty, bal))
     f = lambda x: x.strftime("%d/%m/%Y")
-    lot = row.get("inside_lot") or sp_lot(alias, date, int(row["batch"]))
+    if not str(alias or "").strip():
+        raise Stop("draft line has no Product Alias Code: not the job's line; nothing typed")
+    lot = row.get("inside_lot")
+    if not lot:   # owner 2026-12-16: never a made-up lot
+        raise Stop("no Batch No from the FG receipt of the product inside: no lot typed, stopped, nothing saved")
     plan = [("Qty", "%g" % qty), ("ManualBatch", lot),
             ("Mfg.Date", f(d)), ("Exp.Date", f(d + dt.timedelta(days=SP_EXPIRY_DAYS)))]
     if WAREHOUSE:
@@ -524,10 +528,20 @@ def inside_lot(carton_job, batch, fg_rows):
         raise Stop("inside FG lot for %r batch %s: %d FG product(s) found (%s); nothing typed"
                    % (str(carton_job)[:60], batch, len(codes), ", ".join(codes) or "none"))
     code = codes[0]
-    if not re.fullmatch(r"FG[A-Z0-9]{2,8}", code):
-        raise Stop("inside FG product code %r is not an FG code; nothing typed" % code)
-    lot = "FN%s/%s%s%s%02d" % (code[2:], m.group(1), m.group(2), m.group(3)[2:], int(batch))
-    return lot, hits[0], "%s-%s-%s" % (m.group(3), m.group(2), m.group(1))
+    hit = hits[0]
+    # Owner 2026-12-16: "use the same Batch No as the FG receipt of that product. Never create or guess a
+    # new lot. Stop and show the reason if it does not match." So the lot is ONLY the Batch No read from
+    # that FG receipt; no lot is ever built from the code and the date.
+    lots = [str(x.get("lot") if isinstance(x, dict) else x).strip() for x in (hit.get("lots") or ())]
+    if hit.get("lot"):
+        lots.append(str(hit["lot"]).strip())
+    lots = sorted({x for x in lots if x and x not in ("-", "None")})
+    docs = ", ".join(str(e.get("doc")) for e in hit.get("entries") or ()) or "?"
+    if len(lots) != 1:
+        raise Stop("Batch No of the FG receipt of %s (%s, %s, batch %s) %s: no lot typed, stopped, nothing saved"
+                   % (code, hit.get("product_name") or "", docs, batch,
+                      "is not known to the robot" if not lots else "is not one: %s" % ", ".join(lots)))
+    return lots[0], hit, "%s-%s-%s" % (m.group(3), m.group(2), m.group(1))
 
 
 def _num(s):
@@ -629,6 +643,10 @@ def row1_from_ocr(lines):
     if mh and band:
         ry = sum(wd["y"] + wd["h"] / 2 for wd in band) / len(band)
         out["manual"] = ("", mh["x"] + mh["w"] / 2, ry)
+    wh = next((wd for wd in head if wd["text"].strip() == "Warehouse"), None)
+    if wh and band:
+        ry = sum(wd["y"] + wd["h"] / 2 for wd in band) / len(band)
+        out["warehouse"] = ("", wh["x"] + wh["w"] / 2, ry)
     qh = next((wd for wd in head if wd["text"].strip() == "Qty"), None)
     if qh:
         cx = qh["x"] + qh["w"] / 2
@@ -637,6 +655,21 @@ def row1_from_ocr(lines):
             n = min(nums, key=lambda wd: abs(wd["x"] + wd["w"] / 2 - cx))
             out["qty"] = (n["text"].strip(), n["x"] + n["w"] / 2, n["y"] + n["h"] / 2)
     return out
+
+
+def warehouse_hit(lines, want=None):
+    """Pure, tested. OCR lines of the Warehouse drop list -> the one line whose text starts with the
+    owner's warehouse (case and spaces ignored), else None. Two different such names -> None."""
+    key = re.sub(r"\s+", "", str(want or WAREHOUSE).lower())
+    hits = [l for l in lines or () if key and re.sub(r"\s+", "", str(l.get("text") or "").lower()).startswith(key)]
+    names = {re.sub(r"\s+", " ", l["text"].strip().lower()) for l in hits}
+    return hits[0] if len(names) == 1 else None
+
+
+def warehouse_shows(text, want=None):
+    """Pure, tested. The Warehouse cell read shows the owner's warehouse (cut names "Ante cold room w..." too)."""
+    key = re.sub(r"\s+", "", str(want or WAREHOUSE).lower())
+    return bool(key) and key in re.sub(r"\s+", "", str(text or "").lower())
 
 
 def fill_note(fill):
@@ -659,7 +692,9 @@ def fill_note(fill):
     ba = fill.get("batch_allocation")
     if ba:
         parts.append("Batch Allocation %s" % ba)
-    parts.append("Warehouse " + ("typed" if WAREHOUSE else "left as PACT has it (owner to name it)"))
+    wh = fill.get("warehouse") or {}
+    parts.append("Warehouse %s" % (("%s set (cell shows %r)" % (wh.get("picked"), wh.get("shown"))) if wh.get("ok")
+                                   else "NOT set (%s; list read %s)" % (wh.get("why") or "cell read differs", wh.get("list"))))
     return "; ".join(parts)
 
 
@@ -1456,6 +1491,40 @@ def exact_alias(w, form_el, FD, D, row, log):
     return None
 
 
+def set_warehouse(w, FD, D, row, out_dir, log):
+    """Line 1's Warehouse (owner 2026-12-16 "Ante cold room"): click the cell, open its list, pick the
+    one line starting "Ante cold room", read the cell back. A screen change only (no Save). Any doubt:
+    Esc, the cell left as PACT has it, and the result says so (the draft is still closed unsaved)."""
+    at = (row.get("_row1_at") or {}).get("warehouse")
+    if not at:
+        log("Warehouse column not found on the screen: left as PACT has it")
+        return {"ok": False, "why": "column not found"}
+    x, y = int(at[1]), int(at[2])
+    D.click(x, y); FD.nap(0.4)
+    D.keys("%{DOWN}"); FD.nap(1.0)
+    box = (x - 250, y + 8, x + 650, y + 420)
+    lines = split_lines(D.ocr(*box))
+    D.shot(os.path.join(out_dir, "3g-warehouse-list.jpg"), w.rectangle())
+    hit = warehouse_hit(lines)
+    if not hit:   # a search-as-you-type list: the first words typed, then read again
+        FD.paste(WAREHOUSE); FD.nap(1.0)
+        lines = split_lines(D.ocr(*box))
+        D.shot(os.path.join(out_dir, "3g-warehouse-list-typed.jpg"), w.rectangle())
+        hit = warehouse_hit(lines)
+    seen = [l["text"] for l in lines][:25]
+    if not hit:
+        D.keys("{ESC}"); FD.nap(0.5)
+        log("Warehouse list: %r has no single '%s' line: Esc, left as PACT has it" % (seen, WAREHOUSE))
+        return {"ok": False, "why": "not in the list", "list": seen}
+    D.click(box[0] + hit["x"] + 20, box[1] + hit["y"] + hit["h"] / 2); FD.nap(0.6)
+    D.keys("{TAB}"); FD.nap(0.6)
+    strip = " ".join(l["text"] for l in D.ocr(x - 70, y - 12, x + 70, y + 12, scale=3))
+    D.shot(os.path.join(out_dir, "3g2-warehouse-set.jpg"), w.rectangle())
+    ok = warehouse_shows(strip) or warehouse_shows(strip.replace(" ", ""), "Antecold")
+    log("Warehouse picked %r, cell shows %r: %s" % (hit["text"], strip, "OK" if ok else "NOT SEEN"))
+    return {"ok": ok, "picked": hit["text"], "shown": strip, "list": seen}
+
+
 def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     """Job test step 3 (NO SAVE). Seen 2026-12-16 (DASH-SP-93003770010002): the Qty pasted on the SSP
     line opens PACT's lot window "Generate Batch Numbers", the FG receipt's own window, with its
@@ -1496,6 +1565,8 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         raise Stop("PACT answered ManualBatch %s with a pop-up: %s (nothing saved)" % (want_lot, said))
     strip = " ".join(l["text"] for l in D.ocr(int(mb[1]) - 120, int(mb[2]) - 12, int(mb[1]) + 160, int(mb[2]) + 12, scale=3))
     out["cells"]["ManualBatch"] = {"typed": want_lot, "shown": strip, "ok": lot_seen(strip, want_lot)}
+    if not out["cells"]["ManualBatch"]["ok"]:
+        raise Stop("ManualBatch shows %r, not the FG receipt's Batch No %s: stopped, nothing saved" % (strip, want_lot))
     D.shot(os.path.join(out_dir, "3d2-manualbatch.jpg"), w.rectangle())
     log("ManualBatch pasted %s, screen shows %r" % (want_lot, strip))
     tick("ManualBatch")
@@ -1592,6 +1663,9 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     log("lot window: %s; lot no %r vs FG rule %s: %s" % (json.dumps(out["lot_read"]), out.get("proposed_lot"), want_lot,
         "same" if out["lot_as_rule"] else "DIFFERENT"))
     tick("lot window read back (nothing pressed)")
+    if not out["lot_as_rule"]:
+        raise Stop("lot window shows Batch No %r, not the FG receipt's %s: stopped, nothing saved"
+                   % (out.get("proposed_lot"), want_lot))
     if row.get("save_add"):
         # Owner 2026-12-16 "Try one watched save": job test step 4 ONLY (A003770, <= 2 cartons). The lot
         # window's Save & Add is pressed ONCE to see what PACT does with an empty Batch Number box. It may
@@ -1652,6 +1726,8 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         raise Stop("after the lot window closed, the Stock Secondary Packing draft tab is not open any more "
                    "(nothing was saved: no save button was pressed); stopped")
     tick("lot window closed")
+    out["warehouse"] = set_warehouse(w, FD, D, row, out_dir, log)
+    tick("Warehouse")
     shown = (row1_from_ocr(D.ocr_rect(w.rectangle())).get("qty") or [None])[0]
     out["cells"]["Qty"] = {"typed": plan["Qty"], "shown": shown, "ok": cell_shows("Qty", shown, plan["Qty"])}
     try:
