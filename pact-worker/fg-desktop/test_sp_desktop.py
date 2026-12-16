@@ -1258,6 +1258,16 @@ class FillRules(unittest.TestCase):
         self.assertFalse(S.lot_dates_open(folded))                # only the grid's cut header
         self.assertTrue(S.lot_dates_open(folded + [{"text": "Manufactury Date"}]))
 
+    def test_split_lines(self):
+        W = lambda t, x, w=40: {"text": t, "x": x, "y": 9, "w": w, "h": 10}
+        one = [{"text": "Batch Number * Manufactury Date *", "x": 17, "y": 9, "w": 900, "h": 10,
+                "words": [W("Batch", 17), W("Number", 60, 50), W("*", 112, 5), W("Manufactury", 803, 70), W("Date", 876), W("*", 918, 5)]}]
+        parts = S.split_lines(one)
+        self.assertEqual([p["text"] for p in parts], ["Batch Number *", "Manufactury Date *"])
+        self.assertEqual(parts[1]["x"], 803)
+        self.assertTrue(S.lot_dates_open(parts))
+        self.assertEqual(S.batch_box_label(parts)["x"], 17)
+
     def test_alias_from_clip(self):
         self.assertEqual(S.alias_from_clip("FNO1233", "FN01233"), "FNO1233")            # letter O kept
         self.assertEqual(S.alias_from_clip("1\tFN0008\tFG0008\tStage 2", "FN0008"), "FN0008")   # a row copy

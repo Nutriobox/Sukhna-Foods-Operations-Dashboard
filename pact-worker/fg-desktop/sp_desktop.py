@@ -505,6 +505,32 @@ def cell_shows(col, shown, want):
     return re.sub(r"\s+", "", str(shown or "")).upper() == re.sub(r"\s+", "", want).upper()
 
 
+def split_lines(lines, gap=30):
+    """Pure, tested. OCR lines cut where the words are far apart: the lot window's "Batch Number *"
+    and "Manufactury Date *" sit on one row and were read as ONE line (16 Dec 09:18), so a label
+    looked for at the start of a line was not found. Each part keeps x, y, w, h, text, words."""
+    out = []
+    for l in lines or ():
+        ws = sorted(l.get("words") or (), key=lambda wd: wd["x"])
+        if not ws:
+            out.append(l)
+            continue
+        part = [ws[0]]
+        for wd in ws[1:]:
+            if wd["x"] - (part[-1]["x"] + part[-1]["w"]) > gap:
+                out.append(_part(part)); part = [wd]
+            else:
+                part.append(wd)
+        out.append(_part(part))
+    return out
+
+
+def _part(ws):
+    x = min(w["x"] for w in ws); y = min(w["y"] for w in ws)
+    return {"text": " ".join(w["text"] for w in ws), "x": x, "y": y,
+            "w": max(w["x"] + w["w"] for w in ws) - x, "h": max(w["y"] + w["h"] for w in ws) - y, "words": list(ws)}
+
+
 def batch_box_label(lines):
     """Pure, tested. The lot window's "Batch Number *" BOX label (the top one: the search drop-down
     and the grid header say "Batch Number" too, lower down), else None."""
@@ -1396,7 +1422,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         raise Stop("no lot window after Qty %s (line shows %r): stopped, nothing saved" % (plan["Qty"], out["cells"]["Qty"]["shown"]))
     dlg = dlg[0]
     R = dlg.rectangle()
-    lines = D.ocr_rect(R)
+    lines = split_lines(D.ocr_rect(R))
     if not lot_dates_open(lines):
         ab = D.find_text(lines, r"Add\s*Batch")
         if not ab:
@@ -1405,11 +1431,11 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         x, y = D.center(ab)
         D.click(ab["x"] - 10, y); FD.nap(0.6)      # the fold icon left of the words
         R = dlg.rectangle()                        # the window grows when Add Batch opens (16 Dec 09:13)
-        lines = D.ocr_rect(R)
+        lines = split_lines(D.ocr_rect(R))
         if not lot_dates_open(lines):
             D.click(x, y); FD.nap(0.6)             # else the words themselves
             R = dlg.rectangle()
-            lines = D.ocr_rect(R)
+            lines = split_lines(D.ocr_rect(R))
         if not lot_dates_open(lines):
             D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
             raise Stop("lot window: 'Add Batch' did not open its date boxes: stopped, nothing saved")
@@ -1422,7 +1448,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     # Seen 16 Dec 09:13: on this screen PACT leaves the Batch Number box EMPTY (the FG receipt fills it).
     # Then the lot no by FG's rule is pasted into it (a screen change; nothing is written before Save & Add).
     R = dlg.rectangle()
-    lines = D.ocr_rect(R)
+    lines = split_lines(D.ocr_rect(R))
     box = batch_box_label(lines)
     if box is not None:
         bx, by = box["x"], box["y"] + box["h"]
@@ -1448,7 +1474,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     log("lot no PACT proposes %r, FG rule gives %s: %s" % (got, want_lot, "same" if out["lot_as_rule"] else "DIFFERENT"))
     tick("lot window read back (nothing pressed)")
     # closed WITHOUT saving: the icon above Close, the word, then Esc (FG robot's way)
-    lines = D.ocr_rect(R)
+    lines = split_lines(D.ocr_rect(R))
     cl = next((l for l in lines if re.fullmatch(r"\s*(Close|Cancel)\s*", l["text"], re.I)), None)
     for x, y in ([(cl["x"] + cl["w"] / 2, cl["y"] - 20), D.center(cl)] if cl else []):
         D.click(x, y)
