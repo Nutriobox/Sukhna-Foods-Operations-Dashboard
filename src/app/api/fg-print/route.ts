@@ -104,10 +104,12 @@ export async function GET(req: Request) {
       if (!jobs) return json({ ok: false, error: "no_table" });
       const out = [];
       for (const j of jobs) {
+        // The report is read BEFORE the print data: uploaded between the two reads, it looked present here but
+        // missing in the data, and the print failed (DASH-FG-315, 16 Dec 2026).
+        // Owner 2026-12-11: the stickers are PACT's own FG Label (PDF the robot saved after the post)
+        const rep = await robotReport(j.ref);
         const d = await dataFor(j.entry_id, s);
         if (!d || !d.data.posted) continue;                      // not posted yet: nothing is printed
-        // Owner 2026-12-11: the stickers are PACT's own FG Label (PDF the robot saved after the post)
-        const rep = await robotReport(d.q.ref);
         const st = rep.sticker;
         // The queue shows Posted right after Post; the robot uploads its report (slip values + PACT sticker)
         // ~30 s later. Wait for it (10 min) instead of failing the print (DASH-FG-182, 11 Dec 2026).
