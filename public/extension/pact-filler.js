@@ -1,0 +1,285 @@
+// The Stock Inward filler. Injected into the PACT web page itself (world: MAIN)
+// by background.js, so it sees the same DOM a person sees. Everything it does is
+// what a person would do: open Flows > Stock Inward, pick the supplier, type the
+// bill, add each product line with its unit level, quantity and batch, then Post.
+//
+// Rules it follows:
+//  - Nothing is guessed. Supplier and product are picked only on an exact match
+//    (supplier by name, product by PACT code) and read back before going on.
+//  - Any PACT "Error!" box stops the run with PACT's own message.
+//  - dryRun fills everything except the batch "Save & Add" (which creates the
+//    batch record in PACT) and never presses Post.
+//  - Post is pressed once. It is never retried here: a failed Post must be
+//    checked in PACT by a person before anything is sent again.
+//
+// Selectors come from the live PACT screen (App/DB/API 29.0.8, Dec 2026):
+//   supplier #100, bill no #BillNo, bill date #BillDate, narration #CommonNarration,
+//   delivery date #dcAlpha10, supplier code #dcAlpha13, doc no #TxtVoucherNo;
+//   product grid columns: 2 Product Code, 4 Product Name, 6 Purchase Unit Level,
+//   7 Purchase Units, 8 Approve Qty, 9 Base Qty; batch box #MfgDate #ExpiryDate #QTY.
+
+/* exported sukhnaFillStockInward */
+async function sukhnaFillStockInward(job) {
+  const bill = job.bill || {};
+  const dryRun = !!job.dryRun;
+  const t0 = Date.now();
+  const log = [];
+  const step = (text, extra) => {
+    const s = { jobId: job.jobId, text, ms: Date.now() - t0, ...(extra || {}) };
+    log.push(`${(s.ms / 1000).toFixed(1)}s ${text}`);
+    try { window.postMessage({ sukhnaPactStep: s }, '*'); } catch (e) { /* ignore */ }
+  };
+  const fail = (msg) => { const e = new Error(msg); e.pact = true; throw e; };
+
+  // ---------- helpers ----------
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase();
+  const num = (s) => { const n = parseFloat(String(s == null ? '' : s).replace(/,/g, '')); return isFinite(n) ? n : NaN; };
+  const until = async (fn, { timeout = 10000, every = 150, what = 'condition' } = {}) => {
+    const end = Date.now() + timeout;
+    for (;;) {
+      const v = await fn();
+      if (v) return v;
+      if (Date.now() > end) fail(`timed out waiting for ${what}`);
+      await sleep(every);
+    }
+  };
+  const setVal = (el, v) => {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const KEYS = { Enter: 13, Tab: 9, Escape: 27, ArrowDown: 40 };
+  const key = (el, k) => { for (const t of ['keydown', 'keypress', 'keyup']) el.dispatchEvent(new KeyboardEvent(t, { key: k, code: k, keyCode: KEYS[k] || 0, which: KEYS[k] || 0, bubbles: true, cancelable: true })); };
+  const typeInto = async (el, text) => {
+    el.focus(); el.click(); setVal(el, '');
+    for (const ch of String(text)) {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
+      setVal(el, el.value + ch);
+      el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
+      await sleep(35);
+    }
+  };
+  const setDate = async (el, dmy) => {
+    el.focus(); el.click(); setVal(el, dmy);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    key(el, 'Enter');
+    el.dispatchEvent(new Event('blur'));
+    el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    await sleep(300);
+    if (el.value !== dmy) fail(`date box ${el.id || ''} shows "${el.value}" instead of ${dmy}`);
+  };
+  const modals = () => [...document.querySelectorAll('modal-container')].filter(vis);
+  const errorBox = () => modals().find((m) => /^\s*(Error!|Warning)/i.test(m.innerText || '') || /error/i.test((m.querySelector('h4,.modal-title,.modal-header') || {}).innerText || ''));
+  const checkError = () => { const m = errorBox(); if (m) fail('PACT says: ' + (m.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300)); };
+  const pickSuggestion = async (wanted, { timeout = 10000 } = {}) => {
+    const w = norm(wanted);
+    return until(() => {
+      const opts = [...document.querySelectorAll('.suggestions__list-name')].filter(vis);
+      const hit = opts.find((e) => norm(e.innerText) === w);
+      if (hit) { hit.click(); return hit.innerText.trim(); }
+      return null;
+    }, { timeout, what: `"${wanted}" in PACT's list` });
+  };
+  const pane = () => {
+    // the Stock Inward page currently in front (its supplier box is visible)
+    const s = [...document.querySelectorAll('input[id="100"]')].find(vis);
+    return s ? s.closest('.tab-pane') || document : null;
+  };
+  const q = (sel) => { const p = pane() || document; return [...p.querySelectorAll(sel)].find(vis) || null; };
+  const grid = () => { const p = pane() || document; return [...p.querySelectorAll('.slick-viewport')].find(vis) || null; };
+  const rowEls = () => { const g = grid(); return g ? [...g.querySelectorAll('.slick-row')].sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top)) : []; };
+  const cell = (r, c) => { const row = rowEls()[r]; return row ? row.querySelector('.slick-cell.l' + c) : null; };
+  const cellText = (r, c) => { const x = cell(r, c); if (!x) return ''; const ed = x.querySelector('input,select'); return (x.innerText || '').trim() || (ed ? String(ed.value || '').trim() : ''); };
+  const clickCell = async (r, c) => {
+    const x = await until(() => cell(r, c), { timeout: 5000, what: `grid row ${r + 1}` });
+    x.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    for (const t of ['mousedown', 'mouseup', 'click']) x.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
+    await sleep(350);
+    return x;
+  };
+  const editorIn = (x) => x.querySelector('input, select');
+  const titleText = () => { const h = [...document.querySelectorAll('h1,h2,.page-title,.pageTitle')].find((e) => vis(e) && /Stock Inward/i.test(e.innerText)); return h ? h.innerText.replace(/\s+/g, ' ').trim() : ''; };
+
+  try {
+    // ---------- 0. signed in? ----------
+    if (/#\/login/i.test(location.hash) || [...document.querySelectorAll('#txtPassword')].some(vis)) fail('LOGIN_REQUIRED');
+    checkError();
+    if (modals().length) fail('a PACT window is already open on this tab: ' + (modals()[0].innerText || '').replace(/\s+/g, ' ').slice(0, 120) + ' — close it and try again');
+
+    // ---------- 1. open a fresh Stock Inward ----------
+    const siTab = () => [...document.querySelectorAll('.PACTTabItemTitle')].find((e) => vis(e) && norm(e.innerText) === 'stock inward');
+    if (siTab()) {
+      // A Stock Inward tab is already open in PACT. Close it only if it is empty;
+      // an unfinished entry is left for a person to look at.
+      siTab().click(); await sleep(800);
+      if ((q('input[id="100"]') || {}).value || cellText(0, 2)) fail('PACT already has an unfinished Stock Inward open. Finish or close it in PACT (without saving), then try again');
+      const x = siTab().closest('li').querySelector('.tabclose'); if (x) { x.click(); await sleep(800); }
+    }
+    step('Opening Flows > Stock Inward');
+    const flowsTab = [...document.querySelectorAll('.PACTTabItemTitle')].find((e) => vis(e) && norm(e.innerText) === 'flows');
+    if (flowsTab) { flowsTab.click(); await sleep(500); }
+    const link = await until(() => [...document.querySelectorAll('a')].find((a) => vis(a) && norm(a.innerText) === 'stock inward'), { timeout: 15000, what: 'the Stock Inward link on Flows' });
+    link.click();
+    // Voucher prefix / location box (seen on some logins): pick Factory.
+    await sleep(1200);
+    const vp = modals().find((m) => /prefix|location/i.test(m.innerText || ''));
+    if (vp) {
+      step('Choosing location Factory');
+      const btn = vp.querySelector('.List__button'); if (btn) { btn.click(); await sleep(500); }
+      const opt = [...document.querySelectorAll('.suggestions__list-name, li, span, div')].find((e) => vis(e) && norm(e.innerText) === norm(bill.company || 'Factory'));
+      if (!opt) fail('location "Factory" not found in the voucher prefix box');
+      opt.click(); await sleep(400);
+      const ok = [...vp.querySelectorAll('button')].find((b) => /^\s*ok\s*$/i.test(b.innerText)); if (ok) ok.click();
+      await until(() => !modals().includes(vp), { timeout: 8000, what: 'the prefix box to close' });
+    }
+    await until(() => q('input[id="100"]') && q('#TxtVoucherNo'), { timeout: 15000, what: 'the Stock Inward form' });
+    checkError();
+    if (q('input[id="100"]').value.trim() || cellText(0, 2)) {
+      fail('the Stock Inward form already has data in it (an unfinished entry). Close that Stock Inward tab in PACT without saving, then try again');
+    }
+    const prefixSel = q('select');
+    const docNo = ((prefixSel ? (prefixSel.selectedOptions[0] || {}).text || '' : '') + (q('#TxtVoucherNo').value || '')).trim();
+    step(`Form open (next doc no ${docNo})`, { docNo });
+
+    // ---------- 2. header ----------
+    step(`Supplier: ${bill.supplier}`);
+    await typeInto(q('input[id="100"]'), bill.supplier);
+    await pickSuggestion(bill.supplier);
+    if (bill.supplierCode) {
+      await until(() => (q('#dcAlpha13') || {}).value === String(bill.supplierCode), { timeout: 6000, what: `supplier code ${bill.supplierCode}` });
+    } else {
+      await until(() => norm(q('input[id="100"]').value) === norm(bill.supplier), { timeout: 4000, what: 'the supplier to be set' });
+    }
+    const billNoEl = q('#BillNo');
+    await typeInto(billNoEl, bill.billNo);
+    billNoEl.dispatchEvent(new Event('change', { bubbles: true })); billNoEl.blur();
+    if (billNoEl.value !== String(bill.billNo)) fail(`Bill No shows "${billNoEl.value}"`);
+    await setDate(q('#BillDate'), bill.billDate);
+    if (bill.narration && q('#CommonNarration')) {
+      const n = q('#CommonNarration'); setVal(n, bill.narration); n.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const del = q('#dcAlpha10');
+    if (del) await setDate(del, bill.deliveryDate || bill.billDate);
+    checkError();
+    step(`Header done (bill ${bill.billNo}, ${bill.billDate})`);
+
+    // ---------- 3. product lines ----------
+    const items = bill.items || [];
+    for (let r = 0; r < items.length; r++) {
+      const it = items[r];
+      const tag = `line ${r + 1} ${it.code}`;
+      step(`${tag}: product`);
+      const pc = await clickCell(r, 2);
+      const ed = await until(() => editorIn(pc), { timeout: 4000, what: `${tag} product box` });
+      await typeInto(ed, it.code);
+      await pickSuggestion(it.code);
+      key(ed, 'Enter');
+      await until(() => cellText(r, 4), { timeout: 10000, what: `${tag} product name to load` });
+      const pname = cellText(r, 4);
+      if (it.name && norm(pname) !== norm(it.name)) fail(`${tag}: PACT loaded "${pname}", expected "${it.name}"`);
+      if (document.activeElement) key(document.activeElement, 'Escape');
+      await sleep(250);
+
+      step(`${tag}: unit level ${it.unitLevel}`);
+      const lc = await clickCell(r, 6);
+      const sel = await until(() => lc.querySelector('select'), { timeout: 4000, what: `${tag} unit level list` });
+      if (![...sel.options].some((o) => o.value === it.unitLevel)) fail(`${tag}: unit level ${it.unitLevel} is not offered (has ${[...sel.options].map((o) => o.value).join(', ')})`);
+      sel.value = it.unitLevel; sel.dispatchEvent(new Event('change', { bubbles: true })); sel.dispatchEvent(new Event('input', { bubbles: true }));
+      key(sel, 'Enter');
+      await sleep(600);
+      if (cellText(r, 6) !== it.unitLevel) fail(`${tag}: unit level shows "${cellText(r, 6)}"`);
+      if (it.unit && norm(cellText(r, 7)) !== norm(it.unit)) fail(`${tag}: PACT unit is "${cellText(r, 7)}", expected "${it.unit}"`);
+
+      step(`${tag}: quantity ${it.qty} ${cellText(r, 7)}`);
+      let qc = cell(r, 8);
+      let qe = qc && qc.querySelector('input');
+      if (!qe || document.activeElement !== qe) { qc = await clickCell(r, 8); qe = await until(() => qc.querySelector('input'), { timeout: 4000, what: `${tag} quantity box` }); }
+      await typeInto(qe, String(it.qty));
+      key(qe, 'Enter');
+      await until(() => Math.abs(num(cellText(r, 8)) - Number(it.qty)) < 1e-6, { timeout: 5000, what: `${tag} quantity ${it.qty}` });
+      if (it.baseQty != null) await until(() => Math.abs(num(cellText(r, 9)) - Number(it.baseQty)) < 1e-6, { timeout: 5000, what: `${tag} base qty ${it.baseQty}` });
+
+      step(`${tag}: batch`);
+      // Enter on Base Qty opens PACT's "Generate Batch Numbers" box.
+      let bq = cell(r, 9);
+      let be = bq && bq.querySelector('input');
+      if (!be) { bq = await clickCell(r, 9); be = await until(() => bq.querySelector('input'), { timeout: 4000, what: `${tag} base qty box` }); }
+      key(be, 'Enter');
+      const dlg = await until(() => modals().find((m) => /Generate Batch Numbers/i.test(m.innerText || '')), { timeout: 8000, what: `${tag} batch box` });
+      const mfg = dlg.querySelector('#MfgDate');
+      await setDate(mfg, it.mfgDate);
+      const exp = dlg.querySelector('#ExpiryDate');
+      if (it.expDate) await setDate(exp, it.expDate);
+      await until(() => exp.value, { timeout: 5000, what: `${tag} expiry date` });
+      const qty = dlg.querySelector('#QTY');
+      const want = it.baseQty != null ? Number(it.baseQty) : num(cellText(r, 9));
+      if (Math.abs(num(qty.value) - want) > 1e-6) { setVal(qty, String(want)); qty.dispatchEvent(new Event('change', { bubbles: true })); }
+      const batchNo = (([...dlg.querySelectorAll('input')].find((x) => vis(x) && x.id !== 'MfgDate') || {}).value || '').trim();
+      step(`${tag}: batch ${batchNo || '(auto)'} mfg ${mfg.value} exp ${exp.value} qty ${qty.value}`);
+      if (dryRun) {
+        const close = [...dlg.querySelectorAll('button')].find((b) => /close/i.test(b.innerText));
+        if (close) close.click();
+        await sleep(600);
+        continue;
+      }
+      const footer = () => { const m = (dlg.innerText || '').match(/Added:[^\n]*?([\d.,]+)\s*of\s*([\d.,]+)/i); return m ? { added: num(m[1]), total: num(m[2]) } : null; };
+      const sa = [...dlg.querySelectorAll('span, button')].find((e) => vis(e) && norm(e.innerText) === 'save & add');
+      if (!sa) fail(`${tag}: "Save & Add" not found in the batch box`);
+      sa.click();
+      await until(() => { checkError(); const f = footer(); return f && f.total > 0 && Math.abs(f.added - f.total) < 1e-6; }, { timeout: 12000, what: `${tag} batch quantity to be fully added` });
+      const save = [...dlg.querySelectorAll('button')].find((b) => vis(b) && norm(b.innerText) === 'save');
+      if (!save) fail(`${tag}: batch box Save button not found`);
+      save.click();
+      await until(() => { checkError(); return !modals().includes(dlg); }, { timeout: 10000, what: `${tag} batch box to close` });
+      step(`${tag}: done`);
+    }
+
+    // ---------- 4. check every line before Post ----------
+    for (let r = 0; r < items.length; r++) {
+      const it = items[r];
+      if (cellText(r, 2).toUpperCase() !== String(it.code).toUpperCase()) fail(`line ${r + 1}: code shows "${cellText(r, 2)}"`);
+      if (Math.abs(num(cellText(r, 8)) - Number(it.qty)) > 1e-6) fail(`line ${r + 1}: quantity shows "${cellText(r, 8)}"`);
+    }
+    if (cellText(items.length, 2)) fail(`the grid has an extra line ${items.length + 1} (${cellText(items.length, 2)})`);
+    const summary = items.map((it, r) => `${cellText(r, 2)} ${cellText(r, 4)} ${cellText(r, 8)} ${cellText(r, 7)}`);
+    if (dryRun) {
+      step('Dry run finished: everything filled, nothing saved, Post not pressed', { done: true });
+      return { ok: true, dryRun: true, posted: false, docNo, summary, log };
+    }
+
+    if (job.stopBeforePost) {
+      step('Filled and batch saved; stopped before Post as asked', { done: true });
+      return { ok: true, posted: false, stoppedBeforePost: true, docNo, summary, log };
+    }
+
+    // ---------- 5. Post (once) ----------
+    step(`Posting ${docNo}`);
+    const postBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
+    if (!postBtn) fail('Post button not found');
+    postBtn.click();
+    const result = await until(async () => {
+      const err = errorBox();
+      if (err) return { err: (err.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300) };
+      // a "do you want to post" question: answer Yes / Ok once
+      const ask = modals().find((m) => /\?/.test(m.innerText || '') && [...m.querySelectorAll('button')].some((b) => /^(yes|ok)$/i.test(b.innerText.trim())));
+      if (ask && !ask.__answered) { ask.__answered = true; [...ask.querySelectorAll('button')].find((b) => /^(yes|ok)$/i.test(b.innerText.trim())).click(); return null; }
+      const t = titleText();
+      if (/posted/i.test(t)) return { posted: true, title: t };
+      const toast = [...document.querySelectorAll('.toast-message, .toast-success, .toast-title')].filter(vis).map((e) => e.innerText.trim()).join(' ');
+      if (/saved|posted|success/i.test(toast) && !/draft/i.test(t)) return { posted: true, title: t, toast };
+      return null;
+    }, { timeout: 45000, every: 400, what: 'PACT to confirm the Post' });
+    if (result.err) fail('Post did not go through. ' + result.err);
+    step(`Posted: ${docNo}`, { done: true, docNo });
+    // close the posted voucher's tab so the next entry starts on a fresh form
+    await sleep(1500);
+    try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
+    return { ok: true, posted: true, docNo, title: result.title, toast: result.toast || '', summary, log };
+  } catch (e) {
+    const msg = e && e.message ? e.message : String(e);
+    step('Stopped: ' + msg, { done: true, error: msg });
+    return { ok: false, posted: false, error: msg, log };
+  }
+}
