@@ -266,7 +266,51 @@ def name_like(job, shown):
     return round(difflib.SequenceMatcher(None, want[:n], got[:n]).ratio(), 3)
 
 
+SEARCH_RECT = []      # the Search window rect of this run (set by search_pick_sp), for a re-read
+SEARCH_WAIT = 15.0    # 16 Dec 11:56 / 12:03: with the 17 Dec jobs loaded, PACT took longer than FG's fixed
+                      # 2.5 s to filter the list; the code was not shown yet (2a picture: list unfiltered)
+
+
 def search_hit_sp(lines, code, job, header_y):
+    """No row with the code yet: the Search window is read again every second (up to SEARCH_WAIT s)
+    while PACT filters the list; then the check below decides. Reads only."""
+    try:
+        return _search_hit_sp(lines, code, job, header_y)
+    except Stop as e:
+        if not SEARCH_RECT or "shows 0 rows" not in str(e):
+            raise
+    import desk_lib as D
+    R = SEARCH_RECT[-1]
+    t0 = time.time()
+    while time.time() - t0 < SEARCH_WAIT:
+        time.sleep(1.0)
+        lines = D.ocr_rect(R)
+        try:
+            hit = _search_hit_sp(lines, code, job, header_y)
+            NAME_READ["waited_s"] = round(time.time() - t0 + 2.5, 1)
+            return hit
+        except Stop as e:
+            if "shows 0 rows" not in str(e):
+                raise
+    raise Stop("Search shows 0 rows with code %s (expected 1), also after %d s more" % (code, SEARCH_WAIT))
+
+
+def wrap_search_pick(orig):
+    """FD.search_pick_job, noting the Search window first (so search_hit_sp can read it again)."""
+    if getattr(orig, "sp_wrapped", False):
+        return orig
+
+    def search_pick_sp(w, dlg, code, job, out_dir, log):
+        try:
+            SEARCH_RECT[:] = [dlg.rectangle()]
+        except Exception:
+            SEARCH_RECT[:] = []
+        return orig(w, dlg, code, job, out_dir, log)
+    search_pick_sp.sp_wrapped = True
+    return search_pick_sp
+
+
+def _search_hit_sp(lines, code, job, header_y):
     """Pure, tested. As fg_desktop.search_hit: the Search window's screen lines -> the one row whose
     Code is `code` (its word box), and the name on that row must be the job's. Differs only in
     the name check (name_like): a misread letter does not stop the run, another product does."""
@@ -1185,6 +1229,7 @@ def fd(form):
     FD.STAGE_ONLY = None         # read every stage: the test run is how the owner sees what PACT offers
     FD.PAST_LINK_INFO = False    # never Add Rows / Ok here
     FD.search_hit = search_hit_sp   # the Search row: code on exactly one row, name alike (a misread letter is not a stop)
+    FD.search_pick_job = wrap_search_pick(FD.search_pick_job)   # notes the Search window: a slow list is read again
     FD.Stop = Stop
     return FD
 

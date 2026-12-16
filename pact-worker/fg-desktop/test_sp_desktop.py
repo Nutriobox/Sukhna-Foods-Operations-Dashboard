@@ -1366,6 +1366,31 @@ class FillRules(unittest.TestCase):
         self.assertEqual(got["qty"][:2], ("25", 684.0))
         self.assertEqual(S.row1_from_ocr([]), {})
 
+    def test_search_reread(self):
+        import types
+        FD = types.SimpleNamespace(D=types.ModuleType("desk_lib"))
+        sys.modules["desk_lib"], old_dl = FD.D, sys.modules.get("desk_lib")
+        self.addCleanup(lambda: sys.modules.__setitem__("desk_lib", old_dl) if old_dl else sys.modules.pop("desk_lib", None))
+        W = lambda txt, x, y: {"text": txt, "x": x, "y": y, "w": 50, "h": 12}
+        later = [{"y": 200, "words": [W("A003770", 100, 200), W("PANEER", 200, 200), W("BHURJI", 260, 200), W("SAMOSA", 320, 200),
+                                      W("APNI", 380, 200), W("MANDI...", 420, 200)]}]
+        reads = []
+        saved = (None, S.SEARCH_WAIT, list(S.SEARCH_RECT))
+        try:
+            FD.D.ocr_rect = lambda R: (reads.append(R), later if len(reads) >= 2 else [])[1]
+            S.SEARCH_WAIT, S.SEARCH_RECT[:] = 4.0, ["rect"]
+            job = "PANEER BHURJI SAMOSA APNI MANDI ( 300 GMS 12 CARTON) 25 CARTON SECONDRY 07-12-2026"
+            hit = S.search_hit_sp([], "A003770", job, 100)       # list not filtered at first: read again
+            self.assertEqual(hit["text"], "A003770")
+            self.assertEqual(len(reads), 2)
+            FD.D.ocr_rect = lambda R: []
+            S.SEARCH_WAIT = 1.5
+            with self.assertRaises(S.Stop):
+                S.search_hit_sp([], "A003770", job, 100)
+        finally:
+            S.SEARCH_WAIT = saved[1]
+            S.SEARCH_RECT[:] = saved[2]
+
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]
         self.assertEqual(S.warehouse_hit(lines)["text"], "Ante cold room warehouse")
