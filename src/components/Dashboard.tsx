@@ -58,7 +58,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [pactId, setPactId] = useState<number | null>(null);
   const [pmOpen, setPmOpen] = useState(false);
   const [smOpen, setSmOpen] = useState(false);
-  const [billOpen, setBillOpen] = useState(false);
+  const [billOpen, setBillOpen] = useState<false | "upload" | "add">(false);
   const [flowOpen, setFlowOpen] = useState(false);
   const [soCreateOpen, setSoCreateOpen] = useState(false);
   const [priceOpen, setPriceOpen] = useState(false);
@@ -360,7 +360,8 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                 ping("Sync queued but hasn't finished yet — try again in a minute.");
               } catch (e) { ping("Sync failed: " + ((e as Error).message || "unknown")); }
             }}><Icon n="refresh" size={14} />Sync product master from PACT</button>
-            <button className="pmbtn add" onClick={() => setBillOpen(true)}><Icon n="plus" size={14} />Bill Upload</button>
+            <button className="pmbtn add" onClick={() => setBillOpen("add")} title="Type a bill in: party, products, quantity, unit level. No photo needed."><Icon n="plus" size={14} />Add Bill</button>
+            <button className="pmbtn add" onClick={() => setBillOpen("upload")} title="Upload a photo or PDF of the bill"><Icon n="upload" size={14} />Bill Upload</button>
           </>}
           {view === "sales" && <>
             <button className="pmbtn so" onClick={() => soInputRef.current?.click()}><Icon n="upload" size={14} />Upload Sales Order</button>
@@ -504,7 +505,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {smOpen && <SupplierMaster onClose={() => setSmOpen(false)} />}
 
       {/* Manual bill entry */}
-      {billOpen && <BillEntry nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
+      {billOpen && <BillEntry startMode={billOpen === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
       {/* Manual sales order entry */}
@@ -2419,7 +2420,7 @@ type DraftItem = { name: string; hsn: string; qty: string; uom: string; price: s
 type DraftCharge = { label: string; amount: string };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function BillEntry({ nextId, onClose, onSave, existing = [] }: { nextId: number; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; existing?: { vendor: string; invoice: string }[] }) {
+function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }: { startMode?: "pdf" | "add"; nextId: number; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; existing?: { vendor: string; invoice: string }[] }) {
   const [vendor, setVendor] = useState("");
   const [vendorGst, setVendorGst] = useState("");
   const [invoice, setInvoice] = useState("");
@@ -2431,7 +2432,7 @@ function BillEntry({ nextId, onClose, onSave, existing = [] }: { nextId: number;
   const [items, setItems] = useState<DraftItem[]>([{ name: "", hsn: "", qty: "1", uom: "Nos", price: "", rate: "5" }]);
   const [charges, setCharges] = useState<DraftCharge[]>([]);
   const [err, setErr] = useState("");
-  const [mode, setMode] = useState<"pdf" | "manual" | "add">("pdf");
+  const [mode, setMode] = useState<"pdf" | "manual" | "add">(startMode);
   const [scanUrl, setScanUrl] = useState("");
   const [scanName, setScanName] = useState("");
   const [busy, setBusy] = useState(false);
