@@ -3,8 +3,12 @@
 //
 // The Stock Inward page ("Confirm & Post in PACT") queues each bill in Supabase si_pact_queue
 // (/api/si-inbox, sql/si_pact_queue.sql). This robot, on the PC that has the PACT Chrome window
-// (start-pact-chrome.bat), takes ONE pending row, posts it in PACT web as a Stock Inward and marks
-// the bill uploaded on the dashboard. Loop: run-si-local.bat (every 15 s).
+// (start-pact-chrome.bat), posts it in PACT web as a Stock Inward and marks the bill uploaded on the
+// dashboard. Owner 2026-12-16: "it needs to open a new Chrome window and post the entry; even if
+// there are 10 users nothing can wait in a queue". So in --watch mode (run-si-local.bat) the robot
+// looks every 2 s and starts EVERY new bill at once, each in its OWN new Chrome window, side by
+// side (up to SI_MAX_PARALLEL, default 10). PACT allows several windows logged in as the same
+// user at the same time (checked live 16 Dec 2026).
 //
 // How it fills PACT: chrome-extension/pact-filler.js (the same code that posted STI-26-27/2851,
 // 2853, 2854 and 2855 on 16 Dec 2026) is run inside a new tab of the PACT Chrome window. That tab
@@ -22,7 +26,8 @@
 //     nothing is saved, Post is not pressed, and the row goes to failed "test run only".
 //   * Requests from the robot's tab to any host other than PACT are blocked.
 //
-// Run:  node --env-file=.env.local si_agent.js --once        (one pending bill, then exit)
+// Run:  node --env-file=.env.local si_agent.js --watch       (normal: runs all day, run-si-local.bat)
+//       node --env-file=.env.local si_agent.js --once        (one pending bill, then exit)
 //       node --env-file=.env.local si_agent.js --status      (queue counts)
 // Env:  SUPABASE_URL, SUPABASE_SERVICE_KEY, PACT_URL, WIP_CHROME_CDP (default http://127.0.0.1:9222)
 
@@ -105,12 +110,27 @@ async function openChrome() {
   throw new Error('PACT Chrome window did not open (start-pact-chrome.bat)');
 }
 
-async function openPactTab() {
+async function openPactTab(slot = 0) {
   const { chromium } = require('playwright');
   const browser = await chromium.connectOverCDP(CDP, { timeout: 60000 });
   const context = browser.contexts()[0];
   if (!context) throw new Error('the PACT Chrome window has no profile open: run start-pact-chrome.bat');
-  const page = await context.newPage();
+  // Its own new Chrome window per bill (several bills run side by side, each in its own window).
+  let page;
+  try {
+    const bcdp = await browser.newBrowserCDPSession();
+    const opened = context.waitForEvent('page', { timeout: 20000 });
+    const { targetId } = await bcdp.send('Target.createTarget', { url: 'about:blank', newWindow: true });
+    page = await opened;
+    try {
+      const { windowId } = await bcdp.send('Browser.getWindowForTarget', { targetId });
+      const n = (slot % 4);
+      await bcdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+      await bcdp.send('Browser.setWindowBounds', { windowId, bounds: { left: 20 + n * 40, top: 10 + n * 30, width: 1480, height: 1000 } });
+    } catch (e) { /* window placement is cosmetic */ }
+  } catch (e) {
+    page = await context.newPage();   // older Chrome: a tab instead of a window
+  }
   await page.setViewportSize({ width: 1440, height: 900 });
   // The window may be behind other windows: make the robot's tab act focused (PACT's grid editor
   // drops typed values in an unfocused page). Changes nothing for other tabs.
@@ -146,11 +166,11 @@ async function loginRemembered(page) {
 }
 
 // ---------------------------------------------------------------- one bill
-async function post(row) {
+async function post(row, slot = 0) {
   const job = { ...row.job, jobId: `si-q${row.id}`, dryRun: !fs.existsSync(ARM_FILE) };
   if (!FILLER) throw new Error('pact-filler.js not found next to the robot');
   await openChrome();
-  const { page } = await openPactTab();
+  const { page } = await openPactTab(slot);
   try {
     await loginRemembered(page);
     await page.addScriptTag({ content: fs.readFileSync(FILLER, 'utf8') });
@@ -164,6 +184,39 @@ async function post(row) {
   }
 }
 
+async function runRow(mine, slot = 0) {
+  const b = (mine.job && mine.job.bill) || {};
+  const tag = `bill ${mine.bill_id} (${b.supplier} / ${b.billNo})`;
+  log(`${tag}: ${(b.items || []).length} line(s), window ${slot + 1}${fs.existsSync(ARM_FILE) ? '' : ' [TEST RUN: no ARM_SI file]'}`);
+  let out;
+  try {
+    out = await post(mine, slot);
+  } catch (e) {
+    const msg = String(e.message || e).split('\n')[0];
+    log(`  ${tag} failed before PACT was filled: ${msg}`);
+    await finish(mine, 'failed', msg + ' (nothing posted)');
+    return 'failed';
+  }
+  const { res, dry } = out;
+  const tail = (res.log || []).join('\n').slice(-3500);
+  (res.log || []).slice(-6).forEach((l) => log(`  ${tag}: ${l}`));
+  if (res.ok && res.posted) {
+    const doc = res.docNo || '';
+    const sure = res.docNoConfirmed !== false;
+    await finish(mine, 'done', sure ? 'posted' : `posted; PACT did not show the number (form said ${res.expectedNo || doc}): check PACT`, { pact_doc: sure ? doc : null, log: tail });
+    await markBillUploaded(mine.bill_id, sure ? doc : '').catch((e) => log('  bill not marked uploaded: ' + e.message));
+    log(`  ${tag} DONE ${doc}`);
+    return 'done';
+  }
+  if (res.ok && dry) {
+    await finish(mine, 'failed', 'test run only (no ARM_SI file on the robot PC): PACT was filled, nothing saved', { log: tail });
+    return 'failed';
+  }
+  await finish(mine, 'failed', res.error || 'PACT stopped', { log: tail });
+  log(`  ${tag} FAILED ${res.error || ''}`);
+  return 'failed';
+}
+
 async function once() {
   if (!SB_URL || !SB_KEY) throw new Error('SUPABASE_URL / SUPABASE_SERVICE_KEY are not set (.env.local)');
   await resetStale();
@@ -171,36 +224,40 @@ async function once() {
   if (!row) return 'idle';
   const mine = await claim(row);
   if (!mine) return 'idle';   // another robot took it
-  const b = (mine.job && mine.job.bill) || {};
-  log(`bill ${mine.bill_id}: ${b.supplier} / ${b.billNo}, ${(b.items || []).length} line(s)${fs.existsSync(ARM_FILE) ? '' : ' [TEST RUN: no ARM_SI file]'}`);
-  let out;
-  try {
-    out = await post(mine);
-  } catch (e) {
-    const msg = String(e.message || e).split('\n')[0];
-    log('  failed before PACT was filled: ' + msg);
-    await finish(mine, 'failed', msg + ' (nothing posted)');
-    return 'failed';
+  return runRow(mine, 0);
+}
+
+// --watch: every 2 s, start every new bill at once, each in its own window (no waiting in line).
+const MAX_PAR = Number(process.env.SI_MAX_PARALLEL || 10);
+async function watch() {
+  if (!SB_URL || !SB_KEY) throw new Error('SUPABASE_URL / SUPABASE_SERVICE_KEY are not set (.env.local)');
+  const running = new Map();   // queue row id -> slot
+  let lastStale = 0;
+  log(`Stock Inward robot watching (every 2 s, up to ${MAX_PAR} bills at once)${fs.existsSync(ARM_FILE) ? '' : ' [TEST RUN: no ARM_SI file]'}`);
+  for (;;) {
+    try {
+      if (Date.now() - lastStale > 60000) { await resetStale(); lastStale = Date.now(); }
+      const free = MAX_PAR - running.size;
+      if (free > 0) {
+        const rows = (await sb('GET', `${QUEUE}?select=*&status=eq.pending&order=id.asc&limit=${free}`)) || [];
+        if (rows.length) await openChrome();
+        for (const row of rows) {
+          if (running.has(row.id)) continue;
+          const mine = await claim(row);
+          if (!mine) continue;
+          const used = new Set(running.values());
+          let slot = 0; while (used.has(slot)) slot++;
+          running.set(mine.id, slot);
+          runRow(mine, slot)
+            .catch((e) => log(`bill ${mine.bill_id}: ${String(e.message || e).split('\n')[0]}`))
+            .finally(() => running.delete(mine.id));
+        }
+      }
+    } catch (e) {
+      log('watch: ' + String(e.message || e).split('\n')[0]);
+    }
+    await sleep(2000);
   }
-  const { res, dry } = out;
-  const tail = (res.log || []).join('\n').slice(-3500);
-  (res.log || []).slice(-12).forEach((l) => log('  pact: ' + l));
-  if (res.ok && res.posted) {
-    const doc = res.docNo || '';
-    const note = res.docNoConfirmed === false ? `posted; PACT did not show the number (form said ${res.expectedNo || doc}): check PACT` : 'posted';
-    await finish(mine, 'done', note, { pact_doc: res.docNoConfirmed === false ? null : doc, log: tail });
-    await markBillUploaded(mine.bill_id, res.docNoConfirmed === false ? '' : doc).catch((e) => log('  bill not marked uploaded: ' + e.message));
-    log(`  DONE ${doc}`);
-    return 'done';
-  }
-  if (res.ok && dry) {
-    await finish(mine, 'failed', 'test run only (no ARM_SI file on the robot PC): PACT was filled, nothing saved', { log: tail });
-    log('  test run finished, nothing saved');
-    return 'failed';
-  }
-  await finish(mine, 'failed', res.error || 'PACT stopped', { log: tail });
-  log('  FAILED ' + (res.error || ''));
-  return 'failed';
 }
 
 async function status() {
@@ -211,7 +268,7 @@ async function status() {
 
 if (require.main === module) {
   const arg = process.argv[2] || '--once';
-  (arg === '--status' ? status() : once())
+  (arg === '--status' ? status() : arg === '--watch' ? watch() : once())
     .then((r) => { if (r && r !== 'idle') log('result: ' + r); process.exit(0); })
     .catch((e) => { log('error: ' + String(e.message || e).split('\n')[0]); process.exit(1); });
 }
