@@ -2668,7 +2668,7 @@ def post_receipt(w, out_dir, log, really, batch=None, pre=None):
                         doc = d2
                         log("PACT: " + band[:200])
                         break
-                if reposted and time.time() - reposted_at > 3 and line_one_empty(w):
+                if reposted and not FAST and time.time() - reposted_at > 3 and line_one_empty(w):
                     # 2026-12-10 Lightsail (DASH-FG-144): after the 2nd Post + Issue-warning Ok PACT saved
                     # the receipt and opened a new blank draft; the robot waited 74 s for a pop-up that
                     # never came -> an empty line 1 after the re-Post means saved: stop waiting
