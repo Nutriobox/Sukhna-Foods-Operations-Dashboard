@@ -1,0 +1,88 @@
+/**
+ * Stock Inward bills -> PACT queue (owner 2026-12-16: "put data in the web app and the web app
+ * posts the entry", same as WIP: no Chrome extension). Table si_pact_queue (sql/si_pact_queue.sql).
+ * The Stock Inward robot (pact-worker/si_agent.js, run-si-local.bat on the PACT PC) takes each
+ * pending row and posts it in PACT web in the PACT Chrome window, then marks the bill uploaded.
+ *
+ *   POST { billId, job }          -> queue the bill (status pending). A bill already in PACT (done)
+ *                                    or being posted (processing) is refused (409).
+ *                                    A failed row is put back to pending with the new job (= Retry).
+ *   GET  ?ids=1,2,3               -> { ok, items: { <billId>: { status, pact_doc, note, attempts, updated_at } } }
+ * Nothing here touches PACT.
+ */
+import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
+
+export const dynamic = "force-dynamic";
+const TABLE = "si_pact_queue";
+const COLS = "bill_id,status,pact_doc,note,attempts,updated_at";
+type Row = { bill_id: number; status: string; pact_doc: string | null; note: string | null; attempts: number; updated_at: string };
+
+const DMY = /^\d{2}\/\d{2}\/\d{4}$/;
+function checkJob(job: any): string | null {
+  const b = job && job.bill;
+  if (!b || typeof b !== "object") return "no bill";
+  if (!b.supplier || !b.supplierCode) return "supplier missing";
+  if (!b.billNo) return "bill number missing";
+  if (!DMY.test(String(b.billDate || ""))) return "bill date must be DD/MM/YYYY";
+  if (!Array.isArray(b.items) || !b.items.length || b.items.length > 60) return "items missing";
+  for (const [i, it] of b.items.entries()) {
+    if (!it || !it.code || !/^L[1-9]$/.test(String(it.unitLevel || ""))) return `line ${i + 1}: product code / unit level missing`;
+    if (!(Number(it.qty) > 0) || !(Number(it.baseQty) > 0)) return `line ${i + 1}: quantity must be more than 0`;
+    if (!DMY.test(String(it.mfgDate || ""))) return `line ${i + 1}: manufactured date must be DD/MM/YYYY`;
+  }
+  return null;
+}
+
+export async function GET(req: Request) {
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  const ids = (new URL(req.url).searchParams.get("ids") || "").split(",").map((x) => parseInt(x, 10)).filter((n) => n > 0).slice(0, 300);
+  if (!ids.length) return json({ ok: true, items: {} });
+  try {
+    const r = await sb(`${TABLE}?select=${COLS}&bill_id=in.(${ids.join(",")})`);
+    if (!r.ok) return json({ ok: false, error: r.status === 404 ? "table_missing" : "unavailable" });
+    const items: Record<string, Omit<Row, "bill_id">> = {};
+    for (const q of (await r.json()) as Row[]) items[q.bill_id] = { status: q.status, pact_doc: q.pact_doc, note: q.note, attempts: q.attempts, updated_at: q.updated_at };
+    return json({ ok: true, items });
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
+
+export async function POST(req: Request) {
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" }, 503);
+  let body: { billId?: unknown; job?: any };
+  try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
+  const billId = Number(body.billId);
+  if (!Number.isInteger(billId) || billId <= 0) return json({ ok: false, error: "bad_bill" }, 400);
+  const bad = checkJob(body.job);
+  if (bad) return json({ ok: false, error: bad }, 400);
+  const job = { ...body.job, dryRun: false };
+  const now = new Date().toISOString();
+  try {
+    const cur = await sb(`${TABLE}?select=${COLS}&bill_id=eq.${billId}`);
+    if (!cur.ok) return json({ ok: false, error: cur.status === 404 ? "table_missing" : "unavailable" }, 503);
+    const rows = (await cur.json()) as Row[];
+    const row = rows[0];
+    if (row && row.status === "done") return json({ ok: false, error: "posted", pact_doc: row.pact_doc }, 409);
+    if (row && row.status === "processing") return json({ ok: false, error: "busy" }, 409);
+    if (row) {
+      // pending (re-sent) or failed (Retry): new job, back to pending. Only from those states.
+      const r = await sb(`${TABLE}?bill_id=eq.${billId}&status=in.(pending,failed)`, {
+        method: "PATCH", headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ job, status: "pending", note: null, updated_at: now, supplier: job.bill.supplier, bill_no: String(job.bill.billNo) }),
+      });
+      const got = r.ok ? ((await r.json()) as Row[]) : [];
+      if (!got.length) return json({ ok: false, error: "busy" }, 409);
+      return json({ ok: true, status: "pending" });
+    }
+    const r = await sb(TABLE, {
+      method: "POST", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ bill_id: billId, ref: `DASH-SI-${billId}`, job, status: "pending", supplier: job.bill.supplier, bill_no: String(job.bill.billNo), updated_at: now }),
+    });
+    if (r.status === 409) return json({ ok: false, error: "busy" }, 409);   // queued at the same moment by another click
+    if (!r.ok) return json({ ok: false, error: "unavailable" }, 503);
+    return json({ ok: true, status: "pending" });
+  } catch {
+    return json({ ok: false, error: "unavailable" }, 503);
+  }
+}
