@@ -394,6 +394,24 @@ def job_code(job_name):
     return codes[0]
 
 
+NAME_LIKE = 0.85
+
+
+def name_like(job, shown):
+    """Pure, tested. As sp_desktop.name_like (2026-12-16 DASH-FG-318: OCR read "ALOO SABJI" as "ALOO SABA"
+    and the run stopped): 1.0 when the first 10 letters are equal, else how alike the first letters are
+    (0..1); another product (Aloo Samosa for Aloo Sabji: 0.71) stays under NAME_LIKE."""
+    import difflib
+    key = lambda s: re.sub(r"[^A-Z0-9]", "", str(s or "").upper()).translate(str.maketrans("OIL", "011"))
+    want, got = key(job), key(re.split(r"\.{2,}|\u2026", str(shown or ""))[0])
+    if want and want[:10] == got[:10]:
+        return 1.0
+    n = min(len(want), len(got), 24)
+    if n < 8 or want[:4] != got[:4]:
+        return 0.0
+    return round(difflib.SequenceMatcher(None, want[:n], got[:n]).ratio(), 3)
+
+
 def search_hit(lines, code, job, header_y):
     """Pure, tested. OCR lines of PACT's Search window -> the one row whose Code is `code` and whose
     (cut-off) Name starts like the job name. Returns the code word box or raises Stop."""
@@ -412,9 +430,7 @@ def search_hit(lines, code, job, header_y):
     if len(hits) != 1:
         raise Stop("Search shows %d rows with code %s (expected 1)" % (len(hits), code))
     wd, name = hits[0]
-    ocrish = lambda s: re.sub(r"[^A-Z0-9]", "", D.norm(s)).translate(str.maketrans("OIL", "011"))[:10]
-    want, got = ocrish(job), ocrish(name)   # OCR reads "AI" as "A1", "O" as "0"
-    if not want or want != got:
+    if name_like(D.norm(job), D.norm(name)) < NAME_LIKE:   # OCR reads "AI" as "A1", "O" as "0"
         raise Stop("Search row %s name %r does not start like the job %r" % (code, name, job))
     return wd
 

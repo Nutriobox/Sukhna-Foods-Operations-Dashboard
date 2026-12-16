@@ -81,6 +81,11 @@ class SearchHit(unittest.TestCase):
 
     def test_wrong_name_or_count_stops(self):
         with self.assertRaises(F.Stop):
+            F.search_hit([self.row(200, "A003933", "ALOO SAMOSA - APNI MANDI (125 GMS/500 GMS)")], "A003933",
+                         "ALOO SABJI - APNI MANDI (1 KG) 15-12-2026 3-batch", 150)       # another product: still a stop
+        self.assertEqual(F.search_hit([self.row(200, "A003933", "ALOO SABA - APNI MANDI (1 KG)... 15/Dec/202i")], "A003933",
+                                      "ALOO SABJI - APNI MANDI (1 KG) 15-12-2026 3-batch", 150)["text"], "A003933")  # DASH-FG-318
+        with self.assertRaises(F.Stop):
             F.search_hit([self.row(200, "A003711", "PIZZA BASE")], "A003711", "SHAHI PANEER GRAVY", 150)
         with self.assertRaises(F.Stop):
             F.search_hit([self.row(200, "A003712", "SHAHI PANEER")], "A003711", "SHAHI PANEER GRAVY", 150)
