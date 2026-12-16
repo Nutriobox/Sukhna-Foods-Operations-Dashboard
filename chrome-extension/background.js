@@ -1,11 +1,13 @@
 // Sukhna PACT Poster: background worker.
-// Receives a Stock Inward job from the dashboard, opens (or reuses) a PACT web
-// tab, waits for the person to be logged in, runs the filler in that tab and
-// sends every step and the final result back to the dashboard tab.
+// Owner 2026-12-16: "open a new Chrome window and post the entry; even with 10 users nothing waits".
+// Each bill sent from the dashboard gets its OWN new PACT window in this Chrome. Several bills can
+// run at the same time, each in its own window (PACT allows several logins of the same user).
+// In the window: log in with PACT's remembered login (Remember me) if needed, run the filler, post,
+// report every step and the result back to the dashboard tab, then close the window (a window
+// where PACT stopped is left open so the person can see why).
 
-const PACT_HOME = 'http://140.245.255.130:8443/PACTALLUSUREWEB/#/home';
-const PACT_MATCH = 'http://140.245.255.130:8443/PACTALLUSUREWEB/*';
-let busy = null; // { jobId, dashTabId }
+const PACT_URL = 'http://140.245.255.130:8443/PACTALLUSUREWEB/';
+const jobs = new Map(); // jobId -> { dashTabId, tabId, windowId }
 
 function tell(dashTabId, status) {
   if (dashTabId == null) return;
@@ -13,21 +15,30 @@ function tell(dashTabId, status) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function findOrOpenPact() {
-  const tabs = await chrome.tabs.query({ url: PACT_MATCH });
-  if (tabs.length) return tabs[0];
-  return chrome.tabs.create({ url: PACT_HOME, active: true });
-}
 async function pageState(tabId) {
   const [r] = await chrome.scripting.executeScript({
     target: { tabId },
-    func: () => ({
-      hash: location.hash,
-      login: /#\/login/i.test(location.hash),
-      ready: !!document.querySelector('.PACTTabItemTitle'),
-    }),
+    func: () => {
+      const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+      const user = document.querySelector('#txtUserName');
+      const pass = document.querySelector('#txtPassword');
+      return {
+        login: /#\/login/i.test(location.hash) || vis(user),
+        ready: !!document.querySelector('.PACTTabItemTitle'),
+        filled: !!(user && user.value.trim() && pass && pass.value),
+      };
+    },
   });
   return r.result;
+}
+async function pressLogin(tabId) {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => {
+      const b = [...document.querySelectorAll('button')].find((x) => /^\s*log\s*in\s*$/i.test(x.innerText || '') && x.getBoundingClientRect().width > 0);
+      if (b) b.click();
+    },
+  });
 }
 
 async function runJob(job, dashTabId) {
@@ -36,62 +47,71 @@ async function runJob(job, dashTabId) {
   if (key && !job.dryRun) {
     const { posted = {} } = await chrome.storage.local.get('posted');
     if (posted[key] && !job.force) {
-      send('failed', `Already posted from this PC on ${new Date(posted[key].at).toLocaleString('en-IN')} as ${posted[key].docNo}. Not sent again.`, { docNo: posted[key].docNo, duplicate: true });
+      send('failed', `Already posted from this Chrome on ${new Date(posted[key].at).toLocaleString('en-IN')} as ${posted[key].docNo}. Not sent again.`, { docNo: posted[key].docNo, duplicate: true });
       return;
     }
   }
-  let tab = await findOrOpenPact();
-  await chrome.tabs.update(tab.id, { active: true });
-  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
-  send('running', 'Opening PACT…');
+  // a new PACT window for this bill
+  const n = jobs.size;
+  const win = await chrome.windows.create({ url: PACT_URL, focused: true, type: 'normal', width: 1400, height: 900, left: 30 + (n % 4) * 40, top: 20 + (n % 4) * 30 });
+  const tabId = win.tabs[0].id;
+  const rec = jobs.get(job.jobId); if (rec) { rec.tabId = tabId; rec.windowId = win.id; }
+  send('running', 'Opening a PACT window…');
 
-  // wait for the page to load and for a logged-in session (up to 3 minutes)
+  // logged in? PACT keeps each login per window; "Remember me" fills it, we press Log in.
   const t0 = Date.now();
-  let asked = false;
+  let pressed = 0, asked = false;
   for (;;) {
-    tab = await chrome.tabs.get(tab.id);
-    if (tab.status === 'complete') {
-      let st = null;
-      try { st = await pageState(tab.id); } catch (e) { st = null; }
-      if (st && st.ready && !st.login) break;
-      if (st && st.login && !asked) { asked = true; send('login', 'Please log in to PACT in the tab that just opened. Posting continues by itself after login.'); }
-    }
-    if (Date.now() - t0 > 180000) { send('failed', 'PACT was not logged in within 3 minutes. Log in, then press Push again.'); return; }
-    await sleep(1500);
+    await sleep(1000);
+    let tab; try { tab = await chrome.tabs.get(tabId); } catch (e) { send('failed', 'The PACT window was closed before posting. Nothing was posted.'); return; }
+    if (tab.status !== 'complete') continue;
+    let st = null;
+    try { st = await pageState(tabId); } catch (e) { st = null; }
+    if (!st) continue;
+    if (st.ready && !st.login) break;
+    if (st.login && st.filled && pressed < 2 && Date.now() - t0 > 1500 * (pressed + 1)) { pressed++; send('running', 'Logging in to PACT…'); await pressLogin(tabId); await sleep(2500); continue; }
+    if (st.login && !asked && Date.now() - t0 > 6000) { asked = true; send('login', 'Please log in to PACT in the window that just opened (tick Remember me). Posting continues by itself after login.'); }
+    if (Date.now() - t0 > 180000) { send('failed', 'PACT was not logged in within 3 minutes. Nothing was posted.'); return; }
   }
-  await sleep(1500);
+  await sleep(1200);
   send('running', job.dryRun ? 'Filling Stock Inward (dry run, nothing will be saved)…' : 'Filling Stock Inward…');
 
-  await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: 'MAIN', files: ['pact-filler.js'] });
+  await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', files: ['pact-filler.js'] });
   const [res] = await chrome.scripting.executeScript({
-    target: { tabId: tab.id }, world: 'MAIN',
+    target: { tabId }, world: 'MAIN',
     func: (j) => sukhnaFillStockInward(j), // eslint-disable-line no-undef
     args: [job],
   });
-  const out = (res && res.result) || { ok: false, error: 'no result from the PACT tab' };
+  const out = (res && res.result) || { ok: false, error: 'no result from the PACT window' };
   if (out.ok && out.posted && key) {
     const { posted = {} } = await chrome.storage.local.get('posted');
     posted[key] = { docNo: out.docNo, at: Date.now(), jobId: job.jobId };
     await chrome.storage.local.set({ posted });
   }
-  if (out.ok) send('done', out.dryRun ? 'Dry run OK: everything filled in PACT, nothing saved.' : (out.docNoConfirmed === false ? `Posted in PACT. PACT did not show the number (form said ${out.docNo}); check PACT's list.` : `Posted in PACT as ${out.docNo}.`), { docNo: out.docNo, docNoConfirmed: out.docNoConfirmed !== false, posted: !!out.posted, dryRun: !!out.dryRun, summary: out.summary, log: out.log });
-  else send('failed', out.error === 'LOGIN_REQUIRED' ? 'PACT is not logged in. Log in and press Push again.' : out.error, { log: out.log });
-  // bring the dashboard back to the front
+  if (out.ok) {
+    send('done', out.dryRun ? 'Dry run OK: everything filled in PACT, nothing saved.' : (out.docNoConfirmed === false ? `Posted in PACT. PACT did not show the number (form said ${out.docNo}); check PACT's list.` : `Posted in PACT as ${out.docNo}.`), { docNo: out.docNo, docNoConfirmed: out.docNoConfirmed !== false, posted: !!out.posted, dryRun: !!out.dryRun, summary: out.summary, log: out.log });
+    await sleep(2500);
+    chrome.windows.remove(win.id).catch(() => {});   // done: close this bill's window
+  } else {
+    send('failed', (out.error === 'LOGIN_REQUIRED' ? 'PACT is not logged in.' : out.error) + ' (the PACT window is left open so you can see it)', { log: out.log });
+  }
   if (dashTabId != null) chrome.tabs.update(dashTabId, { active: true }).catch(() => {});
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === 'post') {
-    if (busy) { sendResponse({ state: 'failed', message: 'Another entry is being posted right now. Wait for it to finish.' }); return; }
     const job = msg.job;
-    busy = { jobId: job.jobId, dashTabId: sender.tab ? sender.tab.id : null };
-    sendResponse({ state: 'queued', message: 'Sent to PACT…' });
-    runJob(job, busy.dashTabId)
-      .catch((e) => tell(busy && busy.dashTabId, { jobId: job.jobId, state: 'failed', message: 'Extension error: ' + (e && e.message ? e.message : e) }))
-      .finally(() => { busy = null; });
+    if (jobs.has(job.jobId)) { sendResponse({ state: 'failed', message: 'This bill is already being posted.' }); return; }
+    const dashTabId = sender.tab ? sender.tab.id : null;
+    jobs.set(job.jobId, { dashTabId });
+    sendResponse({ state: 'queued', message: 'Opening PACT…' });
+    runJob(job, dashTabId)
+      .catch((e) => tell(dashTabId, { jobId: job.jobId, state: 'failed', message: 'Extension error: ' + (e && e.message ? e.message : e) }))
+      .finally(() => jobs.delete(job.jobId));
     return;
   }
-  if (msg && msg.type === 'step' && busy) {
-    tell(busy.dashTabId, { jobId: msg.step.jobId, state: msg.step.done ? 'stepdone' : 'running', message: msg.step.text, ms: msg.step.ms });
+  if (msg && msg.type === 'step' && msg.step) {
+    const rec = jobs.get(msg.step.jobId);
+    if (rec) tell(rec.dashTabId, { jobId: msg.step.jobId, state: msg.step.done ? 'stepdone' : 'running', message: msg.step.text, ms: msg.step.ms });
   }
 });
