@@ -96,7 +96,7 @@ async function claim(row) {
 }
 async function finish(row, status, note, extra = {}) {
   if (ROBOT_TOKEN) {
-    await rpc('si_robot_finish', { p_id: row.id, p_status: status, p_note: String(note || '').slice(0, 400), p_doc: extra.pact_doc || '', p_log: extra.log || '' });
+    await rpc('si_robot_finish', { p_id: row.id, p_status: status, p_note: String(note || '').slice(0, 400), p_doc: extra.pact_doc || '', p_log: extra.log || '', p_batches: extra.batches || null });
     return;
   }
   await sb('PATCH', `${QUEUE}?id=eq.${row.id}&status=eq.processing`,
@@ -245,7 +245,7 @@ async function runRow(mine, slot = 0) {
   if (res.ok && res.posted) {
     const doc = res.docNo || '';
     const sure = res.docNoConfirmed !== false;
-    await finish(mine, 'done', sure ? 'posted' : `posted; PACT did not show the number (form said ${res.expectedNo || doc}): check PACT`, { pact_doc: sure ? doc : null, log: tail });
+    await finish(mine, 'done', sure ? 'posted' : `posted; PACT did not show the number (form said ${res.expectedNo || doc}): check PACT`, { pact_doc: sure ? doc : null, log: tail, batches: res.batches || null });
     await markBillUploaded(mine.bill_id, sure ? doc : '').catch((e) => log('  bill not marked uploaded: ' + e.message));
     log(`  ${tag} DONE ${doc}`);
     return 'done';
@@ -289,8 +289,17 @@ async function watch() {
   const running = new Map();   // queue row id -> slot
   let lastStale = 0;
   log(`Stock Inward robot watching (every 2 s, up to ${MAX_PAR} bills at once)${fs.existsSync(ARM_FILE) ? '' : ' [TEST RUN: no ARM_SI file]'}`);
+  // Self-update: when si_agent.js, si-filler.js or the settings file changes, finish the bills in hand
+  // and exit; run-si-local.bat starts the new version 5 s later. Same after repeated "bad robot token".
+  const watched = ['si_agent.js', 'si-filler.js', 'si-robot-settings.json'].map((f) => path.join(HERE, f));
+  const stamp = () => watched.map((f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } }).join('|');
+  const startStamp = stamp();
+  let authFails = 0, restarting = false;
   for (;;) {
+    if (!restarting && stamp() !== startStamp) { restarting = true; log('robot files changed: restarting after the bills in hand'); }
+    if (restarting && running.size === 0) { log('restarting now'); process.exit(0); }
     try {
+      if (restarting) { await sleep(1000); continue; }
       await heartbeat(running.size);
       if (!ROBOT_TOKEN && Date.now() - lastStale > 60000) { await resetStale(); lastStale = Date.now(); }
       const free = MAX_PAR - running.size;
@@ -320,8 +329,11 @@ async function watch() {
             .finally(() => running.delete(mine.id));
         }
       }
+      authFails = 0;
     } catch (e) {
-      log('watch: ' + String(e.message || e).split('\n')[0]);
+      const m = String(e.message || e).split('\n')[0];
+      log('watch: ' + m);
+      if (/bad robot token/.test(m) && ++authFails >= 15 && running.size === 0) { log('robot token refused 15 times: exiting so the new settings are loaded'); process.exit(0); }
     }
     await sleep(2000);
   }

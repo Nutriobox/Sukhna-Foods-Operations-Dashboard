@@ -1027,6 +1027,19 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     };
   }
 
+  // After PACT confirms: keep each line's PACT batch on the bill and print the 50 x 50 stickers in THIS
+  // Chrome (window.print, like the WIP page prints its slip). Then the bill is marked uploaded.
+  function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string }[] | null | undefined) {
+    const byLine = new Map((batches || []).map((x) => [Number(x.line), x]));
+    const items = b.items.map((it, i) => {
+      const x = byLine.get(i + 1);
+      return { ...it, ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}) };
+    });
+    try { items.forEach((it, i) => patchItem(b.id, i, { pactDocNo: it.pactDocNo, pactBatch: it.pactBatch, pactMfg: it.pactMfg, pactExp: it.pactExp })); } catch { /* ignore */ }
+    const counts = items.map((it) => { const r = labelRowFor(it); return r.ok && r.labels ? (r.labels as number) : 1; });
+    setTimeout(() => printSiStickers({ ...b, items }, counts, () => setTimeout(onConfirm, 400)), 600);
+  }
+
   async function doPush() {
     if (!canConfirm || pushing) return;
     setPushErr(""); setPushDone(""); setPushSteps([]);
@@ -1042,9 +1055,8 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
       const took = elapsed(t0);
       if (fin.state === "done" && fin.posted) {
         const sure = fin.docNoConfirmed !== false && !!fin.docNo;
-        setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took})` : `Posted in PACT in ${took}. PACT did not show the voucher number; see PACT's Stock Inward list.`);
-        try { if (sure) b.items.forEach((_, i) => patchItem(b.id, i, { pactDocNo: fin.docNo || "" })); } catch { /* ignore */ }
-        setTimeout(onConfirm, 2500);
+        setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}). Printing stickers\u2026` : `Posted in PACT in ${took}. PACT did not show the voucher number; see PACT's Stock Inward list.`);
+        afterPosted(sure ? fin.docNo || "" : "", (fin as unknown as { batches?: { line: number; batch: string; mfg: string; exp: string }[] }).batches);
         return;
       }
       setPushErr(`Not posted (after ${took}): ` + fin.message);
@@ -1069,7 +1081,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const until = Date.now() + 8 * 60 * 1000;
     while (pollRef.current === my && Date.now() < until) {
       await new Promise((res) => setTimeout(res, 2000));
-      let q: { status?: string; pact_doc?: string | null; note?: string | null } | undefined;
+      let q: { status?: string; pact_doc?: string | null; note?: string | null; batches?: { line: number; batch: string; mfg: string; exp: string }[] } | undefined;
       let robot: { age_s: number; host: string; armed: boolean } | null = null;
       try { const d = await (await fetch(`/api/si-inbox?ids=${b.id}`, { cache: "no-store" })).json(); q = (d.items || {})[b.id]; robot = d.robot || null; } catch { continue; }
       if (!q) continue;
@@ -1082,9 +1094,8 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
         setPushing(false);
         const doc = q.pact_doc || "";
         const took = elapsed(t0);
-        setPushDone(doc ? `Posted in PACT as Stock Inward ${doc} (took ${took})` : `Posted in PACT in ${took}. ${q.note || ""}`);
-        try { if (doc) b.items.forEach((_, i) => patchItem(b.id, i, { pactDocNo: doc })); } catch { /* ignore */ }
-        setTimeout(onConfirm, 2500);
+        setPushDone(doc ? `Posted in PACT as Stock Inward ${doc} (took ${took}). Printing stickers\u2026` : `Posted in PACT in ${took}. ${q.note || ""}`);
+        afterPosted(doc, (q as { batches?: { line: number; batch: string; mfg: string; exp: string }[] }).batches);
         return;
       } else if (q.status === "failed") {
         setPushing(false);
@@ -1293,14 +1304,13 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   );
 }
 
-function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boolean; onClose: () => void; onPrinted: (id: number) => void }) {
-  // Per-item label data, with the invoice qty auto-converted into the PACT
-  // packaging unit (same convFactor logic as the Upload to PACT modal).
-  const rows = useMemo(() => b.items.map((it) => {
+// Labels for one bill line (shared by the Print labels window and the 50 x 50 sticker print):
+// No. of labels = ceil(total material in L1 / packing size of the product's print level).
+function labelRowFor(it: Item) {
     const l = resolveLine(it);
     // Use the product / purchase unit the user fixed in the Upload-to-PACT modal
     // (saved on the item), falling back to the auto-match.
-    const prod = (it.pactProduct ? productByName(it.pactProduct) : null) || productByName(l.product) || matchProduct(l.billName).product;
+    const prod = (it.pactCode ? productByCode(it.pactCode) : null) || (it.pactProduct ? productByName(it.pactProduct) : null) || productByName(l.product) || matchProduct(l.billName).product;
     const levelKeys = Object.keys(prod.levels);
     const level = prod.printLevel && prod.levels[prod.printLevel] ? prod.printLevel : (levelKeys[0] || "");
     const lvl = prod.levels[level];
@@ -1332,7 +1342,12 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
       : null;
     const purchaseQty = ok ? qtyInUnit : null;
     return { product: prod.name, ok, purchaseUnit: ok ? (masterUnit as string) : "", purchaseQty, pkgUom, pkgSize: packYnum != null ? String(packYnum) : "", l1, labels };
-  }), [b]);
+}
+
+function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boolean; onClose: () => void; onPrinted: (id: number) => void }) {
+  // Per-item label data, with the invoice qty auto-converted into the PACT
+  // packaging unit (same convFactor logic as the Upload to PACT modal).
+  const rows = useMemo(() => b.items.map((it) => labelRowFor(it)), [b]);
   const anyReview = rows.some((r) => !r.ok);
   const [counts, setCounts] = useState<Record<number, number | "">>(() =>
     Object.fromEntries(rows.map((r, i) => [i, r.ok ? (r.labels as number) : ""])));
@@ -1375,8 +1390,8 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
           <span className={"pstatus " + (anyReview ? "bad" : "ok")}>{anyReview ? <><Icon n="alert" size={16} />A product's purchase unit is in review — fix it in Upload to PACT before printing</> : printed ? <><Icon n="check" size={16} />Already printed · {totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</> : <><Icon n="printer" size={16} />{totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</>}</span>
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button>
           {printed
-            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} disabled title="These labels have already been printed"><Icon n="check" size={14} />Printed</button>
-            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={anyReview} title={anyReview ? "Resolve the purchase unit(s) in review first" : ""} onClick={() => { if (!anyReview) onPrinted(b.id); }}><Icon n="printer" size={14} />Print labels</button>}
+            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} title="Already printed: click to print the stickers again" onClick={() => printSiStickers(b, rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)))}><Icon n="printer" size={14} />Printed · Reprint</button>
+            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={anyReview} title={anyReview ? "Resolve the purchase unit(s) in review first" : ""} onClick={() => { if (anyReview) return; printSiStickers(b, rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)), () => onPrinted(b.id)); }}><Icon n="printer" size={14} />Print 50×50 stickers</button>}
         </div>
       </div>
     </div>
@@ -3480,4 +3495,67 @@ function OnScreenKeyboard() {
     </div>,
     document.body
   );
+}
+
+
+/* ---- 50 x 50 mm Stock Inward stickers (owner 2026-12-16) ----
+   Printed by THIS page in the user's own Chrome with window.print(), exactly like the WIP page prints its
+   slip: no extension, any laptop. Chrome keeps the printer you chose last time (pick the sticker printer
+   once, paper 50 x 50 mm, margins None). One sticker per pack: product, PACT code, PACT batch number as a
+   Code 128 barcode, Mfg / Exp, pack size, party and the STI voucher. */
+const C128 = ["212222","222122","222221","121223","121322","131222","122213","122312","132212","221213","221312","231212","112232","122132","122231","113222","123122","123221","223211","221132","221231","213212","223112","312131","311222","321122","321221","312212","322112","322211","212123","212321","232121","111323","131123","131321","112313","132113","132311","211313","231113","231311","112133","112331","132131","113123","113321","133121","313121","211331","231131","213113","213311","213131","311123","311321","331121","312113","312311","332111","314111","221411","431111","111224","111422","121124","121421","141122","141221","112214","112412","122114","122411","142112","142211","241211","221114","413111","241112","134111","111242","121142","121241","114212","124112","124211","411212","421112","421211","212141","214121","412121","111143","111341","131141","114113","114311","411113","411311","113141","114131","311141","411131","211412","211214","211232","2331112"];
+function code128Svg(text: string, heightMm = 9): string {
+  const vals: number[] = [104];   // Start B
+  for (const ch of text) { const c = ch.charCodeAt(0); vals.push(c >= 32 && c <= 126 ? c - 32 : 0); }
+  let sum = vals[0]; for (let i = 1; i < vals.length; i++) sum += vals[i] * i;
+  vals.push(sum % 103); vals.push(106);
+  const pattern = vals.map((v) => C128[v]).join("");
+  let x = 10, rects = "";   // 10-module quiet zone
+  for (let i = 0; i < pattern.length; i++) { const w = +pattern[i]; if (i % 2 === 0) rects += `<rect x="${x}" y="0" width="${w}" height="10"/>`; x += w; }
+  const total = x + 10;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} 10" preserveAspectRatio="none" style="width:46mm;height:${heightMm}mm;display:block">${rects}</svg>`;
+}
+function printSiStickers(b: Bill, counts: number[], after?: () => void) {
+  const esc = (t: unknown) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c] as string));
+  const pages: string[] = [];
+  b.items.forEach((it, i) => {
+    const n = Math.max(0, Math.min(500, Math.floor(counts[i] || 0)));
+    if (!n) return;
+    const r = labelRowFor(it);
+    const code = it.pactCode || (productByName(it.pactProduct || "")?.code ?? "");
+    const batch = it.pactBatch || "";
+    const pack = r.pkgSize && r.pkgUom ? `${r.pkgUom}` : "";
+    for (let k = 1; k <= n; k++) pages.push(
+      `<div class="sis">` +
+      `<div class="sis-n">${esc(r.product)}</div>` +
+      `<div class="sis-r"><b>${esc(code)}</b><span>${k}/${n}</span></div>` +
+      (batch ? code128Svg(batch) + `<div class="sis-b">${esc(batch)}</div>` : `<div class="sis-b">batch: not posted yet</div>`) +
+      `<div class="sis-r"><span>Mfg ${esc(it.pactMfg || "")}</span><span>Exp ${esc(it.pactExp || "")}</span></div>` +
+      `<div class="sis-r"><span>${esc(pack)}</span><span>${esc(it.pactDocNo || "")}</span></div>` +
+      `<div class="sis-p">${esc(b.vendor)} \u00b7 ${esc(b.invoice)}</div>` +
+      `</div>`);
+  });
+  if (!pages.length) { if (after) after(); return; }
+  const css = document.createElement("style");
+  css.id = "siStickerCss";
+  css.textContent = `@page{size:50mm 50mm;margin:0}
+    #siStickers{display:none}
+    @media print{body.sismode>*:not(#siStickers){display:none!important}body.sismode #siStickers{display:block}
+      html,body{margin:0;padding:0;background:#fff}
+      .sis{width:50mm;height:50mm;box-sizing:border-box;padding:2mm 2mm 1.5mm;page-break-after:always;break-after:page;overflow:hidden;font-family:Arial,Helvetica,sans-serif;color:#000;display:flex;flex-direction:column;gap:.6mm}
+      .sis:last-child{page-break-after:auto;break-after:auto}
+      .sis-n{font-size:9pt;font-weight:700;line-height:1.1;max-height:8mm;overflow:hidden}
+      .sis-r{display:flex;justify-content:space-between;font-size:7pt;line-height:1.15}
+      .sis-b{font-size:8pt;font-weight:700;text-align:center;letter-spacing:.2px}
+      .sis-p{font-size:6pt;line-height:1.1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}}`;
+  document.head.appendChild(css);
+  let el = document.getElementById("siStickers");
+  if (!el) { el = document.createElement("div"); el.id = "siStickers"; document.body.appendChild(el); }
+  el.innerHTML = pages.join("");
+  document.body.classList.add("sismode");
+  let fired = false;
+  const done = () => { if (fired) return; fired = true; document.body.classList.remove("sismode"); window.removeEventListener("afterprint", done); css.remove(); if (el) el.innerHTML = ""; if (after) after(); };
+  window.addEventListener("afterprint", done);
+  window.print();   // Chrome: blocks until the print dialog closes, then afterprint fires
+  setTimeout(done, 1500);
 }

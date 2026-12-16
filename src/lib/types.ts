@@ -13,7 +13,10 @@ export type Item = {
   pactUnit?: string;    // purchase unit chosen in the Upload-to-PACT modal (overrides auto-match)
   pactCode?: string;    // PACT product code chosen with "Add bill" (names are not unique in PACT)
   mfg?: string;         // manufactured date (YYYY-MM-DD) entered with "Add bill"
-  pactDocNo?: string;   // PACT Stock Inward voucher this line was posted in
+  pactDocNo?: string;
+  pactBatch?: string;   // PACT batch number made at posting (for the 50 x 50 stickers)
+  pactMfg?: string;     // DD/MM/YYYY
+  pactExp?: string;     // DD/MM/YYYY   // PACT Stock Inward voucher this line was posted in
 };
 
 export type Charge = { label: string; amount: number };
