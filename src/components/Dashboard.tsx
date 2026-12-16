@@ -2753,7 +2753,9 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload }: { nextId: numb
   const dup = supRec && billNo.trim() && existing.some((x) => x.vendor.trim().toLowerCase() === supRec.name.toLowerCase() && x.invoice.trim().toLowerCase() === billNo.trim().toLowerCase());
   if (dup) headErrs.push("This party already has a bill with this number in the inbox.");
   const seen = new Set<string>();
-  rows.forEach((r, i) => { const k = r.product + "|" + r.mfg; if (r.product && seen.has(k)) rowInfo[i].errs.push("same product and date twice — merge the lines"); seen.add(k); });
+  // Owner 2026-12-16: the same product may be on several lines when the unit level or the manufactured
+  // date differs (each line is its own PACT line + batch). Only an exact repeat is refused.
+  rows.forEach((r, i) => { const k = r.product + "|" + r.level + "|" + r.mfg; if (r.product && r.level && seen.has(k)) rowInfo[i].errs.push("same product, unit level and manufactured date twice — merge the quantities into one line"); seen.add(k); });
   const ok = headErrs.length === 0 && rowInfo.every((x) => x.errs.length === 0) && rows.length > 0;
 
   function build(): Bill {
