@@ -484,7 +484,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                               })()}
                               {siQ[b.id] && siQ[b.id].status !== "done"
                                 ? <span className="upfrac" title={siQ[b.id].note || ""} style={siQ[b.id].status === "failed" ? { color: "#b42318" } : undefined}>
-                                    {siQ[b.id].status === "pending" ? "In PACT queue" : siQ[b.id].status === "processing" ? "Posting in PACT\u2026" : "PACT: not posted (open to retry)"}
+                                    {siQ[b.id].status === "pending" ? "Sending to PACT\u2026" : siQ[b.id].status === "processing" ? "Posting in PACT\u2026" : "PACT: not posted (open to retry)"}
                                   </span>
                                 : siQ[b.id] && siQ[b.id].status === "done"
                                   ? <span className="upfrac">Posted {siQ[b.id].pact_doc || ""} (refresh)</span>
@@ -985,20 +985,21 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
       setPushing(false);
       setPushErr(r.error === "posted" ? `Already in PACT${r.pact_doc ? " as " + r.pact_doc : ""}; not sent again.`
         : r.error === "busy" ? "The PACT robot is posting this bill right now. Wait a minute and reopen it."
-        : r.error === "table_missing" ? "The PACT queue table is not set up yet (sql/si_pact_queue.sql)."
-        : "Could not send to the PACT queue: " + (r.error || "unknown error"));
+        : r.error === "table_missing" ? "Posting is not set up yet: the si_pact_queue table is missing in Supabase (sql/si_pact_queue.sql)."
+        : "Could not send to PACT: " + (r.error || "unknown error"));
       return;
     }
-    say("Sent to the PACT robot. It posts within about a minute; you can close this window.");
+    say("Opening a PACT window to post it\u2026");
+    const sentAt = Date.now();
     const my = ++pollRef.current;
     const until = Date.now() + 8 * 60 * 1000;
     while (pollRef.current === my && Date.now() < until) {
-      await new Promise((res) => setTimeout(res, 3000));
+      await new Promise((res) => setTimeout(res, 2000));
       let q: { status?: string; pact_doc?: string | null; note?: string | null } | undefined;
       try { q = ((await (await fetch(`/api/si-inbox?ids=${b.id}`, { cache: "no-store" })).json()).items || {})[b.id]; } catch { continue; }
       if (!q) continue;
-      if (q.status === "pending") say("Waiting for the PACT robot\u2026");
-      else if (q.status === "processing") say("The robot is posting it in PACT\u2026");
+      if (q.status === "pending") say(Date.now() - sentAt > 20000 ? "No PACT window has opened yet. Is the Stock Inward robot (run-si-local.bat) running on the PACT PC? It will post as soon as it runs." : "Opening a PACT window to post it\u2026");
+      else if (q.status === "processing") say("Posting in PACT now (its own PACT window)\u2026");
       else if (q.status === "done") {
         setPushing(false);
         const doc = q.pact_doc || "";
@@ -1012,7 +1013,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
         return;
       }
     }
-    if (pollRef.current === my) { setPushing(false); say("Still in the PACT queue. Is the Stock Inward robot (run-si-local.bat) running on the PACT PC? The bill will be posted when it runs."); }
+    if (pollRef.current === my) { setPushing(false); say("Not posted yet. Is the Stock Inward robot (run-si-local.bat) running on the PACT PC? The bill will be posted as soon as it runs."); }
   }
 
   return (
@@ -2817,7 +2818,7 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload }: { nextId: numb
 const FLOW_ARCH: string[] = [
   "1) A supplier bill arrives and AI reads it into line items, which land in the Invoice Inbox (stored in our database).",
   "2) You open Upload to PACT, confirm the party, products, units, quantities and manufactured dates, then click Confirm & Push.",
-  "3) The bill goes into the PACT queue. The Stock Inward robot on the PACT PC (run-si-local.bat, like the WIP robot) takes it and opens PACT web in a tab of the PACT Chrome window.",
+  "3) Within about 2 seconds the Stock Inward robot on the PACT PC (run-si-local.bat, like the WIP robot) opens a new PACT Chrome window for this bill. Several bills post at the same time, each in its own window.",
   "4) In that tab it opens Flows > Stock Inward and fills the supplier, bill and every line (product by code, unit level, quantity, batch) exactly as a person would. You can watch it.",
   "5) It presses Post once, waits for PACT to confirm, and marks the bill Uploaded with the STI voucher number (or shows PACT's own error message, with Retry).",
 ];
@@ -2884,7 +2885,7 @@ const FLOW_STEPS: { n: number; dash: { t: string; d: string }; pact: { t: string
   },
   {
     n: 7,
-    dash: { t: 'Click "Confirm & Post in PACT"', d: "The bill goes into the PACT queue. The Stock Inward robot on the PACT PC (run-si-local.bat, like the WIP robot) posts it in the PACT Chrome window and marks the bill Uploaded with its STI number." },
+    dash: { t: 'Click "Confirm & Post in PACT"', d: "A new PACT Chrome window opens on the PACT PC (Stock Inward robot, run-si-local.bat, like WIP) and posts this bill; several users can post at once. The bill is marked Uploaded with its STI number." },
     pact: { t: "Login → Stock Inward → Post", d: 'Playwright logs in (button labelled "Select"), opens Flows → Stock Inward, sets the location (Factory), fills vendor, bill no and bill date, adds the products and batches, then clicks Post.' },
     how: "How it works: the dashboard puts the bill in the si_pact_queue table (/api/si-inbox). The Stock Inward robot (pact-worker/si_agent.js, loop run-si-local.bat) opens a tab in the PACT Chrome window with the remembered PACT login and runs pact-filler.js inside that page: supplier picked by exact name and checked against its code, product picked by PACT code and its name read back, unit level, Approve Qty, then the Generate Batch Numbers box (manufactured date; PACT fills expiry). Any PACT Error! box stops the run with PACT's own message.",
     notes: [
