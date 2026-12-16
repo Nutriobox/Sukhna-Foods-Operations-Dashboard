@@ -664,6 +664,14 @@ class OwnReceiptOcr(unittest.TestCase):
         self.assertFalse(F.ours_by_ocr(L, {"code": "FG0640", "lot": "F2B042/16122601"}))
 
 
+    def test_slash_dropped_or_read_as_i(self):
+        want = {"code": "FG0668", "lot": "FN0668/16122601"}
+        self.assertTrue(F.ours_by_ocr([{"text": "FG0668 FN066816122601", "words": []}], want))
+        self.assertTrue(F.ours_by_ocr([{"text": "FG0668 FN0668I16122601", "words": []}], want))
+        self.assertTrue(F.ours_by_ocr([{"text": "FG0668 FN0668 / 16122601", "words": []}], want))
+        self.assertFalse(F.ours_by_ocr([{"text": "FG0668 FN0668/16122602", "words": []}], want))
+
+
 class FastFlow(unittest.TestCase):
     """Owner 2026-12-15: FG enters by one OCR of the form, nothing of line 1 read back."""
     FORM = [ln(wd("[Draft]", 331, 154)), ln(wd("Doc", 417, 199), wd("No", 445, 199), wd("*", 470, 199)),

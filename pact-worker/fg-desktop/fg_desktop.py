@@ -3627,9 +3627,16 @@ def grid_band(w):
 def ours_by_ocr(lines, want):
     """Pure, tested. One OCR of a posted receipt's form -> True only when both our item code and our lot
     number are read on it (I/L/O mix-ups allowed). Anything else -> False: the exact line-1 read decides."""
-    words = [lot_key(wd.get("text")) for l in lines or [] for wd in l.get("words", [])]
-    words += [lot_key(l.get("text")) for l in lines or []]
-    code, lot = lot_key(want.get("code")), lot_key(want.get("lot"))
+    # 2026-12-16 DASH-FG-376: OCR reads the lot's "/" in many ways (I, 1, dropped): compare letters and digits only
+    bare = lambda t: re.sub(r"[^A-Z0-9]", "", lot_key(t))
+    words = [bare(wd.get("text")) for l in lines or [] for wd in l.get("words", [])]
+    words += [bare(l.get("text")) for l in lines or []]
+    code, lot = bare(want.get("code")), bare(want.get("lot"))
+    if "/" in str(want.get("lot") or ""):
+        a, b = str(want["lot"]).split("/", 1)
+        alt = bare(a) + "1" + bare(b)   # "/" read as I -> 1
+        if any(alt in t for t in words):
+            lot = alt
     if not code or not lot:
         return False
     return any(code in t for t in words) and any(lot in t for t in words)
@@ -3644,7 +3651,7 @@ def find_own_receipt(w, guess, want, log):
     if FAST:
         # owner 2026-12-16 "sticker within 1 minute": one walk of PACT's controls finds the Doc No box,
         # Previous, Next and Barcode together (four separate walks took most of the ~50 s before Barcode)
-        found = {}
+        found, t0 = {}, time.time()
         for d in w.descendants():
             try:
                 ei = d.element_info
@@ -3657,6 +3664,7 @@ def find_own_receipt(w, guess, want, log):
             except Exception:
                 continue
         BARCODE_BTN[:] = [found.get("Barcode")]
+        log("receipt check: PACT controls found in %.1f s" % (time.time() - t0))
         vno, prev, nxt = found.get("txtVoucherNo"), found.get("btnPrev"), found.get("btnNext")
     else:
         vno = D.by_id(w, "txtVoucherNo", "Edit")
@@ -3689,7 +3697,11 @@ def find_own_receipt(w, guess, want, log):
         raise Stop("receipt %s not reached with Previous" % guess)
     looked = []
     for _ in range(OWN_LOOK):
-        if FAST and ours_by_ocr(grid_band(w), want):
+        band = grid_band(w) if FAST else None
+        if FAST and not ours_by_ocr(band, want):
+            log("quick receipt check: item/lot not both read on %s (%s): exact line-1 read"
+                % (cur, " | ".join(l["text"] for l in band or [])[:300]))
+        if FAST and ours_by_ocr(band, want):
             # owner 2026-12-16 "sticker also within 3 min": item + lot read on the form by one OCR (~1 s)
             # instead of the exact line-1 read (~25 s); not both read -> the exact read below, as before
             log("receipt %s is ours (item %s, lot %s read on the form)" % (cur, want.get("code"), want.get("lot")))
