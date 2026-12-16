@@ -102,6 +102,33 @@ async function sukhnaFillStockInward(job) {
   const editorIn = (x) => x.querySelector('input, select');
   const titleText = () => { const h = [...document.querySelectorAll('h1,h2,.page-title,.pageTitle')].find((e) => vis(e) && /Stock Inward/i.test(e.innerText)); return h ? h.innerText.replace(/\s+/g, ' ').trim() : ''; };
 
+  // PACT labels (owner 2026-12-16): PACT prints the barcode labels itself (straight to the label printer)
+  // when "Save & Barcode" is pressed on a SAVED voucher. So: load the voucher by its number in the
+  // Stock Inward form (Doc No box + Enter), check it is the right one, press Save & Barcode, and wait
+  // for PACT to finish (the form goes back to a new entry). Pressing it on a new entry only saves.
+  const printLabelsFor = async (digits, expect) => {
+    const no = await until(() => q('#TxtVoucherNo'), { timeout: 15000, what: 'the Doc No box' });
+    step(`Labels: opening voucher ${digits}`);
+    no.focus(); setVal(no, String(digits)); no.dispatchEvent(new Event('change', { bubbles: true })); key(no, 'Enter');
+    await until(() => { checkError(); const bn = q('#BillNo'); return bn && norm(bn.value) === norm(expect.billNo) && (q('#TxtVoucherNo') || {}).value === String(digits); }, { timeout: 20000, what: `voucher ${digits} to load` });
+    if (expect.supplierCode) await until(() => (q('#dcAlpha13') || {}).value === String(expect.supplierCode), { timeout: 8000, what: 'the supplier of that voucher' });
+    if (expect.firstCode) await until(() => String(cellText(0, 2)).toUpperCase() === String(expect.firstCode).toUpperCase(), { timeout: 10000, what: 'the products of that voucher' });
+    await sleep(800);
+    const sb = [...document.querySelectorAll('button')].find((b) => vis(b) && /^\s*Save\s*&\s*Barcode\s*$/i.test(b.innerText || ''));
+    if (!sb) fail('Save & Barcode button not found on the voucher');
+    step('Labels: pressing Save & Barcode (PACT prints the labels)');
+    sb.click();
+    await until(() => {
+      const err = errorBox(); if (err) fail('PACT stopped the label print: ' + (err.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200));
+      const ask = modals().find((m) => /\?/.test(m.innerText || '') && [...m.querySelectorAll('button')].some((x) => /^(yes|ok)$/i.test(x.innerText.trim())));
+      if (ask && !ask.__answered) { ask.__answered = true; [...ask.querySelectorAll('button')].find((x) => /^(yes|ok)$/i.test(x.innerText.trim())).click(); return false; }
+      const bn = q('#BillNo'); const n = (q('#TxtVoucherNo') || {}).value;
+      return bn && !bn.value.trim() && n && n !== String(digits);   // back to a new entry = saved
+    }, { timeout: 45000, every: 400, what: 'PACT to finish Save & Barcode' });
+    step(`Labels: printed by PACT for voucher ${digits}`);
+    return 'printed';
+  };
+
   try {
     // ---------- 0. signed in? ----------
     if (/#\/login/i.test(location.hash) || [...document.querySelectorAll('#txtPassword')].some(vis)) fail('LOGIN_REQUIRED');
@@ -142,6 +169,14 @@ async function sukhnaFillStockInward(job) {
     const prefixSel = q('select');
     const docNo = ((prefixSel ? (prefixSel.selectedOptions[0] || {}).text || '' : '') + (q('#TxtVoucherNo').value || '')).trim();
     step(`Form open (next doc no ${docNo})`, { docNo });
+    if (job.mode === 'labels') {
+      // reprint request: only load the saved voucher and press Save & Barcode
+      const digits = String(job.docNo || '').replace(/^.*\//, '');
+      if (!/^\d+$/.test(digits)) fail('no PACT voucher number for the labels');
+      const labels = await printLabelsFor(digits, { billNo: bill.billNo, supplierCode: bill.supplierCode, firstCode: (bill.items && bill.items[0] && bill.items[0].code) || '' });
+      try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
+      return { ok: true, labelsOnly: true, labels, docNo: job.docNo, log };
+    }
 
     // ---------- 2. header ----------
     step(`Supplier: ${bill.supplier}`);
@@ -270,10 +305,9 @@ async function sukhnaFillStockInward(job) {
     step(`Posting ${docNo}`);
     // Owner 2026-12-16: use "Save & Barcode" (in PACT web it saves and posts exactly like Post:
     // STI-26-27/2860 was saved this way). Post only if that button is not on the screen.
-    const sbBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && /^\s*Save\s*&\s*Barcode\s*$/i.test(b.innerText || ''));
-    const postBtn = sbBtn || [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
-    if (!postBtn) fail('Save & Barcode / Post button not found');
-    step(sbBtn ? 'Pressing Save & Barcode' : 'Pressing Post');
+    const postBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
+    if (!postBtn) fail('Post button not found');
+    step('Pressing Post');
     // PACT confirms with a short banner "Saved as STI-26-27/2851 [Posted]" and then clears the
     // form for the next entry. The banner is gone in a few seconds, so watch for it from before the click.
     // The number shown on the open form is only PACT's NEXT number: if someone else posts first, this
@@ -319,11 +353,21 @@ async function sukhnaFillStockInward(job) {
     const expectedNo = docNo;
     const finalNo = savedNo || docNo;
     const docNoConfirmed = !!savedNo;
-    step(docNoConfirmed ? `Posted: ${finalNo}` : `Posted. PACT did not show the number (the form said ${expectedNo} before posting; check PACT's list)`, { done: true, docNo: finalNo });
+    step(docNoConfirmed ? `Posted: ${finalNo}` : `Posted. PACT did not show the number (the form said ${expectedNo} before posting; check PACT's list)`, { docNo: finalNo });
+    // labels: reopen the posted voucher and press Save & Barcode (PACT prints them)
+    let labels = 'not printed';
+    if (job.printLabels === false) labels = 'not asked';
+    else if (!docNoConfirmed) labels = 'not printed: PACT did not show the voucher number';
+    else {
+      await sleep(1500);
+      try { labels = await printLabelsFor(String(finalNo).replace(/^.*\//, ''), { billNo: bill.billNo, supplierCode: bill.supplierCode, firstCode: (items[0] && items[0].code) || '' }); }
+      catch (e) { labels = 'not printed: ' + (e && e.message ? e.message : String(e)); step('Labels ' + labels); }
+    }
+    step(`Done: ${finalNo} (labels ${labels})`, { done: true, docNo: finalNo });
     // close the posted voucher's tab so the next entry starts on a fresh form
     await sleep(1500);
     try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
-    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, expectedNo, title: result.title, toast: result.toast || '', summary, batches, log };
+    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, expectedNo, title: result.title, toast: result.toast || '', summary, batches, labels, log };
   } catch (e) {
     try { if (typeof window.__sukhnaUnhook === 'function') window.__sukhnaUnhook(); } catch (x) { /* ignore */ }
     const msg = e && e.message ? e.message : String(e);

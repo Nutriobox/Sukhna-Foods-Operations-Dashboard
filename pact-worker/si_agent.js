@@ -209,7 +209,7 @@ async function loginRemembered(page) {
 
 // ---------------------------------------------------------------- one bill
 async function post(row, slot = 0) {
-  const job = { ...row.job, jobId: `si-q${row.id}`, dryRun: !fs.existsSync(ARM_FILE) };
+  const job = { ...row.job, jobId: `si-q${row.id}`, dryRun: row.job && row.job.mode === 'labels' ? false : !fs.existsSync(ARM_FILE) };
   if (!FILLER) throw new Error('pact-filler.js not found next to the robot');
   await openChrome();
   const { page } = await openPactTab(slot);
@@ -245,7 +245,8 @@ async function runRow(mine, slot = 0) {
   if (res.ok && res.posted) {
     const doc = res.docNo || '';
     const sure = res.docNoConfirmed !== false;
-    await finish(mine, 'done', sure ? 'posted' : `posted; PACT did not show the number (form said ${res.expectedNo || doc}): check PACT`, { pact_doc: sure ? doc : null, log: tail, batches: res.batches || null });
+    const lab = res.labels ? `; labels ${res.labels}` : '';
+    await finish(mine, 'done', (sure ? 'posted' : `posted; PACT did not show the number (form said ${res.expectedNo || doc}): check PACT`) + lab, { pact_doc: sure ? doc : null, log: tail, batches: res.batches || null });
     await markBillUploaded(mine.bill_id, sure ? doc : '').catch((e) => log('  bill not marked uploaded: ' + e.message));
     log(`  ${tag} DONE ${doc}`);
     return 'done';
@@ -257,6 +258,28 @@ async function runRow(mine, slot = 0) {
   await finish(mine, 'failed', res.error || 'PACT stopped', { log: tail });
   log(`  ${tag} FAILED ${res.error || ''}`);
   return 'failed';
+}
+
+// "Print labels" request (si_label_queue): load the saved voucher in PACT web and press Save & Barcode;
+// PACT prints the labels on its label printer.
+async function runLabels(row, slot = 0) {
+  const tag = `labels for bill ${row.bill_id} (${(row.job && row.job.docNo) || ''})`;
+  log(`${tag}: window ${slot + 1}`);
+  let out;
+  try {
+    out = await post({ ...row, job: { ...row.job, mode: 'labels' } }, slot);
+  } catch (e) {
+    const msg = String(e.message || e).split('\n')[0];
+    log(`  ${tag} failed: ${msg}`);
+    await rpc('si_robot_finish_labels', { p_id: row.id, p_status: 'failed', p_note: msg }).catch(() => {});
+    return 'failed';
+  }
+  const res = out.res || {};
+  (res.log || []).slice(-4).forEach((l) => log(`  ${tag}: ${l}`));
+  const ok = res.ok && res.labels === 'printed';
+  await rpc('si_robot_finish_labels', { p_id: row.id, p_status: ok ? 'done' : 'failed', p_note: ok ? 'printed by PACT' : (res.error || res.labels || 'not printed') }).catch((e) => log('  labels finish: ' + e.message));
+  log(`  ${tag} ${ok ? 'DONE' : 'FAILED ' + (res.error || '')}`);
+  return ok ? 'done' : 'failed';
 }
 
 async function once() {
@@ -316,6 +339,17 @@ async function watch() {
         } else if (any) {
           await openChrome();
           rows = (await sb('GET', `${QUEUE}?select=*&status=eq.pending&order=id.asc&limit=${free}`)) || [];
+        }
+        if (ROBOT_TOKEN && MAX_PAR - running.size - rows.length > 0) {
+          let lrows = [];
+          try { lrows = (await rpc('si_robot_claim_labels', { p_max: MAX_PAR - running.size - rows.length })) || []; } catch (e) { /* label table not there yet */ }
+          if (lrows.length) await openChrome().catch(() => {});
+          for (const lr of lrows) {
+            const key = 'L' + lr.id;
+            const used = new Set(running.values()); let slot = 0; while (used.has(slot)) slot++;
+            running.set(key, slot);
+            runLabels(lr, slot).catch((e) => log('labels: ' + e.message)).finally(() => running.delete(key));
+          }
         }
         for (const row of rows) {
           if (running.has(row.id)) continue;

@@ -35,6 +35,14 @@ function checkJob(job: any): string | null {
 
 export async function GET(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  const labelId = parseInt(new URL(req.url).searchParams.get("labels") || "", 10);
+  if (labelId > 0) {
+    try {
+      const r = await sb(`si_label_queue?select=status,note&id=eq.${labelId}`);
+      const row = r.ok ? ((await r.json()) as { status: string; note: string | null }[])[0] : null;
+      return json({ ok: !!row, label: row || null });
+    } catch { return json({ ok: false, error: "unavailable" }); }
+  }
   const ids = (new URL(req.url).searchParams.get("ids") || "").split(",").map((x) => parseInt(x, 10)).filter((n) => n > 0).slice(0, 300);
   // Robot heartbeat (si_robot_status, written every 10 s by pact-worker/si_agent.js --watch).
   let robot: { seen_at: string; host: string; armed: boolean; age_s: number } | null = null;
@@ -58,10 +66,11 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" }, 503);
-  let body: { billId?: unknown; job?: any };
+  let body: { billId?: unknown; job?: any; action?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const billId = Number(body.billId);
   if (!Number.isInteger(billId) || billId <= 0) return json({ ok: false, error: "bad_bill" }, 400);
+  if ((body as { action?: unknown }).action === "labels") return queueLabels(billId);
   const bad = checkJob(body.job);
   if (bad) return json({ ok: false, error: bad }, 400);
   const job = { ...body.job, dryRun: false };
@@ -104,4 +113,26 @@ function batchesFromLog(log: string | null | undefined) {
   let m: RegExpExecArray | null;
   while ((m = re.exec(log))) if (!out.some((x) => x.line === +m![1])) out.push({ line: +m[1], code: m[2], batch: m[3], mfg: m[4], exp: m[5] });
   return out.length ? out : null;
+}
+
+// "Print labels" (owner 2026-12-16): PACT prints its own barcode labels when Save & Barcode is pressed on
+// a saved voucher. Queue a request for the Stock Inward robot (si_label_queue): it loads the voucher in
+// PACT web and presses Save & Barcode. Only for bills the robot posted (voucher number + bill known).
+async function queueLabels(billId: number) {
+  try {
+    const r = await sb(`${TABLE}?select=status,pact_doc,job&bill_id=eq.${billId}`);
+    if (!r.ok) return json({ ok: false, error: "unavailable" }, 503);
+    const row = ((await r.json()) as { status: string; pact_doc: string | null; job: any }[])[0];
+    if (!row || row.status !== "done" || !row.pact_doc) return json({ ok: false, error: "not_posted" }, 409);
+    const busy = await sb(`si_label_queue?select=id&bill_id=eq.${billId}&status=in.(pending,processing)`);
+    if (busy.ok && ((await busy.json()) as unknown[]).length) return json({ ok: false, error: "busy" }, 409);
+    const b = row.job && row.job.bill ? row.job.bill : {};
+    const job = { mode: "labels", docNo: row.pact_doc, bill: { billNo: b.billNo, supplierCode: b.supplierCode, supplier: b.supplier, items: (b.items || []).slice(0, 1).map((it: any) => ({ code: it.code })) } };
+    const ins = await sb("si_label_queue", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({ bill_id: billId, pact_doc: row.pact_doc, job }) });
+    if (!ins.ok) return json({ ok: false, error: ins.status === 404 ? "table_missing" : "unavailable" }, 503);
+    const got = (await ins.json()) as { id: number }[];
+    return json({ ok: true, labelId: got[0] && got[0].id });
+  } catch {
+    return json({ ok: false, error: "unavailable" }, 503);
+  }
 }
