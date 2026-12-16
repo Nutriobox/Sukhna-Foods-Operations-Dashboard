@@ -1716,6 +1716,8 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     out["lot_window"] = [l["text"] for l in lines][:60]
     tick("lot window read")
     out["lot_window_first"] = [l["text"] for l in lines][:40]
+    out["save_add_first"] = save_add_from_lines(lines)   # read before the dates: the label is clear then
+    out["first_rect"] = tuple(R) if not hasattr(R, "left") else (R.left, R.top, R.right, R.bottom)
     shown_dates = [l["text"] for l in lines if re.search(r"\d{2}/\d{2}/\d{4}", l["text"])]
     if shown_dates:   # PACT took them from the existing lot: kept as PACT shows them
         out["lot_dates"] = {"shown by PACT": shown_dates}
@@ -1762,7 +1764,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         D.click(R2.left + 120, R2.top + 18); FD.nap(0.6)
         try:
             st = FD.lot_read(dlg)
-            st["save_add"] = st.get("save_add") or save_add_from_lines(st.get("lines"))
+            st["save_add"] = st.get("save_add") or save_add_from_lines(st.get("lines")) or same_place(out, dlg)
             out["lot_read"].update(save_add_at=st.get("save_add"), save_at=st.get("save") or out["lot_read"].get("save_at"))
             log("lot window read again after a click on its title: Save & Add at %s" % (st.get("save_add"),))
         except FD.Stop as e:
@@ -1936,6 +1938,17 @@ def pre_post_problem_sp(out, plan):
     if not cell_shows("Qty", q, plan.get("Qty")):
         return "line 1 Qty reads %r, not %s" % (q, plan.get("Qty"))
     return None
+
+
+def same_place(out, dlg):
+    """The Save & Add place from the first read of the lot window, only while the window has not moved."""
+    at, r0 = out.get("save_add_first"), out.get("first_rect")
+    try:
+        R = dlg.rectangle()
+        now = (R.left, R.top, R.right, R.bottom)
+    except Exception:
+        return None
+    return at if at and r0 and tuple(r0) == now else None
 
 
 def save_add_from_lines(lines):
