@@ -1805,7 +1805,8 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         log("lot window after Save & Add: %s" % json.dumps(out["after_lot_read"])[:1500])
         tick("watched Save & Add")
     if row.get("really"):   # a real (armed) run: the lot is saved; the window is closed by its Save
-        out["lot_save"] = sp_save_lot(w, dlg, FD, D, want_lot, out_dir, log)
+        lr = out.get("lot_read") or {}
+        out["lot_save"] = sp_save_lot(w, dlg, FD, D, want_lot, out_dir, log, at=(lr.get("save_add_at"), lr.get("save_at")))
         tick("lot saved")
         return finish_fill(w, FD, D, row, plan, out, out_dir, log, tick)
     # closed WITHOUT saving: ONE click on the icon above Close, then wait. 16 Dec 09:30: a second click
@@ -1927,7 +1928,7 @@ def pre_post_problem_sp(out, plan):
     return None
 
 
-def sp_save_lot(w, dlg, FD, D, lot, out_dir, log):
+def sp_save_lot(w, dlg, FD, D, lot, out_dir, log, at=(None, None)):
     """Armed run only. The lot window after the dates (same steps as the FG robot's save_lot, with the
     lot KNOWN: the FG receipt's Batch No, already in the greyed box from ManualBatch): nothing listed
     yet -> Save & Add once -> exactly our lot listed -> its Quantity = Y of "Added: X of Y" -> the
@@ -1935,9 +1936,11 @@ def sp_save_lot(w, dlg, FD, D, lot, out_dir, log):
     st = FD.lot_read(dlg)
     if st["rows"]:
         raise Stop("lot window already lists %s; a person checks this batch (nothing saved)" % [r[0] for r in st["rows"]])
-    if not st["save_add"] or not st["save"]:
+    # 16 Dec 12:33: the read-back found both buttons, a second read 10 s later did not: that first read's places are used
+    save_add = st["save_add"] or at[0]
+    if not save_add or not (st["save"] or at[1]):
         raise Stop("lot window: Save & Add / Save not read (nothing saved)")
-    FD.press(*st["save_add"], label="Save & Add")
+    FD.press(*save_add, label="Save & Add")
     WRITES_SP.append("lot " + lot)
     log("Save & Add pressed for lot %s" % lot)
     got = None
@@ -1986,9 +1989,10 @@ def sp_save_lot(w, dlg, FD, D, lot, out_dir, log):
     if not done:
         raise Stop("lot %s made but its Quantity is not %g (%s): NOT posted" % (lot, need, now))
     st3 = FD.lot_read(dlg)
-    if not st3["save"]:
+    save = st3["save"] or st["save"] or at[1]
+    if not save:
         raise Stop("lot window: Save not read after the Quantity: NOT posted")
-    FD.press(*st3["save"], label="Save")
+    FD.press(*save, label="Save")
     log("lot window Save pressed")
     for _ in range(40):
         FD.nap(0.5)
