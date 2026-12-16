@@ -599,7 +599,9 @@ class OwnReceipt(unittest.TestCase):
 
     def test_problem(self):
         self.assertIsNone(F.own_receipt_problem(self.OURS, self.WANT))
-        for bad in (self.DAL, dict(self.OURS, Qty="243"), dict(self.OURS, BatchNo="FN0668/15122601"), {}, None):
+        self.assertIsNone(F.own_receipt_problem(dict(self.OURS, **{"Product Code": "FGO668", "BatchNo": "FNO668/16122601"}),
+                                                self.WANT))          # DASH-FG-315: letter O in PACT
+        for bad in (dict(self.OURS, **{"Product Code": "FG0053"}), self.DAL, dict(self.OURS, Qty="243"), dict(self.OURS, BatchNo="FN0668/15122601"), {}, None):
             self.assertTrue(F.own_receipt_problem(bad, self.WANT))
 
     def find(self, receipts, draft, guess):

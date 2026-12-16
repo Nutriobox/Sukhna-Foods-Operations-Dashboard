@@ -158,7 +158,8 @@ def own_receipt_problem(line, want):
     """Pure, tested. Line 1 of a posted receipt (UIA {header: text}) against what this run posted
     {"code", "lot", "qty"}: None when it is ours, else the reason."""
     code = str((line or {}).get("Product Code") or "").strip().upper()
-    if code != str(want.get("code") or "").strip().upper():
+    # PACT writes some codes with the letter O ("FGO668", DASH-FG-315): compared as lots are (O = 0, I/L = 1)
+    if not code or lot_key(code) != lot_key(want.get("code")):
         return "item is %r, not %s" % (code, want.get("code"))
     return lot_on_line(line, want.get("lot"), want.get("qty"))
 
