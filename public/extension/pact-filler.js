@@ -228,12 +228,22 @@ async function sukhnaFillStockInward(job) {
       const sa = [...dlg.querySelectorAll('span, button')].find((e) => vis(e) && norm(e.innerText) === 'save & add');
       if (!sa) fail(`${tag}: "Save & Add" not found in the batch box`);
       sa.click();
-      await until(() => { checkError(); const f = footer(); return f && f.total > 0 && Math.abs(f.added - f.total) < 1e-6; }, { timeout: 12000, what: `${tag} batch quantity to be fully added` });
+      // PACT lists the new batch in the box's own grid (Batch Number, dates, Quantity). On the live
+      // screen the "Added: x of y" footer stays at 0 even when the batch row is there with the full
+      // quantity (seen 16 Dec 2026, STI-26-27/2851), so the grid row is the proof; the footer also counts.
+      const batchRows = () => [...dlg.querySelectorAll('.slick-row')].map((row) => [...row.querySelectorAll('.slick-cell')].map((c) => (c.innerText || '').trim())).filter((c) => c[1]);
+      const addedQty = () => batchRows().reduce((t, c) => t + (num(c[4]) || 0), 0);
+      await until(() => { checkError(); const f = footer(); return Math.abs(addedQty() - want) < 1e-6 || (f && f.total > 0 && Math.abs(f.added - f.total) < 1e-6); }, { timeout: 12000, what: `${tag} batch quantity to be fully added` });
+      const made = batchRows().map((c) => `${c[1]} mfg ${c[2]} exp ${c[3]} qty ${c[4]}`).join('; ');
       const save = [...dlg.querySelectorAll('button')].find((b) => vis(b) && norm(b.innerText) === 'save');
       if (!save) fail(`${tag}: batch box Save button not found`);
       save.click();
       await until(() => { checkError(); return !modals().includes(dlg); }, { timeout: 10000, what: `${tag} batch box to close` });
-      step(`${tag}: done`);
+      const lineBatch = await until(() => cellText(r, 12), { timeout: 6000, what: `${tag} batch number on the line` });
+      if (cellText(r, 13) !== it.mfgDate) fail(`${tag}: Mfg Date on the line shows "${cellText(r, 13)}", expected ${it.mfgDate}`);
+      if (it.expDate && cellText(r, 14) !== it.expDate) fail(`${tag}: Exp Date on the line shows "${cellText(r, 14)}", expected ${it.expDate}`);
+      if (document.activeElement && document.activeElement.closest && document.activeElement.closest('.slick-cell')) { key(document.activeElement, 'Escape'); await sleep(200); }
+      step(`${tag}: batch saved ${lineBatch} (mfg ${cellText(r, 13)}, exp ${cellText(r, 14)})`, { batch: made });
     }
 
     // ---------- 4. check every line before Post ----------
@@ -258,8 +268,18 @@ async function sukhnaFillStockInward(job) {
     step(`Posting ${docNo}`);
     const postBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
     if (!postBtn) fail('Post button not found');
+    // PACT confirms with a short banner "Saved as STI-26-27/2851 [Posted]" and then clears the
+    // form for the next entry. The banner is gone in a few seconds, so watch for it from before the click.
+    const voucherNoBefore = (q('#TxtVoucherNo') || {}).value || '';
+    let banner = '';
+    const seen = (txt) => { const m = String(txt || '').match(/Saved as\s+([^\[\n]+?)\s*\[\s*Posted\s*\]/i); if (m && !banner) banner = m[0].replace(/\s+/g, ' ').trim(); };
+    const mo = new MutationObserver((muts) => { for (const mu of muts) { seen(mu.target && mu.target.textContent); mu.addedNodes && mu.addedNodes.forEach((n) => seen(n.textContent)); } });
+    mo.observe(document.body, { childList: true, subtree: true, characterData: true });
     postBtn.click();
     const result = await until(async () => {
+      if (banner) return { posted: true, title: banner };
+      const sup = q('input[id="100"]');
+      if (sup && !sup.value.trim() && !cellText(0, 2) && ((q('#TxtVoucherNo') || {}).value || '') !== voucherNoBefore) return { posted: true, title: 'PACT cleared the form and moved to the next doc no' };
       const err = errorBox();
       if (err) return { err: (err.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300) };
       // a "do you want to post" question: answer Yes / Ok once
@@ -271,6 +291,7 @@ async function sukhnaFillStockInward(job) {
       if (/saved|posted|success/i.test(toast) && !/draft/i.test(t)) return { posted: true, title: t, toast };
       return null;
     }, { timeout: 45000, every: 400, what: 'PACT to confirm the Post' });
+    mo.disconnect();
     if (result.err) fail('Post did not go through. ' + result.err);
     step(`Posted: ${docNo}`, { done: true, docNo });
     // close the posted voucher's tab so the next entry starts on a fresh form
