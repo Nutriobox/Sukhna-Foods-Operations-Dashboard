@@ -1718,6 +1718,8 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     out["lot_window_first"] = [l["text"] for l in lines][:40]
     out["save_add_first"] = save_add_from_lines(lines)   # read before the dates: the label is clear then
     out["first_rect"] = tuple(R) if not hasattr(R, "left") else (R.left, R.top, R.right, R.bottom)
+    log("lot window first read: Save & Add at %s, window %s, lines with Save: %s" % (
+        out["save_add_first"], out["first_rect"], [(l["text"], l["x"], l["y"], l["w"]) for l in lines if "save" in l["text"].lower()]))
     shown_dates = [l["text"] for l in lines if re.search(r"\d{2}/\d{2}/\d{4}", l["text"])]
     if shown_dates:   # PACT took them from the existing lot: kept as PACT shows them
         out["lot_dates"] = {"shown by PACT": shown_dates}
@@ -1948,7 +1950,10 @@ def same_place(out, dlg):
         now = (R.left, R.top, R.right, R.bottom)
     except Exception:
         return None
-    return at if at and r0 and tuple(r0) == now else None
+    if not (at and r0 and tuple(r0) == now):
+        print("same_place: first %s window then %s now %s" % (at, r0, now), file=sys.stderr)
+        return None
+    return at
 
 
 def save_add_from_lines(lines):
