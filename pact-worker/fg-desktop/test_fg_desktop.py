@@ -592,6 +592,57 @@ def ln(*ws):
     return {"text": " ".join(w["text"] for w in ws), "x": ws[0]["x"], "y": ws[0]["y"], "w": 100, "h": 12, "words": list(ws)}
 
 
+class OwnReceipt(unittest.TestCase):
+    WANT = {"code": "FG0668", "lot": "FN0668/16122601", "qty": 20}
+    OURS = {"Product Code": "FG0668", "BatchNo": "FN0668/16122601", "Qty": "20.0000"}
+    DAL = {"Product Code": "FG0835", "BatchNo": "FN0835/16122601", "Qty": "96"}
+
+    def test_problem(self):
+        self.assertIsNone(F.own_receipt_problem(self.OURS, self.WANT))
+        for bad in (self.DAL, dict(self.OURS, Qty="243"), dict(self.OURS, BatchNo="FN0668/15122601"), {}, None):
+            self.assertTrue(F.own_receipt_problem(bad, self.WANT))
+
+    def find(self, receipts, draft, guess):
+        """PACT stand-in: receipts {number: line 1}, the form on blank draft `draft`."""
+        st = {"n": draft, "draft": True, "t": ""}
+
+        class El:
+            def __init__(s, k): s.k = k
+            def window_text(s): return str(st["n"])
+            def rectangle(s): return type("R", (), dict(left=s.k, right=s.k, top=0, bottom=0))()
+        def click(x, y):
+            if x == 1:
+                st["n"], st["draft"] = st["n"] - 1, False
+            elif st["n"] + 1 in receipts:
+                st["n"] += 1
+            else:
+                st["n"], st["draft"] = st["n"] + 1, True
+        D, keep = F.D, {}
+        new = {"by_id": lambda w, i, t: El({"btnPrev": 1, "btnNext": 2}.get(i, 3)), "click": click,
+               "dialogs": lambda w: [], "ocr": lambda *a, **k: [{"text": "[Draft]" if st["draft"] else "[Posted]"}]}
+        for k, v in new.items():
+            keep[k] = getattr(D, k, None); setattr(D, k, v)
+        nap, line = F.nap, F.line_one_plain
+        F.nap, F.line_one_plain = (lambda s: None), (lambda w: (receipts.get(st["n"], {}), None))
+        try:
+            return F.find_own_receipt(El(0), str(guess), self.WANT, lambda t: None)
+        finally:
+            F.nap, F.line_one_plain = nap, line
+            for k, v in keep.items():
+                setattr(D, k, v)
+
+    def test_number_was_ours(self):
+        self.assertEqual(self.find({8795: self.OURS}, 8796, 8795), "8795")
+
+    def test_another_person_saved_first(self):
+        self.assertEqual(self.find({8795: self.DAL, 8796: self.OURS}, 8796, 8795), "8796")      # DASH-FG-311
+        self.assertEqual(self.find({8795: self.DAL, 8796: self.DAL, 8797: self.OURS}, 8796, 8795), "8797")
+
+    def test_not_found_is_an_error(self):
+        with self.assertRaises(F.Stop):
+            self.find({8795: self.DAL, 8796: self.DAL}, 8796, 8795)
+
+
 class FastFlow(unittest.TestCase):
     """Owner 2026-12-15: FG enters by one OCR of the form, nothing of line 1 read back."""
     FORM = [ln(wd("[Draft]", 331, 154)), ln(wd("Doc", 417, 199), wd("No", 445, 199), wd("*", 470, 199)),
@@ -631,6 +682,9 @@ class FastFlow(unittest.TestCase):
     def test_slip_values(self):
         self.assertEqual(F.product_name("SPINACH CORN KEBAB (40 GMS/480 GMS)  - SUKHNA FOODS  12-12-2026 Batch - 2"),
                          "Spinach Corn Kebab (40 Gms/480 Gms)")
+        self.assertEqual(F.product_name("ALOO SAMOSA - APNI MANDI (125 GMS/500 GMS) 15-12-2026 5-batch"),
+                         "Aloo Samosa - Apni Mandi (125 Gms/500 Gms)")      # DASH-FG-311: was cut to "Aloo Samosa"
+        self.assertEqual(F.product_name("WHOLE WHEAT ROTI (400 GMS) 12 Batch 11-12-2026"), "Whole Wheat Roti (400 Gms)")
         self.assertEqual(F.unit_of(["FG0061", "Spinach", "(40", "559,640.0000", "7.0000", "Container"]), "Container")
 
     def test_fast_is_off_by_default(self):

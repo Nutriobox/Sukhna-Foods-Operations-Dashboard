@@ -146,7 +146,21 @@ def form_is_blank(lines):
 def product_name(job_name):
     """Pure, tested. 'SPINACH CORN KEBAB (40 GMS/480 GMS)  - SUKHNA FOODS  12-12-2026 Batch - 2' ->
     'Spinach Corn Kebab (40 Gms/480 Gms)' (the slip's product line when line 1 is not read)."""
-    return str(job_name or "").split(" - ")[0].strip().title()
+    s = re.sub(r"(\s+\d+\s*-?\s*batch)?\s+\d{1,2}-\d{1,2}-\d{4}.*$", "", str(job_name or ""), flags=re.I).strip()
+    parts = re.split(r"\s+-\s+", s)
+    # 2026-12-16 DASH-FG-311: "ALOO SAMOSA - APNI MANDI (125 GMS/500 GMS)" was cut to "Aloo Samosa" (no net
+    # weight): keep the parts up to the one with the pack size in brackets; no brackets = the whole name
+    n = next((i for i, p in enumerate(parts) if re.search(r"\(\s*\d", p)), len(parts) - 1)
+    return " - ".join(p.strip() for p in parts[:n + 1]).title()
+
+
+def own_receipt_problem(line, want):
+    """Pure, tested. Line 1 of a posted receipt (UIA {header: text}) against what this run posted
+    {"code", "lot", "qty"}: None when it is ours, else the reason."""
+    code = str((line or {}).get("Product Code") or "").strip().upper()
+    if code != str(want.get("code") or "").strip().upper():
+        return "item is %r, not %s" % (code, want.get("code"))
+    return lot_on_line(line, want.get("lot"), want.get("qty"))
 
 
 def unit_of(words):
@@ -3195,7 +3209,7 @@ def fast_fill(w, row, li, res, really, out_dir, log):
     return before, post
 
 
-def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on_posted=None, on_sticker=None):
+def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on_posted=None, on_sticker=None, on_number=None):
     """The PACT screens for one challan. mode: "test" (old test steps), "check" (every save step
     located and checked, nothing pressed) or "save" (armed: lot Save & Add + Save, Post).
     Returns a result dict; Stop / errors are put in it as "error"."""
@@ -3346,7 +3360,15 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                 except Exception as e:
                     log("queue update right after Post failed (done again at the end): %r" % (e,))
             if res["doc"] and not os.path.exists(STICKER_OFF_FILE):
-                res["sticker"] = pact_sticker(w, res["doc"], out_dir, log)
+                lot = next((x[4:].split(" qty ")[0].strip() for x in WRITES if str(x).startswith("lot ")), "")
+                want = {"code": (res.get("line_before_post") or {}).get("Product Code"), "lot": lot, "qty": row.get("qty")}
+
+                def right_number(d):
+                    res.update(doc=d, note="posted by the desktop robot as %s" % d)
+                    res["post"]["doc"] = d
+                    if on_number:
+                        on_number(d)
+                res["sticker"] = pact_sticker(w, res["doc"], out_dir, log, want=want, on_doc=right_number)
                 if on_sticker:
                     # owner 2026-12-11 "print within 50 s": the report (slip values + PACT sticker) goes up now,
                     # before the clean-up, so the office print program can print straight away
@@ -3400,7 +3422,60 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
 STICKER_OFF_FILE = os.path.join(HERE, "fg-sticker.off")   # this file present = no PACT sticker PDF after a post
 
 
-def pact_sticker(w, doc, out_dir, log):
+OWN_LOOK = 8
+
+
+def find_own_receipt(w, guess, want, log):
+    """2026-12-16 DASH-FG-289 / 311 / 313: the number on the draft before Post is only PACT's next free number;
+    when another person saves first, their receipt gets it and ours the next one. So: Previous to the
+    posted receipt `guess`, read line 1 (item, lot, qty); not ours -> Next, up to OWN_LOOK receipts.
+    Returns our receipt's number. Reads and arrows only."""
+    import pact_explore as PX
+    vno = D.by_id(w, "txtVoucherNo", "Edit")
+    prev, nxt = D.by_id(w, "btnPrev", "Button"), D.by_id(w, "btnNext", "Button")
+    if not vno or not prev or not nxt:
+        raise Stop("Doc No box / Previous / Next arrow not found")
+    R = w.rectangle()
+
+    def state():
+        cur = (vno.window_text() or "").strip()
+        head = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 140, R.left + 900, R.top + 240))
+        return cur, PX.badge_of(head)
+
+    def arrow(b, name):
+        r = b.rectangle()
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        nap(3.0)
+        if D.dialogs(w):
+            raise Stop("PACT asked something after %s: left for a person" % name)
+
+    for _ in range(OWN_LOOK):
+        cur, badge = state()
+        step = PX.target_step(cur, guess, badge)
+        if step == "stop":
+            break
+        if step == "past":
+            raise Stop("receipt %s not reached (at %s %s)" % (guess, cur, badge))
+        arrow(prev, "Previous")
+    else:
+        raise Stop("receipt %s not reached with Previous" % guess)
+    looked = []
+    for _ in range(OWN_LOOK):
+        why = own_receipt_problem(line_one_plain(w)[0], want)
+        if why is None:
+            return cur
+        looked.append(cur)
+        log("receipt %s is not ours (%s): Next" % (cur, why))
+        arrow(nxt, "Next")
+        now, badge = state()
+        if now in looked or not badge or badge == "Draft":
+            break
+        cur = now
+    raise Stop("our receipt (item %s, lot %s, qty %s) not found at %s: check its number in PACT"
+               % (want.get("code"), want.get("lot"), want.get("qty"), ", ".join(looked)))
+
+
+def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
     """Owner 2026-12-11 "print sticker through PACT, same as PACT": after the receipt is POSTED, PACT's own
     sticker: Previous back to the posted receipt, Barcode -> Print Layout "FG Label" -> OK -> Windows Print
     (Microsoft Print to PDF) -> fg-label.pdf, uploaded with the report for the office print program.
@@ -3409,27 +3484,15 @@ def pact_sticker(w, doc, out_dir, log):
     out = {"ok": False}
     try:
         target = str(doc).split("/")[-1].strip()
-        vno = D.by_id(w, "txtVoucherNo", "Edit")
-        prev = D.by_id(w, "btnPrev", "Button")
-        if not vno or not prev:
-            raise Stop("Doc No box / Previous arrow not found")
-        R = w.rectangle()
-        for n in range(8):
-            cur = (vno.window_text() or "").strip()
-            head = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 140, R.left + 900, R.top + 240))
-            badge = PX.badge_of(head)
-            step = PX.target_step(cur, target, badge)
-            if step == "stop":
-                break
-            if step == "past":
-                raise Stop("receipt %s not reached (at %s %s)" % (target, cur, badge))
-            r = prev.rectangle()
-            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-            nap(3.0)
-            if D.dialogs(w):
-                raise Stop("PACT asked something after Previous: left for a person")
-        else:
-            raise Stop("receipt %s not reached with Previous" % target)
+        if not want or not want.get("lot") or not want.get("code"):
+            raise Stop("no lot / item to check the receipt with")
+        own = find_own_receipt(w, target, want, log)
+        if own != target:
+            doc = str(doc)[:-len(target)] + own
+            log("our receipt is %s, not %s (another person saved first): number corrected" % (doc, target))
+            out["doc"] = doc
+            if on_doc:
+                on_doc(doc)
         bc = next((b for b in w.descendants(control_type="Button")
                    if (b.element_info.element.CurrentHelpText or "").strip() == "Barcode"), None)
         if not bc:
@@ -3513,9 +3576,13 @@ def save_main(a):
                 A.finish(held, "done", "saved as %s (desktop robot)" % doc, doc, float(held["qty"]))
             else:   # saved; number filled in later by fg_watch.confirm_numbers (never "failed" -> no Retry)
                 A.finish(held, "done", "%s (desktop robot)" % note, None, float(held["qty"]))
+        def number(doc):   # the row is already 'done' with the number PACT showed before Post: put ours in
+            A.js.sb("PATCH", "fg_pact_queue?id=eq.%d&status=eq.done" % int(held["id"]),
+                    body={"pact_doc": doc, "note": "saved as %s (desktop robot)" % doc, "updated_at": A.iso()},
+                    headers={"Prefer": "return=minimal"})
         D.DEFER = []   # 2026-12-11 speed (option 2): screenshots written after the receipt is done
         early = lambda rr: upload_report(A.js, held, dict(res, **rr), notes, out_dir, log)
-        r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted, on_sticker=early)
+        r = run_pact(held, "save", out_dir, log, to_lot=True, on_posted=posted, on_sticker=early, on_number=number)
         res.update(r)
         if r.get("ok") and (r.get("doc") or r.get("doc_range")):
             if not r.get("queue_done"):
