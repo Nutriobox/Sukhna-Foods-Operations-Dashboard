@@ -859,3 +859,7 @@
 .pmrate{width:70px}
 .pmqty:focus,.pmrate:focus{outline:none;border-color:var(--brand-2);box-shadow:0 0 0 3px rgba(16,185,129,.12)}
 .pmqty.edited,.pmrate.edited{border-color:#d97706;background:#fffbeb;font-weight:700}
+
+/* On-screen keyboard open (Stock Inward): the window uses only the screen outside the keyboard and scrolls there. */
+.osk-open .overlay { top: var(--osk-top, 0px) !important; bottom: var(--osk-bottom, 0px) !important; overflow: auto !important; }
+.osk-open .overlay .pmodal { margin-bottom: 24px; }

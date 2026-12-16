@@ -799,7 +799,7 @@ async function fetchStamp(scan: string): Promise<StampCheck> {
 function Combobox({ value, options, onChange, disabled, placeholder, codeFor }: { value: string; options: string[]; onChange: (v: string) => void; disabled?: boolean; placeholder?: string; codeFor?: (o: string) => string }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
-  const [rect, setRect] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [rect, setRect] = useState<{ left: number; top?: number; bottom?: number; width: number; maxH?: number } | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const sorted = useMemo(() => [...options].sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" })), [options]);
@@ -822,7 +822,15 @@ function Combobox({ value, options, onChange, disabled, placeholder, codeFor }: 
       .sort((a, b) => a.r - b.r || a.o.localeCompare(b.o, "en", { sensitivity: "base" }))
       .map((x) => x.o);
   }, [sorted, q, codeFor]);
-  const place = () => { const r = btnRef.current?.getBoundingClientRect(); if (r) setRect({ left: r.left, top: r.bottom + 4, width: r.width }); };
+  // Opens below the box, or above it when the on-screen keyboard (or the screen edge) leaves too little room.
+  const place = () => {
+    const r = btnRef.current?.getBoundingClientRect(); if (!r) return;
+    const k = (window as unknown as { __osk?: { top: number; bottom: number } }).__osk;
+    const topLimit = (k ? k.top : 0) + 6, bottomLimit = (k ? k.bottom : window.innerHeight) - 6;
+    const below = bottomLimit - (r.bottom + 4), above = r.top - 4 - topLimit;
+    if (below >= 220 || below >= above) setRect({ left: r.left, top: r.bottom + 4, width: r.width, maxH: Math.max(120, Math.min(320, below)) });
+    else setRect({ left: r.left, bottom: window.innerHeight - (r.top - 4), width: r.width, maxH: Math.max(120, Math.min(320, above)) });
+  };
   const openIt = () => { if (disabled) return; place(); setQ(""); setOpen(true); };
   useEffect(() => {
     if (!open) return;
@@ -841,7 +849,7 @@ function Combobox({ value, options, onChange, disabled, placeholder, codeFor }: 
         <span className="cbx-caret">▾</span>
       </button>
       {open && rect && createPortal(
-        <div className="cbx-pop" ref={popRef} style={{ position: "fixed", left: rect.left, top: rect.top, width: rect.width }}>
+        <div className="cbx-pop" ref={popRef} style={{ position: "fixed", left: rect.left, width: rect.width, ...(rect.bottom != null ? { bottom: rect.bottom } : { top: rect.top }), ...(rect.maxH ? { maxHeight: rect.maxH } : {}) }}>
           <div className="cbx-search"><Icon n="search" size={14} /><input autoFocus placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
           <div className="cbx-list">
             {filtered.length === 0 && <div className="cbx-empty">No matches</div>}
@@ -3340,6 +3348,26 @@ function ProductMaster({ onClose }: { onClose: () => void }) {
 function OnScreenKeyboard() {
   const [target, setTarget] = useState<HTMLInputElement | null>(null);
   const [shift, setShift] = useState(false);
+  const [dock, setDock] = useState<"bottom" | "top">("bottom");
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  // While open: the Stock Inward window uses only the screen above (or below) the keyboard and can be
+  // scrolled there, the typed-in box is kept in view, and dropdown lists open where they fit.
+  useEffect(() => {
+    const root = document.documentElement;
+    const w = window as unknown as { __osk?: { top: number; bottom: number } };
+    if (!target) { root.classList.remove("osk-open"); root.style.removeProperty("--osk-top"); root.style.removeProperty("--osk-bottom"); delete w.__osk; window.dispatchEvent(new Event("resize")); return; }
+    const apply = () => {
+      const h = boxRef.current ? boxRef.current.getBoundingClientRect().height : 280;
+      root.classList.add("osk-open");
+      root.style.setProperty("--osk-top", dock === "top" ? `${h}px` : "0px");
+      root.style.setProperty("--osk-bottom", dock === "bottom" ? `${h}px` : "0px");
+      w.__osk = dock === "top" ? { top: h, bottom: window.innerHeight } : { top: 0, bottom: window.innerHeight - h };
+      window.dispatchEvent(new Event("resize"));   // dropdown lists re-place themselves
+      try { target.scrollIntoView({ block: "center", behavior: "smooth" }); } catch { /* old browser */ }
+    };
+    const t = setTimeout(apply, 30);
+    return () => clearTimeout(t);
+  }, [target, dock]);
   const lastPointer = useRef<string>("mouse");
   useEffect(() => {
     const onPtr = (e: PointerEvent) => { lastPointer.current = e.pointerType || "mouse"; };
@@ -3375,25 +3403,26 @@ function OnScreenKeyboard() {
     else if (k === "Clear") put("");
     else if (k === "Done") { target.blur(); setTarget(null); }
     else if (k === "Shift") setShift((x) => !x);
+    else if (k === "Move") setDock((d) => (d === "bottom" ? "top" : "bottom"));
     else if (k === "Space") put(v + " ");
     else { put(v + (shift ? k.toUpperCase() : k)); if (shift) setShift(false); }
     target.focus();
   };
   const rows = numeric
-    ? [["7", "8", "9"], ["4", "5", "6"], ["1", "2", "3"], [".", "0", "\u232b"], ["Clear", "Done"]]
+    ? [["7", "8", "9"], ["4", "5", "6"], ["1", "2", "3"], [".", "0", "\u232b"], ["Move", "Clear", "Done"]]
     : [["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"], ["a", "s", "d", "f", "g", "h", "j", "k", "l", "/"],
-       ["Shift", "z", "x", "c", "v", "b", "n", "m", "-", "\u232b"], ["Clear", "Space", ".", "Done"]];
+       ["Shift", "z", "x", "c", "v", "b", "n", "m", "-", "\u232b"], ["Move", "Clear", "Space", ".", "Done"]];
   return createPortal(
-    <div data-osk="1" onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()}
-      style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 100000, background: "#1f2937", padding: "8px 8px 12px", boxShadow: "0 -6px 24px rgba(0,0,0,.25)", touchAction: "manipulation" }}>
+    <div data-osk="1" ref={boxRef} onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()}
+      style={{ position: "fixed", left: 0, right: 0, ...(dock === "bottom" ? { bottom: 0 } : { top: 0 }), zIndex: 100000, background: "#1f2937", padding: "8px 8px 12px", boxShadow: "0 -6px 24px rgba(0,0,0,.25)", touchAction: "manipulation" }}>
       <div style={{ maxWidth: numeric ? 360 : 980, margin: "0 auto", display: "flex", flexDirection: "column", gap: 6 }}>
         {rows.map((r, i) => (
           <div key={i} style={{ display: "flex", gap: 6 }}>
             {r.map((k) => (
               <button key={k} type="button" onClick={() => press(k)}
-                style={{ flex: k === "Space" ? 4 : k === "Done" || k === "Clear" || k === "Shift" ? 1.6 : 1, height: 52, borderRadius: 8, border: 0, fontSize: 20, fontWeight: 600,
+                style={{ flex: k === "Space" ? 4 : k === "Done" || k === "Clear" || k === "Shift" || k === "Move" ? 1.6 : 1, height: 48, borderRadius: 8, border: 0, fontSize: 20, fontWeight: 600,
                          background: k === "Done" ? "#1E8E5A" : k === "Shift" && shift ? "#3b82f6" : "#374151", color: "#fff" }}>
-                {k === "Space" ? "space" : k.length === 1 && shift ? k.toUpperCase() : k}
+                {k === "Space" ? "space" : k === "Move" ? (dock === "bottom" ? "\u2191 Move up" : "\u2193 Move down") : k.length === 1 && shift ? k.toUpperCase() : k}
               </button>
             ))}
           </div>
