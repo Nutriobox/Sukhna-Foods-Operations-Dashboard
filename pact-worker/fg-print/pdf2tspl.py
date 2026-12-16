@@ -1,6 +1,8 @@
 """PACT's own FG Label (PDF the robot saved after the post) -> TSPL for the sticker printer.
 Owner 2026-12-11: "print sticker through PACT, same as PACT". Microsoft Print to PDF puts PACT's label on
-a Letter page; the printed area is cropped and fitted to the label (2 mm margin), black and white, 203 dpi.
+a Letter page with the label in its top-left corner. Owner 2026-12-16 "give the sticker same as the PACT format":
+that corner (label width x height) is printed at its true size and place, black and white, 203 dpi (before:
+the printed area was cropped and enlarged to fill the label, which covered the pre-printed stock).
 Every page of PACT's PDF is the same sticker (one per pack), so page 1 is printed `copies` times.
 
     python pdf2tspl.py label.pdf copies width_mm height_mm out.prn lot
@@ -28,19 +30,37 @@ def wrong_label(text, pages, lot, copies):
     return None
 
 
-def tspl(img_l, w_mm, h_mm, copies):
-    """Pure, tested. Grey PIL image of the label area -> TSPL bytes (BITMAP, `copies` labels)."""
+def label_area(page_l, dpi, w_mm, h_mm):
+    """Pure, tested. Grey PIL image of PACT's whole page rendered at `dpi` -> its top-left w x h mm, at
+    the printer's 8 dots/mm (true size, nothing moved or enlarged)."""
+    from PIL import Image
+    px_mm = dpi / 25.4
+    box = (0, 0, min(page_l.width, round(w_mm * px_mm)), min(page_l.height, round(h_mm * px_mm)))
+    area = page_l.crop(box)
+    if not area.point(lambda v: 255 if v < 200 else 0).getbbox():
+        raise ValueError("the PACT label area is blank (nothing in the label corner of the page)")
+    W, H = round(w_mm * DOTS_PER_MM), round(h_mm * DOTS_PER_MM)
+    return area.resize((round(area.width * DOTS_PER_MM / px_mm), round(area.height * DOTS_PER_MM / px_mm)),
+                       Image.LANCZOS).crop((0, 0, W, H))
+
+
+def tspl(img_l, w_mm, h_mm, copies, fit=True):
+    """Pure, tested. Grey PIL image of the label area -> TSPL bytes (BITMAP, `copies` labels). fit=True: the
+    printed area is cropped and enlarged to fill the label (the old way); fit=False: printed as it is."""
     from PIL import Image
     W, H = round(w_mm * DOTS_PER_MM), round(h_mm * DOTS_PER_MM)
     M = 2 * DOTS_PER_MM
     box = img_l.point(lambda v: 255 if v < 200 else 0).getbbox()
     if not box:
         raise ValueError("the PACT label page is blank")
-    img = img_l.crop(box)
-    f = min((W - 2 * M) / img.width, (H - 2 * M) / img.height)
-    img = img.resize((max(1, int(img.width * f)), max(1, int(img.height * f))), Image.LANCZOS)
     canvas = Image.new("L", (W, H), 255)
-    canvas.paste(img, ((W - img.width) // 2, (H - img.height) // 2))
+    if fit:
+        img = img_l.crop(box)
+        f = min((W - 2 * M) / img.width, (H - 2 * M) / img.height)
+        img = img.resize((max(1, int(img.width * f)), max(1, int(img.height * f))), Image.LANCZOS)
+        canvas.paste(img, ((W - img.width) // 2, (H - img.height) // 2))
+    else:
+        canvas.paste(img_l.crop((0, 0, min(W, img_l.width), min(H, img_l.height))), (0, 0))
     px = canvas.load()
     wb = (W + 7) // 8
     bits = bytearray()
@@ -64,7 +84,7 @@ def main(argv):
     if why:
         raise SystemExit(why)
     img = doc[0].render(scale=600 / 72).to_pil().convert("L")
-    data = tspl(img, w_mm, h_mm, copies)
+    data = tspl(label_area(img, 600, w_mm, h_mm), w_mm, h_mm, copies, fit=False)
     open(out, "wb").write(data)
     print("OK pages=%d bytes=%d" % (len(doc), len(data)))
 
