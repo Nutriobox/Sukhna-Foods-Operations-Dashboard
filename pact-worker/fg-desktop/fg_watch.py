@@ -123,6 +123,38 @@ class PactTurn:
 
 TURN_BUSY = "PACT is busy with the other robot on this box; try again in a few minutes (nothing done)"
 
+# Owner 2026-12-16 "make it faster" (FG goes first): the Secondary Packing watcher does not START a run or
+# a test while an FG challan is waiting or being posted (DASH-FG-349 waited ~4 min behind an SP test).
+# A run already going is never stopped. FG and WIP do not change.
+YIELD_TO_FG = ("sp",)
+FG_FIRST_MAX = 900   # s: after this the SP work goes ahead anyway (an FG row stuck in 'processing')
+
+
+def fg_busy_rows(rows):
+    """Pure, tested. fg_pact_queue rows -> True when one is waiting or being posted."""
+    return any((r or {}).get("status") in ("pending", "processing") for r in rows or [])
+
+
+def wait_for_fg(why):
+    """SP only: wait (polling) while FG has a challan waiting or being posted, at most FG_FIRST_MAX s."""
+    if RA.MODULE not in YIELD_TO_FG:
+        return
+    t0, said = time.time(), False
+    while time.time() - t0 < FG_FIRST_MAX:
+        try:
+            rows = sb("GET", "fg_pact_queue?select=status&status=in.(pending,processing)&limit=1") or []
+        except Exception:
+            return
+        if not fg_busy_rows(rows):
+            if said:
+                log("FG queue clear after %d s: %s goes ahead" % (time.time() - t0, why))
+            return
+        if not said:
+            log("FG challan waiting or posting: %s waits (FG goes first)" % why)
+            said = True
+        time.sleep(POLL * 2)
+    log("FG still busy after %d s: %s goes ahead" % (FG_FIRST_MAX, why))
+
 
 def robot_for(module):
     """Pure, tested. Module id -> {queue, script, arm} of its robot, or None (no robot: read no queue)."""
@@ -445,6 +477,7 @@ def handle_command(mutex):
                               "(update it first); nothing done" % ROBOT["shares"])
         elif cmd in ("explore", "dry"):
             # both drive the PACT window: only with the PACT turn (owner 2026-12-11: WIP + FG share it)
+            wait_for_fg("dashboard " + cmd)
             with PactTurn(RUN_TIMEOUT + 60) as got:
                 if not got:
                     ok, msg = False, TURN_BUSY
@@ -569,6 +602,7 @@ def main():
                 STATE["held_said"] = False
                 STATE["busy_ref"], STATE["busy_since"] = row["ref"], now_iso()
                 try:
+                    wait_for_fg(row["ref"])
                     with PactTurn(RUN_TIMEOUT + 60) as got:
                         if got:
                             run_one(row)

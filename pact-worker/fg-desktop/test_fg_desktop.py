@@ -738,3 +738,24 @@ class FastLine(unittest.TestCase):
 
     def test_real_runs_keep_the_old_read(self):
         self.assertFalse(F.FAST_LINE_SAVE)
+
+
+class AliasCacheTest(__import__("unittest").TestCase):
+    """Owner 2026-12-16 "make it faster": the exact alias of an item is kept and used next time."""
+
+    def test_remember_and_read(self):
+        import tempfile, os as _os
+        import fg_desktop as F
+        p = _os.path.join(tempfile.mkdtemp(), "alias.json")
+        self.assertIsNone(F.alias_cached("FG0293", p))
+        F.alias_remember("fg0293", "f2b042", p)
+        self.assertEqual(F.alias_cached("FG0293", p), "F2B042")
+        F.alias_remember("FG0293", "not an alias!", p)        # never stores junk
+        self.assertEqual(F.alias_cached("FG0293", p), "F2B042")
+        F.alias_remember("", "F2B042", p)
+        self.assertEqual(F.alias_cached("", p), None)
+
+    def test_cached_alias_still_checked_on_the_window_text(self):
+        import fg_desktop as F
+        self.assertEqual(F.lot_by_alias(["28042/16122601"], "F2B042"), "F2B042/16122601")
+        self.assertIsNone(F.lot_by_alias(["28042/16122601"], "FN0668"))   # wrong hint -> slow read runs

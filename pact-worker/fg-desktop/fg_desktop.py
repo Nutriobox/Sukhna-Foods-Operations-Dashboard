@@ -268,6 +268,36 @@ def lot_by_alias(texts, alias):
     return "%s/%s" % (a, found.pop()) if len(found) == 1 else None
 
 
+ALIAS_FILE = os.path.join(HERE, "alias-cache.json")   # item code -> line 1 Product Alias Code (exact UIA reads)
+RUN_ITEM = None   # the FG item code of this run (from Link Info), for the alias cache
+
+
+def alias_cached(code, path=None):
+    """Owner 2026-12-16 "make it faster": an item's Product Alias Code never changes, so the exact alias read
+    once (UIA, ~30 s) is kept per item code and used next time. Only a hint: lot_by_alias must still find it
+    on the lot window's own text, else the slow read runs as before."""
+    try:
+        return (json.load(open(path or ALIAS_FILE, encoding="utf-8")) or {}).get(str(code or "").strip().upper())
+    except (OSError, ValueError):
+        return None
+
+
+def alias_remember(code, alias, path=None):
+    code, alias = str(code or "").strip().upper(), str(alias or "").strip().upper()
+    if not code or not re.fullmatch(r"[A-Z0-9]{3,8}", alias):
+        return
+    try:
+        try:
+            d = json.load(open(path or ALIAS_FILE, encoding="utf-8")) or {}
+        except (OSError, ValueError):
+            d = {}
+        if d.get(code) != alias:
+            d[code] = alias
+            json.dump(d, open(path or ALIAS_FILE, "w", encoding="utf-8"), indent=1, sort_keys=True)
+    except OSError:
+        pass
+
+
 def lot_key(s):
     """Pure, tested. Lot number for comparing an OCR read with PACT's own text: I / L / | read as 1
     and O as 0 everywhere, prefix included. 12:04 run: the item alias is F1B041 (digit 1), OCR of
@@ -2100,15 +2130,22 @@ def save_lot(w, dlg, qty, out_dir, log, really):
                    % (len(st["rows"]), [r[0] for r in st["rows"]]))
     if len(st["box_lots"]) != 1:
         # DASH-FG-198: the lot read with a look-alike/dropped character; match it to line 1's alias
-        try:
-            alias = (line_one(w)[0] or {}).get("Product Alias Code")
-        except Exception:
-            alias = None
         qy = st["qty_header"]["y"] - 4
         above = [wd["text"] for l in st["lines"] for wd in l["words"] if wd["y"] < qy]
         above += [" ".join(wd["text"] for wd in l["words"] if wd["y"] < qy) for l in st["lines"]]
-        got = lot_by_alias(above, alias)
-        log("lot window: no clean lot number; by line 1 alias %r: %s" % (alias, got))
+        alias, got = alias_cached(RUN_ITEM), None
+        if alias:
+            got = lot_by_alias(above, alias)
+            log("lot window: no clean lot number; by the alias kept for %s %r (no line read): %s" % (RUN_ITEM, alias, got))
+        if not got:
+            try:
+                alias = (line_one(w)[0] or {}).get("Product Alias Code")
+            except Exception:
+                alias = None
+            got = lot_by_alias(above, alias)
+            log("lot window: no clean lot number; by line 1 alias %r: %s" % (alias, got))
+            if got:
+                alias_remember(RUN_ITEM, alias)
         if got:
             st["box_lots"] = [got]
             res["lot_no"] = [got]
@@ -3340,7 +3377,8 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
     res = {}
     w = None
     really = mode == "save"
-    global LOOK_EXTRA
+    global LOOK_EXTRA, RUN_ITEM
+    RUN_ITEM = None
     LOOK_EXTRA = not really
     del USED_UP_SEEN[:]
     if really and not ARMED:
@@ -3406,6 +3444,7 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                        % (line.get("UnitPrice"), line.get("Production Order"),
                           (res["manual_look"].get("Production Order offers") or [])[:6]))
             return res
+        RUN_ITEM = li["item"]
         res.update(stage=li["stage"], item=li["item"], by_stage=li["by_stage"])
         if not li.get("accepted") and mode != "test":
             raise Stop("Link Info was closed, not accepted (nothing saved)")

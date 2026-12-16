@@ -126,3 +126,19 @@ class SharedPact(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FgFirst(__import__("unittest").TestCase):
+    """Owner 2026-12-16: the SP watcher waits while an FG challan is waiting or being posted."""
+
+    def test_busy_rows(self):
+        import fg_watch as W
+        self.assertTrue(W.fg_busy_rows([{"status": "pending"}]))
+        self.assertTrue(W.fg_busy_rows([{"status": "processing"}]))
+        self.assertFalse(W.fg_busy_rows([{"status": "done"}, {"status": "failed"}]))
+        self.assertFalse(W.fg_busy_rows([]))
+        self.assertFalse(W.fg_busy_rows(None))
+
+    def test_only_sp_yields(self):
+        import fg_watch as W
+        self.assertEqual(W.YIELD_TO_FG, ("sp",))
