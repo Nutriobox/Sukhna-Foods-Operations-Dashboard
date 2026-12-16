@@ -172,6 +172,30 @@ function sendWindows(name, bytes) {
       });
   });
 }
+/** Pure, tested. Owner 2026-12-16 "change automatic if i connect": the sticker printer in Print settings is
+ *  not plugged in (TSC TE210 swapped for a TSC TE244) -> the one other TSC printer Windows sees as connected.
+ *  Not a TSC name, the set one connected, or zero / two other TSCs connected -> the set name, as before. */
+function pickConnected(wanted, present) {
+  const w = String(wanted || '').trim();
+  if (!/^TSC/i.test(w)) return w;
+  const list = (present || []).map((x) => String(x).trim()).filter(Boolean);
+  if (list.some((x) => x.toLowerCase() === w.toLowerCase())) return w;
+  const tsc = list.filter((x) => /^TSC/i.test(x));
+  return tsc.length === 1 ? tsc[0] : w;
+}
+function connectedPrinters() {
+  return new Promise((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-Command',
+      "Get-PnpDevice -Class PrintQueue -PresentOnly -ErrorAction SilentlyContinue | ForEach-Object { $_.FriendlyName }"],
+      { timeout: 20000, windowsHide: true }, (err, out) => resolve(err ? [] : String(out || '').split(/\r?\n/).filter(Boolean)));
+  });
+}
+async function sendSticker(t, bytes) {
+  if (!t.name) return sendIp(t.ip, bytes);
+  const name = pickConnected(t.name, await connectedPrinters());
+  if (name !== t.name) log('sticker printer ' + t.name + ' is not connected: using ' + name + ' (connected)');
+  return sendWindows(name, bytes);
+}
 const send = (t, bytes) => (t.name ? sendWindows(t.name, bytes) : sendIp(t.ip, bytes));
 
 /** Owner 2026-12-12 (two printers on the print bridge: TSC = stickers, TVS = slip): "only ONE slip per challan.
@@ -336,7 +360,7 @@ async function testPage() {
     + 'TEXT 60,80,"3",0,2,2,"TEST STICKER"\r\nTEXT 60,200,"2",0,1,1,"Sukhna FG print program"\r\n'
     + 'TEXT 60,250,"2",0,1,1,"PC: ' + PC.replace(/"/g, '') + '"\r\nTEXT 60,300,"2",0,1,1,"' + when + '"\r\n'
     + 'TEXT 60,380,"2",0,1,1,"Not a product label"\r\nPRINT 1,1\r\n', 'latin1');
-  const a = await send(st, tspl);
+  const a = await sendSticker(st, tspl);
   console.log('Test sticker: ' + (a.ok ? 'sent' : 'NOT printed: ' + a.error));
   const slip = s.slip_format === 'label'
     ? slipTspl([{ text: 'TEST SLIP', bold: true, center: true }, { text: 'Sukhna FG print program', center: true }, { text: '-'.repeat(48) },
@@ -363,4 +387,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { stickerTspl, slipEscPos, slipTspl, slipBytes, target, printSet, pactLabelTspl, slipIsSeparate, fileLedger, slipBytesFor, pictureSlip };
+module.exports = { pickConnected, stickerTspl, slipEscPos, slipTspl, slipBytes, target, printSet, pactLabelTspl, slipIsSeparate, fileLedger, slipBytesFor, pictureSlip };
