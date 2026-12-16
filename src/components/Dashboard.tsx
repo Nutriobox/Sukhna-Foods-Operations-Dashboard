@@ -463,6 +463,10 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                               {(() => {
                                 const st = fiveStatus(b);
                                 if (st === "OK") return <button className="btn btn-primary" onClick={(e) => { e.stopPropagation(); setPactId(b.id); }}><Icon n="upload" size={14} />Upload to Pact</button>;
+                                // "Add bill" entries have no scanned bill, so the two stamp checks cannot run. They stay
+                                // marked Review, but can still be opened for PACT once the 3 arithmetic checks pass.
+                                if (st === "REVIEW" && /^Added by hand/.test(b.note || "") && !(b as unknown as { scanUrl?: string }).scanUrl && validate(b).status === "OK")
+                                  return <button className="btn btn-primary" onClick={(e) => { e.stopPropagation(); setPactId(b.id); }} title="Added by hand (no scanned bill): the Gate No. and Store Checked stamp checks were not run"><Icon n="upload" size={14} />Upload to Pact</button>;
                                 return <button className="btn btn-primary" disabled title={st === "CHECKING" ? "Verifying bill stamps…" : "All 5 checks must pass before upload"}><Icon n="upload" size={14} />Upload to Pact</button>;
                               })()}
                               <span className="upfrac">{upCount}/{b.items.length} items to Pact</span>
