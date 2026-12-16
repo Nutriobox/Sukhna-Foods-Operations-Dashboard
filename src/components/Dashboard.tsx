@@ -1348,6 +1348,19 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
   // Per-item label data, with the invoice qty auto-converted into the PACT
   // packaging unit (same convFactor logic as the Upload to PACT modal).
   const rows = useMemo(() => b.items.map((it) => labelRowFor(it)), [b]);
+  // PACT batch numbers for the stickers: on the bill already, or from the robot's record of this bill.
+  const [pb, setPb] = useState<Record<number, { batch: string; mfg: string; exp: string }>>({});
+  const [pbDoc, setPbDoc] = useState("");
+  useEffect(() => {
+    if (b.items.every((it) => it.pactBatch)) return;
+    fetch(`/api/si-inbox?ids=${b.id}`, { cache: "no-store" }).then((r) => r.json()).then((d) => {
+      const q = d && d.items && d.items[b.id];
+      if (!q || q.status !== "done" || !Array.isArray(q.batches)) return;
+      setPb(Object.fromEntries((q.batches as { line: number; batch: string; mfg: string; exp: string }[]).map((x) => [x.line - 1, x])));
+      setPbDoc(q.pact_doc || "");
+    }).catch(() => {});
+  }, [b]);
+  const billForPrint = (): Bill => ({ ...b, items: b.items.map((it, i) => (it.pactBatch || !pb[i] ? it : { ...it, pactBatch: pb[i].batch, pactMfg: pb[i].mfg, pactExp: pb[i].exp, pactDocNo: it.pactDocNo || pbDoc })) });
   const anyReview = rows.some((r) => !r.ok);
   const [counts, setCounts] = useState<Record<number, number | "">>(() =>
     Object.fromEntries(rows.map((r, i) => [i, r.ok ? (r.labels as number) : ""])));
@@ -1390,8 +1403,8 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
           <span className={"pstatus " + (anyReview ? "bad" : "ok")}>{anyReview ? <><Icon n="alert" size={16} />A product's purchase unit is in review — fix it in Upload to PACT before printing</> : printed ? <><Icon n="check" size={16} />Already printed · {totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</> : <><Icon n="printer" size={16} />{totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</>}</span>
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button>
           {printed
-            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} title="Already printed: click to print the stickers again" onClick={() => printSiStickers(b, rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)))}><Icon n="printer" size={14} />Printed · Reprint</button>
-            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={anyReview} title={anyReview ? "Resolve the purchase unit(s) in review first" : ""} onClick={() => { if (anyReview) return; printSiStickers(b, rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)), () => onPrinted(b.id)); }}><Icon n="printer" size={14} />Print 50×50 stickers</button>}
+            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} title="Already printed: click to print the stickers again" onClick={() => printSiStickers(billForPrint(), rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)))}><Icon n="printer" size={14} />Printed · Reprint</button>
+            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={anyReview} title={anyReview ? "Resolve the purchase unit(s) in review first" : ""} onClick={() => { if (anyReview) return; printSiStickers(billForPrint(), rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)), () => onPrinted(b.id)); }}><Icon n="printer" size={14} />Print 50×50 stickers</button>}
         </div>
       </div>
     </div>
@@ -3529,7 +3542,7 @@ function printSiStickers(b: Bill, counts: number[], after?: () => void) {
       `<div class="sis">` +
       `<div class="sis-n">${esc(r.product)}</div>` +
       `<div class="sis-r"><b>${esc(code)}</b><span>${k}/${n}</span></div>` +
-      (batch ? code128Svg(batch) + `<div class="sis-b">${esc(batch)}</div>` : `<div class="sis-b">batch: not posted yet</div>`) +
+      (batch ? code128Svg(batch, 14) + `<div class="sis-b">${esc(batch)}</div>` : `<div class="sis-b">batch: not posted yet</div>`) +
       `<div class="sis-r"><span>Mfg ${esc(it.pactMfg || "")}</span><span>Exp ${esc(it.pactExp || "")}</span></div>` +
       `<div class="sis-r"><span>${esc(pack)}</span><span>${esc(it.pactDocNo || "")}</span></div>` +
       `<div class="sis-p">${esc(b.vendor)} \u00b7 ${esc(b.invoice)}</div>` +
@@ -3542,12 +3555,12 @@ function printSiStickers(b: Bill, counts: number[], after?: () => void) {
     #siStickers{display:none}
     @media print{body.sismode>*:not(#siStickers){display:none!important}body.sismode #siStickers{display:block}
       html,body{margin:0;padding:0;background:#fff}
-      .sis{width:50mm;height:50mm;box-sizing:border-box;padding:2mm 2mm 1.5mm;page-break-after:always;break-after:page;overflow:hidden;font-family:Arial,Helvetica,sans-serif;color:#000;display:flex;flex-direction:column;gap:.6mm}
+      .sis{width:50mm;height:50mm;box-sizing:border-box;padding:2mm 2mm 1.5mm;page-break-after:always;break-after:page;overflow:hidden;font-family:Arial,Helvetica,sans-serif;color:#000;display:flex;flex-direction:column;justify-content:space-between}
       .sis:last-child{page-break-after:auto;break-after:auto}
-      .sis-n{font-size:9pt;font-weight:700;line-height:1.1;max-height:8mm;overflow:hidden}
-      .sis-r{display:flex;justify-content:space-between;font-size:7pt;line-height:1.15}
-      .sis-b{font-size:8pt;font-weight:700;text-align:center;letter-spacing:.2px}
-      .sis-p{font-size:6pt;line-height:1.1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}}`;
+      .sis-n{font-size:9.5pt;font-weight:700;line-height:1.12;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+      .sis-r{display:flex;justify-content:space-between;font-size:8pt;line-height:1.2}
+      .sis-b{font-size:9pt;font-weight:700;text-align:center;letter-spacing:.2px}
+      .sis-p{font-size:7pt;line-height:1.1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}}`;
   document.head.appendChild(css);
   let el = document.getElementById("siStickers");
   if (!el) { el = document.createElement("div"); el.id = "siStickers"; document.body.appendChild(el); }
