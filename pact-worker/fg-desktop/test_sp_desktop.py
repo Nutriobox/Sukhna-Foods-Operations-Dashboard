@@ -1413,6 +1413,14 @@ class FillRules(unittest.TestCase):
         self.assertIsNone(S.save_add_from_lines([L("Save Close", 2350, 340, 60)]))
         self.assertIsNone(S.save_add_from_lines([L("Save & Add", 1, 1, 5), L("Save&Add", 9, 9, 5)]))
 
+    def test_same_place(self):
+        import types
+        R = lambda l, t, r, b: types.SimpleNamespace(left=l, top=t, right=r, bottom=b)
+        dlg = types.SimpleNamespace(rectangle=lambda: R(92, 301, 2448, 862))
+        self.assertEqual(S.same_place({"save_add_first": (1264.5, 479.5), "first_rect": (92, 369, 2448, 795)}, dlg), (1264.5, 479.5))
+        self.assertIsNone(S.same_place({"save_add_first": (1264.5, 900), "first_rect": (92, 301, 2448, 862)}, dlg))
+        self.assertIsNone(S.same_place({}, dlg))
+
     def test_pre_post(self):
         plan = {"Qty": "2", "ManualBatch": "FNO840/07122601", "Mfg.Date": "07/12/2026", "Exp.Date": "06/12/2027"}
         good = {"cells": {"ManualBatch": {"ok": True}, "Qty": {"ok": True}}, "lot_as_rule": True,

@@ -503,7 +503,7 @@ SP_EXPIRY_DAYS = 364
 # with the owner watching, as job test step 5 (DASH-SP-95003770BBQQQQ). The queue stays locked (SAVE_READY False,
 # no arm file). After it ran (posted or not, once anything was pressed) this file is left so it never runs again.
 # The first watched run (13:14 UTC) ended at "Duplicate batch number"; owner "Yes, add a dot" -> one more watched run.
-WATCHED_ONCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "SP_WATCHED_VOUCHER_DONE_2")
+WATCHED_ONCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "SP_WATCHED_VOUCHER_DONE_3")   # 2nd run 13:33: Save & Add not found on the 2-dot try
 WRITES_SP = []   # what a watched test wrote in PACT (step 4 only)
 WAREHOUSE = "Ante cold room warehouse"   # exact PACT name (BatchWise stock report); owner 2026-12-16 (PACT name starts so: "Ante cold room w..." on SSP 4514)
 
@@ -1974,7 +1974,9 @@ def same_place(out, dlg):
         now = (R.left, R.top, R.right, R.bottom)
     except Exception:
         return None
-    if not (at and r0 and tuple(r0) == now):
+    # 16 Dec 13:33: the first rect was read while the window was still growing (top 369, then 301), but the
+    # OCR placed the label at the same screen point both times -> the place counts while it is inside the window
+    if not (at and now[0] <= at[0] <= now[2] and now[1] <= at[1] <= now[3]):
         print("same_place: first %s window then %s now %s" % (at, r0, now), file=sys.stderr)
         return None
     return at
