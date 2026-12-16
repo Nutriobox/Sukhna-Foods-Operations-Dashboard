@@ -1757,6 +1757,15 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         out["lot_as_rule"] = lot_seen(got, want_lot)
     log("lot window: %s; lot no %r vs FG rule %s: %s" % (json.dumps(out["lot_read"]), out.get("proposed_lot"), want_lot,
         "same" if out["lot_as_rule"] else "DIFFERENT"))
+    if not (out.get("lot_read") or {}).get("save_add_at") and isinstance(out.get("lot_read"), dict):
+        R2 = dlg.rectangle()   # same reason as in sp_save_lot: focus on Save & Add hides its label
+        D.click(R2.left + 120, R2.top + 18); FD.nap(0.6)
+        try:
+            st = FD.lot_read(dlg)
+            out["lot_read"].update(save_add_at=st.get("save_add"), save_at=st.get("save") or out["lot_read"].get("save_at"))
+            log("lot window read again after a click on its title: Save & Add at %s" % (st.get("save_add"),))
+        except FD.Stop as e:
+            log("lot window read again: %s" % e)
     tick("lot window read back (nothing pressed)")
     if not out["lot_as_rule"]:
         raise Stop("lot window shows Batch No %r, not the FG receipt's %s: stopped, nothing saved"
@@ -1934,6 +1943,13 @@ def sp_save_lot(w, dlg, FD, D, lot, out_dir, log, at=(None, None)):
     yet -> Save & Add once -> exactly our lot listed -> its Quantity = Y of "Added: X of Y" -> the
     window's Save -> closed. "Duplicate batch number" or anything else stops (never a new lot guessed)."""
     st = FD.lot_read(dlg)
+    if not st["save_add"]:
+        # 16 Dec 12:37: after the Expiry date's Tab the focus is ON Save & Add; its dotted focus frame hides the
+        # label from OCR. A click on the window's title (does nothing in PACT) moves the focus away; read again.
+        R = dlg.rectangle()
+        D.click(R.left + 120, R.top + 18); FD.nap(0.6)
+        st = FD.lot_read(dlg)
+        log("lot window read again after a click on its title: Save & Add at %s" % (st["save_add"],))
     if st["rows"]:
         raise Stop("lot window already lists %s; a person checks this batch (nothing saved)" % [r[0] for r in st["rows"]])
     # 16 Dec 12:33: the read-back found both buttons, a second read 10 s later did not: that first read's places are used
