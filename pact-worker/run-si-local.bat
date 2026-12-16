@@ -12,6 +12,7 @@ echo PACT Stock Inward robot is running. Progress: pact-worker\logs\si_agent.log
 echo Close this window to stop the robot.
 :loop
 rem --watch runs all day; if it ever stops (network, PC sleep) it starts again after 5 s.
-node --env-file="%~dp0.env.local" si_agent.js --watch >nul 2>&1
+rem .env (optional) = PACT_USER / PACT_PASSWORD for the PACT login; .env.local = SUPABASE_URL, SUPABASE_ANON_KEY, SI_ROBOT_TOKEN
+if exist "%~dp0.env" (node --env-file="%~dp0.env" --env-file="%~dp0.env.local" si_agent.js --watch >>logs\si_agent.out 2>&1) else (node --env-file="%~dp0.env.local" si_agent.js --watch >>logs\si_agent.out 2>&1)
 timeout /t 5 /nobreak >nul
 goto loop
