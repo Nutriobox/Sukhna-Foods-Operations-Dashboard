@@ -1273,6 +1273,7 @@ class FillRules(unittest.TestCase):
               {"job_name": "EGG CURRY (1 KG) - APNI MANDI 07-12-2026 2-BATCH", "batch_no": 1, "product_code": "FGO827"},
               {"job_name": carton, "batch_no": 1, "product_code": "FGO1233"}]
         self.assertEqual(S.inside_lot(carton, 1, fg)[0], "FNO840/07122601")
+        self.assertEqual(S.inside_lot(carton, 1, fg)[2], "2026-12-07")
         self.assertEqual(S.inside_lot(carton, 2, fg)[0], "FNO840/07122602")
         self.assertEqual(S.inside_lot("EGG CURRY (1 KG) - APNI MANDI CARTON SECONDRY 07-12-2026", 1, fg)[0], "FNO827/07122601")
         with self.assertRaises(S.Stop):
@@ -1284,8 +1285,16 @@ class FillRules(unittest.TestCase):
             S.inside_lot(carton, 1, two)                   # two different FG products: never picked
 
     def test_plan_inside_lot(self):
-        row = {"qty": 2, "batch": 1, "challan_date": "2026-12-16", "inside_lot": "FNO840/07122601"}
-        self.assertEqual(dict(S.sp_fill_plan({"Product Alias Code": "FNO1233", "Qty": "25"}, row))["ManualBatch"], "FNO840/07122601")
+        row = {"qty": 2, "batch": 1, "challan_date": "2026-12-16", "inside_lot": "FNO840/07122601", "lot_mfg": "2026-12-07"}
+        p = dict(S.sp_fill_plan({"Product Alias Code": "FNO1233", "Qty": "25"}, row))
+        self.assertEqual(p["ManualBatch"], "FNO840/07122601")
+        self.assertEqual((p["Mfg.Date"], p["Exp.Date"]), ("07/12/2026", "06/12/2027"))
+
+    def test_lot_box_shows(self):
+        self.assertTrue(S.lot_box_shows("FNOUO/07122601.", "FNO840/07122601"))     # faint grey OCR, 16 Dec 11:28
+        self.assertTrue(S.lot_box_shows("FN0840/07122601.", "FNO840/07122601"))
+        self.assertFalse(S.lot_box_shows(".", "FNO840/07122601"))
+        self.assertFalse(S.lot_box_shows("FNO840/07122602.", "FNO840/07122601"))
 
     def test_lot_seen(self):
         self.assertTrue(S.lot_seen("FN01233/16122601", "FNO1233/16122601"))

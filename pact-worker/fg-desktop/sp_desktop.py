@@ -474,7 +474,9 @@ def sp_fill_plan(line, row):
     PACT's balance on the line."""
     import datetime as dt
     alias = (line or {}).get("Product Alias Code")
-    date = str(row.get("challan_date") or row.get("production_date") or "")
+    # Owner 2026-12-16 "Inside pack's date SAME AS PREVIOUS DATE": Mfg = the inside pack's FG date,
+    # Exp = Mfg + 364 (as that FG lot). Without an inside lot: the challan date (FG rule).
+    date = str(row.get("lot_mfg") or row.get("challan_date") or row.get("production_date") or "")
     m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", date)
     if not m:
         raise Stop("challan date %r is not a date; nothing typed" % date)
@@ -525,7 +527,7 @@ def inside_lot(carton_job, batch, fg_rows):
     if not re.fullmatch(r"FG[A-Z0-9]{2,8}", code):
         raise Stop("inside FG product code %r is not an FG code; nothing typed" % code)
     lot = "FN%s/%s%s%s%02d" % (code[2:], m.group(1), m.group(2), m.group(3)[2:], int(batch))
-    return lot, hits[0]
+    return lot, hits[0], "%s-%s-%s" % (m.group(3), m.group(2), m.group(1))
 
 
 def _num(s):
@@ -586,6 +588,16 @@ def lot_seen(text, want):
     """Pure, tested. Does a screen read of the Batch Number box show the lot no? (O/0, I/1 alike.)"""
     look = lambda t: re.sub(r"[\s.]+", "", str(t or "").upper().translate(str.maketrans("O0IL|", "00111")))
     return bool(text) and bool(want) and look(want) in look(text)
+
+
+def lot_box_shows(text, want):
+    """Pure, tested. The greyed lot window box (faint for OCR) shows the lot: exact (O/0 alike), or the
+    same date+batch part after "/" and an FN... code before it."""
+    if lot_seen(text, want):
+        return True
+    m = re.search(r"([A-Z0-9]{3,10})\s*/\s*(\d{8})", str(text or "").upper())
+    w = re.search(r"/(\d{8})$", str(want or ""))
+    return bool(m and w and m.group(2) == w.group(1) and m.group(1).startswith("FN"))
 
 
 def lot_dates_open(lines):
@@ -1553,26 +1565,17 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     if box is not None:
         bx, by = box["x"], box["y"] + box["h"]
         near = [l["text"] for l in lines if bx - 6 <= l["x"] <= bx + 500 and by - 2 <= l["y"] <= by + 26]
-        if not any(FD.lot_norm(t) for t in near):
-            for attempt in (1, 2):
-                D.click(bx + 120, by + 12); FD.nap(0.3)
-                if attempt == 1:
-                    FD.paste(want_lot); time.sleep(0.2)
-                else:   # 16 Dec 09:43: the paste did not show; typed one key at a time (FG date step's try 2)
-                    D.keys("^a"); D.keys("{DEL}"); time.sleep(0.2)
-                    for ch in want_lot:
-                        D.keys(ch); time.sleep(0.08)
-                D.keys("{TAB}"); FD.nap(0.6)
-                strip = " ".join(l["text"] for l in D.ocr(int(bx) - 4, int(by) + 1, int(bx) + 700, int(by) + 26, scale=3))
-                ok = lot_seen(strip, want_lot)
-                D.shot(os.path.join(out_dir, "3e2-lot-no-try%d.jpg" % attempt), R)
-                log("lot window Batch Number %s %s (try %d), shows %r" % ("pasted" if attempt == 1 else "typed", want_lot, attempt, strip))
-                if ok:
-                    break
-            out["lot_typed"] = want_lot
-            out["proposed_lot"] = strip if ok else None
-            out["lot_as_rule"] = ok
-            tick("lot no entered" if ok else "lot no NOT taken by the box")
+        # 16 Dec 11:28 (step 2): the box is greyed and copies the line's ManualBatch (PACT adds a "."); it takes
+        # no typing. Its grey text is faint for OCR ("FNOUO/07122601." for FNO840/07122601), so it is checked
+        # loosely here; the exact check is the ManualBatch cell read before Qty.
+        strip = " ".join(near)
+        ok = lot_box_shows(strip, want_lot)
+        D.shot(os.path.join(out_dir, "3e2-lot-box.jpg"), R)
+        log("lot window Batch Number box shows %r (from ManualBatch %s): %s" % (strip, want_lot, "OK" if ok else "NOT SEEN"))
+        out["lot_typed"] = want_lot
+        out["proposed_lot"] = strip if ok else None
+        out["lot_as_rule"] = ok
+        tick("lot box read")
     else:
         log("lot window: 'Batch Number *' box label not read")
     st = {}
@@ -1943,8 +1946,8 @@ def test_main(ref):
                 dm = DATE_IN_NAME.search(row["job_name"])
                 fg = js.sb("GET", "pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries&job_name=ilike.%s"
                            % quote("*%s*" % (dm.group(0) if dm else "no-date"), safe="")) or []
-                row["inside_lot"], hit = inside_lot(row["job_name"], row["batch"], fg)
-                res["inside_lot"] = {"lot": row["inside_lot"], "fg_job": hit.get("job_name"), "fg_code": hit.get("product_code"),
+                row["inside_lot"], hit, row["lot_mfg"] = inside_lot(row["job_name"], row["batch"], fg)
+                res["inside_lot"] = {"lot": row["inside_lot"], "mfg": row["lot_mfg"], "fg_job": hit.get("job_name"), "fg_code": hit.get("product_code"),
                                      "fg_docs": [e.get("doc") for e in hit.get("entries") or ()]}
                 log("inside FG lot: %s (%s)" % (row["inside_lot"], json.dumps(res["inside_lot"])))
             res.update(run_pact(row, out_dir, log, line=True) if t["line"] else run_pact(row, out_dir, log))
