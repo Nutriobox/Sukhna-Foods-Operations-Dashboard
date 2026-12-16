@@ -1258,6 +1258,19 @@ class FillRules(unittest.TestCase):
         self.assertFalse(S.lot_dates_open(folded))                # only the grid's cut header
         self.assertTrue(S.lot_dates_open(folded + [{"text": "Manufactury Date"}]))
 
+    def test_alias_from_clip(self):
+        self.assertEqual(S.alias_from_clip("FNO1233", "FN01233"), "FNO1233")            # letter O kept
+        self.assertEqual(S.alias_from_clip("1\tFN0008\tFG0008\tStage 2", "FN0008"), "FN0008")   # a row copy
+        self.assertIsNone(S.alias_from_clip("", "FN01233"))
+        self.assertIsNone(S.alias_from_clip("FNO1234", "FN01233"))                      # another code
+
+    def test_batch_box_label(self):
+        lines = [{"text": "Batch Number", "x": 16, "y": 108, "h": 10}, {"text": "Batch Number *", "x": 17, "y": 9, "h": 10},
+                 {"text": "Batch Number", "x": 68, "y": 130, "h": 10}]
+        self.assertEqual(S.batch_box_label(lines)["y"], 9)
+        self.assertEqual(S.batch_box_label(lines[:1] + lines[2:])["y"], 108)   # no '*' read: the top one
+        self.assertIsNone(S.batch_box_label([{"text": "Expiry Date *", "x": 1, "y": 1, "h": 1}]))
+
     def test_row1_from_ocr(self):
         W = lambda t, x, y, w=40, h=12: {"text": t, "x": x, "y": y, "w": w, "h": h}
         lines = [{"words": [W("#", 25, 383), W("Product", 58, 383), W("Alias", 108, 383), W("Code", 140, 383),

@@ -505,6 +505,15 @@ def cell_shows(col, shown, want):
     return re.sub(r"\s+", "", str(shown or "")).upper() == re.sub(r"\s+", "", want).upper()
 
 
+def batch_box_label(lines):
+    """Pure, tested. The lot window's "Batch Number *" BOX label (the top one: the search drop-down
+    and the grid header say "Batch Number" too, lower down), else None."""
+    c = [l for l in lines or () if re.match(r"^\s*Batch\s*Number\s*\*", str(l.get("text") or ""), re.I)]
+    if not c:
+        c = [l for l in lines or () if re.fullmatch(r"\s*Batch\s*Number\s*", str(l.get("text") or ""), re.I)]
+    return min(c, key=lambda l: l["y"]) if c else None
+
+
 def lot_dates_open(lines):
     """Pure, tested. True when the lot window shows its date BOX labels ("Manufactury Date"), not
     only the grid's cut header "Manufactu..." (seen 2026-12-16: Add Batch folded)."""
@@ -1282,6 +1291,65 @@ def _row1_cell(grid, FD, col):
     return c, (c.rectangle() if c is not None else None)
 
 
+def clip_text():
+    import win32clipboard
+    try:
+        win32clipboard.OpenClipboard()
+        try:
+            return win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
+        finally:
+            win32clipboard.CloseClipboard()
+    except Exception:
+        return ""
+
+
+def clip_empty():
+    import win32clipboard
+    try:
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+        finally:
+            win32clipboard.CloseClipboard()
+    except Exception:
+        pass
+
+
+def alias_from_clip(text, ocr_alias):
+    """Pure, tested. Clipboard after Ctrl+C on line 1's alias cell -> the alias, exactly as PACT has
+    it, else None. It must read like the screen's alias apart from O/0 and I/1 (the screen read
+    cannot tell them apart)."""
+    look = lambda t: str(t or "").upper().translate(str.maketrans("O0I1L", "00111"))
+    for tok in re.split(r"[\t\r\n]+", str(text or "")):
+        tok = tok.strip()
+        if CODE_WORD.match(tok.upper()) and look(tok) == look(ocr_alias):
+            return tok.upper()
+    return None
+
+
+def exact_alias(w, form_el, FD, D, row, log):
+    """Line 1's Product Alias Code exactly: the cell clicked (its place from the screen read), Ctrl+C,
+    clipboard read. Else UIA of that one cell. Read only."""
+    at = (row.get("_row1_at") or {}).get("alias")
+    if at:
+        clip_empty()   # emptied first (no key pressed), so an old text is never taken
+        D.click(at[1], at[2]); FD.nap(0.3)
+        D.keys("^c"); time.sleep(0.4)
+        got = alias_from_clip(clip_text(), at[0])
+        log("alias by Ctrl+C: %r (screen read %r)" % (got, at[0]))
+        if got:
+            return got
+    grid = _grid_of(form_el, w, D)
+    if grid is not None:
+        c, _ = _row1_cell(grid, FD, "Product Alias Code")
+        if c is not None:
+            got = str(c.window_text() or "").strip().upper()
+            log("alias by UIA: %r" % got)
+            if CODE_WORD.match(got):
+                return got
+    return None
+
+
 def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     """Job test step 3 (NO SAVE). Seen 2026-12-16 (DASH-SP-93003770010002): the Qty pasted on the SSP
     line opens PACT's lot window "Generate Batch Numbers", the FG receipt's own window, with its
@@ -1292,6 +1360,14 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     saving -> Batch Allocation "Batch N" (FG robot's step) -> line + header read. No voucher
     button, no Save & Add, no Save; the caller closes the draft without saving."""
     out = {"cells": {}}
+    alias = exact_alias(w, form_el, FD, D, row, log)
+    if alias:
+        line = dict(line or {}, **{"Product Alias Code": alias})
+    else:
+        raise Stop("the line's Product Alias Code was not read exactly (O and 0 look alike on screen): "
+                   "no lot no typed, nothing saved")
+    out["alias"] = alias
+    tick("alias read exactly")
     plan = dict(sp_fill_plan(line, row))
     want_lot = plan["ManualBatch"]
     out["expected_lot"] = want_lot
@@ -1328,9 +1404,11 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
             raise Stop("lot window: neither the date boxes nor 'Add Batch' read: stopped, nothing saved")
         x, y = D.center(ab)
         D.click(ab["x"] - 10, y); FD.nap(0.6)      # the fold icon left of the words
+        R = dlg.rectangle()                        # the window grows when Add Batch opens (16 Dec 09:13)
         lines = D.ocr_rect(R)
         if not lot_dates_open(lines):
             D.click(x, y); FD.nap(0.6)             # else the words themselves
+            R = dlg.rectangle()
             lines = D.ocr_rect(R)
         if not lot_dates_open(lines):
             D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
@@ -1341,6 +1419,23 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     tick("lot window read")
     out["lot_dates"] = FD.fill_lot_dates(dlg, lines, (plan["Mfg.Date"], plan["Exp.Date"]), out_dir, log)
     tick("lot dates")
+    # Seen 16 Dec 09:13: on this screen PACT leaves the Batch Number box EMPTY (the FG receipt fills it).
+    # Then the lot no by FG's rule is pasted into it (a screen change; nothing is written before Save & Add).
+    R = dlg.rectangle()
+    lines = D.ocr_rect(R)
+    box = batch_box_label(lines)
+    if box is not None:
+        bx, by = box["x"], box["y"] + box["h"]
+        near = [l["text"] for l in lines if bx - 6 <= l["x"] <= bx + 500 and by - 2 <= l["y"] <= by + 26]
+        if not any(FD.lot_norm(t) for t in near):
+            D.click(bx + 120, by + 12); FD.nap(0.3)
+            FD.paste(want_lot); time.sleep(0.2)
+            D.keys("{TAB}"); FD.nap(0.6)
+            out["lot_typed"] = want_lot
+            log("lot window: Batch Number box was empty; pasted %s (FG rule)" % want_lot)
+            tick("lot no pasted")
+    else:
+        log("lot window: 'Batch Number *' box label not read")
     try:
         st = FD.save_lot(w, dlg, float(plan["Qty"]), out_dir, log, really=False)
     except FD.Stop as e:
@@ -1348,7 +1443,8 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     out["lot_read"] = {k: v for k, v in st.items() if k in ("lot_no", "rows_before", "counts_before", "save_add_at", "save_at", "stopped")}
     got = (st.get("lot_no") or [None])[0] if isinstance(st.get("lot_no"), list) else st.get("lot_no")
     out["proposed_lot"] = got
-    out["lot_as_rule"] = bool(got) and FD.lot_norm(got) == FD.lot_norm(want_lot)
+    look = lambda t: re.sub(r"\s+", "", str(t or "").upper().translate(str.maketrans("O0IL|", "00111")))
+    out["lot_as_rule"] = bool(got) and look(got) == look(want_lot)   # screen read: O and 0 look alike
     log("lot no PACT proposes %r, FG rule gives %s: %s" % (got, want_lot, "same" if out["lot_as_rule"] else "DIFFERENT"))
     tick("lot window read back (nothing pressed)")
     # closed WITHOUT saving: the icon above Close, the word, then Esc (FG robot's way)
