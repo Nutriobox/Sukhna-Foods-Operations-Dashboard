@@ -37,7 +37,11 @@ const { spawn } = require('child_process');
 
 const HERE = __dirname;
 const SB_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
-const SB_KEY = process.env.SUPABASE_SERVICE_KEY || '';
+// Robot-token mode (normal on the robot PC): public anon key + SI_ROBOT_TOKEN, talking only to the
+// si_robot_* functions (sql/si_robot_rpc.sql). The Supabase service key is never on the robot PC.
+const ROBOT_TOKEN = process.env.SI_ROBOT_TOKEN || '';
+const SB_KEY = ROBOT_TOKEN ? (process.env.SUPABASE_ANON_KEY || '') : (process.env.SUPABASE_SERVICE_KEY || '');
+const rpc = (fn, args) => sb('POST', `rpc/${fn}`, { p_token: ROBOT_TOKEN, ...args });
 const PACT_URL = (process.env.PACT_URL || 'http://140.245.255.130:8443/PACTALLUSUREWEB/').replace(/#.*$/, '').replace(/\/?$/, '/');
 // Its OWN Chrome window (owner 2026-12-16: "configure a separate Chrome window for Stock Inward"):
 // start-si-chrome.bat, debugging port 9223, profile pact-worker/si-chrome. The WIP robot keeps 9222.
@@ -85,12 +89,17 @@ async function claim(row) {
   return rows && rows[0];
 }
 async function finish(row, status, note, extra = {}) {
+  if (ROBOT_TOKEN) {
+    await rpc('si_robot_finish', { p_id: row.id, p_status: status, p_note: String(note || '').slice(0, 400), p_doc: extra.pact_doc || '', p_log: extra.log || '' });
+    return;
+  }
   await sb('PATCH', `${QUEUE}?id=eq.${row.id}&status=eq.processing`,
     { status, note: String(note || '').slice(0, 400), finished_at: iso(), updated_at: iso(), ...extra }, 'return=minimal');
 }
 // The bill on the dashboard: every line uploaded, PACT voucher kept, entry frozen (same as the page's
 // own "uploaded" step).
 async function markBillUploaded(billId, doc) {
+  if (ROBOT_TOKEN) return;   // si_robot_finish marks the bill itself
   const rows = await sb('GET', `bills?select=id,items&id=eq.${billId}`);
   if (!rows || !rows[0]) { log(`bill ${billId} not found in bills (queue row still done)`); return; }
   const items = (rows[0].items || []).map((it) => ({ ...it, uploaded: true, ...(doc ? { pactDocNo: doc } : {}) }));
@@ -226,7 +235,8 @@ async function runRow(mine, slot = 0) {
 }
 
 async function once() {
-  if (!SB_URL || !SB_KEY) throw new Error('SUPABASE_URL / SUPABASE_SERVICE_KEY are not set (.env.local)');
+  if (!SB_URL || !SB_KEY) throw new Error('SUPABASE_URL and SUPABASE_ANON_KEY + SI_ROBOT_TOKEN (or SUPABASE_SERVICE_KEY) are not set (.env.local)');
+  if (ROBOT_TOKEN) { const got = (await rpc('si_robot_claim', { p_max: 1 })) || []; return got[0] ? runRow(got[0], 0) : 'idle'; }
   await resetStale();
   const row = await nextPending();
   if (!row) return 'idle';
@@ -241,6 +251,7 @@ let lastBeat = 0;
 async function heartbeat(running) {
   if (Date.now() - lastBeat < 10000) return;
   lastBeat = Date.now();
+  if (ROBOT_TOKEN) { try { await rpc('si_robot_beat', { p_host: os.hostname(), p_running: running, p_armed: fs.existsSync(ARM_FILE) }); } catch (e) { log('heartbeat: ' + e.message); } return; }
   try {
     await sb('POST', 'si_robot_status?on_conflict=id', { id: 1, seen_at: iso(), host: os.hostname(), running, armed: fs.existsSync(ARM_FILE) }, 'resolution=merge-duplicates,return=minimal');
   } catch (e) { /* the table may not exist yet; posting still works */ }
@@ -249,21 +260,32 @@ async function heartbeat(running) {
 // --watch: every 2 s, start every new bill at once, each in its own window (no waiting in line).
 const MAX_PAR = Number(process.env.SI_MAX_PARALLEL || 10);
 async function watch() {
-  if (!SB_URL || !SB_KEY) throw new Error('SUPABASE_URL / SUPABASE_SERVICE_KEY are not set (.env.local)');
+  if (!SB_URL || !SB_KEY) throw new Error('SUPABASE_URL and SUPABASE_ANON_KEY + SI_ROBOT_TOKEN (or SUPABASE_SERVICE_KEY) are not set (.env.local)');
   const running = new Map();   // queue row id -> slot
   let lastStale = 0;
   log(`Stock Inward robot watching (every 2 s, up to ${MAX_PAR} bills at once)${fs.existsSync(ARM_FILE) ? '' : ' [TEST RUN: no ARM_SI file]'}`);
   for (;;) {
     try {
       await heartbeat(running.size);
-      if (Date.now() - lastStale > 60000) { await resetStale(); lastStale = Date.now(); }
+      if (!ROBOT_TOKEN && Date.now() - lastStale > 60000) { await resetStale(); lastStale = Date.now(); }
       const free = MAX_PAR - running.size;
       if (free > 0) {
-        const rows = (await sb('GET', `${QUEUE}?select=*&status=eq.pending&order=id.asc&limit=${free}`)) || [];
-        if (rows.length) await openChrome();
+        // Open the Chrome window BEFORE taking bills, so a bill is never claimed while Chrome cannot start.
+        const any = ROBOT_TOKEN ? true : ((await sb('GET', `${QUEUE}?select=id&status=eq.pending&limit=1`)) || []).length > 0;
+        let rows = [];
+        if (ROBOT_TOKEN) {
+          rows = (await rpc('si_robot_claim', { p_max: free })) || [];
+          if (rows.length) await openChrome().catch(async (e) => {
+            for (const r of rows) await finish(r, 'failed', String(e.message || e) + ' (nothing posted; press Retry)').catch(() => {});
+            rows = [];
+          });
+        } else if (any) {
+          await openChrome();
+          rows = (await sb('GET', `${QUEUE}?select=*&status=eq.pending&order=id.asc&limit=${free}`)) || [];
+        }
         for (const row of rows) {
           if (running.has(row.id)) continue;
-          const mine = await claim(row);
+          const mine = ROBOT_TOKEN ? row : await claim(row);
           if (!mine) continue;
           const used = new Set(running.values());
           let slot = 0; while (used.has(slot)) slot++;
