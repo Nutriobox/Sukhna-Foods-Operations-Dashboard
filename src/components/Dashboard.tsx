@@ -487,13 +487,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                                   return <button className="btn btn-primary" onClick={(e) => { e.stopPropagation(); setPactId(b.id); }} title="Added by hand (no scanned bill): the Gate No. and Store Checked stamp checks were not run"><Icon n="upload" size={14} />Upload to Pact</button>;
                                 return <button className="btn btn-primary" disabled title={st === "CHECKING" ? "Verifying bill stamps…" : "All 5 checks must pass before upload"}><Icon n="upload" size={14} />Upload to Pact</button>;
                               })()}
-                              {siQ[b.id] && siQ[b.id].status !== "done"
-                                ? <span className="upfrac" title={siQ[b.id].note || ""} style={siQ[b.id].status === "failed" ? { color: "#b42318" } : undefined}>
-                                    {siQ[b.id].status === "pending" ? `Sending to PACT\u2026${siQ[b.id].created_at ? " " + Math.max(0, Math.round((Date.now() - Date.parse(siQ[b.id].created_at!)) / 1000)) + " s" : ""}` : siQ[b.id].status === "processing" ? "Posting in PACT\u2026" : "PACT: not posted (open to retry)"}
-                                  </span>
-                                : siQ[b.id] && siQ[b.id].status === "done"
-                                  ? <span className="upfrac">Posted {siQ[b.id].pact_doc || ""} (refresh)</span>
-                                  : <span className="upfrac">{upCount}/{b.items.length} items to Pact</span>}
+                              <span className="upfrac">{upCount}/{b.items.length} items to Pact</span>
                             </span>}
                       {(up || !b.voided) && (printedIds.has(b.id)
                         ? <button className="btn btn-printed" onClick={(e) => { e.stopPropagation(); setPrintId(b.id); }} title="View the labels printed for this bill"><Icon n="check" size={14} />Printed</button>
@@ -540,13 +534,13 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
             <div className="pbody" style={{ lineHeight: 1.7, fontSize: 14 }}>
               <ol style={{ paddingLeft: 20, margin: "4px 0 12px" }}>
                 <li><a href={EXTENSION_ZIP} download><b>Download the extension</b></a> (a small .zip file).</li>
-                <li>Right-click the downloaded file \u2192 <b>Extract All</b> \u2192 Extract. Keep that folder (for example in Documents); do not delete it.</li>
+                <li>Right-click the downloaded file → <b>Extract All</b> → Extract. Keep that folder (for example in Documents); do not delete it.</li>
                 <li>In Chrome open <b>chrome://extensions</b> (type it in the address bar).</li>
                 <li>Turn on <b>Developer mode</b> (top right).</li>
                 <li>Click <b>Load unpacked</b> and choose the extracted folder.</li>
-                <li>Come back here and reload this page. The button at the top then shows <b>Chrome extension \u2713</b>.</li>
+                <li>Come back here and reload this page. The button at the top then shows <b>Chrome extension ✓</b>.</li>
               </ol>
-              <p style={{ margin: "0 0 6px" }}>Then <b>Confirm &amp; Post in PACT</b> opens a new PACT window in this Chrome, logs in with PACT\u2019s Remember me, posts the bill and closes the window. Several bills can post at the same time, each in its own window.</p>
+              <p style={{ margin: "0 0 6px" }}>Then <b>Confirm &amp; Post in PACT</b> opens a new PACT window in this Chrome, logs in with PACT’s Remember me, posts the bill and closes the window. Several bills can post at the same time, each in its own window.</p>
               <p style={{ margin: 0, color: "#667085" }}>First time on a PC: log in to PACT once in this Chrome with <b>Remember me</b> ticked. To update the extension later: download again, replace the folder, and press the reload icon on the extension in chrome://extensions.</p>
             </div>
             <div className="pfoot" style={{ justifyContent: "flex-end" }}>
