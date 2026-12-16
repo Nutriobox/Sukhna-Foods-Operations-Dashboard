@@ -837,6 +837,89 @@ def dump_form(w):
 
 
 LOOK_EXTRA = False   # set by run_pact for no-save runs only
+
+
+class ManualLook(Exception):
+    """No-save test only: Link Info offers no FG row; try the FG line by hand (manual_line_look)."""
+
+
+def fg_code_for(job_name):
+    """FG item code of the job from PACT's FG receipts (pact_fg_receipts, read only), else ''."""
+    from urllib.parse import quote
+    os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, ".env.local"))
+    import jobs_sync as js
+    rows = js.sb("GET", "pact_fg_receipts?select=product_code&job_name=eq.%s" % quote(str(job_name).strip(), safe="")) or []
+    codes = sorted({str(r.get("product_code") or "").strip() for r in rows} - {""})
+    return codes[0] if len(codes) == 1 else ""
+
+
+def manual_line_look(w, row, out_dir, log):
+    """Owner 2026-12-16 "Test the manual line" (NO SAVE, test runs only): the FG line typed straight into
+    the form's grid, row 1, without Link Info: Stages = the FG stage, Product Code = the job's FG item;
+    then what PACT fills in (UnitPrice, Production Order, BOM...) and what the Production Order cell
+    offers. No Qty, no lot, no Post; the caller closes the form without saving."""
+    out = {"steps": []}
+    code = fg_code_for(row.get("job_name"))
+    out["fg_code"] = code
+    if not code:
+        out["error"] = "FG item code of the job not found in pact_fg_receipts"
+        return out
+
+    def cell(name):
+        heads, rows = _grid_parts(w)
+        if not rows:
+            return None
+        r1 = min(rows, key=lambda r: r.rectangle().top)
+        hx = next((x for x, t in heads if t == name), None)
+        if hx is None:
+            return None
+        return next((c for c in r1.children() if abs(c.rectangle().left - hx) <= 2), None)
+
+    def step(name, fn):
+        try:
+            fn()
+            line = line_one_plain(w)[0]
+        except Exception as e:
+            line = {"error": repr(e)}
+        shot = D.shot(os.path.join(out_dir, "m-%d-%s.jpg" % (len(out["steps"]) + 1, re.sub(r"\W+", "-", name))), w.rectangle())
+        pops = []
+        for d in D.dialogs(w):
+            pops.append(" | ".join(l["text"] for l in D.ocr_rect(d.rectangle()))[:400])
+        out["steps"].append({"step": name, "line": line, "popups": pops, "shot": shot})
+        log("MANUAL LOOK %s: line %s; pop-ups %s" % (name, json.dumps(line)[:600], pops))
+
+    def put(col, text):
+        def go():
+            c = cell(col)
+            if c is None:
+                raise Stop("column %s / row 1 not found" % col)
+            r = c.rectangle()
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2); nap(1.0)
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2, double=True); nap(1.0)
+            paste(text); D.keys("^v"); nap(1.0)
+            D.keys("{TAB}"); nap(2.5)
+        return go
+
+    def look(col):
+        def go():
+            c = cell(col)
+            if c is None:
+                raise Stop("column %s / row 1 not found" % col)
+            r = c.rectangle()
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2); nap(1.0)
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2, double=True); nap(1.5)
+            R = w.rectangle()
+            lst = D.ocr(int(r.left) - 20, int(r.top), min(R.right, int(r.left) + 700), min(R.bottom, int(r.bottom) + 260))
+            out[col + " offers"] = [l["text"] for l in lst][:40]
+            D.keys("{ESC}"); nap(1.0)
+        return go
+
+    stage = "Stage 2"
+    step("Stages = " + stage, put("Stages", stage))
+    step("Product Code = " + code, put("Product Code", code))
+    step("Production Order list", look("Production Order"))
+    return out
+
 USED_UP_SEEN = []
 
 
@@ -934,7 +1017,19 @@ def link_info(w, dlg, out_dir, log):
             by_stage[name] = [r["words"] for r in rows]
             row_pos[name] = rows
         log("rows by stage: " + json.dumps(by_stage))
-        stage = STAGE_PICK(by_stage)
+        try:
+            stage = STAGE_PICK(by_stage)
+        except Stop as e:
+            if not LOOK_EXTRA:
+                raise
+            # owner 2026-12-16 "Test the manual line": in a no-save test, Link Info with no FG row is closed
+            # (Close / Esc, nothing written) and the FG line is tried by hand on the form instead
+            cb = D.find_text(lines, r"Close")
+            if cb:
+                D.click(cb["x"] + cb["w"] / 2, cb["y"] - 20)
+            if not D.wait_until(lambda: not D.dialogs(w), 6):
+                D.keys("{ESC}"); nap(1.0)
+            raise ManualLook(str(e))
 
     # Select the FG stage again and tick its row (the "√" column sits left of Product Code).
     # 2026-12-11 DASH-FG-176: with one stage (or the FG stage read last) the grid already shows it;
@@ -3295,7 +3390,22 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         D.shot(os.path.join(out_dir, "2-search-open.jpg"), dlg.rectangle())
         dlg = search_pick_job(w, dlg, code, row["job_name"], out_dir, log)
         D.shot(os.path.join(out_dir, "2-link-info-open.jpg"), dlg.rectangle())
-        li = link_info(w, dlg, out_dir, log)
+        try:
+            li = link_info(w, dlg, out_dir, log)
+        except ManualLook as e:
+            log("Link Info: %s -> test run tries the FG line by hand (no save)" % e)
+            res["manual_look"] = manual_line_look(w, row, out_dir, log)
+            for _ in range(3):   # a product / list pop-up left open: Esc = cancel (nothing saved)
+                if not D.dialogs(w):
+                    break
+                D.keys("{ESC}"); nap(1.0)
+            close_fg_tabs(w)
+            line = (res["manual_look"]["steps"] or [{}])[-1].get("line") or {}
+            res.update(ok=False, status="checked", note="manual line test (nothing saved): Link Info had no FG row; "
+                       "typed by hand: UnitPrice %r, Production Order %r, Production Order list %s"
+                       % (line.get("UnitPrice"), line.get("Production Order"),
+                          (res["manual_look"].get("Production Order offers") or [])[:6]))
+            return res
         res.update(stage=li["stage"], item=li["item"], by_stage=li["by_stage"])
         if not li.get("accepted") and mode != "test":
             raise Stop("Link Info was closed, not accepted (nothing saved)")
