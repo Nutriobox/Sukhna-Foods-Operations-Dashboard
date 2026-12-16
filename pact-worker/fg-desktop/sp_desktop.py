@@ -192,7 +192,7 @@ def report_path(ref, stamp):
 
 
 # ---------------------------------------------------------------- job test (no challan): pure helpers (tested)
-JOB_TEST_RE = re.compile(r"^DASH-SP-9([12345])(\d{6})(\d{2})(\d{4})$")
+JOB_TEST_RE = re.compile(r"^DASH-SP-9([123456])(\d{6})(\d{2})(\d{4})$")
 JOB_CACHE = "pact_jobs_cache"
 SSP_FORM = "ssp"   # the only screen a job test's step 2 (line into a draft) runs on
 
@@ -209,8 +209,9 @@ def job_test(ref):
     if m.group(1) in "45" and not (m.group(2) == "003770" and qty <= 2):
         raise Stop("job test step 4 (one watched Save & Add) is allowed only on job A003770 with at most 2 cartons "
                    "(owner 2026-12-16); nothing done")
-    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) in "2345",
-            "fill": m.group(1) in "345", "save_add": m.group(1) == "4", "watched_post": m.group(1) == "5"}
+    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) in "23456",
+            "fill": m.group(1) in "3456", "save_add": m.group(1) == "4", "watched_post": m.group(1) == "5",
+            "redo_check": m.group(1) == "6"}
 
 
 def job_test_ref(job_code, batch, qty, line=True, fill=False):
@@ -233,7 +234,8 @@ def job_test_row(ref, t, cache_rows):
     return {"ref": ref, "kind": "sp", "job_name": str(rows[0]["name"]).strip(), "batch": t["batch"],
             "qty": t["qty"], "production_date": str(rows[0].get("production_date") or ""), "job_test": True,
             "challan_date": t.get("challan_date") or "", "fill": bool(t.get("fill")),
-            "save_add": bool(t.get("save_add")), "watched_post": bool(t.get("watched_post"))}
+            "save_add": bool(t.get("save_add")), "watched_post": bool(t.get("watched_post")),
+            "redo_check": bool(t.get("redo_check"))}
 
 
 def _one_line(s):
@@ -500,7 +502,8 @@ SP_EXPIRY_DAYS = 364
 # Owner 2026-12-16 "Yes, I'll watch now": ONE real Stock Secondary Packing voucher on job A003770 (<= 2 cartons),
 # with the owner watching, as job test step 5 (DASH-SP-95003770BBQQQQ). The queue stays locked (SAVE_READY False,
 # no arm file). After it ran (posted or not, once anything was pressed) this file is left so it never runs again.
-WATCHED_ONCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "SP_WATCHED_VOUCHER_DONE")
+# The first watched run (13:14 UTC) ended at "Duplicate batch number"; owner "Yes, add a dot" -> one more watched run.
+WATCHED_ONCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "SP_WATCHED_VOUCHER_DONE_2")
 WRITES_SP = []   # what a watched test wrote in PACT (step 4 only)
 WAREHOUSE = "Ante cold room warehouse"   # exact PACT name (BatchWise stock report); owner 2026-12-16 (PACT name starts so: "Ante cold room w..." on SSP 4514)
 
@@ -537,6 +540,8 @@ def sp_fill_plan(line, row):
     if not str(alias or "").strip():
         raise Stop("draft line has no Product Alias Code: not the job's line; nothing typed")
     lot = row.get("inside_lot")
+    if lot:
+        lot = str(lot) + "." * int(row.get("lot_dots") or 0)
     if not lot:   # owner 2026-12-16: never a made-up lot
         raise Stop("no Batch No from the FG receipt of the product inside: no lot typed, stopped, nothing saved")
     plan = [("Qty", "%g" % qty), ("ManualBatch", lot),
@@ -1651,6 +1656,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     # lot window (opened by Qty) can carry it (its greyed Batch Number box showed "." = empty ManualBatch).
     D.click(mb[1], mb[2]); FD.nap(0.3)
     D.keys("{F2}"); time.sleep(0.2)
+    D.keys("^a"); time.sleep(0.1)   # a second try (one more dot): the old lot is replaced, not added to
     FD.paste(want_lot); time.sleep(0.2)
     D.keys("{TAB}"); FD.nap(0.6)
     if D.dialogs(w):
@@ -1820,11 +1826,23 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         tick("watched Save & Add")
     if row.get("really"):   # a real (armed) run: the lot is saved; the window is closed by its Save
         lr = out.get("lot_read") or {}
-        out["lot_save"] = sp_save_lot(w, dlg, FD, D, want_lot, out_dir, log, at=(lr.get("save_add_at"), lr.get("save_at")))
+        try:
+            out["lot_save"] = sp_save_lot(w, dlg, FD, D, want_lot, out_dir, log, at=(lr.get("save_add_at"), lr.get("save_at")))
+        except DuplicateLot:
+            close_lot_window(w, D, dlg.rectangle(), out_dir, log)
+            raise
         tick("lot saved")
         return finish_fill(w, FD, D, row, plan, out, out_dir, log, tick)
-    # closed WITHOUT saving: ONE click on the icon above Close, then wait. 16 Dec 09:30: a second click
-    # at the same place (window already gone) landed on PACT's own screen and the draft tab was gone.
+    close_lot_window(w, D, R, out_dir, log)
+    tick("lot window closed")
+    if row.get("redo_check") and not row.get("lot_dots"):   # job test step 6: one more round with a dot, no save
+        raise DuplicateLot("redo check (no save): the lot window is opened again with one more dot")
+    return finish_fill(w, FD, D, row, plan, out, out_dir, log, tick)
+
+
+def close_lot_window(w, D, R, out_dir, log):
+    """Lot window closed WITHOUT saving: ONE click on the icon above Close, then wait. 16 Dec 09:30: a second
+    click at the same place (window already gone) landed on PACT's own screen and the draft tab was gone."""
     lines = split_lines(D.ocr_rect(R))
     cl = next((l for l in lines if re.fullmatch(r"\s*(Close|Cancel)\s*", l["text"], re.I)), None)
     if cl:
@@ -1839,8 +1857,6 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         D.shot(os.path.join(out_dir, "3g-after-lot-close.jpg"), w.rectangle())
         raise Stop("after the lot window closed, the Stock Secondary Packing draft tab is not open any more "
                    "(nothing was saved: no save button was pressed); stopped")
-    tick("lot window closed")
-    return finish_fill(w, FD, D, row, plan, out, out_dir, log, tick)
 
 
 def finish_fill(w, FD, D, row, plan, out, out_dir, log, tick):
@@ -1942,6 +1958,14 @@ def pre_post_problem_sp(out, plan):
     return None
 
 
+class DuplicateLot(Stop):
+    """PACT answered Save & Add with "Duplicate batch number" (no lot made), or the no-save redo check."""
+
+
+LOT_DOTS_MAX = 2   # owner 2026-12-16 "Yes, add a dot": PACT shows lot + "."; on a duplicate one more "." is typed,
+                   # until the box shows 3 dots (as staff: SSP lots in PACT with "." 1663, ".." 15, "..." 1)
+
+
 def same_place(out, dlg):
     """The Save & Add place from the first read of the lot window, only while the window has not moved."""
     at, r0 = out.get("save_add_first"), out.get("first_rect")
@@ -2002,8 +2026,8 @@ def sp_save_lot(w, dlg, FD, D, lot, out_dir, log, at=(None, None)):
         s2 = FD.lot_read(dlg)
         if re.search(r"Duplicate\s*batch", s2["text"], re.I):
             D.shot(os.path.join(out_dir, "3h-duplicate.jpg"), dlg.rectangle())
-            raise Stop("PACT says 'Duplicate batch number' for %s on Save & Add: no lot made, NOT posted "
-                       "(a new lot is never guessed)" % lot)
+            raise DuplicateLot("PACT says 'Duplicate batch number' for %s (box shows it with PACT's dot) on Save & Add: "
+                               "no lot made" % lot)
         if s2["rows"]:
             got = s2
             break
@@ -2091,6 +2115,7 @@ def run_pact(row, out_dir, log, line=False):
         if not ((SAVE_READY and os.path.exists(ARM_FILE)) or (row.get("watched_post") and not os.path.exists(WATCHED_ONCE))):
             raise Stop("not armed: nothing saved")
         FD.arm()
+        FD.ALLOWED["save & add"] = LOT_DOTS_MAX + 1   # one Save & Add per dot try (owner 2026-12-16)
     D = FD.D
     res = {"form": form["title"], "timing": []}
     t0 = [time.time(), time.time()]
@@ -2167,7 +2192,17 @@ def run_pact(row, out_dir, log, line=False):
             if row.get("fill"):
                 row["_row1_at"] = res["draft"].get("row1_at")
                 try:
-                    res["fill"] = fill_draft(w, form_el, FD, D, row, res["draft"]["line"], out_dir, log, tick)
+                    for tries in range(LOT_DOTS_MAX + 1):
+                        try:
+                            res["fill"] = fill_draft(w, form_el, FD, D, row, res["draft"]["line"], out_dir, log, tick)
+                            break
+                        except DuplicateLot as e:
+                            if tries == LOT_DOTS_MAX:
+                                raise Stop("%s; tried the lot with %s dot(s): PACT refused each, NOT posted"
+                                           % (e, ", ".join(str(n + 1) for n in range(LOT_DOTS_MAX + 1))))
+                            row["lot_dots"] = tries + 1
+                            res.setdefault("lot_tries", []).append(str(e))
+                            log("%s -> lot typed again with %d more dot(s) (owner: 'Yes, add a dot')" % (e, row["lot_dots"]))
                     res["post"] = post_step(w, FD, D, row, out_dir, log, tick)
                 finally:
                     res["writes"] = list(WRITES_SP)

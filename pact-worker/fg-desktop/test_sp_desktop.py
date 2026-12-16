@@ -462,12 +462,12 @@ class JobTest(unittest.TestCase):
     """A test on the PACT job itself (no challan): the ref, the row it walks, what is read from the draft."""
 
     def test_ref(self):
-        self.assertEqual(S.job_test(JOB_REF), {"job_code": "A003770", "batch": 1, "qty": 1, "line": True, "fill": False, "save_add": False, "watched_post": False})
+        self.assertEqual(S.job_test(JOB_REF), {"job_code": "A003770", "batch": 1, "qty": 1, "line": True, "fill": False, "save_add": False, "watched_post": False, "redo_check": False})
         self.assertEqual(S.job_test("DASH-SP-93003770010001")["fill"], True)      # step 3: draft filled, no save
         self.assertTrue(S.job_test("DASH-SP-93003770010001")["line"])
         self.assertEqual(S.job_test_ref("A003770", 1, 2, fill=True), "DASH-SP-93003770010002")
         self.assertFalse(S.job_test("DASH-SP-91003770010001")["line"])            # step 1: the walk only
-        for ref in ("DASH-SP-215", "DASH-SP-9200377001000", "DASH-SP-920037700100011", "DASH-SP-96003770010001",
+        for ref in ("DASH-SP-215", "DASH-SP-9200377001000", "DASH-SP-920037700100011", "DASH-SP-97003770010001",
                     "DASH-FG-92003770010001", "DASH-WIP-92003770010001", "", None):
             self.assertIsNone(S.job_test(ref), ref)                               # a challan ref is never a job test
         for bad in ("DASH-SP-92003770000001", "DASH-SP-92003770010000"):          # batch 0, quantity 0
@@ -1313,6 +1313,13 @@ class FillRules(unittest.TestCase):
         with self.assertRaises(S.Stop) as e:
             S.inside_lot(carton, 1, fg)
         self.assertIn("BatchWise", str(e.exception))
+
+    def test_plan_dots(self):
+        row = {"qty": 2, "batch": 1, "challan_date": "2026-12-16", "inside_lot": "FNO840/07122601", "lot_mfg": "2026-12-07"}
+        line = {"Product Alias Code": "FNO1233", "Qty": "25"}
+        self.assertEqual(dict(S.sp_fill_plan(line, row))["ManualBatch"], "FNO840/07122601")
+        self.assertEqual(dict(S.sp_fill_plan(line, dict(row, lot_dots=2)))["ManualBatch"], "FNO840/07122601..")
+        self.assertTrue(S.job_test("DASH-SP-96003770010002")["redo_check"])
 
     def test_no_lot_no_plan(self):
         with self.assertRaises(S.Stop):
