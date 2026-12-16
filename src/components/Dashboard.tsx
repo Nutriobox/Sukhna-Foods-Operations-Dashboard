@@ -12,6 +12,7 @@ import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
 import { matchSupplier, ALL_SUPPLIERS } from "@/lib/suppliers";
+import { postStockInward, pactExtensionVersion, isoToDMY, dateFullToDMY, EXTENSION_ZIP, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
 
 type SalesOrder = { id: string; name: string; at: number; sheets: { name: string; rows: (string | number | null)[][] }[] };
 
@@ -499,7 +500,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {smOpen && <SupplierMaster onClose={() => setSmOpen(false)} />}
 
       {/* Manual bill entry */}
-      {billOpen && <BillEntry nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} onClose={() => setBillOpen(false)} onSave={addBill} />}
+      {billOpen && <BillEntry nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
       {/* Manual sales order entry */}
@@ -833,7 +834,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const today = new Date().toISOString().slice(0, 10);
 
   const [batches, setBatches] = useState<Record<number, Batch[]>>(() =>
-    Object.fromEntries(b.items.map((_, i) => [i, [{ id: 0, mfg: today, qty: 0 }]]))
+    Object.fromEntries(b.items.map((it, i) => [i, [{ id: 0, mfg: it.mfg || today, qty: 0 }]]))
   );
   const [editing, setEditing] = useState<Record<number, boolean>>({});
   const [selProduct, setSelProduct] = useState<Record<number, string>>(() =>
@@ -889,57 +890,77 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const supplierOk = chosenSup != null || ackNoSupplier;
   const canConfirm = unmatched === 0 && datesReady && !allUp && qtyAllOK && supplierOk;
 
-  async function doPush() {
-    if (!canConfirm || pushing) return;
-    setPushErr(""); setPushing(true);
-    const toDMY = (v: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ""); return m ? `${m[3]}/${m[2]}/${m[1]}` : ""; };
-    const items = lines.map((l, i) => {
+  // Posting runs in THIS Chrome through the "Sukhna PACT Poster" extension: it
+  // opens PACT web in a tab, fills the Stock Inward exactly as a person would,
+  // posts it once and reports every step back here.
+  const [pushSteps, setPushSteps] = useState<string[]>([]);
+  const [pushDone, setPushDone] = useState<string>("");
+  const [extVersion, setExtVersion] = useState<string>("");
+  useEffect(() => { const t = setTimeout(() => setExtVersion(pactExtensionVersion()), 300); return () => clearTimeout(t); }, []);
+
+  function buildJob(dryRun: boolean): PactStockInwardJob | string {
+    const items: PactStockInwardItem[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
       const prod = productByName(selProduct[i]) || matchProduct(l.billName).product;
+      const code = prod.code || productCode(prod.name);
+      if (!code) return `Line ${i + 1}: "${prod.name}" has no PACT product code.`;
+      const bs = batches[i] || [];
+      if (bs.length > 1) return `Line ${i + 1}: split batches are not supported by Chrome posting yet. Post one batch per line.`;
       const unit = selUnit[i] || "";
       const l1u = prod.levels.L1 ? prod.levels.L1.u : (prod.units[0] || unit);
-      // Push everything at L1 (base) level. Receipt Qty = Packing Size x Purchase Qty.
       const purchaseQty = l.qty != null ? l.qty * (convFactor(prod, b.items[i].uom, unit) ?? 1) : 0;
       const packSize = convFactor(prod, unit, l1u);
-      const receiptQty = purchaseQty * (packSize ?? 1);
-      const mfg = toDMY(batches[i]?.[0]?.mfg || "");
-      return { search: prod.name, name: prod.name, code: prod.code || productCode(prod.name), unit: l1u, unitLevel: "L1", printLevel: "L1", qty: receiptQty, batch: mfg ? { mfgDate: mfg } : undefined };
-    });
-    const payload = {
-      dryRun: false,
+      const baseQty = Math.round(purchaseQty * (packSize ?? 1) * 1000) / 1000;
+      if (!(purchaseQty > 0)) return `Line ${i + 1}: quantity must be more than 0.`;
+      // Post at the level of the unit chosen (L1 / L2 / L3); fall back to L1 (base) units.
+      const lvl = (Object.keys(prod.levels) as ("L1" | "L2" | "L3")[]).find((k) => canonUnit(prod.levels[k]!.u) === canonUnit(unit));
+      const mfg = isoToDMY(bs[0]?.mfg || "");
+      if (!mfg) return `Line ${i + 1}: manufactured date missing.`;
+      items.push(lvl
+        ? { code, name: prod.name, unitLevel: lvl, unit: prod.levels[lvl]!.u, qty: Math.round(purchaseQty * 1000) / 1000, baseQty, mfgDate: mfg }
+        : { code, name: prod.name, unitLevel: "L1", unit: l1u, qty: baseQty, baseQty, mfgDate: mfg });
+    }
+    const supplier = chosenSup ? chosenSup.name : b.vendor;
+    const billDate = dateFullToDMY(b.dateFull);
+    if (!billDate) return "Bill date is missing or not readable.";
+    if (!b.invoice) return "Bill number is missing.";
+    return {
+      jobId: `si-${b.id}-${Date.now()}`,
+      dryRun,
+      dedupeKey: `${chosenSup ? chosenSup.code : supplier}|${b.invoice}`.toUpperCase(),
       bill: {
         company: "Factory",
-        billId: b.id,
-        vendor: chosenSup ? chosenSup.name : b.vendor,
-        vendorSearch: ((chosenSup ? chosenSup.name : b.vendor) || "").replace(/[^A-Za-z0-9 ]/g, "").trim().slice(0, 4),
-        vendorCode: chosenSup ? chosenSup.code : undefined,
-        vendorGst: chosenSup ? chosenSup.gstin : b.vendorGst,
+        supplier,
+        supplierCode: chosenSup ? chosenSup.code : undefined,
         billNo: b.invoice,
-        billDate: b.dateFull,
+        billDate,
+        narration: `Sukhna Ops Dashboard bill #${b.id}`,
         items,
       },
     };
-    try {
-      const res = await fetch("/api/push-to-pact", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
-      const data = await res.json().catch(() => ({ ok: false, error: "Server returned a non-JSON response." }));
-      if (!data.ok || !data.jobId) { setPushErr(data.error || "Could not start the PACT push."); setPushing(false); return; }
+  }
 
-      // The push runs in a GitHub Actions job; poll pact_jobs for its status.
-      const jobId = data.jobId as string;
-      if (!supabase) { setPushErr("Push started (job " + jobId.slice(0, 8) + "). Status tracking needs Supabase — check PACT in ~2 min."); setPushing(false); return; }
-      const started = Date.now();
-      const poll = async (): Promise<void> => {
-        if (Date.now() - started > 12 * 60 * 1000) { setPushErr("Still running after 12 min — check the PACT screen / GitHub Actions."); setPushing(false); return; }
-        const { data: row } = await supabase.from("pact_jobs").select("status,grn,error").eq("id", jobId).maybeSingle();
-        const st = row?.status;
-        if (st === "done") { onConfirm(); return; }
-        if (st === "failed") { setPushErr("PACT push failed: " + (row?.error || "unknown error")); setPushing(false); return; }
-        setTimeout(poll, 5000);
-      };
-      poll();
-    } catch (e) {
-      setPushErr(e instanceof Error ? e.message : String(e));
-      setPushing(false);
+  async function doPush(dryRun = false) {
+    if (!canConfirm || pushing) return;
+    setPushErr(""); setPushDone(""); setPushSteps([]);
+    const job = buildJob(dryRun);
+    if (typeof job === "string") { setPushErr(job); return; }
+    if (!pactExtensionVersion()) { setExtVersion(""); setPushErr("Install the Sukhna PACT Poster extension in this Chrome first (link below)."); return; }
+    setPushing(true);
+    const fin = await postStockInward(job, (s) => {
+      if (s.message) setPushSteps((prev) => (prev[prev.length - 1] === s.message ? prev : [...prev.slice(-11), s.message]));
+    });
+    setPushing(false);
+    if (fin.state === "done" && fin.posted) {
+      setPushDone(`Posted in PACT as Stock Inward ${fin.docNo || ""}`.trim());
+      // keep the voucher number with the bill, then mark every line uploaded
+      try { b.items.forEach((_, i) => patchItem(b.id, i, { pactDocNo: fin.docNo || "" })); } catch { /* ignore */ }
+      setTimeout(onConfirm, 2500);
+      return;
     }
+    if (fin.state === "done" && fin.dryRun) { setPushDone("Dry run OK: everything filled in PACT, nothing was saved."); return; }
+    setPushErr((fin.duplicate ? "" : "Not posted: ") + fin.message);
   }
 
   return (
@@ -1108,12 +1129,29 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
               <Icon n="alert" size={16} />Supplier not in your PACT master — add it in PACT, or tick to push anyway.
             </label>
           )}
+          {(pushing || pushSteps.length > 0) && (
+            <span className="pstatus" style={{ maxWidth: 460, flexDirection: "column", alignItems: "flex-start", gap: 2, fontSize: 12 }} title={pushSteps.join("\n")}>
+              <b>PACT (Chrome){pushing ? " \u2014 working, don\u2019t close the PACT tab" : ""}</b>
+              <span>{pushSteps[pushSteps.length - 1] || "Starting\u2026"}</span>
+            </span>
+          )}
+          {pushDone && <span className="pstatus ok" style={{ maxWidth: 420 }}><Icon n="checkCircle" size={16} />{pushDone}</span>}
           {pushErr && <span className="pstatus bad" style={{ maxWidth: 420 }}><Icon n="alert" size={16} />{pushErr}</span>}
-          <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Cancel</button>
+          {!extVersion && !pushing && (
+            <a className="pstatus" style={{ maxWidth: 300, fontSize: 12 }} href={EXTENSION_ZIP} download>
+              <Icon n="alert" size={14} />Posting needs the Sukhna PACT Poster Chrome extension &mdash; download it here
+            </a>
+          )}
+          <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose} disabled={pushing}>Cancel</button>
+          <button className="btn btn-ghost" style={{ padding: "10px 15px" }} disabled={!canConfirm || pushing}
+            title="Fill the Stock Inward in PACT without saving it, to check everything matches"
+            onClick={() => doPush(true)}>
+            Dry run in PACT
+          </button>
           <button className="btn btn-primary" style={{ padding: "10px 15px" }} disabled={!canConfirm || pushing}
-            title={canConfirm ? "" : "Every item must have a purchase unit and a manufactured date"}
-            onClick={doPush}>
-            <Icon n="upload" size={14} />{pushing ? "Pushing to PACT\u2026" : "Confirm & Push to PACT"}
+            title={canConfirm ? "Posts this Stock Inward in PACT, in a Chrome tab on this PC" : "Every item must have a purchase unit and a manufactured date"}
+            onClick={() => doPush(false)}>
+            <Icon n="upload" size={14} />{pushing ? "Posting in PACT\u2026" : "Confirm & Post in PACT"}
           </button>
         </div>
       </div>
@@ -2358,7 +2396,7 @@ type DraftItem = { name: string; hsn: string; qty: string; uom: string; price: s
 type DraftCharge = { label: string; amount: string };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function BillEntry({ nextId, onClose, onSave }: { nextId: number; onClose: () => void; onSave: (b: Bill) => void }) {
+function BillEntry({ nextId, onClose, onSave, existing = [] }: { nextId: number; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; existing?: { vendor: string; invoice: string }[] }) {
   const [vendor, setVendor] = useState("");
   const [vendorGst, setVendorGst] = useState("");
   const [invoice, setInvoice] = useState("");
@@ -2370,7 +2408,7 @@ function BillEntry({ nextId, onClose, onSave }: { nextId: number; onClose: () =>
   const [items, setItems] = useState<DraftItem[]>([{ name: "", hsn: "", qty: "1", uom: "Nos", price: "", rate: "5" }]);
   const [charges, setCharges] = useState<DraftCharge[]>([]);
   const [err, setErr] = useState("");
-  const [mode, setMode] = useState<"pdf" | "manual">("pdf");
+  const [mode, setMode] = useState<"pdf" | "manual" | "add">("pdf");
   const [scanUrl, setScanUrl] = useState("");
   const [scanName, setScanName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2466,6 +2504,7 @@ function BillEntry({ nextId, onClose, onSave }: { nextId: number; onClose: () =>
 
   const preview = build();
   const check = validate(preview);
+  if (mode === "add") return <AddBill nextId={nextId} existing={existing} onClose={onClose} onSave={onSave} onUpload={() => setMode("pdf")} />;
 
   function submit() {
     if (!vendor.trim()) { setErr("Enter the vendor name."); return; }
@@ -2489,7 +2528,8 @@ function BillEntry({ nextId, onClose, onSave }: { nextId: number; onClose: () =>
         </div>
         <div className="pbody">
           <div className="bemodes">
-            <button className={"bemode" + (mode === "pdf" ? " active" : "")} onClick={() => setMode("pdf")}><Icon n="upload" size={14} />Upload scan (PDF / image)</button>
+            <button className={"bemode" + (mode === "pdf" ? " active" : "")} onClick={() => setMode("pdf")}><Icon n="upload" size={14} />Upload bill (PDF / image)</button>
+            <button className="bemode" onClick={() => setMode("add")}><Icon n="plus" size={14} />Add bill (type the items)</button>
            </div>
           {mode === "pdf" && (
             <div className={"bedrop" + (busy ? " busy" : "") + (scanUrl && !busy ? " done" : "")} onClick={() => { if (!busy) fileRef.current?.click(); }}>
@@ -2582,12 +2622,147 @@ function BillEntry({ nextId, onClose, onSave }: { nextId: number; onClose: () =>
   );
 }
 
+// ---------------------------------------------------------------------------
+// "Add bill": type a bill straight from PACT's own masters. Party, product and
+// unit come from the PACT supplier / product master, so nothing has to be
+// matched later; the bill joins the inbox and opens Upload to PACT ready to post.
+type AddRow = { product: string; level: string; qty: string; price: string; rate: string; mfg: string };
+function AddBill({ nextId, existing, onClose, onSave, onUpload }: { nextId: number; existing: { vendor: string; invoice: string }[]; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; onUpload: () => void }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [sup, setSup] = useState("");
+  const [billNo, setBillNo] = useState("");
+  const [billDate, setBillDate] = useState(today);
+  const [rows, setRows] = useState<AddRow[]>([{ product: "", level: "", qty: "", price: "", rate: "5", mfg: today }]);
+  const [tried, setTried] = useState(false);
+  const supNames = useMemo(() => ALL_SUPPLIERS.map((x) => x.name), []);
+  const prodNames = useMemo(() => CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => p.name), []);
+  const supRec = ALL_SUPPLIERS.find((x) => x.name === sup) || null;
+  const num = (v: string) => { const n = parseFloat(v); return isFinite(n) ? n : NaN; };
+  const setRow = (i: number, patch: Partial<AddRow>) => setRows((prev) => prev.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+
+  const rowInfo = rows.map((r) => {
+    const prod = r.product ? productByName(r.product) : undefined;
+    const levels = prod ? (Object.keys(prod.levels).sort() as string[]) : [];
+    const lv = prod && r.level ? prod.levels[r.level] : undefined;
+    const qty = num(r.qty);
+    const base = lv && isFinite(qty) && lv.s ? qty * lv.s : NaN;
+    const errs: string[] = [];
+    if (!prod) errs.push("pick a product from the PACT list");
+    else if (!prod.code) errs.push("product has no PACT code");
+    if (prod && !lv) errs.push("pick the unit level");
+    if (!(qty > 0)) errs.push("quantity must be more than 0");
+    if (!r.mfg) errs.push("manufactured date needed");
+    else if (r.mfg > today) errs.push("manufactured date is in the future");
+    if (r.price !== "" && !(num(r.price) >= 0)) errs.push("price is not a number");
+    return { prod, levels, lv, qty, base, errs };
+  });
+  const headErrs: string[] = [];
+  if (!supRec) headErrs.push("Pick the party from the PACT supplier list.");
+  if (!billNo.trim()) headErrs.push("Enter the bill number.");
+  if (!billDate) headErrs.push("Pick the bill date.");
+  else if (billDate > today) headErrs.push("Bill date is in the future.");
+  const dup = supRec && billNo.trim() && existing.some((x) => x.vendor.trim().toLowerCase() === supRec.name.toLowerCase() && x.invoice.trim().toLowerCase() === billNo.trim().toLowerCase());
+  if (dup) headErrs.push("This party already has a bill with this number in the inbox.");
+  const seen = new Set<string>();
+  rows.forEach((r, i) => { const k = r.product + "|" + r.mfg; if (r.product && seen.has(k)) rowInfo[i].errs.push("same product and date twice — merge the lines"); seen.add(k); });
+  const ok = headErrs.length === 0 && rowInfo.every((x) => x.errs.length === 0) && rows.length > 0;
+
+  function build(): Bill {
+    const d = new Date(billDate + "T00:00:00");
+    const dd = String(d.getDate()).padStart(2, "0"), mon = MONTHS[d.getMonth()];
+    const items: Item[] = rows.map((r, i) => {
+      const inf = rowInfo[i];
+      const price = r.price === "" ? null : num(r.price);
+      const net = price == null ? 0 : Math.round(inf.qty * price * 100) / 100;
+      const gst = Math.round(net * (num(r.rate) || 0)) / 100;
+      return { name: r.product, hsn: "", qty: inf.qty, uom: inf.lv!.u, price, net, taxRate: `${num(r.rate) || 0}%`, gst, gross: Math.round((net + gst) * 100) / 100, uploaded: false, pactProduct: r.product, pactUnit: inf.lv!.u, mfg: r.mfg };
+    });
+    const taxable = Math.round(items.reduce((a, x) => a + x.net, 0) * 100) / 100;
+    const gstTotal = Math.round(items.reduce((a, x) => a + x.gst, 0) * 100) / 100;
+    return {
+      id: nextId, vendor: supRec!.name, vendorGst: supRec!.gstin || "", invoice: billNo.trim(),
+      date: `${Number(dd)} ${mon}`, dateFull: `${dd}-${mon}-${d.getFullYear()}`,
+      buyer: BUYER_NAME, buyerGst: BUYER_GST, taxable, gstTotal, roundOff: 0,
+      grandTotal: Math.round((taxable + gstTotal) * 100) / 100, otherCharges: [], note: "Added by hand (Add bill)", items, voided: false,
+    };
+  }
+  const save = (openPact: boolean) => { setTried(true); if (!ok) return; onSave(build(), openPact); };
+
+  return (
+    <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="pmodal" style={{ maxWidth: 1180 }}>
+        <div className="phead">
+          <span className="pbadge" style={{ background: "#0284c7", boxShadow: "0 6px 16px rgba(2,132,199,.35)" }}><Icon n="plus" size={15} /></span>
+          <div className="pttl">
+            <h2>Add a bill</h2>
+            <div className="sub">Party and products come straight from PACT&rsquo;s masters. The bill joins the Invoice Inbox and opens Upload to PACT, ready to post.</div>
+          </div>
+          <button className="mclose" onClick={onClose}><Icon n="x" size={16} /></button>
+        </div>
+        <div className="pbody">
+          <div className="bemodes">
+            <button className="bemode" onClick={onUpload}><Icon n="upload" size={14} />Upload bill (PDF / image)</button>
+            <button className="bemode active"><Icon n="plus" size={14} />Add bill (type the items)</button>
+          </div>
+          <div className="beform">
+            <div className="besec">Bill details</div>
+            <div className="begrid">
+              <label className="befield"><span>Party name (PACT supplier)</span><Combobox value={sup} options={supNames} onChange={setSup} placeholder="Search supplier…" codeFor={(o) => (ALL_SUPPLIERS.find((x) => x.name === o)?.code || "")} /></label>
+              <label className="befield"><span>Party GSTIN</span><input value={supRec?.gstin || ""} readOnly placeholder="from the PACT master" /></label>
+              <label className="befield"><span>Bill number</span><input value={billNo} onChange={(e) => setBillNo(e.target.value)} placeholder="e.g. SSF/2026/118" /></label>
+              <label className="befield"><span>Bill date</span><input type="date" value={billDate} max={today} onChange={(e) => setBillDate(e.target.value)} /></label>
+            </div>
+
+            <div className="besec">Items</div>
+            <div className="beitems">
+              <div className="beih" style={{ gridTemplateColumns: "minmax(0,2.6fr) .8fr .8fr 1fr .8fr .6fr 1fr 34px" }}>
+                <span>Product (PACT)</span><span>Unit level</span><span>Qty</span><span>Base qty</span><span>Price / unit</span><span>GST %</span><span>Mfg date</span><span></span>
+              </div>
+              {rows.map((r, i) => {
+                const inf = rowInfo[i];
+                const l1 = inf.prod?.levels.L1?.u || "";
+                return (
+                  <div key={i}>
+                    <div className="beir" style={{ gridTemplateColumns: "minmax(0,2.6fr) .8fr .8fr 1fr .8fr .6fr 1fr 34px" }}>
+                      <Combobox value={r.product} options={prodNames} placeholder="Search product or code…" codeFor={(o) => productCode(o)}
+                        onChange={(v) => { const p2 = productByName(v); const lv = p2 ? (p2.printLevel && p2.levels[p2.printLevel] ? p2.printLevel : Object.keys(p2.levels).sort()[0]) : ""; setRow(i, { product: v, level: lv || "" }); }} />
+                      <select value={r.level} onChange={(e) => setRow(i, { level: e.target.value })} disabled={!inf.prod} style={{ border: "1px solid var(--border)", borderRadius: 9, padding: "9px 6px", fontSize: 13 }}>
+                        <option value="">—</option>
+                        {inf.levels.map((k) => <option key={k} value={k}>{k} · {inf.prod!.levels[k].u}</option>)}
+                      </select>
+                      <input value={r.qty} onChange={(e) => setRow(i, { qty: e.target.value })} inputMode="decimal" placeholder="0" />
+                      <span className="benet" title="Quantity in the base (L1) unit, as PACT stores it">{isFinite(inf.base) ? `${Math.round(inf.base * 1000) / 1000} ${l1}` : "—"}</span>
+                      <input value={r.price} onChange={(e) => setRow(i, { price: e.target.value })} inputMode="decimal" placeholder="optional" />
+                      <input value={r.rate} onChange={(e) => setRow(i, { rate: e.target.value })} inputMode="decimal" />
+                      <input type="date" value={r.mfg} max={today} onChange={(e) => setRow(i, { mfg: e.target.value })} />
+                      <button className="bex" title="Remove line" onClick={() => setRows((prev) => (prev.length > 1 ? prev.filter((_, j) => j !== i) : prev))} disabled={rows.length === 1}><Icon n="x" size={13} /></button>
+                    </div>
+                    {tried && inf.errs.length > 0 && <div style={{ color: "#b91c1c", fontSize: 11.5, margin: "2px 4px 6px" }}>Line {i + 1}: {inf.errs.join(" · ")}</div>}
+                  </div>
+                );
+              })}
+              <button className="beadd" onClick={() => setRows((prev) => [...prev, { product: "", level: "", qty: "", price: "", rate: "5", mfg: today }])}><Icon n="plus" size={13} />Add item</button>
+            </div>
+          </div>
+        </div>
+        <div className="pfoot">
+          {tried && headErrs.length > 0 && <span className="pstatus bad" style={{ maxWidth: 480 }}><Icon n="alert" size={16} />{headErrs.join(" ")}</span>}
+          {(!tried || ok) && <span className={"pstatus " + (ok ? "ok" : "")}><Icon n={ok ? "checkCircle" : "alert"} size={16} />{ok ? "All checks pass — ready for PACT" : "Fill the party, bill and every item"}</span>}
+          <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Cancel</button>
+          <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={() => save(false)}>Save to inbox</button>
+          <button className="btn btn-primary" style={{ padding: "10px 15px" }} onClick={() => save(true)}><Icon n="upload" size={14} />Save &amp; open Upload to PACT</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const FLOW_ARCH: string[] = [
   "1) A supplier bill arrives and AI reads it into line items, which land in the Invoice Inbox (stored in our database).",
   "2) You open Upload to PACT, confirm the party, products, units, quantities and manufactured dates, then click Confirm & Push.",
-  "3) That does NOT click PACT directly. It saves a job in the database and signals GitHub to run the automation.",
-  "4) GitHub Actions starts a cloud computer, opens PACT in a headless (invisible) Chrome, and a Playwright script performs every click and keystroke exactly as a person would.",
-  "5) When done, the script checks that PACT shows Posted, and writes the full step-log back to the database so you can see the result on the dashboard — no need to open GitHub.",
+  "3) The Sukhna PACT Poster Chrome extension on your PC takes the bill and opens PACT web in a Chrome tab.",
+  "4) In that tab it opens Flows > Stock Inward and fills the supplier, bill and every line (product by code, unit level, quantity, batch) exactly as a person would. You can watch it.",
+  "5) It presses Post once, waits for PACT to confirm, and shows the voucher number (or PACT's own error message) on the dashboard.",
 ];
 
 const FLOW_STEPS: { n: number; dash: { t: string; d: string }; pact: { t: string; d: string }; how: string; notes: string[] }[] = [
@@ -2652,9 +2827,9 @@ const FLOW_STEPS: { n: number; dash: { t: string; d: string }; pact: { t: string
   },
   {
     n: 7,
-    dash: { t: 'Click "Confirm & Push to PACT"', d: "Queues the job and hands it to the background automation — you do not have to sit and watch PACT." },
+    dash: { t: 'Click "Confirm & Post in PACT"', d: "The Sukhna PACT Poster Chrome extension opens PACT web in a tab on this PC and posts the entry there. Use \"Dry run in PACT\" first to fill without saving." },
     pact: { t: "Login → Stock Inward → Post", d: 'Playwright logs in (button labelled "Select"), opens Flows → Stock Inward, sets the location (Factory), fills vendor, bill no and bill date, adds the products and batches, then clicks Post.' },
-    how: "How it works: Confirm & Push sends the bill to /api/push-to-pact, which inserts a row in the pact_jobs table and fires a GitHub repository_dispatch event. The push-to-pact GitHub Actions workflow then runs scripts/run-pact-job.js on a cloud machine with headless Chromium driven by Playwright, using the PACT login stored in GitHub secrets. The login button's accessible name is \"Select\" and the page has no real <form>, so Playwright clicks #btnLogn and submits directly.",
+    how: "How it works: the dashboard hands the bill to the Sukhna PACT Poster extension (chrome-extension/ in the repo). The extension opens or reuses a PACT web tab, waits for you to be logged in, and runs pact-filler.js inside that page: supplier picked by exact name and checked against its code, product picked by PACT code and its name read back, unit level, Approve Qty, then the Generate Batch Numbers box (manufactured date; PACT fills expiry). Any PACT Error! box stops the run with PACT's own message.",
     notes: [
       "A Voucher Prefix / Location popup asks for the location = Factory first.",
       "The old Goods Gate Entry step was removed — this is Stock-Inward only.",
