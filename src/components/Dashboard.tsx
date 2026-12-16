@@ -12,7 +12,8 @@ import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
 import { matchSupplier, ALL_SUPPLIERS } from "@/lib/suppliers";
-import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, HELPER_ZIP, localHelper, runLocal, fetchPactStockInward, type PactSiVoucher, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
+import { openPactWindow, runInPact, listInPact } from "@/lib/pactInPage";
+import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, type PactSiVoucher, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
 
 type SalesOrder = { id: string; name: string; at: number; sheets: { name: string; rows: (string | number | null)[][] }[] };
 
@@ -65,15 +66,6 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [extOpen, setExtOpen] = useState(false);
   const [extVer, setExtVer] = useState("");
   useEffect(() => { const t = setTimeout(() => setExtVer(pactExtensionVersion()), 400); return () => clearTimeout(t); }, []);
-  // PACT helper on THIS PC (run-si-helper.bat, 127.0.0.1:8791), checked every 10 s.
-  const [helperHost, setHelperHost] = useState<string | null | undefined>(undefined);
-  useEffect(() => {
-    let live = true;
-    const load = () => localHelper().then((h) => { if (live) setHelperHost(h ? h.host : null); });
-    load();
-    const t = setInterval(load, 10000);
-    return () => { live = false; clearInterval(t); };
-  }, []);
   const [pactListOpen, setPactListOpen] = useState(false);
   // Stock Inward robot heartbeat (si_robot_status via /api/si-inbox), refreshed every 15 s.
   const [siRobot, setSiRobot] = useState<{ host: string; age_s: number; armed: boolean } | null>(null);
@@ -398,11 +390,6 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
               } catch (e) { ping("Sync failed: " + ((e as Error).message || "unknown")); }
             }}><Icon n="refresh" size={14} />Sync product master from PACT</button>
             <button className="pmbtn" onClick={() => setPactListOpen(true)} title="Every Stock Inward voucher in PACT, with its lines, batches and a label reprint"><Icon n="inbox" size={14} />PACT Stock Inward</button>
-            <button className="pmbtn" onClick={() => setExtOpen(true)} title={helperHost ? `The PACT helper is running on this PC (${helperHost}): Post to PACT opens PACT here` : "Post to PACT needs the PACT helper running on this PC: click for the setup"}
-              style={{ color: helperHost ? "#067647" : "#b42318" }}>
-              <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 4, background: helperHost ? "#17b26a" : "#f04438" }} />
-              {helperHost === undefined ? "PACT helper\u2026" : helperHost ? "PACT on this PC \u2713" : "PACT helper off"}
-            </button>
             <button className="pmbtn add" onClick={() => setBillOpen("add")} title="Type a bill in: party, products, quantity, unit level. No photo needed."><Icon n="plus" size={14} />Add Bill</button>
             <button className="pmbtn add" onClick={() => setBillOpen("upload")} title="Upload a photo or PDF of the bill"><Icon n="upload" size={14} />Bill Upload</button>
           </>}
@@ -549,33 +536,6 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
 
       {/* Manual bill entry */}
       <OnScreenKeyboard />
-      {extOpen && (
-        <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) setExtOpen(false); }}>
-          <div className="pmodal" style={{ maxWidth: 640 }}>
-            <div className="phead">
-              <span className="pbadge"><Icon n="download" size={15} /></span>
-              <div className="pttl"><h2>PACT helper for this PC</h2>
-                <span className="sub">{helperHost ? `Running on this PC (${helperHost}). Post to PACT opens PACT on this PC.` : "Not running on this PC."} No Chrome extension needed.</span></div>
-              <button className="mclose" onClick={() => setExtOpen(false)}><Icon n="x" size={16} /></button>
-            </div>
-            <div className="pbody" style={{ lineHeight: 1.7, fontSize: 14 }}>
-              <p style={{ margin: "0 0 8px" }}>When you press <b>Confirm &amp; Post in PACT</b>, a PACT Chrome window opens <b>on this same PC</b>, the bill is posted there, and PACT prints the labels (Save &amp; Barcode) on this PC&rsquo;s label printer. Nothing goes to a server or another PC.</p>
-              <p style={{ margin: "10px 0 4px" }}><b>Set up a PC (once per PC, about 3 minutes):</b></p>
-              <ol style={{ paddingLeft: 20, margin: "0 0 10px" }}>
-                <li><a href={HELPER_ZIP} download><b>Download the PACT helper</b></a>, right-click it → <b>Extract All</b>, and keep the folder in Documents.</li>
-                <li>Double-click <b>install-pact-helper.bat</b> in that folder. It installs what it needs and makes the helper start by itself every time the PC is switched on.</li>
-                <li>Reload this page. If Chrome asks to let this site reach devices on your local network, press <b>Allow</b> (it only talks to this PC).</li>
-                <li>Press Post to PACT once: in the PACT window that opens, log in with <b>Remember me</b> ticked. After that it logs in by itself.</li>
-              </ol>
-              <p style={{ margin: "0 0 8px" }}>Every PC works on its own: no other PC or server has to be on. Labels print on the printer PACT uses from that PC.</p>
-              <p style={{ margin: 0, color: "#667085" }}>The PACT PC already has it in Documents\GitHub\Sukhna-Foods-Operations-Dashboard\pact-worker.</p>
-            </div>
-            <div className="pfoot" style={{ justifyContent: "flex-end" }}>
-              <a className="btn btn-primary" style={{ padding: "10px 15px" }} href={HELPER_ZIP} download><Icon n="download" size={14} />Download PACT helper</a>
-            </div>
-          </div>
-        </div>
-      )}
       {pactListOpen && <PactSiListView bills={bills} onClose={() => setPactListOpen(false)} />}
       {billOpen && <BillEntry startMode={billOpen === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
@@ -1056,31 +1016,11 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     setPushing(true);
     const t0 = Date.now(); setPushStart(t0);
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
-    if (pactExtensionVersion()) {
-      // This Chrome has the Stock Inward extension: post HERE (new PACT window, Remember me, Save & Barcode).
-      const fin = await postStockInward(job, (st) => { if (st.message) say(st.message); });
-      setPushing(false);
-      const took = elapsed(t0);
-      if (fin.state === "done" && fin.posted) {
-        const sure = fin.docNoConfirmed !== false && !!fin.docNo;
-        setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}).${/labels printed/.test(fin.message || "") ? " Labels printed by PACT." : ""}` : `Posted in PACT in ${took}. PACT did not show the voucher number; see PACT's Stock Inward list.`);
-        afterPosted(sure ? fin.docNo || "" : "", (fin as unknown as { batches?: { line: number; batch: string; mfg: string; exp: string }[] }).batches);
-        return;
-      }
-      setPushErr(`Not posted (after ${took}): ` + fin.message);
-      return;
-    }
-    // No extension: the PACT helper on THIS PC (run-si-helper.bat) opens the Stock Inward Chrome window
-    // here and posts (owner 2026-12-16: same PC only, no server, no other system).
-    say("Looking for the PACT helper on this PC\u2026");
-    const helper = await localHelper();
-    if (!helper) {
-      setPushing(false);
-      setPushErr("Cannot reach the PACT helper on this PC. If Chrome shows a box asking to allow access to devices on your local network, press Allow. Not set up on this PC yet? Use \"PACT helper\" at the top of Stock Inward.");
-      return;
-    }
-    say(`Opening a PACT window on this PC (${helper.host})\u2026`);
-    const fin = await runLocal(job, say);
+    // Post in THIS Chrome from the web app itself (owner 2026-12-16: "all settings in the web app only"):
+    // PACT opens in its own window under this site's address and this page fills it (src/lib/pactInPage.ts).
+    const w = openPactWindow();
+    if (!w) { setPushing(false); setPushErr("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
+    const fin = await runInPact(w, job, say);
     setPushing(false);
     const took = elapsed(t0);
     if (fin.ok && fin.posted) {
@@ -1354,11 +1294,12 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
   async function askPactLabels() {
     const doc = billVoucher(b.items);
     if (!doc) { setLblMsg("No PACT voucher number on this bill."); return; }
-    setLblBusy(true); setLblMsg("Looking for the PACT helper on this PC\u2026");
-    if (!(await localHelper())) { setLblBusy(false); setLblMsg("The PACT helper is not running on this PC: double-click run-si-helper.bat, then press Print labels again."); return; }
+    const w = openPactWindow();
+    if (!w) { setLblMsg("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
+    setLblBusy(true); setLblMsg("Opening PACT in this Chrome\u2026");
     const t0 = Date.now();
     const first = b.items.find((it) => it.pactCode);
-    const r = await runLocal({ jobId: `lbl-${b.id}-${t0}`, dryRun: false, mode: "labels", docNo: doc, bill: { billNo: b.invoice, items: first ? [{ code: first.pactCode }] : [] } },
+    const r = await runInPact(w, { jobId: `lbl-${b.id}-${t0}`, dryRun: false, mode: "labels", docNo: doc, bill: { billNo: b.invoice, items: first ? [{ code: first.pactCode }] : [] } },
       (st) => setLblMsg(`${st} (${Math.round((Date.now() - t0) / 1000)} s)`));
     setLblBusy(false);
     if (r.ok && r.labels === "printed") { setLblMsg(`Labels printed by PACT (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
@@ -3004,7 +2945,7 @@ const FLOW_STEPS: { n: number; dash: { t: string; d: string }; pact: { t: string
   },
   {
     n: 7,
-    dash: { t: 'Click "Confirm & Post in PACT"', d: "A new PACT Chrome window opens on the PACT PC (Stock Inward robot, run-si-local.bat, like WIP) and posts this bill; several users can post at once. The bill is marked Uploaded with its STI number." },
+    dash: { t: 'Click "Confirm & Post in PACT"', d: "A PACT window opens in this Chrome, the bill is posted there and PACT prints the labels (Save & Barcode). Nothing to install; log in to PACT once with Remember me. The bill is marked Uploaded with its STI number." },
     pact: { t: "Login → Stock Inward → Post", d: 'Playwright logs in (button labelled "Select"), opens Flows → Stock Inward, sets the location (Factory), fills vendor, bill no and bill date, adds the products and batches, then clicks Post.' },
     how: "How it works: the dashboard puts the bill in the si_pact_queue table (/api/si-inbox). The Stock Inward robot (pact-worker/si_agent.js, loop run-si-local.bat) opens a tab in the PACT Chrome window with the remembered PACT login and runs pact-filler.js inside that page: supplier picked by exact name and checked against its code, product picked by PACT code and its name read back, unit level, Approve Qty, then the Generate Batch Numbers box (manufactured date; PACT fills expiry). Any PACT Error! box stops the run with PACT's own message.",
     notes: [
@@ -3586,7 +3527,7 @@ function printSiStickers(b: Bill, counts: number[], after?: () => void) {
 
 // ---------------------------------------------------------------- PACT Stock Inward list (owner 2026-12-16)
 // "Fetch all Stock Inward from PACT, see all bills entered in PACT, with a reprint sticker option."
-// Read through the PACT helper on this PC (PACT's own "List Of Stock Inward Reports Detailed"); the last
+// Read in a PACT window of this Chrome (PACT's own "List Of Stock Inward Reports Detailed"); the last
 // list is kept in this browser so it opens at once. Reprint = PACT's own Save & Barcode on that voucher.
 const SI_LIST_KEY = "si-pact-list-v1";
 function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void }) {
@@ -3609,23 +3550,24 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
   useEffect(() => { if (!busy) return; const t = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(t); }, [busy]);
 
   async function refresh() {
-    setErr(""); setBusy(true); t0.current = Date.now(); setStep("Looking for the PACT helper on this PC\u2026");
-    if (!(await localHelper())) { setBusy(false); setErr("The PACT helper is not running on this PC: double-click run-si-helper.bat (see \u201cPACT helper\u201d at the top), then press Refresh."); return; }
-    const r = await fetchPactStockInward(setStep);
+    const w = openPactWindow();
+    if (!w) { setErr("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
+    setErr(""); setBusy(true); t0.current = Date.now(); setStep("Opening PACT in this Chrome\u2026");
+    const r = await listInPact(w, setStep);
     setBusy(false);
     if (!r.ok || !r.vouchers) { setErr("Could not read PACT: " + (r.error || "no answer")); return; }
     const d = { at: Date.now(), range: r.range || "", vouchers: r.vouchers };
     setData(d); setPage(0);
     try { localStorage.setItem(SI_LIST_KEY, JSON.stringify(d)); } catch { /* too big for this browser: keep in memory */ }
   }
-  useEffect(() => { if (!data) refresh(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function reprint(v: PactSiVoucher) {
     if (lblBusy) return;
+    const w = openPactWindow();
+    if (!w) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: Chrome blocked the PACT window (allow pop-ups for this site)" })); return; }
     setLblBusy(v.docNo); const s0 = Date.now();
-    setLbl((m) => ({ ...m, [v.docNo]: "Looking for the PACT helper\u2026" }));
-    if (!(await localHelper())) { setLblBusy(null); setLbl((m) => ({ ...m, [v.docNo]: "PACT helper not running on this PC" })); return; }
-    const r = await runLocal({ jobId: `lbl-${v.docNo}-${s0}`, dryRun: false, mode: "labels", docNo: v.docNo, bill: { billNo: v.billNo, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } },
+    setLbl((m) => ({ ...m, [v.docNo]: "Opening PACT in this Chrome\u2026" }));
+    const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${s0}`, dryRun: false, mode: "labels", docNo: v.docNo, bill: { billNo: v.billNo, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } },
       (st) => setLbl((m) => ({ ...m, [v.docNo]: `${st} (${Math.round((Date.now() - s0) / 1000)} s)` })));
     setLblBusy(null);
     setLbl((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? `Labels printed by PACT (${Math.round((Date.now() - s0) / 1000)} s)` : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
