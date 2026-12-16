@@ -44,12 +44,12 @@ export async function GET(req: Request) {
   } catch { /* no heartbeat table yet */ }
   if (!ids.length) return json({ ok: true, items: {}, robot });
   try {
-    const r = await sb(`${TABLE}?select=${COLS},created_at,started_at,finished_at,batches&bill_id=in.(${ids.join(",")})`);
+    const r = await sb(`${TABLE}?select=${COLS},created_at,started_at,finished_at,batches,log&bill_id=in.(${ids.join(",")})`);
     if (!r.ok) return json({ ok: false, error: r.status === 404 ? "table_missing" : "unavailable" });
-    type Full = Row & { created_at: string; started_at: string | null; finished_at: string | null; batches: unknown };
-    const items: Record<string, Omit<Full, "bill_id">> = {};
+    type Full = Row & { created_at: string; started_at: string | null; finished_at: string | null; batches: unknown; log?: string | null };
+    const items: Record<string, Omit<Full, "bill_id" | "log">> = {};
     for (const q of (await r.json()) as Full[])
-      items[q.bill_id] = { status: q.status, pact_doc: q.pact_doc, note: q.note, attempts: q.attempts, updated_at: q.updated_at, created_at: q.created_at, started_at: q.started_at, finished_at: q.finished_at, batches: q.batches };
+      items[q.bill_id] = { status: q.status, pact_doc: q.pact_doc, note: q.note, attempts: q.attempts, updated_at: q.updated_at, created_at: q.created_at, started_at: q.started_at, finished_at: q.finished_at, batches: q.batches || batchesFromLog(q.log) };
     return json({ ok: true, items, robot });
   } catch {
     return json({ ok: false, error: "unavailable" });
@@ -93,4 +93,15 @@ export async function POST(req: Request) {
   } catch {
     return json({ ok: false, error: "unavailable" }, 503);
   }
+}
+
+// Older robot versions do not send the batch list; their step log has it:
+// "line 1 RM0049: batch saved RC0049/16122607 (mfg 16/12/2026, exp 23/12/2026)".
+function batchesFromLog(log: string | null | undefined) {
+  if (!log) return null;
+  const out: { line: number; code: string; batch: string; mfg: string; exp: string }[] = [];
+  const re = /line (\d+) (\S+): batch saved (\S+) \(mfg ([\d/]+), exp ([\d/]*)\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(log))) if (!out.some((x) => x.line === +m![1])) out.push({ line: +m[1], code: m[2], batch: m[3], mfg: m[4], exp: m[5] });
+  return out.length ? out : null;
 }
