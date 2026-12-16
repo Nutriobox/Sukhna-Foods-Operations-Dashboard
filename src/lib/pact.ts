@@ -145,7 +145,14 @@ export type PactLine = {
   matched: boolean;     // bill unit resolved
 };
 
-export function resolveLine(it: { name: string; uom: string; qty: number; price: number | null }): PactLine {
+export function resolveLine(it: { name: string; uom: string; qty: number; price: number | null; pactCode?: string; pactUnit?: string }): PactLine {
+  // A bill typed in with "Add bill" already names the exact PACT product (by code) and the PACT unit
+  // it was entered in ("Bag (50Kg)", "Kg", ...). Take those as they are: the alias table below is for
+  // units read off a photo, and it does not know level names like "Bag (50Kg)".
+  const byCode = it.pactCode ? productByCode(it.pactCode) : undefined;
+  if (byCode && it.pactUnit) {
+    return { billName: it.name, product: byCode.name, confidence: 100, unit: it.pactUnit, qty: it.qty, rate: it.price, printLevel: byCode.printLevel, matched: true };
+  }
   const { product, score } = matchProduct(it.name);
   const unit = matchUnit(it.uom);
   const matched = unit !== null;
