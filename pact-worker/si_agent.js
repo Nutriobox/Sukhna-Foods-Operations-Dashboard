@@ -36,6 +36,12 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const HERE = __dirname;
+// Settings file next to the robot (si-robot-settings.json: SUPABASE_URL, SUPABASE_ANON_KEY,
+// SI_ROBOT_TOKEN, PACT_URL). Values already in the environment win. Never commit this file.
+try {
+  const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'si-robot-settings.json'), 'utf8'));
+  for (const [k, v] of Object.entries(cfg)) if (process.env[k] == null && typeof v === 'string') process.env[k] = v;
+} catch (e) { /* no settings file: use the environment */ }
 const SB_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 // Robot-token mode (normal on the robot PC): public anon key + SI_ROBOT_TOKEN, talking only to the
 // si_robot_* functions (sql/si_robot_rpc.sql). The Supabase service key is never on the robot PC.
