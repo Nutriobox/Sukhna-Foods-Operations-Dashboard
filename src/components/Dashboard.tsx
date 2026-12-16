@@ -504,7 +504,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {smOpen && <SupplierMaster onClose={() => setSmOpen(false)} />}
 
       {/* Manual bill entry */}
-      {billOpen && <BillEntry nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
+      {billOpen && <BillEntry nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
       {/* Manual sales order entry */}
