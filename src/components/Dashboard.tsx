@@ -276,7 +276,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   }).sort((a, b) => b.id - a.id);
 
   // PACT robot queue status per bill (/api/si-inbox), for bills not yet uploaded. Refreshed every 15 s.
-  const [siQ, setSiQ] = useState<Record<string, { status: string; pact_doc: string | null; note: string | null }>>({});
+  const [siQ, setSiQ] = useState<Record<string, { status: string; pact_doc: string | null; note: string | null; created_at?: string }>>({});
   const siIds = useMemo(() => bills.filter((x) => !x.items.every((it) => it.uploaded)).map((x) => x.id).join(","), [bills]);
   useEffect(() => {
     if (!siIds) return;
@@ -484,7 +484,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                               })()}
                               {siQ[b.id] && siQ[b.id].status !== "done"
                                 ? <span className="upfrac" title={siQ[b.id].note || ""} style={siQ[b.id].status === "failed" ? { color: "#b42318" } : undefined}>
-                                    {siQ[b.id].status === "pending" ? "Sending to PACT\u2026" : siQ[b.id].status === "processing" ? "Posting in PACT\u2026" : "PACT: not posted (open to retry)"}
+                                    {siQ[b.id].status === "pending" ? `Sending to PACT\u2026${siQ[b.id].created_at ? " " + Math.max(0, Math.round((Date.now() - Date.parse(siQ[b.id].created_at!)) / 1000)) + " s" : ""}` : siQ[b.id].status === "processing" ? "Posting in PACT\u2026" : "PACT: not posted (open to retry)"}
                                   </span>
                                 : siQ[b.id] && siQ[b.id].status === "done"
                                   ? <span className="upfrac">Posted {siQ[b.id].pact_doc || ""} (refresh)</span>
@@ -925,6 +925,11 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const [pushSteps, setPushSteps] = useState<string[]>([]);
   const [pushDone, setPushDone] = useState<string>("");
   const pollRef = useRef(0);
+  // Timer (owner 2026-12-16): how long since Confirm & Post was pressed.
+  const [pushStart, setPushStart] = useState<number>(0);
+  const [, setTick] = useState(0);
+  useEffect(() => { if (!pushing) return; const t = setInterval(() => setTick((x) => x + 1), 1000); return () => clearInterval(t); }, [pushing]);
+  const elapsed = (from: number) => { const s = Math.max(0, Math.round((Date.now() - from) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
   useEffect(() => () => { pollRef.current = -1; }, []);
 
   function buildJob(dryRun: boolean): PactStockInwardJob | string {
@@ -976,6 +981,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const job = buildJob(false);
     if (typeof job === "string") { setPushErr(job); return; }
     setPushing(true);
+    const t0 = Date.now(); setPushStart(t0);
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
     let r: { ok?: boolean; error?: string; pact_doc?: string } = {};
     try {
@@ -996,14 +1002,19 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     while (pollRef.current === my && Date.now() < until) {
       await new Promise((res) => setTimeout(res, 2000));
       let q: { status?: string; pact_doc?: string | null; note?: string | null } | undefined;
-      try { q = ((await (await fetch(`/api/si-inbox?ids=${b.id}`, { cache: "no-store" })).json()).items || {})[b.id]; } catch { continue; }
+      let robot: { age_s: number; host: string; armed: boolean } | null = null;
+      try { const d = await (await fetch(`/api/si-inbox?ids=${b.id}`, { cache: "no-store" })).json(); q = (d.items || {})[b.id]; robot = d.robot || null; } catch { continue; }
       if (!q) continue;
-      if (q.status === "pending") say(Date.now() - sentAt > 20000 ? "No PACT window has opened yet. Is the Stock Inward robot (run-si-local.bat) running on the PACT PC? It will post as soon as it runs." : "Opening a PACT window to post it\u2026");
+      const offline = !robot || robot.age_s > 40;
+      if (q.status === "pending") say(offline && Date.now() - sentAt > 6000
+        ? (robot ? `The Stock Inward robot PC (${robot.host}) is offline since ${Math.round(robot.age_s / 60)} min. The bill is saved and will post as soon as the robot runs again.` : "The Stock Inward robot is not running on any PC yet. The bill is saved and will post as soon as it runs.")
+        : "Opening a PACT window to post it\u2026");
       else if (q.status === "processing") say("Posting in PACT now (its own PACT window)\u2026");
       else if (q.status === "done") {
         setPushing(false);
         const doc = q.pact_doc || "";
-        setPushDone(doc ? `Posted in PACT as Stock Inward ${doc}` : `Posted in PACT. ${q.note || ""}`);
+        const took = elapsed(t0);
+        setPushDone(doc ? `Posted in PACT as Stock Inward ${doc} (took ${took})` : `Posted in PACT in ${took}. ${q.note || ""}`);
         try { if (doc) b.items.forEach((_, i) => patchItem(b.id, i, { pactDocNo: doc })); } catch { /* ignore */ }
         setTimeout(onConfirm, 2500);
         return;
@@ -1196,7 +1207,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
           )}
           {(pushing || pushSteps.length > 0) && (
             <span className="pstatus" style={{ maxWidth: 460, flexDirection: "column", alignItems: "flex-start", gap: 2, fontSize: 12 }} title={pushSteps.join("\n")}>
-              <b>PACT robot</b>
+              <b>PACT robot{pushing && pushStart ? ` \u00b7 ${elapsed(pushStart)}` : ""}</b>
               <span>{pushSteps[pushSteps.length - 1] || "Sending\u2026"}</span>
             </span>
           )}

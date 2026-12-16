@@ -39,3 +39,14 @@ create index if not exists si_pact_queue_status_idx on public.si_pact_queue (sta
 alter table public.si_pact_queue enable row level security;
 
 select (select count(*) from public.si_pact_queue) as si_queue_rows;
+
+-- Robot heartbeat (owner 2026-12-16): one row, written every 10 s by si_agent.js --watch, so the
+-- Stock Inward page can say "the robot PC is offline" instead of waiting silently.
+create table if not exists public.si_robot_status (
+  id       integer     primary key check (id = 1),
+  seen_at  timestamptz not null default now(),
+  host     text,
+  running  integer     not null default 0,
+  armed    boolean     not null default false
+);
+alter table public.si_robot_status enable row level security;

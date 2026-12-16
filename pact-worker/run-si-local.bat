@@ -2,7 +2,7 @@
 rem Stock Inward robot (owner 2026-12-16): when someone presses "Confirm & Post in PACT" on the
 rem Stock Inward page, a NEW Chrome window opens on this PC within ~2 seconds and posts that bill in
 rem PACT. Several bills (up to 10) are posted at the same time, each in its own window: nobody waits.
-rem Uses the PACT Chrome window (start-pact-chrome.bat) and its remembered PACT login, like the WIP robot.
+rem Uses its own Stock Inward Chrome window (start-si-chrome.bat, port 9223), apart from the WIP robot.
 rem Only posts when the file ARM_SI exists in this folder; without it every run is a test run
 rem (PACT filled, nothing saved). To stop the robot: close this window.
 cd /d "%~dp0"
