@@ -514,6 +514,11 @@ def fill_note(fill):
     parts = ["typed and read back: " + (", ".join(ok) or "none")]
     if bad:
         parts.append("NOT as typed: " + "; ".join(bad))
+    if "proposed_lot" in fill:
+        parts.append("lot no PACT proposes %s (%s FG rule %s)" % (fill.get("proposed_lot") or "not read",
+                     "same as" if fill.get("lot_as_rule") else "differs from", fill.get("expected_lot")))
+    if fill.get("lot_dates"):
+        parts.append("lot dates set: " + ", ".join("%s %s" % kv for kv in fill["lot_dates"].items()))
     ba = fill.get("batch_allocation")
     if ba:
         parts.append("Batch Allocation %s" % ba)
@@ -1040,17 +1045,24 @@ def draft_look(look, w, form_el, FD, D, out_dir, log):
             raise Stop("after Link Info's Ok PACT shows a pop-up that Esc / Cancel / Close did not close (%s); "
                        "left for a person, nothing saved" % look["pop_up"][:160])
     D.shot(os.path.join(out_dir, "3d-draft-line.jpg"), w.rectangle())
+    t = time.time()
     try:
         look["doc"] = FD.doc_state(w)
     except Exception as e:
         log("Doc No / status not read: %s" % e)
+    secs = {"doc": round(time.time() - t, 1)}; t = time.time()
     look["lines"] = grid_lines(form_el, w, FD, D, log)
     look["line"] = look["lines"][0] if look["lines"] else {}
+    secs["grid"] = round(time.time() - t, 1); t = time.time()
     look["head"] = head_read(form_el, log)
+    secs["header"] = round(time.time() - t, 1); t = time.time()
     try:
         look["screen"] = [l["text"] for l in D.ocr_rect(w.rectangle())][:140]
     except Exception as e:
         log("screen text not read: %s" % e)
+    secs["screen OCR"] = round(time.time() - t, 1)
+    look["secs"] = secs
+    log("draft read took (s): %s" % json.dumps(secs))
     log("draft line as PACT filled it: %s" % json.dumps(look["line"]))
     log("header boxes: %s; doc %s" % (json.dumps(look["head"]), json.dumps(look.get("doc"))))
     return look
@@ -1224,48 +1236,84 @@ def _row1_cell(grid, FD, col):
 
 
 def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
-    """Job test step 3 (NO SAVE): the draft line PACT made from Link Info gets the challan's values
-    by FG's rules (sp_fill_plan): each cell clicked, its value PASTED (owner: paste, never type),
-    Tab, then read back from the grid. Then the header's Batch Allocation = "Batch N" (the FG
-    robot's own step). No voucher button is pressed; the caller closes the draft without saving."""
+    """Job test step 3 (NO SAVE). Seen 2026-12-16 (DASH-SP-93003770010002): the Qty pasted on the SSP
+    line opens PACT's lot window "Generate Batch Numbers", the FG receipt's own window, with its
+    "Add Batch" part folded. So the lot is made the FG way: Qty pasted -> lot window -> Add Batch
+    opened (a screen change) -> Manufactury / Expiry Date by the FG robot's own step (FG's rules,
+    owner 2026-12-16) -> the lot window READ by the FG robot's own reader with really=False (lot
+    no PACT proposes, "Added X of Y", buttons located, nothing pressed) -> window closed WITHOUT
+    saving -> Batch Allocation "Batch N" (FG robot's step) -> line + header read. No voucher
+    button, no Save & Add, no Save; the caller closes the draft without saving."""
     out = {"cells": {}}
-    plan = sp_fill_plan(line, row)
-    out["plan"] = plan
-    log("fill plan (FG rules, owner 2026-12-16): %s" % json.dumps(plan))
+    plan = dict(sp_fill_plan(line, row))
+    want_lot = plan["ManualBatch"]
+    out["expected_lot"] = want_lot
+    out["dates"] = [plan["Mfg.Date"], plan["Exp.Date"]]
+    log("FG rules (owner 2026-12-16): qty %s, Mfg %s, Exp %s, lot expected %s"
+        % (plan["Qty"], plan["Mfg.Date"], plan["Exp.Date"], want_lot))
     grid = _grid_of(form_el, w, D)
     if grid is None:
         raise Stop("voucher grid (GrdBody) not found: nothing typed")
-    G = grid.rectangle()
-    for col, val in plan:
-        c, r = _row1_cell(grid, FD, col)
-        if c is None:
-            raise Stop("column %s / row 1 not found on the draft: stopped, nothing saved" % col)
-        tabs = 0
-        while r.right > G.right - 4 and tabs < 14:   # right of the visible part: Tab along row 1 until it shows
-            if tabs == 0:
-                q, qr = _row1_cell(grid, FD, "Qty")
-                D.click((qr.left + qr.right) / 2, (qr.top + qr.bottom) / 2); FD.nap(0.3)
-            D.keys("{TAB}"); FD.nap(0.3); tabs += 1
-            c, r = _row1_cell(grid, FD, col)
-        if r.right > G.right - 4 or r.right <= r.left:
-            raise Stop("column %s is not on screen after %d Tabs: stopped, nothing saved" % (col, tabs))
-        x, y = (r.left + r.right) / 2, (r.top + r.bottom) / 2
-        D.click(x, y); FD.nap(0.3)
-        D.click(x, y, double=True); FD.nap(0.4)
-        FD.paste(val); FD.nap(0.3)
-        D.keys("{TAB}"); FD.nap(0.6)
-        if D.dialogs(w):
-            R = D.dialogs(w)[0].rectangle()
-            D.shot(os.path.join(out_dir, "3e-pop-up-%s.jpg" % re.sub(r"\W+", "-", col)), R)
-            said = " | ".join(l["text"] for l in D.ocr_rect(R))[:400]
-            out["cells"][col] = {"typed": val, "shown": None, "ok": False, "pop_up": said}
-            raise Stop("PACT answered %s = %s with a pop-up: %s (nothing saved)" % (col, val, said[:200]))
-        c, r = _row1_cell(grid, FD, col)
-        shown = c.window_text() if c is not None else None
-        ok = cell_shows(col, shown, val)
-        out["cells"][col] = {"typed": val, "shown": shown, "ok": ok, "tabs": tabs}
-        log("%s: pasted %s, PACT shows %r%s" % (col, val, shown, "" if ok else "  <-- NOT AS TYPED"))
-        tick("cell " + col)
+    c, r = _row1_cell(grid, FD, "Qty")
+    if c is None:
+        raise Stop("Qty cell of line 1 not found: nothing typed")
+    D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2); FD.nap(0.3)
+    D.keys("{F2}"); time.sleep(0.2)
+    FD.paste(plan["Qty"]); time.sleep(0.2)
+    D.keys("{TAB}")
+    dlg = D.wait_until(lambda: D.dialogs(w), 10)
+    tick("Qty pasted, lot window open" if dlg else "Qty pasted, no lot window")
+    if not dlg:
+        c, r = _row1_cell(grid, FD, "Qty")
+        out["cells"]["Qty"] = {"typed": plan["Qty"], "shown": c.window_text() if c else None, "ok": False}
+        raise Stop("no lot window after Qty %s (line shows %r): stopped, nothing saved" % (plan["Qty"], out["cells"]["Qty"]["shown"]))
+    dlg = dlg[0]
+    R = dlg.rectangle()
+    lines = D.ocr_rect(R)
+    if not any(re.match(r"^\s*Manufactu", l["text"], re.I) for l in lines):
+        ab = D.find_text(lines, r"Add\s*Batch")
+        if not ab:
+            D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
+            raise Stop("lot window: neither the date boxes nor 'Add Batch' read: stopped, nothing saved")
+        x, y = D.center(ab)
+        D.click(ab["x"] - 10, y); FD.nap(0.6)      # the fold icon left of the words
+        lines = D.ocr_rect(R)
+        if not any(re.match(r"^\s*Manufactu", l["text"], re.I) for l in lines):
+            D.click(x, y); FD.nap(0.6)             # else the words themselves
+            lines = D.ocr_rect(R)
+        log("lot window: Add Batch opened" if any(re.match(r"^\s*Manufactu", l["text"], re.I) for l in lines)
+            else "lot window: Add Batch did not open")
+    D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
+    out["lot_window"] = [l["text"] for l in lines][:60]
+    tick("lot window read")
+    out["lot_dates"] = FD.fill_lot_dates(dlg, lines, (plan["Mfg.Date"], plan["Exp.Date"]), out_dir, log)
+    tick("lot dates")
+    try:
+        st = FD.save_lot(w, dlg, float(plan["Qty"]), out_dir, log, really=False)
+    except FD.Stop as e:
+        st = {"stopped": str(e)}
+    out["lot_read"] = {k: v for k, v in st.items() if k in ("lot_no", "rows_before", "counts_before", "save_add_at", "save_at", "stopped")}
+    got = (st.get("lot_no") or [None])[0] if isinstance(st.get("lot_no"), list) else st.get("lot_no")
+    out["proposed_lot"] = got
+    out["lot_as_rule"] = bool(got) and FD.lot_norm(got) == FD.lot_norm(want_lot)
+    log("lot no PACT proposes %r, FG rule gives %s: %s" % (got, want_lot, "same" if out["lot_as_rule"] else "DIFFERENT"))
+    tick("lot window read back (nothing pressed)")
+    # closed WITHOUT saving: the icon above Close, the word, then Esc (FG robot's way)
+    lines = D.ocr_rect(R)
+    cl = next((l for l in lines if re.fullmatch(r"\s*(Close|Cancel)\s*", l["text"], re.I)), None)
+    for x, y in ([(cl["x"] + cl["w"] / 2, cl["y"] - 20), D.center(cl)] if cl else []):
+        D.click(x, y)
+        if D.wait_until(lambda: not D.dialogs(w), 5):
+            break
+    if D.dialogs(w):
+        D.keys("{ESC}"); D.wait_until(lambda: not D.dialogs(w), 5)
+    if D.dialogs(w):
+        raise Stop("lot window did not close (nothing saved; left for a person)")
+    log("lot window closed without saving")
+    tick("lot window closed")
+    c, r = _row1_cell(grid, FD, "Qty")
+    shown = c.window_text() if c is not None else None
+    out["cells"]["Qty"] = {"typed": plan["Qty"], "shown": shown, "ok": cell_shows("Qty", shown, plan["Qty"])}
     try:
         FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
         out["batch_allocation"] = "Batch %d chosen" % int(row["batch"])
@@ -1277,7 +1325,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     out["lines"] = grid_lines(form_el, w, FD, D, log)
     out["head"] = head_read(form_el, log)
     tick("filled draft read")
-    log("filled line: %s; header %s" % (json.dumps((out["lines"] or [{}])[0]), json.dumps(out["head"])))
+    log("line after the test: %s; header %s" % (json.dumps((out["lines"] or [{}])[0]), json.dumps(out["head"])))
     return out
 
 
@@ -1319,6 +1367,7 @@ def run_pact(row, out_dir, log, line=False):
     def tick(name):   # owner 2026-12-16: every step timed (seconds since the step before, and since the start)
         now = time.time()
         res["timing"].append([name, round(now - t0[1], 1), round(now - t0[0], 1)])
+        log("TIME %s: %.1f s (total %.1f s)" % (name, now - t0[1], now - t0[0]))
         t0[1] = now
     w = None
     mine = False   # True once this run may have pop-ups of its own (a pop-up found at the start is not ours)
@@ -1386,7 +1435,8 @@ def run_pact(row, out_dir, log, line=False):
             tick("draft line read")
             if row.get("fill"):
                 res["fill"] = fill_draft(w, form_el, FD, D, row, res["draft"]["line"], out_dir, log, tick)
-                res.update(ok=all(v.get("ok") for v in res["fill"]["cells"].values()), status="checked",
+                res.update(ok=all(v.get("ok") for v in res["fill"]["cells"].values()) and bool(res["fill"].get("lot_as_rule")),
+                           status="checked",
                            note="job test step 3 (no save): job found, Link Info %s item %s, %s; line brought into a "
                                 "draft and filled by FG's rules: %s; draft closed without saving, nothing saved"
                            % (li["stage"], item, numbers_note(NUMS), fill_note(res["fill"])))
