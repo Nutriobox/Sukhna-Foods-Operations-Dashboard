@@ -1398,6 +1398,13 @@ class FillRules(unittest.TestCase):
             S.SEARCH_WAIT = saved[1]
             S.SEARCH_RECT[:] = saved[2]
 
+    def test_save_add_from_lines(self):
+        L = lambda t, x, y, w: {"text": t, "x": x, "y": y, "w": w, "h": 12}
+        self.assertEqual(S.save_add_from_lines([L("Generate Batch Numbers", 100, 300, 200), L("Save&Add", 1240, 493, 50)]), (1265.0, 473))
+        self.assertEqual(S.save_add_from_lines([L("Save & Add", 1240, 493, 50)]), (1265.0, 473))
+        self.assertIsNone(S.save_add_from_lines([L("Save Close", 2350, 340, 60)]))
+        self.assertIsNone(S.save_add_from_lines([L("Save & Add", 1, 1, 5), L("Save&Add", 9, 9, 5)]))
+
     def test_pre_post(self):
         plan = {"Qty": "2", "ManualBatch": "FNO840/07122601", "Mfg.Date": "07/12/2026", "Exp.Date": "06/12/2027"}
         good = {"cells": {"ManualBatch": {"ok": True}, "Qty": {"ok": True}}, "lot_as_rule": True,

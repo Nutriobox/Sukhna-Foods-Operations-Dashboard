@@ -1762,6 +1762,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         D.click(R2.left + 120, R2.top + 18); FD.nap(0.6)
         try:
             st = FD.lot_read(dlg)
+            st["save_add"] = st.get("save_add") or save_add_from_lines(st.get("lines"))
             out["lot_read"].update(save_add_at=st.get("save_add"), save_at=st.get("save") or out["lot_read"].get("save_at"))
             log("lot window read again after a click on its title: Save & Add at %s" % (st.get("save_add"),))
         except FD.Stop as e:
@@ -1937,6 +1938,17 @@ def pre_post_problem_sp(out, plan):
     return None
 
 
+def save_add_from_lines(lines):
+    """Pure, tested. OCR lines of the lot window -> the Save & Add icon's place (20 px above the middle of its
+    label), when exactly one line reads "Save & Add" in any spacing ("Save&Add", "Save & Add"). FG's lot_read
+    wants "Save" and "Add" as two words; with the focus frame on the button OCR joins them (16 Dec 12:37)."""
+    hits = [l for l in lines or () if re.fullmatch(r"\s*Save\s*&\s*Add\s*", str(l.get("text") or ""), re.I)]
+    if len(hits) != 1:
+        return None
+    l = hits[0]
+    return (l["x"] + l["w"] / 2, l["y"] - 20)
+
+
 def sp_save_lot(w, dlg, FD, D, lot, out_dir, log, at=(None, None)):
     """Armed run only. The lot window after the dates (same steps as the FG robot's save_lot, with the
     lot KNOWN: the FG receipt's Batch No, already in the greyed box from ManualBatch): nothing listed
@@ -1949,6 +1961,7 @@ def sp_save_lot(w, dlg, FD, D, lot, out_dir, log, at=(None, None)):
         R = dlg.rectangle()
         D.click(R.left + 120, R.top + 18); FD.nap(0.6)
         st = FD.lot_read(dlg)
+        st["save_add"] = st["save_add"] or save_add_from_lines(st.get("lines"))
         log("lot window read again after a click on its title: Save & Add at %s" % (st["save_add"],))
     if st["rows"]:
         raise Stop("lot window already lists %s; a person checks this batch (nothing saved)" % [r[0] for r in st["rows"]])
