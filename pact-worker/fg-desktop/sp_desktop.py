@@ -1437,6 +1437,13 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
             R = dlg.rectangle()
             lines = split_lines(D.ocr_rect(R))
         if not lot_dates_open(lines):
+            for sc in (2, 3):   # small bold labels: a closer look before deciding
+                lines = split_lines(D.ocr_rect(R, scale=sc))
+                if lot_dates_open(lines):
+                    break
+        log("lot window read (rect %s): %s" % ((R.left, R.top, R.right, R.bottom),
+            json.dumps([(l["text"], l["x"], l["y"]) for l in lines])[:1500]))
+        if not lot_dates_open(lines):
             D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
             raise Stop("lot window: 'Add Batch' did not open its date boxes: stopped, nothing saved")
         log("lot window: Add Batch opened")
@@ -1458,6 +1465,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
             FD.paste(want_lot); time.sleep(0.2)
             D.keys("{TAB}"); FD.nap(0.6)
             out["lot_typed"] = want_lot
+            D.shot(os.path.join(out_dir, "3e2-lot-no-pasted.jpg"), R)
             log("lot window: Batch Number box was empty; pasted %s (FG rule)" % want_lot)
             tick("lot no pasted")
     else:
@@ -1473,18 +1481,22 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     out["lot_as_rule"] = bool(got) and look(got) == look(want_lot)   # screen read: O and 0 look alike
     log("lot no PACT proposes %r, FG rule gives %s: %s" % (got, want_lot, "same" if out["lot_as_rule"] else "DIFFERENT"))
     tick("lot window read back (nothing pressed)")
-    # closed WITHOUT saving: the icon above Close, the word, then Esc (FG robot's way)
+    # closed WITHOUT saving: ONE click on the icon above Close, then wait. 16 Dec 09:30: a second click
+    # at the same place (window already gone) landed on PACT's own screen and the draft tab was gone.
     lines = split_lines(D.ocr_rect(R))
     cl = next((l for l in lines if re.fullmatch(r"\s*(Close|Cancel)\s*", l["text"], re.I)), None)
-    for x, y in ([(cl["x"] + cl["w"] / 2, cl["y"] - 20), D.center(cl)] if cl else []):
-        D.click(x, y)
-        if D.wait_until(lambda: not D.dialogs(w), 5):
-            break
+    if cl:
+        D.click(cl["x"] + cl["w"] / 2, cl["y"] - 20)
+        D.wait_until(lambda: not D.dialogs(w), 12)
     if D.dialogs(w):
-        D.keys("{ESC}"); D.wait_until(lambda: not D.dialogs(w), 5)
+        D.keys("{ESC}"); D.wait_until(lambda: not D.dialogs(w), 8)
     if D.dialogs(w):
         raise Stop("lot window did not close (nothing saved; left for a person)")
     log("lot window closed without saving")
+    if not any(t == "Stock Secondary Packing" for _, t, _ in D.screen_tabs(w)):
+        D.shot(os.path.join(out_dir, "3g-after-lot-close.jpg"), w.rectangle())
+        raise Stop("after the lot window closed, the Stock Secondary Packing draft tab is not open any more "
+                   "(nothing was saved: no save button was pressed); stopped")
     tick("lot window closed")
     shown = (row1_from_ocr(D.ocr_rect(w.rectangle())).get("qty") or [None])[0]
     out["cells"]["Qty"] = {"typed": plan["Qty"], "shown": shown, "ok": cell_shows("Qty", shown, plan["Qty"])}
