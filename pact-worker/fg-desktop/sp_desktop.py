@@ -696,7 +696,7 @@ def lot_box_shows(text, want):
     if lot_seen(text, want):
         return True
     m = re.search(r"([A-Z0-9]{3,10})\s*/\s*(\d{8})", str(text or "").upper())
-    w = re.search(r"/(\d{8})$", str(want or ""))
+    w = re.search(r"/(\d{8})\.*$", str(want or "").strip())   # the wanted lot may carry dots (owner: add a dot)
     return bool(m and w and m.group(2) == w.group(1) and m.group(1).startswith("FN"))
 
 

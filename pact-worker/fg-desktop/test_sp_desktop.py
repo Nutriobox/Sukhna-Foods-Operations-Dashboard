@@ -1333,6 +1333,7 @@ class FillRules(unittest.TestCase):
 
     def test_lot_box_shows(self):
         self.assertTrue(S.lot_box_shows("FNOUO/07122601.", "FNO840/07122601"))     # faint grey OCR, 16 Dec 11:28
+        self.assertTrue(S.lot_box_shows("FNOUO/07122601..", "FNO840/07122601."))   # one more dot, 16 Dec 13:23
         self.assertTrue(S.lot_box_shows("FN0840/07122601.", "FNO840/07122601"))
         self.assertFalse(S.lot_box_shows(".", "FNO840/07122601"))
         self.assertFalse(S.lot_box_shows("FNO840/07122602.", "FNO840/07122601"))
