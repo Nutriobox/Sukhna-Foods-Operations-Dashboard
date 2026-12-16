@@ -192,7 +192,7 @@ def report_path(ref, stamp):
 
 
 # ---------------------------------------------------------------- job test (no challan): pure helpers (tested)
-JOB_TEST_RE = re.compile(r"^DASH-SP-9([123])(\d{6})(\d{2})(\d{4})$")
+JOB_TEST_RE = re.compile(r"^DASH-SP-9([1234])(\d{6})(\d{2})(\d{4})$")
 JOB_CACHE = "pact_jobs_cache"
 SSP_FORM = "ssp"   # the only screen a job test's step 2 (line into a draft) runs on
 
@@ -206,8 +206,11 @@ def job_test(ref):
     batch, qty = int(m.group(3)), int(m.group(4))
     if not (1 <= batch <= 99 and 1 <= qty <= 9999):
         raise Stop("job test ref %r: bad batch or quantity; nothing done" % ref)
-    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) in "23",
-            "fill": m.group(1) == "3"}
+    if m.group(1) == "4" and not (m.group(2) == "003770" and qty <= 2):
+        raise Stop("job test step 4 (one watched Save & Add) is allowed only on job A003770 with at most 2 cartons "
+                   "(owner 2026-12-16); nothing done")
+    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) in "234",
+            "fill": m.group(1) in "34", "save_add": m.group(1) == "4"}
 
 
 def job_test_ref(job_code, batch, qty, line=True, fill=False):
@@ -229,7 +232,8 @@ def job_test_row(ref, t, cache_rows):
                    % (ref, len(rows), t["job_code"]))
     return {"ref": ref, "kind": "sp", "job_name": str(rows[0]["name"]).strip(), "batch": t["batch"],
             "qty": t["qty"], "production_date": str(rows[0].get("production_date") or ""), "job_test": True,
-            "challan_date": t.get("challan_date") or "", "fill": bool(t.get("fill"))}
+            "challan_date": t.get("challan_date") or "", "fill": bool(t.get("fill")),
+            "save_add": bool(t.get("save_add"))}
 
 
 def _one_line(s):
@@ -449,6 +453,7 @@ def draft_note(draft):
 # Warehouse: the owner names it; until then WAREHOUSE is "" and the field is left as PACT has it
 # (a save run refuses to start without it).
 SP_EXPIRY_DAYS = 364
+WRITES_SP = []   # what a watched test wrote in PACT (step 4 only)
 WAREHOUSE = ""
 
 
@@ -593,6 +598,9 @@ def fill_note(fill):
     if "proposed_lot" in fill:
         parts.append("lot no PACT proposes %s (%s FG rule %s)" % (fill.get("proposed_lot") or "not read",
                      "same as" if fill.get("lot_as_rule") else "differs from", fill.get("expected_lot")))
+    if fill.get("save_add_pressed"):
+        parts.append("WATCHED Save & Add pressed once; PACT then showed %s; lot window after: %s"
+                     % (fill.get("after_save_add"), fill.get("after_lot_read")))
     if fill.get("lot_dates"):
         parts.append("lot dates set: " + ", ".join("%s %s" % kv for kv in fill["lot_dates"].items()))
     ba = fill.get("batch_allocation")
@@ -1515,6 +1523,49 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     log("lot window: %s; lot no %r vs FG rule %s: %s" % (json.dumps(out["lot_read"]), out.get("proposed_lot"), want_lot,
         "same" if out["lot_as_rule"] else "DIFFERENT"))
     tick("lot window read back (nothing pressed)")
+    if row.get("save_add"):
+        # Owner 2026-12-16 "Try one watched save": job test step 4 ONLY (A003770, <= 2 cartons). The lot
+        # window's Save & Add is pressed ONCE to see what PACT does with an empty Batch Number box. It may
+        # write a lot record (FG's SetQuickBatch). The window's Save, the voucher's Save / Post are never pressed.
+        at = (out["lot_read"] or {}).get("save_add_at")
+        if not at:
+            raise Stop("Save & Add not located on the lot window: not pressed, nothing saved")
+        before = len(D.dialogs(w))
+        D.click(*at)
+        out["save_add_pressed"] = True
+        WRITES_SP.append("lot window Save & Add (A003770, owner's watched test)")
+        log("WATCHED TEST: lot window Save & Add pressed once at %s" % (at,))
+        FD.nap(2.0)
+        ds = D.dialogs(w)
+        D.shot(os.path.join(out_dir, "3h-after-save-add.jpg"), w.rectangle())
+        msgs = []
+        for d in ds:
+            try:
+                msgs.append(" | ".join(l["text"] for l in D.ocr_rect(d.rectangle()))[:500])
+            except Exception:
+                pass
+        out["after_save_add"] = msgs
+        log("after Save & Add: %d window(s): %s" % (len(ds), json.dumps(msgs)[:1500]))
+        if len(ds) > before:   # PACT's answer on top of the lot window: shown, closed with Esc / OK only
+            top = ds[-1]
+            D.shot(os.path.join(out_dir, "3h2-pact-answer.jpg"), top.rectangle())
+            lines2 = D.ocr_rect(top.rectangle())
+            ok = D.find_text(lines2, r"^\s*(OK|Ok)\s*$")
+            if ok:
+                D.click(*D.center(ok))
+            else:
+                D.keys("{ESC}")
+            FD.nap(1.0)
+        R = steady_rect(dlg, FD)
+        D.shot(os.path.join(out_dir, "3h3-lot-window-after.jpg"), R)
+        try:
+            st2 = FD.lot_read(dlg)
+            out["after_lot_read"] = {"box_lots": st2.get("box_lots"), "rows": [r[0] for r in st2.get("rows") or ()],
+                                     "counts": st2.get("counts"), "text": st2.get("text", "")[:800]}
+        except Exception as e:
+            out["after_lot_read"] = {"error": str(e)}
+        log("lot window after Save & Add: %s" % json.dumps(out["after_lot_read"])[:1500])
+        tick("watched Save & Add")
     # closed WITHOUT saving: ONE click on the icon above Close, then wait. 16 Dec 09:30: a second click
     # at the same place (window already gone) landed on PACT's own screen and the draft tab was gone.
     lines = split_lines(D.ocr_rect(R))
@@ -1656,7 +1707,10 @@ def run_pact(row, out_dir, log, line=False):
             tick("draft line read")
             if row.get("fill"):
                 row["_row1_at"] = res["draft"].get("row1_at")
-                res["fill"] = fill_draft(w, form_el, FD, D, row, res["draft"]["line"], out_dir, log, tick)
+                try:
+                    res["fill"] = fill_draft(w, form_el, FD, D, row, res["draft"]["line"], out_dir, log, tick)
+                finally:
+                    res["writes"] = list(WRITES_SP)
                 res.update(ok=all(v.get("ok") for v in res["fill"]["cells"].values()) and bool(res["fill"].get("lot_as_rule")),
                            status="checked",
                            note="job test step 3 (no save): job found, Link Info %s item %s, %s; line brought into a "
