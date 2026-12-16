@@ -39,7 +39,9 @@ const HERE = __dirname;
 const SB_URL = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SB_KEY = process.env.SUPABASE_SERVICE_KEY || '';
 const PACT_URL = (process.env.PACT_URL || 'http://140.245.255.130:8443/PACTALLUSUREWEB/').replace(/#.*$/, '').replace(/\/?$/, '/');
-const CDP = process.env.WIP_CHROME_CDP || 'http://127.0.0.1:9222';
+// Its OWN Chrome window (owner 2026-12-16: "configure a separate Chrome window for Stock Inward"):
+// start-si-chrome.bat, debugging port 9223, profile pact-worker/si-chrome. The WIP robot keeps 9222.
+const CDP = process.env.SI_CHROME_CDP || 'http://127.0.0.1:9223';
 const ARM_FILE = process.env.SI_ARM_FILE || path.join(HERE, 'ARM_SI');
 const FILLER = [path.join(HERE, 'si-filler.js'), path.join(HERE, '..', 'chrome-extension', 'pact-filler.js')].find((p) => fs.existsSync(p));
 const QUEUE = 'si_pact_queue';
@@ -101,20 +103,20 @@ async function chromeUp() {
 }
 async function openChrome() {
   if (await chromeUp()) return;
-  log('opening the PACT Chrome window (start-pact-chrome.bat)');
-  const ch = spawn('cmd', ['/c', path.join(HERE, 'start-pact-chrome.bat')], { cwd: HERE, detached: true, stdio: 'ignore' });
-  ch.on('error', (e) => log('  could not run start-pact-chrome.bat: ' + e.message));
+  log('opening the Stock Inward Chrome window (start-si-chrome.bat)');
+  const ch = spawn('cmd', ['/c', path.join(HERE, 'start-si-chrome.bat')], { cwd: HERE, detached: true, stdio: 'ignore' });
+  ch.on('error', (e) => log('  could not run start-si-chrome.bat: ' + e.message));
   ch.unref();
   const wait = Number(process.env.SI_CHROME_WAIT_S || 30);
   for (let i = 0; i < wait; i++) { await sleep(1000); if (await chromeUp()) { await sleep(4000); return; } }
-  throw new Error('PACT Chrome window did not open (start-pact-chrome.bat)');
+  throw new Error('Stock Inward Chrome window did not open (start-si-chrome.bat)');
 }
 
 async function openPactTab(slot = 0) {
   const { chromium } = require('playwright');
   const browser = await chromium.connectOverCDP(CDP, { timeout: 60000 });
   const context = browser.contexts()[0];
-  if (!context) throw new Error('the PACT Chrome window has no profile open: run start-pact-chrome.bat');
+  if (!context) throw new Error('the Stock Inward Chrome window has no profile open: run start-si-chrome.bat');
   // Its own new Chrome window per bill (several bills run side by side, each in its own window).
   let page;
   try {
@@ -158,7 +160,13 @@ async function loginRemembered(page) {
   if (first === 'home') return;
   if (first !== 'form') throw new Error('PACT did not open (no login page, no home page)');
   await page.waitForTimeout(1500);   // Chrome / PACT fill the remembered login
-  if (!(await user.inputValue().catch(() => '')).trim()) throw new Error('PACT is not logged in in the PACT Chrome window: log in there once with Remember me');
+  if (!(await user.inputValue().catch(() => '')).trim()) {
+    // Not remembered in this window: use the PACT login kept in this PC's .env (PACT_USER / PACT_PASSWORD).
+    const u = process.env.PACT_USER, pw = process.env.PACT_PASSWORD || process.env.PACT_PASS;
+    if (!u || !pw) throw new Error('PACT is not logged in in the Stock Inward Chrome window, and PACT_USER / PACT_PASSWORD are not in the .env: log in there once with Remember me');
+    await user.fill(u);
+    await page.locator('#txtPassword').fill(pw);
+  }
   const btn = page.getByRole('button', { name: /^(Log in|Select)$/ }).first();
   await btn.click();
   await ready.waitFor({ state: 'visible', timeout: 45000 }).catch(() => { throw new Error('PACT login with the remembered password did not reach the home page'); });
@@ -227,6 +235,17 @@ async function once() {
   return runRow(mine, 0);
 }
 
+// Heartbeat (si_robot_status, id 1): the Stock Inward page shows "robot offline" when it is old.
+const os = require('os');
+let lastBeat = 0;
+async function heartbeat(running) {
+  if (Date.now() - lastBeat < 10000) return;
+  lastBeat = Date.now();
+  try {
+    await sb('POST', 'si_robot_status?on_conflict=id', { id: 1, seen_at: iso(), host: os.hostname(), running, armed: fs.existsSync(ARM_FILE) }, 'resolution=merge-duplicates,return=minimal');
+  } catch (e) { /* the table may not exist yet; posting still works */ }
+}
+
 // --watch: every 2 s, start every new bill at once, each in its own window (no waiting in line).
 const MAX_PAR = Number(process.env.SI_MAX_PARALLEL || 10);
 async function watch() {
@@ -236,6 +255,7 @@ async function watch() {
   log(`Stock Inward robot watching (every 2 s, up to ${MAX_PAR} bills at once)${fs.existsSync(ARM_FILE) ? '' : ' [TEST RUN: no ARM_SI file]'}`);
   for (;;) {
     try {
+      await heartbeat(running.size);
       if (Date.now() - lastStale > 60000) { await resetStale(); lastStale = Date.now(); }
       const free = MAX_PAR - running.size;
       if (free > 0) {

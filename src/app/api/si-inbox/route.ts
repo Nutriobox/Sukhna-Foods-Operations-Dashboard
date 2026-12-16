@@ -36,13 +36,20 @@ function checkJob(job: any): string | null {
 export async function GET(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
   const ids = (new URL(req.url).searchParams.get("ids") || "").split(",").map((x) => parseInt(x, 10)).filter((n) => n > 0).slice(0, 300);
-  if (!ids.length) return json({ ok: true, items: {} });
+  // Robot heartbeat (si_robot_status, written every 10 s by pact-worker/si_agent.js --watch).
+  let robot: { seen_at: string; host: string; armed: boolean; age_s: number } | null = null;
   try {
-    const r = await sb(`${TABLE}?select=${COLS}&bill_id=in.(${ids.join(",")})`);
+    const h = await sb(`si_robot_status?select=seen_at,host,armed&id=eq.1`);
+    if (h.ok) { const r0 = ((await h.json()) as { seen_at: string; host: string; armed: boolean }[])[0]; if (r0) robot = { ...r0, age_s: Math.round((Date.now() - Date.parse(r0.seen_at)) / 1000) }; }
+  } catch { /* no heartbeat table yet */ }
+  if (!ids.length) return json({ ok: true, items: {}, robot });
+  try {
+    const r = await sb(`${TABLE}?select=${COLS},created_at,started_at,finished_at&bill_id=in.(${ids.join(",")})`);
     if (!r.ok) return json({ ok: false, error: r.status === 404 ? "table_missing" : "unavailable" });
-    const items: Record<string, Omit<Row, "bill_id">> = {};
-    for (const q of (await r.json()) as Row[]) items[q.bill_id] = { status: q.status, pact_doc: q.pact_doc, note: q.note, attempts: q.attempts, updated_at: q.updated_at };
-    return json({ ok: true, items });
+    const items: Record<string, Omit<Row, "bill_id"> & { created_at?: string; started_at?: string | null; finished_at?: string | null }> = {};
+    for (const q of (await r.json()) as (Row & { created_at: string; started_at: string | null; finished_at: string | null })[])
+      items[q.bill_id] = { status: q.status, pact_doc: q.pact_doc, note: q.note, attempts: q.attempts, updated_at: q.updated_at, created_at: q.created_at, started_at: q.started_at, finished_at: q.finished_at };
+    return json({ ok: true, items, robot });
   } catch {
     return json({ ok: false, error: "unavailable" });
   }
@@ -69,7 +76,7 @@ export async function POST(req: Request) {
       // pending (re-sent) or failed (Retry): new job, back to pending. Only from those states.
       const r = await sb(`${TABLE}?bill_id=eq.${billId}&status=in.(pending,failed)`, {
         method: "PATCH", headers: { Prefer: "return=representation" },
-        body: JSON.stringify({ job, status: "pending", note: null, updated_at: now, supplier: job.bill.supplier, bill_no: String(job.bill.billNo) }),
+        body: JSON.stringify({ job, status: "pending", note: null, updated_at: now, created_at: now, started_at: null, finished_at: null, supplier: job.bill.supplier, bill_no: String(job.bill.billNo) }),
       });
       const got = r.ok ? ((await r.json()) as Row[]) : [];
       if (!got.length) return json({ ok: false, error: "busy" }, 409);
