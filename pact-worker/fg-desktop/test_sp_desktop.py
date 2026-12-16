@@ -1253,6 +1253,22 @@ class FillRules(unittest.TestCase):
         self.assertTrue(S.cell_shows("ManualBatch", "fno1233/16122601 ", "FNO1233/16122601"))
         self.assertFalse(S.cell_shows("ManualBatch", "FNO1233/1612260", "FNO1233/16122601"))
 
+    def test_lot_dates_open(self):
+        folded = [{"text": "Add Batch"}, {"text": "Batch Number Manufactu... Expiry Date Quantity"}]
+        self.assertFalse(S.lot_dates_open(folded))                # only the grid's cut header
+        self.assertTrue(S.lot_dates_open(folded + [{"text": "Manufactury Date"}]))
+
+    def test_row1_from_ocr(self):
+        W = lambda t, x, y, w=40, h=12: {"text": t, "x": x, "y": y, "w": w, "h": h}
+        lines = [{"words": [W("#", 25, 383), W("Product", 58, 383), W("Alias", 108, 383), W("Code", 140, 383),
+                            W("Product", 163, 383), W("Code", 210, 383), W("Qty", 646, 383, 18)]},
+                 {"words": [W("1", 40, 404, 8), W("FNO1233", 52, 404, 52), W("FGO1233", 158, 404, 52),
+                            W("Stage", 240, 404), W("1", 282, 404, 8), W("carton", 560, 404), W("25", 676, 404, 16)]}]
+        got = S.row1_from_ocr(lines)
+        self.assertEqual(got["alias"][0], "FNO1233")
+        self.assertEqual(got["qty"][:2], ("25", 684.0))
+        self.assertEqual(S.row1_from_ocr([]), {})
+
     def test_note(self):
         n = S.fill_note({"cells": {"Qty": {"typed": "2", "shown": "2", "ok": True},
                                    "Exp.Date": {"typed": "15/12/2027", "shown": "", "ok": False}},

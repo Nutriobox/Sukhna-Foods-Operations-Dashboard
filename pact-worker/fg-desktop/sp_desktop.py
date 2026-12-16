@@ -505,6 +505,41 @@ def cell_shows(col, shown, want):
     return re.sub(r"\s+", "", str(shown or "")).upper() == re.sub(r"\s+", "", want).upper()
 
 
+def lot_dates_open(lines):
+    """Pure, tested. True when the lot window shows its date BOX labels ("Manufactury Date"), not
+    only the grid's cut header "Manufactu..." (seen 2026-12-16: Add Batch folded)."""
+    return any(re.match(r"^\s*Manufactury\s*Date", str(l.get("text") or ""), re.I) for l in lines or ())
+
+
+CODE_WORD = re.compile(r"^[A-Z][A-Z0-9]{1,4}\d{2,}$")
+
+
+def row1_from_ocr(lines):
+    """Pure, tested. Screen OCR lines of the SSP form -> {"alias": (text, x, y), "qty": (text, x, y)}
+    for grid line 1, from the header words "Alias" and "Qty" (one screen read in place of the
+    UIA read of every column, which took 96 s on 2026-12-16). Missing parts are left out."""
+    words = [wd for l in lines or () for wd in l.get("words") or ()]
+    al = [wd for wd in words if wd["text"].strip() == "Alias"]
+    if not al:
+        return {}
+    hy, hh = al[0]["y"], al[0]["h"]
+    head = [wd for wd in words if abs(wd["y"] - hy) < 8]
+    band = sorted([wd for wd in words if hy + hh + 2 < wd["y"] < hy + hh + 34], key=lambda wd: wd["x"])
+    out = {}
+    codes = [wd for wd in band if CODE_WORD.match(wd["text"].strip().upper())]
+    if codes:
+        c = codes[0]
+        out["alias"] = (c["text"].strip(), c["x"] + c["w"] / 2, c["y"] + c["h"] / 2)
+    qh = next((wd for wd in head if wd["text"].strip() == "Qty"), None)
+    if qh:
+        cx = qh["x"] + qh["w"] / 2
+        nums = [wd for wd in band if re.fullmatch(r"[\d,]+(\.\d+)?", wd["text"].strip()) and abs(wd["x"] + wd["w"] / 2 - cx) < 80]
+        if nums:
+            n = min(nums, key=lambda wd: abs(wd["x"] + wd["w"] / 2 - cx))
+            out["qty"] = (n["text"].strip(), n["x"] + n["w"] / 2, n["y"] + n["h"] / 2)
+    return out
+
+
 def fill_note(fill):
     """Pure, tested. A step-3 fill result -> one line."""
     fill = fill or {}
@@ -1028,7 +1063,7 @@ def head_read(root, log):
         return {}
 
 
-def draft_look(look, w, form_el, FD, D, out_dir, log):
+def draft_look(look, w, form_el, FD, D, out_dir, log, fast=False):
     """Job test step 2, after Link Info's Add Rows / Ok: the draft as PACT filled it, into `look`.
     Picture, the grid's first lines (every column), the header boxes, Doc No and status. Read only:
     nothing is typed, no button of the voucher is pressed. A pop-up PACT opens after Ok is kept
@@ -1051,6 +1086,18 @@ def draft_look(look, w, form_el, FD, D, out_dir, log):
     except Exception as e:
         log("Doc No / status not read: %s" % e)
     secs = {"doc": round(time.time() - t, 1)}; t = time.time()
+    if fast:   # step 3: line 1's alias code and Qty from one screen read (the full read took 96 s)
+        got = row1_from_ocr(D.ocr_rect(w.rectangle()))
+        secs["screen read of line 1"] = round(time.time() - t, 1)
+        look["row1_at"] = got
+        if "alias" in got and "qty" in got:
+            look["lines"] = [{"Product Alias Code": got["alias"][0], "Qty": got["qty"][0]}]
+            look["line"] = look["lines"][0]
+            look["secs"] = secs
+            log("draft line 1 by one screen read (%.1f s): %s" % (secs["screen read of line 1"], json.dumps(got)))
+            return look
+        log("line 1 not found by the screen read (%s): full read" % json.dumps(got))
+        t = time.time()
     look["lines"] = grid_lines(form_el, w, FD, D, log)
     look["line"] = look["lines"][0] if look["lines"] else {}
     secs["grid"] = round(time.time() - t, 1); t = time.time()
@@ -1251,13 +1298,17 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     out["dates"] = [plan["Mfg.Date"], plan["Exp.Date"]]
     log("FG rules (owner 2026-12-16): qty %s, Mfg %s, Exp %s, lot expected %s"
         % (plan["Qty"], plan["Mfg.Date"], plan["Exp.Date"], want_lot))
-    grid = _grid_of(form_el, w, D)
-    if grid is None:
-        raise Stop("voucher grid (GrdBody) not found: nothing typed")
-    c, r = _row1_cell(grid, FD, "Qty")
-    if c is None:
-        raise Stop("Qty cell of line 1 not found: nothing typed")
-    D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2); FD.nap(0.3)
+    at = (row.get("_row1_at") or {}).get("qty")
+    if at:
+        D.click(at[1], at[2]); FD.nap(0.3)
+    else:
+        grid = _grid_of(form_el, w, D)
+        if grid is None:
+            raise Stop("voucher grid (GrdBody) not found: nothing typed")
+        c, r = _row1_cell(grid, FD, "Qty")
+        if c is None:
+            raise Stop("Qty cell of line 1 not found: nothing typed")
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2); FD.nap(0.3)
     D.keys("{F2}"); time.sleep(0.2)
     FD.paste(plan["Qty"]); time.sleep(0.2)
     D.keys("{TAB}")
@@ -1270,7 +1321,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     dlg = dlg[0]
     R = dlg.rectangle()
     lines = D.ocr_rect(R)
-    if not any(re.match(r"^\s*Manufactu", l["text"], re.I) for l in lines):
+    if not lot_dates_open(lines):
         ab = D.find_text(lines, r"Add\s*Batch")
         if not ab:
             D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
@@ -1278,11 +1329,13 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         x, y = D.center(ab)
         D.click(ab["x"] - 10, y); FD.nap(0.6)      # the fold icon left of the words
         lines = D.ocr_rect(R)
-        if not any(re.match(r"^\s*Manufactu", l["text"], re.I) for l in lines):
+        if not lot_dates_open(lines):
             D.click(x, y); FD.nap(0.6)             # else the words themselves
             lines = D.ocr_rect(R)
-        log("lot window: Add Batch opened" if any(re.match(r"^\s*Manufactu", l["text"], re.I) for l in lines)
-            else "lot window: Add Batch did not open")
+        if not lot_dates_open(lines):
+            D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
+            raise Stop("lot window: 'Add Batch' did not open its date boxes: stopped, nothing saved")
+        log("lot window: Add Batch opened")
     D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
     out["lot_window"] = [l["text"] for l in lines][:60]
     tick("lot window read")
@@ -1311,8 +1364,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         raise Stop("lot window did not close (nothing saved; left for a person)")
     log("lot window closed without saving")
     tick("lot window closed")
-    c, r = _row1_cell(grid, FD, "Qty")
-    shown = c.window_text() if c is not None else None
+    shown = (row1_from_ocr(D.ocr_rect(w.rectangle())).get("qty") or [None])[0]
     out["cells"]["Qty"] = {"typed": plan["Qty"], "shown": shown, "ok": cell_shows("Qty", shown, plan["Qty"])}
     try:
         FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
@@ -1431,9 +1483,10 @@ def run_pact(row, out_dir, log, line=False):
             if not li.get("accepted"):
                 raise Stop("Link Info was closed without Add Rows / Ok: no line to read (nothing saved)")
             res["draft"] = {}
-            draft_look(res["draft"], w, form_el, FD, D, out_dir, log)
+            draft_look(res["draft"], w, form_el, FD, D, out_dir, log, fast=bool(row.get("fill")))
             tick("draft line read")
             if row.get("fill"):
+                row["_row1_at"] = res["draft"].get("row1_at")
                 res["fill"] = fill_draft(w, form_el, FD, D, row, res["draft"]["line"], out_dir, log, tick)
                 res.update(ok=all(v.get("ok") for v in res["fill"]["cells"].values()) and bool(res["fill"].get("lot_as_rule")),
                            status="checked",
