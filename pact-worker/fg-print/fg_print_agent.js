@@ -1,6 +1,8 @@
 // FG print program (owner 2026-12-11): after the FG robot posts a receipt in PACT, print the product
 // stickers (4 x 4 in, count = the dashboard "Stickers" box or the challan qty), THEN the receipt slip
 // (80 mm), as one set. Stickers = PACT's own FG Label PDF (owner 2026-12-11). See README.txt.
+// When the slip has its own printer (receipt printer on the print bridge, owner 2026-12-12) the slip and the
+// stickers are two separate jobs sent at the same time, and the slip is printed once per challan, never again.
 //   node fg_print_agent.js               run (only one PC prints: others wait on standby)
 //   node fg_print_agent.js --check       dashboard, print key and both printers reachable? prints nothing
 //   node fg_print_agent.js --test-page   one TEST sticker + one TEST slip (no challan, nothing in PACT)
@@ -111,6 +113,34 @@ function slipTspl(lines, settings) {
 /** Pure, tested. The slip in the printer language of Print settings (receipt = ESC/POS, label = TSPL). */
 const slipBytes = (lines, settings) => (settings && settings.slip_format === 'label' ? slipTspl(lines, settings) : slipEscPos(lines));
 
+// Owner 2026-12-14 (photo of PACT's own slip): "i want take same font and style WIP and FG slip". On the
+// receipt printer the slip is drawn as a picture in a normal font (slip_picture.js + slip-picture.ps1, next
+// to this file) from the same checked values. If it cannot be drawn, the text slip above is printed as
+// before. A file named slip-text.txt next to this program switches the picture off (old slip, no restart).
+// Stickers are not touched.
+let SP = null;
+for (const f of ['./slip_picture.js', '../wip-print/slip_picture.js']) {      // installed copy, else the one in the repo
+  if (SP) break;
+  try { SP = require(f); } catch (e) { SP = null; }
+}
+const pictureOff = () => { try { return fs.existsSync(path.join(HERE, 'slip-text.txt')); } catch (e) { return false; } };
+async function pictureSlip(job) {
+  if (!SP) return { ok: false, error: 'slip_picture.js is not next to this program' };
+  if (pictureOff()) return { ok: false, off: true };
+  if (!job || !job.values) return { ok: false, error: 'no values' };
+  return SP.slipPictureBytes(SP.fgItems(job.values));
+}
+/** The bytes of the one slip: the picture slip on a receipt printer, else (or when it cannot be drawn) the text slip. */
+async function slipBytesFor(job, settings, picture = pictureSlip) {
+  if (!(settings && settings.slip_format === 'label')) {
+    let p;
+    try { p = await picture(job); } catch (e) { p = { ok: false, error: e.message }; }
+    if (p && p.ok && p.bytes && p.bytes.length) return p.bytes;
+    if (!(p && p.off) && job && job.values) log((job.ref || 'slip') + ' picture slip not drawn (' + ((p && p.error) || 'not drawn') + '): the text slip is printed instead');
+  }
+  return slipBytes(job.slip, settings);
+}
+
 /** Pure, tested. Settings -> where to send stickers / slip, or an error when neither name nor IP is set. */
 function target(settings, what) {
   const name = String(settings[what + '_printer'] || '').trim(), ip = String(settings[what + '_printer_ip'] || '').trim();
@@ -144,27 +174,72 @@ function sendWindows(name, bytes) {
 }
 const send = (t, bytes) => (t.name ? sendWindows(t.name, bytes) : sendIp(t.ip, bytes));
 
-/** One set: stickers first, then the slip. Slip is not printed when the stickers failed. */
-async function printSet(job, settings) {
+/** Owner 2026-12-12 (two printers on the print bridge: TSC = stickers, TVS = slip): "only ONE slip per challan.
+ *  The slip must never repeat with the stickers ... two separate jobs. A big sticker run must not delay or
+ *  repeat the slip." This file on the print PC remembers, per challan, that its slip is printed (and when the
+ *  stickers came out but the slip did not), so a Reprint never prints a second slip. */
+const LEDGER = path.join(HERE, 'logs', 'fg_slip_ledger.json');
+function fileLedger(file = LEDGER) {
+  const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) { return {}; } };
+  return {
+    get: (id) => read()[String(id)] || {},
+    set: (id, v) => {
+      const all = read(); all[String(id)] = Object.assign({}, v, { at: new Date().toISOString() });
+      const keys = Object.keys(all);
+      for (const k of keys.slice(0, Math.max(0, keys.length - 3000))) delete all[k];     // keep the last 3000 challans
+      try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(all)); fs.renameSync(file + '.tmp', file); }
+      catch (e) { log('slip ledger not saved: ' + e.message); }
+    },
+  };
+}
+
+/** The slip is its own job when it goes to another printer than the stickers: a receipt-printer slip, or
+ *  another address / name. On one and the same label printer the set stays as before: stickers, then slip. */
+function slipIsSeparate(settings, st, sl) {
+  return (settings && settings.slip_format) !== 'label' || (st.name || '') !== (sl.name || '') || (st.ip || '') !== (sl.ip || '');
+}
+
+/** One set. Same label printer for both: stickers first, then the slip (slip not printed when the stickers
+ *  failed), as before. Slip on its own printer: the slip and the stickers are sent at the same time as two
+ *  separate jobs, and the slip is printed once per challan, never again. `io` is for the tests. */
+async function printSet(job, settings, io = {}) {
+  const sendTo = io.send || send, makeLabel = io.label || pactLabelTspl, picture = io.picture || pictureSlip;
   if (!job.ready) return { ok: false, error: 'not printed: ' + (job.problems || []).join('; ') };
   const st = target(settings, 'sticker'), sl = target(settings, 'slip');
   if (st.error) return { ok: false, error: st.error };
   if (sl.error) return { ok: false, error: sl.error };
   // FG_PRINT_STICKERS=0 on this PC: slip only.
   if (envVal('FG_PRINT_STICKERS') === '0') {
-    const b = await send(sl, slipBytes(job.slip, settings));
+    const b = await sendTo(sl, await slipBytesFor(job, settings, picture));
     return b.ok ? { ok: true, slipOnly: true } : { ok: false, error: 'slip NOT printed (stickers are off): ' + b.error };
   }
   // Owner 2026-12-11 "print sticker through PACT, same as PACT; do not recreate the sticker": the stickers
   // are PACT's own FG Label, which the robot saved as a PDF right after the post. No PDF = nothing printed.
   if (!job.pact_label) return { ok: false, error: 'stickers: PACT sticker not made (' + (job.pact_label_error || 'no PDF') + '); nothing printed' };
-  const prn = await pactLabelTspl(job, settings);
-  if (prn.error) return { ok: false, error: 'stickers: ' + prn.error + '; nothing printed' };
-  const a = await send(st, prn.bytes);
-  if (!a.ok) return { ok: false, error: 'stickers: ' + a.error };
-  const b = await send(sl, slipBytes(job.slip, settings));
-  if (!b.ok) return { ok: false, error: job.count + ' stickers printed, slip NOT printed: ' + b.error };
-  return { ok: true };
+  if (!slipIsSeparate(settings, st, sl)) {
+    const prn = await makeLabel(job, settings);
+    if (prn.error) return { ok: false, error: 'stickers: ' + prn.error + '; nothing printed' };
+    const a = await sendTo(st, prn.bytes);
+    if (!a.ok) return { ok: false, error: 'stickers: ' + a.error };
+    const b = await sendTo(sl, slipBytes(job.slip, settings));
+    if (!b.ok) return { ok: false, error: job.count + ' stickers printed, slip NOT printed: ' + b.error };
+    return { ok: true };
+  }
+  const ledger = io.ledger || fileLedger(), mark = ledger.get(job.entry_id);
+  const slipJob = mark.slip
+    ? Promise.resolve({ ok: true, already: true })
+    : slipBytesFor(job, settings, picture).then((bytes) => sendTo(sl, bytes)).then((r) => { if (r.ok) ledger.set(job.entry_id, { slip: true }); return r; });
+  const stickerJob = mark.slip_owed                         // last time the stickers came out and only the slip failed
+    ? Promise.resolve({ ok: true, already: true })
+    : Promise.resolve(makeLabel(job, settings)).then((prn) => (prn.error ? { ok: false, error: prn.error } : sendTo(st, prn.bytes)));
+  const [b, a] = await Promise.all([slipJob, stickerJob]);
+  if (a.ok && b.ok) return { ok: true, slipAlready: !!b.already, stickersAlready: !!a.already };
+  if (a.ok) {
+    ledger.set(job.entry_id, { slip_owed: true });
+    return { ok: false, error: job.count + ' stickers printed, slip NOT printed: ' + b.error + ' (Reprint prints the slip only)' };
+  }
+  if (b.ok) return { ok: false, error: 'slip printed, stickers NOT printed: ' + a.error + ' (Reprint prints the stickers only)' };
+  return { ok: false, error: 'stickers: ' + a.error + '; slip NOT printed: ' + b.error };
 }
 
 /** PACT's FG Label PDF from the dashboard -> TSPL bytes, `job.count` copies (pdf2tspl.py, pyenv). */
@@ -214,7 +289,8 @@ async function tick() {
   }
   for (const job of d.jobs || []) {
     const r = await printSet(job, d.settings || {});
-    log(job.ref + ' ' + (r.ok ? (r.slipOnly ? 'printed slip only (stickers off)' : 'printed ' + job.count + ' stickers + slip') : 'FAILED ' + r.error));
+    log(job.ref + ' ' + (r.ok ? (r.slipOnly ? 'printed slip only (stickers off)' : r.stickersAlready ? 'printed the slip (stickers were printed before)'
+      : 'printed ' + job.count + ' stickers' + (r.slipAlready ? ' (slip was printed before, not repeated)' : ' + slip')) : 'FAILED ' + r.error));
     await api('POST', '', { action: 'result', entry_id: job.entry_id, ok: r.ok, error: r.error || null });
   }
 }
@@ -266,7 +342,8 @@ async function testPage() {
       { text: 'PC              : ' + PC }, { text: 'Time            : ' + when }, { text: 'Voucher No      : FGRN-00-00/0000 (TEST)' },
       { text: 'Product Name    : TEST PRODUCT', bold: true }, { text: 'Quantity        : 0.000', bold: true }, { text: '-'.repeat(48) },
       { text: 'Not a receipt. Nothing was posted in PACT.', center: true }], s)
-    : Buffer.concat([Buffer.from([0x1b, 0x40]), Buffer.from('TEST SLIP - Sukhna FG print program\nPC: ' + PC + '\n' + when + '\nNot a receipt\n\n\n\n', 'latin1'), Buffer.from([0x1d, 0x56, 0x42, 0x00])]);
+    : await slipBytesFor({ ref: 'TEST', values: { fgrn: 'FGRN-00-00/0000 (TEST)', product: 'TEST PRODUCT - NOT A RECEIPT', batch_alloc: 'Batch 0', batch_no: 'TEST', qty: '0.000', uom: 'Container', date_time: when },
+      slip: [{ text: 'TEST SLIP - Sukhna FG print program', bold: true, center: true }, { text: 'PC: ' + PC }, { text: when }, { text: 'Not a receipt. Nothing was posted in PACT.' }] }, s);
   const b = await send(sl, slip);
   console.log('Test slip: ' + (b.ok ? 'sent' : 'NOT printed: ' + b.error));
   return a.ok && b.ok;
@@ -285,4 +362,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { stickerTspl, slipEscPos, slipTspl, slipBytes, target, printSet, pactLabelTspl };
+module.exports = { stickerTspl, slipEscPos, slipTspl, slipBytes, target, printSet, pactLabelTspl, slipIsSeparate, fileLedger, slipBytesFor, pictureSlip };

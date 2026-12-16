@@ -95,6 +95,30 @@ function target(settings) {
 }
 const bytesFor = (lines, settings) => (settings.format === 'receipt' ? slipEscPos(lines) : slipTspl(lines, settings));
 
+// Owner 2026-12-14 (photo of PACT's own slip): "i want take same font and style WIP and FG slip". On the
+// receipt printer the slip is drawn as a picture in a normal font (slip_picture.js + slip-picture.ps1, next
+// to this file) from the same checked values. If it cannot be drawn, the text slip above is printed as
+// before. A file named slip-text.txt next to this program switches the picture off (old slip, no restart).
+let SP = null;
+try { SP = require('./slip_picture.js'); } catch (e) { SP = null; }
+const pictureOff = () => { try { return fs.existsSync(path.join(HERE, 'slip-text.txt')); } catch (e) { return false; } };
+async function pictureSlip(job) {
+  if (!SP) return { ok: false, error: 'slip_picture.js is not next to this program' };
+  if (pictureOff()) return { ok: false, off: true };
+  if (!job || !job.values) return { ok: false, error: 'no values' };
+  return SP.slipPictureBytes(SP.wipItems(job.values));
+}
+/** The bytes of one slip: the picture slip on a receipt printer, else (or when it cannot be drawn) the text slip. */
+async function slipBytesFor(job, settings, picture = pictureSlip) {
+  if (settings && settings.format === 'receipt') {
+    let p;
+    try { p = await picture(job); } catch (e) { p = { ok: false, error: e.message }; }
+    if (p && p.ok && p.bytes && p.bytes.length) return { bytes: p.bytes, picture: true };
+    return { bytes: bytesFor(job.slip, settings), picture: false, why: p && p.off ? '' : (p && p.error) || 'not drawn' };
+  }
+  return { bytes: bytesFor(job.slip, settings), picture: false, why: '' };
+}
+
 function sendIp(ip, bytes) {
   return new Promise((resolve) => {
     const s = net.connect(9100, ip); let done = false;
@@ -121,11 +145,13 @@ function sendWindows(name, bytes) {
 const send = (t, bytes) => (t.name ? sendWindows(t.name, bytes) : sendIp(t.ip, bytes));
 
 /** One challan = one slip. Not ready (values differ from PACT) = nothing printed. */
-async function printJob(job, settings, sender = send) {
+async function printJob(job, settings, sender = send, picture = pictureSlip) {
   if (!job.ready) return { ok: false, error: 'not printed: ' + (job.problems || []).join('; ') };
   const t = target(settings);
   if (t.error) return { ok: false, error: t.error };
-  const r = await sender(t, bytesFor(job.slip, settings));
+  const b = await slipBytesFor(job, settings, picture);
+  if (b.why) log((job.ref || 'slip') + ' picture slip not drawn (' + b.why + '): the text slip is printed instead');
+  const r = await sender(t, b.bytes);
   return r.ok ? { ok: true } : { ok: false, error: 'slip NOT printed: ' + r.error };
 }
 
@@ -190,6 +216,8 @@ function testLines() {
     { text: 'Expiry Date     : 07/01/2000' }, { text: 'Quantity        : 0.000', bold: true }, { text: 'UOM             : Pcs' }, rule,
     { text: 'Nothing was posted in PACT.', center: true }];
 }
+const TEST_VALUES = { rfp: 'RFP-00-00/00000 (TEST)', product: 'TEST PRODUCT - NOT A RECEIPT', code: 'TEST', batch_alloc: 'Batch 0', lot: '', qty: '0.000', uom: 'Pcs',
+  date_time: '01/01/2000 00:00:00', ref: 'TEST SLIP - nothing was posted in PACT' };
 /** --test-page : ONE test slip. No challan, nothing in PACT. */
 async function testPage() {
   const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : ''; };
@@ -204,8 +232,10 @@ async function testPage() {
   }
   const t = target(s);
   if (t.error) { console.log(t.error); return false; }
-  const r = await send(t, bytesFor(testLines(), s));
-  console.log('Test slip (' + s.format + ') to ' + (t.name || t.ip) + ': ' + (r.ok ? 'sent' : 'NOT printed: ' + r.error));
+  const b = await slipBytesFor({ slip: testLines(), values: TEST_VALUES }, s);
+  if (b.why) console.log('Picture slip not drawn (' + b.why + '): sending the text slip');
+  const r = await send(t, b.bytes);
+  console.log('Test slip (' + s.format + (b.picture ? ', picture' : ', text') + ') to ' + (t.name || t.ip) + ': ' + (r.ok ? 'sent' : 'NOT printed: ' + r.error));
   return r.ok;
 }
 
@@ -221,4 +251,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-module.exports = { slipEscPos, slipTspl, target, printJob, bytesFor, testLines };
+module.exports = { slipEscPos, slipTspl, target, printJob, bytesFor, testLines, slipBytesFor, pictureSlip };

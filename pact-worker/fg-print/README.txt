@@ -41,3 +41,11 @@ To install later (when the owner says so)
      FG_AUTO_PRINT=0 so the slip is not printed twice. The FG page's own slip print after
      Submit & Print stays as it is until the owner decides.
   6. Preview the PDFs on the FG page, print one set, compare with a real sticker, adjust offsets.
+
+SLIP LOOK (owner 2026-12-14: same font and style as PACT's own slip)
+  On the receipt printer the slip is printed as a picture in a normal font (Calibri), drawn on this PC by
+  slip_picture.js + slip-picture.ps1 (both next to the print program) from the same checked values.
+  If the picture cannot be drawn for any reason, the old text slip is printed instead: a slip is never
+  lost because of the picture. Printing never posts anything in PACT.
+  Old slip back at once, no restart: make an empty file named slip-text.txt next to the print program.
+  Delete that file to get the picture slip again.

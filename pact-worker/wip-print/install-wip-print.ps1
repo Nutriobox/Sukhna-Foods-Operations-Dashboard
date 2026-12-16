@@ -12,7 +12,7 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) { throw 'Node.js is n
 
 Write-Host "1/3 Program files -> $dir" -ForegroundColor Cyan
 New-Item -ItemType Directory -Force $dir, "$dir\logs" | Out-Null
-foreach ($f in 'wip_print_agent.js','raw-print.ps1','run-wip-print.bat','README.txt') {
+foreach ($f in 'wip_print_agent.js','slip_picture.js','slip-picture.ps1','raw-print.ps1','run-wip-print.bat','README.txt') {
   if ($From) { Copy-Item -Force (Join-Path $From $f) (Join-Path $dir $f) }
   else { Invoke-WebRequest -UseBasicParsing ($raw + $f) -OutFile (Join-Path $dir $f) }
 }
