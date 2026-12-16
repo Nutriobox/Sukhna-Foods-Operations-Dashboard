@@ -124,6 +124,7 @@
   /* ---- Job card (entry page redesign, 2026-12-03) ---- */
   .jcard{background:#fff;border:1px solid var(--line);border-radius:16px;margin-bottom:16px;overflow:hidden;box-shadow:0 1px 2px rgba(16,24,18,.04),0 6px 18px -10px rgba(16,24,18,.12)}
   .jhead{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:16px 18px 12px;background:linear-gradient(135deg,#eaf5ee 0%,#f7fbf8 55%,#fff 100%);border-bottom:1px solid var(--line);position:relative}
+  .jfull{margin:10px 18px 0;padding:8px 12px;border:1px solid #f1b4b4;background:#fdeeee;color:#9b1c1c;border-radius:8px;font-size:12.5px}
   .jhead:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--brand)}
   .jtitle{flex:1 1 260px;min-width:0}
   .jname{font-family:"Plus Jakarta Sans",Inter,sans-serif;font-weight:800;font-size:16.5px;line-height:1.3;color:var(--ink)}
@@ -1036,7 +1037,7 @@
         if (editable) anyEditable = true;
         wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
                           pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: false,
-                          docSet: (chal || []).reduce(function(o, c){ if (c && c.doc) o[c.doc] = true; return o; }, {}),
+                          docSet: (chal || []).reduce(function(o, c){ if (c && c.doc) o[wipDocKey(c.doc)] = true; return o; }, {}),
                           rfps: chal || [], wip: WK === 'fg' ? wkWipOfBatch(b) : null });
         // Box always starts empty (owner, 2026-12-03): it is for the NEXT challan only.
         var chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
@@ -1073,6 +1074,7 @@
         +   '</div>'
         +   '<div class="jsaved" id="jsaved-' + jIdx + '"></div>'
         + '</div></div>'
+        + '<div class="jfull" id="jfull-' + jIdx + '" style="display:none"></div>'
         + '<div class="jprog"><div class="jbar"><i id="jbar-' + jIdx + '"></i></div><span id="jpct-' + jIdx + '"></span></div>'
         // FG (owner 2026-12-05): Batch | Punched WIP | Ideal FG | Punched FG | Pending FG | Challan FG
         + '<div class="jscroll"><table class="wtab itab"><thead><tr><th>Batch</th>'
@@ -1855,6 +1857,11 @@
     if (wipLockBusy) return;                       // a second click while it runs does nothing
     var typed = wipJobRows.some(function(r, i){ return r.j === jIdx && r.dirty && wipJobVal(i) !== null; });
     if (!typed){ wipJobSubmit(jIdx); return; }     // shows "Enter a new Challan value first."
+    var full = wipJobFull(jIdx), jname = (wipJobRows.filter(function(r){ return r.j === jIdx; })[0] || {}).name;
+    if (full && !wipFullOk[jname]){
+      if (!window.confirm('PACT job full: PACT refused FG on this job (no room left for any batch).\n\nPress OK ONLY if stores has raised the job quantity in PACT. Otherwise press Cancel: it would fail again.')) return;
+      wipFullOk[jname] = true;
+    }
     wipLockBusy = true;
     wipLockShow('busy', 'Submitting&hellip;', 'Saving the challan&hellip;');
     var date = wipCurrentDate;
@@ -2017,7 +2024,7 @@
   function wipEntryCounts(r, e){
     if (spPactKnown()) return false;   // Secondary Packing: Punched = PACT's SSP vouchers only
     var q = wipQ(e);
-    if (q) return !(q.pact_doc && r.docSet && r.docSet[q.pact_doc]);
+    if (q) return !(q.pact_doc && r.docSet && r.docSet[wipDocKey(q.pact_doc)]);
     return r.pact === null ? true : wipIsExtra(e);
   }
   // Punched WIP (owner, 2026-12-03): taken from PACT when PACT has "Receipt From Production - WIP"
@@ -2030,14 +2037,46 @@
   // Owner 2026-12-05: an RFP the robot has just saved in PACT counts in Punched straight away,
   // before the PACT report sync (every 30 min) lists it; once the report has that RFP number,
   // PACT's own total is used and it is not counted twice. Hand-entered / skipped challans never count.
+  // 16 Dec 2026: PACT's report writes "FGRN-26-27/8812", the robot "26-27/8812": compared without the
+  // letters, so a just-posted receipt is not counted twice once the report has it (Batch 1 showed 339, not 291).
+  function wipDocKey(d){ return String(d || '').trim().toUpperCase().replace(/^[A-Z]+-(?=\d)/, ''); }
+  // FG, owner 2026-12-16 ("Yes, build it"): PACT gives FG room for the WHOLE job (all batches) up to its planned
+  // quantity, which the dashboard does not have. When the job's latest robot answer is PACT's "no FG room"
+  // (Link Info Stage 2 empty / already fully received), the job is full: Submit asks first.
+  var wipFullOk = {};
+  function wipJobFull(jIdx){
+    if (WK !== 'fg' || !wipQueueOn()) return null;
+    var best = null;
+    wipJobRows.forEach(function(r){
+      if (r.j !== jIdx) return;
+      r.entries.forEach(function(e){
+        var q = wipQ(e), id = Number(e.id);
+        if (!q || (q.status !== 'done' && q.status !== 'failed') || !isFinite(id)) return;
+        if (!best || id > best.id) best = { id: id, q: q, r: r };
+      });
+    });
+    if (!best || best.q.status !== 'failed') return null;
+    return /0 stages with one FG item|already has .* received/i.test(String(best.q.note || '')) ? best : null;
+  }
+  function wipJobFullNote(){
+    var seen = {};
+    wipJobRows.forEach(function(r){
+      if (seen[r.j]) return; seen[r.j] = true;
+      var el = document.getElementById('jfull-' + r.j); if (!el) return;
+      var f = wipJobFull(r.j);
+      el.style.display = f ? '' : 'none';
+      el.innerHTML = f ? '<b>PACT job full:</b> PACT has no more FG room for this job (all batches together; robot answer on Batch '
+        + f.r.batch + '). Ask stores to raise the job quantity in PACT, press Sync from PACT, then submit. Retrying will fail the same way.' : '';
+    });
+  }
   function wipRobotRfps(r){
     if (!wkPactOnly()) return [];
     var seen = {}, out = [];
     r.entries.forEach(function(e){
       var q = wipQ(e);
       if (!q || q.status !== 'done' || !q.pact_doc || /entered by hand|skipped/i.test(String(q.note || ''))) return;
-      if ((r.docSet && r.docSet[q.pact_doc]) || seen[q.pact_doc]) return;
-      seen[q.pact_doc] = true;
+      if ((r.docSet && r.docSet[wipDocKey(q.pact_doc)]) || seen[wipDocKey(q.pact_doc)]) return;
+      seen[wipDocKey(q.pact_doc)] = true;
       var n = Number(q.qty), qty = isFinite(n) && n > 0 ? n : Number(e.qty);   // q.qty = the posted qty (follows Edit)
       out.push({ doc: q.pact_doc, qty: qty });
     });
@@ -2077,13 +2116,13 @@
   }
   function wipPunchedLists(r, robo){
     var shown = wipShownEntries(r), byDoc = {}, rest = [];
-    var docs = {}; (r.rfps || []).forEach(function(c){ if (c && c.doc) docs[c.doc] = true; }); robo.forEach(function(x){ docs[x.doc] = true; });
+    var docs = {}; (r.rfps || []).forEach(function(c){ if (c && c.doc) docs[wipDocKey(c.doc)] = true; }); robo.forEach(function(x){ docs[wipDocKey(x.doc)] = true; });
     shown.forEach(function(e){
       var n = shown.indexOf(e), q = wkPactOnly() ? wipQ(e) : null;   // same Challan numbers as before
-      if (q && q.status === 'done' && q.pact_doc && docs[q.pact_doc]) (byDoc[q.pact_doc] = byDoc[q.pact_doc] || []).push({ e: e, n: n });
+      if (q && q.status === 'done' && q.pact_doc && docs[wipDocKey(q.pact_doc)]) (byDoc[wipDocKey(q.pact_doc)] = byDoc[wipDocKey(q.pact_doc)] || []).push({ e: e, n: n });
       else rest.push({ e: e, n: n });
     });
-    var tail = function(doc){ return (byDoc[doc] || []).map(function(x){ return ' &middot; ' + wipChallanMeta(x.e, x.n, true); }).join(''); };
+    var tail = function(doc){ return (byDoc[wipDocKey(doc)] || []).map(function(x){ return ' &middot; ' + wipChallanMeta(x.e, x.n, true); }).join(''); };
     var lines = (r.rfps || []).map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') + wipRfpTime(c) + tail(c.doc) }; })
       .concat(robo.map(function(x){ return { qty: x.qty, note: wipRfpShort(x.doc) + ' &middot; <span title="Saved in PACT by the robot; PACT report not synced yet">just posted</span>' + tail(x.doc) }; }));
     var restHtml = rest.length ? '<div class="chl' + (lines.length ? ' unlist' : '') + '">' + rest.map(function(x){
@@ -2095,6 +2134,7 @@
   }
   function wipJobPending(){
     setTimeout(wipJobPrintButtons, 0);   // Print follows the saved / PACT state
+    setTimeout(wipJobFullNote, 0);
     var tot = {};   // per job: ideal, punched, unit
     wipJobRows.forEach(function(r, i){
       var pc = document.getElementById('jpunch-' + i), cell = document.getElementById('jpend-' + i);
