@@ -34,6 +34,7 @@ export type PactStatus = {
   state: "queued" | "running" | "login" | "stepdone" | "done" | "failed";
   message: string;
   docNo?: string;
+  docNoConfirmed?: boolean;   // false when PACT did not show the saved number (docNo is then only the form's next number)
   posted?: boolean;
   dryRun?: boolean;
   duplicate?: boolean;

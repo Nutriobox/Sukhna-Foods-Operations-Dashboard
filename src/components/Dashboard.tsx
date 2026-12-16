@@ -962,9 +962,10 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     });
     setPushing(false);
     if (fin.state === "done" && fin.posted) {
-      setPushDone(`Posted in PACT as Stock Inward ${fin.docNo || ""}`.trim());
-      // keep the voucher number with the bill, then mark every line uploaded
-      try { b.items.forEach((_, i) => patchItem(b.id, i, { pactDocNo: fin.docNo || "" })); } catch { /* ignore */ }
+      const sure = fin.docNoConfirmed !== false && !!fin.docNo;
+      setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo}` : "Posted in PACT. PACT did not show the voucher number; see PACT's Stock Inward list.");
+      // keep the voucher number with the bill (only one PACT itself confirmed), then mark every line uploaded
+      try { if (sure) b.items.forEach((_, i) => patchItem(b.id, i, { pactDocNo: fin.docNo || "" })); } catch { /* ignore */ }
       setTimeout(onConfirm, 2500);
       return;
     }

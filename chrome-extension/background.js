@@ -74,7 +74,7 @@ async function runJob(job, dashTabId) {
     posted[key] = { docNo: out.docNo, at: Date.now(), jobId: job.jobId };
     await chrome.storage.local.set({ posted });
   }
-  if (out.ok) send('done', out.dryRun ? 'Dry run OK: everything filled in PACT, nothing saved.' : `Posted in PACT as ${out.docNo}.`, { docNo: out.docNo, posted: !!out.posted, dryRun: !!out.dryRun, summary: out.summary, log: out.log });
+  if (out.ok) send('done', out.dryRun ? 'Dry run OK: everything filled in PACT, nothing saved.' : (out.docNoConfirmed === false ? `Posted in PACT. PACT did not show the number (form said ${out.docNo}); check PACT's list.` : `Posted in PACT as ${out.docNo}.`), { docNo: out.docNo, docNoConfirmed: out.docNoConfirmed !== false, posted: !!out.posted, dryRun: !!out.dryRun, summary: out.summary, log: out.log });
   else send('failed', out.error === 'LOGIN_REQUIRED' ? 'PACT is not logged in. Log in and press Push again.' : out.error, { log: out.log });
   // bring the dashboard back to the front
   if (dashTabId != null) chrome.tabs.update(dashTabId, { active: true }).catch(() => {});

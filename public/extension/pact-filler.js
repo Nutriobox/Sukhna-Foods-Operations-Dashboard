@@ -270,13 +270,29 @@ async function sukhnaFillStockInward(job) {
     if (!postBtn) fail('Post button not found');
     // PACT confirms with a short banner "Saved as STI-26-27/2851 [Posted]" and then clears the
     // form for the next entry. The banner is gone in a few seconds, so watch for it from before the click.
+    // The number shown on the open form is only PACT's NEXT number: if someone else posts first, this
+    // entry gets a later one (seen live 16 Dec 2026: form said 2852, PACT saved it as STI-26-27/2853).
+    // So the real number is taken from PACT's own answer: the banner, or the reply to the save call.
     const voucherNoBefore = (q('#TxtVoucherNo') || {}).value || '';
     let banner = '';
-    const seen = (txt) => { const m = String(txt || '').match(/Saved as\s+([^\[\n]+?)\s*\[\s*Posted\s*\]/i); if (m && !banner) banner = m[0].replace(/\s+/g, ' ').trim(); };
-    const mo = new MutationObserver((muts) => { for (const mu of muts) { seen(mu.target && mu.target.textContent); mu.addedNodes && mu.addedNodes.forEach((n) => seen(n.textContent)); } });
-    mo.observe(document.body, { childList: true, subtree: true, characterData: true });
+    let savedNo = '';
+    const NO_RE = /STI-\d{2}-\d{2}\/\d+/i;
+    const seen = (txt) => {
+      const m = String(txt || '').match(/Saved as\s+(\S+)\s*\[\s*Posted\s*\]/i);
+      if (m) { if (!banner) banner = m[0].replace(/\s+/g, ' ').trim(); if (!savedNo) savedNo = m[1]; }
+    };
+    const mo = new MutationObserver((muts) => { for (const mu of muts) { const t = mu.target; seen(t && t.nodeType === 3 ? t.nodeValue : ''); mu.addedNodes && mu.addedNodes.forEach((n) => seen(n.textContent)); } });
+    mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    const xhrSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (...args) {
+      try { this.addEventListener('load', () => { try { if (!savedNo && typeof this.responseText === 'string' && this.responseText.length < 200000) { const m = this.responseText.match(NO_RE); if (m) savedNo = m[0]; } } catch (e) { /* not text */ } }); } catch (e) { /* ignore */ }
+      return xhrSend.apply(this, args);
+    };
+    const unhook = () => { window.__sukhnaUnhook = null; mo.disconnect(); if (XMLHttpRequest.prototype.send !== xhrSend) XMLHttpRequest.prototype.send = xhrSend; };
+    window.__sukhnaUnhook = unhook;
     postBtn.click();
     const result = await until(async () => {
+      if (!banner) { const live = [...document.querySelectorAll('body *')].find((e) => e.children.length === 0 && /Saved as/i.test(e.textContent || '')); if (live) seen(live.textContent); }
       if (banner) return { posted: true, title: banner };
       const sup = q('input[id="100"]');
       if (sup && !sup.value.trim() && !cellText(0, 2) && ((q('#TxtVoucherNo') || {}).value || '') !== voucherNoBefore) return { posted: true, title: 'PACT cleared the form and moved to the next doc no' };
@@ -291,14 +307,19 @@ async function sukhnaFillStockInward(job) {
       if (/saved|posted|success/i.test(toast) && !/draft/i.test(t)) return { posted: true, title: t, toast };
       return null;
     }, { timeout: 45000, every: 400, what: 'PACT to confirm the Post' });
-    mo.disconnect();
+    if (result.posted && !savedNo) await sleep(1500);   // give PACT's banner / reply a moment
+    unhook();
     if (result.err) fail('Post did not go through. ' + result.err);
-    step(`Posted: ${docNo}`, { done: true, docNo });
+    const expectedNo = docNo;
+    const finalNo = savedNo || docNo;
+    const docNoConfirmed = !!savedNo;
+    step(docNoConfirmed ? `Posted: ${finalNo}` : `Posted. PACT did not show the number (the form said ${expectedNo} before posting; check PACT's list)`, { done: true, docNo: finalNo });
     // close the posted voucher's tab so the next entry starts on a fresh form
     await sleep(1500);
     try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
-    return { ok: true, posted: true, docNo, title: result.title, toast: result.toast || '', summary, log };
+    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, expectedNo, title: result.title, toast: result.toast || '', summary, log };
   } catch (e) {
+    try { if (typeof window.__sukhnaUnhook === 'function') window.__sukhnaUnhook(); } catch (x) { /* ignore */ }
     const msg = e && e.message ? e.message : String(e);
     step('Stopped: ' + msg, { done: true, error: msg });
     return { ok: false, posted: false, error: msg, log };
