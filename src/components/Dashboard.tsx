@@ -1027,17 +1027,14 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     };
   }
 
-  // After PACT confirms: keep each line's PACT batch on the bill and print the 50 x 50 stickers in THIS
-  // Chrome (window.print, like the WIP page prints its slip). Then the bill is marked uploaded.
+  // After PACT confirms: keep each line's PACT batch on the bill. The labels are printed by PACT itself
+  // (the robot reopens the voucher and presses Save & Barcode), not by this page.
   function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string }[] | null | undefined) {
     const byLine = new Map((batches || []).map((x) => [Number(x.line), x]));
-    const items = b.items.map((it, i) => {
-      const x = byLine.get(i + 1);
-      return { ...it, ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}) };
-    });
-    try { items.forEach((it, i) => patchItem(b.id, i, { pactDocNo: it.pactDocNo, pactBatch: it.pactBatch, pactMfg: it.pactMfg, pactExp: it.pactExp })); } catch { /* ignore */ }
-    const counts = items.map((it) => { const r = labelRowFor(it); return r.ok && r.labels ? (r.labels as number) : 1; });
-    setTimeout(() => printSiStickers({ ...b, items }, counts, () => setTimeout(onConfirm, 400)), 600);
+    try {
+      b.items.forEach((_it, i) => { const x = byLine.get(i + 1); patchItem(b.id, i, { ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}) }); });
+    } catch { /* ignore */ }
+    setTimeout(onConfirm, 3500);
   }
 
   async function doPush() {
@@ -1055,7 +1052,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
       const took = elapsed(t0);
       if (fin.state === "done" && fin.posted) {
         const sure = fin.docNoConfirmed !== false && !!fin.docNo;
-        setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}). Printing stickers\u2026` : `Posted in PACT in ${took}. PACT did not show the voucher number; see PACT's Stock Inward list.`);
+        setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}).${/labels printed/.test(fin.message || "") ? " Labels printed by PACT." : ""}` : `Posted in PACT in ${took}. PACT did not show the voucher number; see PACT's Stock Inward list.`);
         afterPosted(sure ? fin.docNo || "" : "", (fin as unknown as { batches?: { line: number; batch: string; mfg: string; exp: string }[] }).batches);
         return;
       }
@@ -1094,7 +1091,8 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
         setPushing(false);
         const doc = q.pact_doc || "";
         const took = elapsed(t0);
-        setPushDone(doc ? `Posted in PACT as Stock Inward ${doc} (took ${took}). Printing stickers\u2026` : `Posted in PACT in ${took}. ${q.note || ""}`);
+        const lab = /labels printed/.test(q.note || "") ? " Labels printed by PACT." : /labels not printed: ?(.*)/.test(q.note || "") ? ` Labels NOT printed (${(q.note || "").replace(/^.*labels not printed: ?/, "")}): use Print labels in the inbox.` : "";
+        setPushDone(doc ? `Posted in PACT as Stock Inward ${doc} (took ${took}).${lab}` : `Posted in PACT in ${took}. ${q.note || ""}`);
         afterPosted(doc, (q as { batches?: { line: number; batch: string; mfg: string; exp: string }[] }).batches);
         return;
       } else if (q.status === "failed") {
@@ -1360,6 +1358,33 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
       setPbDoc(q.pact_doc || "");
     }).catch(() => {});
   }, [b]);
+  // Print labels (owner 2026-12-16): PACT prints its own labels. Ask the Stock Inward robot to load this
+  // voucher in PACT and press Save & Barcode; show how it went.
+  const [lblMsg, setLblMsg] = useState("");
+  const [lblBusy, setLblBusy] = useState(false);
+  async function askPactLabels() {
+    setLblBusy(true); setLblMsg("Asking PACT to print the labels\u2026");
+    let r: { ok?: boolean; error?: string; labelId?: number } = {};
+    try { r = await (await fetch("/api/si-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ billId: b.id, action: "labels" }) })).json(); } catch { r = { ok: false, error: "unavailable" }; }
+    if (!r.ok || !r.labelId) {
+      setLblBusy(false);
+      setLblMsg(r.error === "not_posted" ? "This bill was not posted by the Stock Inward robot, so PACT cannot be asked from here: open the voucher in PACT and press Save & Barcode." : r.error === "busy" ? "Labels for this bill are already being printed." : "Could not ask PACT: " + (r.error || "error"));
+      return;
+    }
+    const t0 = Date.now();
+    while (Date.now() - t0 < 5 * 60 * 1000) {
+      await new Promise((res) => setTimeout(res, 2000));
+      let l: { status?: string; note?: string | null } | null = null;
+      try { l = (await (await fetch(`/api/si-inbox?labels=${r.labelId}`, { cache: "no-store" })).json()).label; } catch { continue; }
+      if (!l) continue;
+      const s = Math.round((Date.now() - t0) / 1000);
+      if (l.status === "pending") setLblMsg(`Waiting for the PACT robot\u2026 ${s} s`);
+      else if (l.status === "processing") setLblMsg(`PACT is printing the labels (Save & Barcode)\u2026 ${s} s`);
+      else if (l.status === "done") { setLblBusy(false); setLblMsg(`Labels printed by PACT (${s} s).`); onPrinted(b.id); return; }
+      else { setLblBusy(false); setLblMsg("Labels not printed: " + (l.note || "PACT stopped")); return; }
+    }
+    setLblBusy(false); setLblMsg("No answer from the PACT robot. Is it running on the PACT PC?");
+  }
   // Stickers carry the PACT batch number, so a bill must be in PACT first.
   const [pbLoaded, setPbLoaded] = useState(b.items.every((it) => !!it.pactBatch));
   useEffect(() => { if (Object.keys(pb).length) setPbLoaded(true); }, [pb]);
@@ -1405,11 +1430,12 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
           </table>
         </div>
         <div className="pfoot">
+          {lblMsg && <span className="pstatus" style={{ maxWidth: 360 }}><Icon n="printer" size={16} />{lblMsg}</span>}
           <span className={"pstatus " + (anyReview || notInPact ? "bad" : "ok")}>{!anyReview && notInPact ? <><Icon n="alert" size={16} />{b.items.every((it) => it.uploaded) ? "This bill is in PACT, but its PACT batch number was not recorded here, so labels cannot be printed from this page." : "Not in PACT yet: post this bill in PACT first. The labels carry the PACT batch number."}</> : anyReview ? <><Icon n="alert" size={16} />A product's purchase unit is in review — fix it in Upload to PACT before printing</> : printed ? <><Icon n="check" size={16} />Already printed · {totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</> : <><Icon n="printer" size={16} />{totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</>}</span>
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button>
           {printed
-            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded} title="Already printed: click to print the labels again" onClick={() => printSiStickers(billForPrint(), rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)))}><Icon n="printer" size={14} />Printed · Print again</button>
-            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={anyReview || notInPact || !pbLoaded} title={anyReview ? "Resolve the purchase unit(s) in review first" : notInPact ? "Post this bill in PACT first" : "Prints the 50 x 50 labels on this PC's printer"} onClick={() => { if (anyReview || notInPact) return; printSiStickers(billForPrint(), rows.map((_r, i) => (typeof counts[i] === "number" ? (counts[i] as number) : 0)), () => onPrinted(b.id)); }}><Icon n="printer" size={14} />Print labels</button>}
+            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title="Already printed: PACT prints them again" onClick={() => { if (!lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing\u2026" : "Printed \u00b7 Print again"}</button>
+            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title={notInPact ? "Post this bill in PACT first" : "PACT prints the labels on its label printer (Save & Barcode on this voucher)"} onClick={() => { if (!notInPact && !lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing\u2026" : "Print labels"}</button>}
         </div>
       </div>
     </div>
