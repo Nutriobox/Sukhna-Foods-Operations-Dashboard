@@ -3614,6 +3614,16 @@ STICKER_OFF_FILE = os.path.join(HERE, "fg-sticker.off")   # this file present = 
 OWN_LOOK = 8
 
 
+BARCODE_BTN = [None]   # FAST: the Barcode button found by find_own_receipt's one walk
+
+
+def grid_band(w):
+    """One OCR of the form's top part over the FULL width: the lines grid's BatchNo column sits right of
+    form_map's 75% (DASH-FG-354: the lot was not read there)."""
+    R = w.rectangle()
+    return D.ocr(R.left, R.top + 60, R.right, R.top + int((R.bottom - R.top) * 0.6))
+
+
 def ours_by_ocr(lines, want):
     """Pure, tested. One OCR of a posted receipt's form -> True only when both our item code and our lot
     number are read on it (I/L/O mix-ups allowed). Anything else -> False: the exact line-1 read decides."""
@@ -3631,8 +3641,26 @@ def find_own_receipt(w, guess, want, log):
     posted receipt `guess`, read line 1 (item, lot, qty); not ours -> Next, up to OWN_LOOK receipts.
     Returns our receipt's number. Reads and arrows only."""
     import pact_explore as PX
-    vno = D.by_id(w, "txtVoucherNo", "Edit")
-    prev, nxt = D.by_id(w, "btnPrev", "Button"), D.by_id(w, "btnNext", "Button")
+    if FAST:
+        # owner 2026-12-16 "sticker within 1 minute": one walk of PACT's controls finds the Doc No box,
+        # Previous, Next and Barcode together (four separate walks took most of the ~50 s before Barcode)
+        found = {}
+        for d in w.descendants():
+            try:
+                ei = d.element_info
+                aid = ei.automation_id
+                if aid in ("txtVoucherNo", "btnPrev", "btnNext") and aid not in found:
+                    found[aid] = d
+                elif "Barcode" not in found and ei.control_type == "Button" \
+                        and (ei.element.CurrentHelpText or "").strip() == "Barcode":
+                    found["Barcode"] = d
+            except Exception:
+                continue
+        BARCODE_BTN[:] = [found.get("Barcode")]
+        vno, prev, nxt = found.get("txtVoucherNo"), found.get("btnPrev"), found.get("btnNext")
+    else:
+        vno = D.by_id(w, "txtVoucherNo", "Edit")
+        prev, nxt = D.by_id(w, "btnPrev", "Button"), D.by_id(w, "btnNext", "Button")
     if not vno or not prev or not nxt:
         raise Stop("Doc No box / Previous / Next arrow not found")
     R = w.rectangle()
@@ -3645,7 +3673,7 @@ def find_own_receipt(w, guess, want, log):
     def arrow(b, name):
         r = b.rectangle()
         D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-        nap(3.0)
+        nap(1.5 if FAST else 3.0)
         if D.dialogs(w):
             raise Stop("PACT asked something after %s: left for a person" % name)
 
@@ -3661,7 +3689,7 @@ def find_own_receipt(w, guess, want, log):
         raise Stop("receipt %s not reached with Previous" % guess)
     looked = []
     for _ in range(OWN_LOOK):
-        if FAST and ours_by_ocr(form_map(w), want):
+        if FAST and ours_by_ocr(grid_band(w), want):
             # owner 2026-12-16 "sticker also within 3 min": item + lot read on the form by one OCR (~1 s)
             # instead of the exact line-1 read (~25 s); not both read -> the exact read below, as before
             log("receipt %s is ours (item %s, lot %s read on the form)" % (cur, want.get("code"), want.get("lot")))
@@ -3688,6 +3716,7 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
     import pact_explore as PX
     out = {"ok": False}
     try:
+        BARCODE_BTN[:] = [None]
         target = str(doc).split("/")[-1].strip()
         if not want or not want.get("lot") or not want.get("code"):
             raise Stop("no lot / item to check the receipt with")
@@ -3698,7 +3727,8 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
             out["doc"] = doc
             if on_doc:
                 on_doc(doc)
-        bc = next((b for b in w.descendants(control_type="Button")
+        bc = BARCODE_BTN[0] if FAST else None
+        bc = bc or next((b for b in w.descendants(control_type="Button")
                    if (b.element_info.element.CurrentHelpText or "").strip() == "Barcode"), None)
         if not bc:
             raise Stop("Barcode button not found")
