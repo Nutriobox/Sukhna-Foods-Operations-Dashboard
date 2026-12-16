@@ -208,18 +208,26 @@ async function loginRemembered(page) {
 }
 
 // ---------------------------------------------------------------- one bill
-async function post(row, slot = 0) {
-  const job = { ...row.job, jobId: `si-q${row.id}`, dryRun: row.job && row.job.mode === 'labels' ? false : !fs.existsSync(ARM_FILE) };
+async function post(row, slot = 0, onStep = null, armed = null) {
+  const isArmed = armed == null ? fs.existsSync(ARM_FILE) : armed;
+  const job = { ...row.job, jobId: `si-q${row.id}`, dryRun: row.job && row.job.mode === 'labels' ? false : !isArmed };
   if (!FILLER) throw new Error('pact-filler.js not found next to the robot');
   await openChrome();
   const { page } = await openPactTab(slot);
   try {
     await loginRemembered(page);
     await page.addScriptTag({ content: fs.readFileSync(FILLER, 'utf8') });
+    let ticker = null;
+    if (onStep) {
+      // the filler announces each step with window.postMessage({sukhnaPactStep}); keep the latest
+      await page.evaluate(() => { window.__siStep = ''; window.addEventListener('message', (e) => { if (e.data && e.data.sukhnaPactStep) window.__siStep = e.data.sukhnaPactStep.text; }); }).catch(() => {});
+      ticker = setInterval(() => { page.evaluate(() => window.__siStep).then((t) => { if (t) onStep(t); }).catch(() => {}); }, 1000);
+    }
     const res = await Promise.race([
       page.evaluate((j) => sukhnaFillStockInward(j), job),   // eslint-disable-line no-undef
       sleep(4 * 60000).then(() => ({ ok: false, error: 'PACT took more than 4 minutes; check PACT for this bill before Retry', timeout: true })),
     ]);
+    if (ticker) clearInterval(ticker);
     return { res, dry: job.dryRun };
   } finally {
     await page.close().catch(() => {});   // only the robot's tab; the PACT window stays open
@@ -373,6 +381,142 @@ async function watch() {
   }
 }
 
+// ---------------------------------------------------------------- PACT Stock Inward list (owner 2026-12-16)
+// "Fetch all Stock Inward from PACT and see all bills entered in PACT, with a reprint sticker option."
+// Opens PACT's own report "List Of Stock Inward Reports Detailed" (Flows > Purchase; default dates =
+// financial year start .. today), presses OK and reads PACT's answer (Report/ReportDataSet). Read only.
+const LIST_COLS = ['docNo', 'docDate', 'supplier', 'billNo', 'billDate', 'deliveryDate', 'code', 'name', 'warehouse', 'hsn',
+  'level', 'unit', 'qty', 'rejectedQty', 'baseQty', 'baseUnit', 'rate', 'batch', 'mfg', 'exp', 'printLevel', 'packUnit', 'packSize',
+  'labels', 'labelQty', 'netWeight', 'value'];
+async function listStockInward(slot, onStep, fromDate) {
+  await openChrome();
+  const { page } = await openPactTab(slot);
+  try {
+    onStep('Logging in to PACT\u2026');
+    await loginRemembered(page);
+    onStep('Opening PACT\u2019s List Of Stock Inward\u2026');
+    const bodies = [];
+    page.on('response', (r) => { if (/\/Report\/ReportDataSet/i.test(r.url())) bodies.push(r.text().catch(() => '')); });
+    const opened = await page.evaluate(async () => {
+      const a = [...document.querySelectorAll('.dashfavbtn a')].find((e) => /List Of Stock\s*Inward\s*Reports/i.test(e.textContent || ''));
+      if (!a) return false; a.click(); return true;
+    });
+    if (!opened) throw new Error('PACT Flows has no "List Of Stock Inward Reports" for this user');
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].some((b) => b.getBoundingClientRect().width > 0 && b.innerText.trim() === 'OK') && !!document.querySelector('#dbcol_dt3'), null, { timeout: 30000 });
+    if (fromDate) await page.evaluate((d) => { const i = document.querySelector('#dbcol_dt3'); if (i) { i.value = d; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); } }, fromDate);
+    const range = await page.evaluate(() => `${(document.querySelector('#dbcol_dt3') || {}).value} to ${(document.querySelector('#dbcol_dt4') || {}).value}`);
+    bodies.length = 0;
+    await page.evaluate(() => { const b = [...document.querySelectorAll('button')].find((x) => x.getBoundingClientRect().width > 0 && x.innerText.trim() === 'OK'); b.click(); });
+    onStep(`Reading Stock Inward ${range} from PACT\u2026`);
+    const t0 = Date.now();
+    let rows = null;
+    while (!rows && Date.now() - t0 < 180000) {
+      await sleep(1000);
+      for (const p of bodies) {
+        const txt = await p;
+        if (txt.length < 1000) continue;
+        try { const j = JSON.parse(txt); const T = j.Tables && j.Tables[0]; if (Array.isArray(T) && T.length && Array.isArray(j.Columns)) { rows = { T, C: j.Columns[0] || Object.keys(T[0]) }; break; } } catch { /* not this one */ }
+      }
+    }
+    if (!rows) throw new Error('PACT did not return the Stock Inward list within 3 minutes');
+    try { await page.evaluate(() => { const t = [...document.querySelectorAll('.PACTTabItemTitle')].find((x) => /Stock Inward Reports/.test(x.innerText)); const x = t && t.closest('li').querySelector('.tabclose'); if (x) x.click(); }); } catch { /* leave it */ }
+    const keys = rows.C.filter((k) => !/Ver$/.test(k));
+    const day = (v) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || '')); return m ? `${m[3]}/${m[2]}/${m[1]}` : String(v || ''); };
+    const docs = new Map();
+    for (const r of rows.T) {
+      const o = {}; LIST_COLS.forEach((c, i) => { o[c] = r[keys[i]]; });
+      if (!o.docNo) continue;
+      let d = docs.get(o.docNo);
+      if (!d) { d = { docNo: o.docNo, docDate: day(o.docDate), supplier: o.supplier, billNo: o.billNo, billDate: day(o.billDate), deliveryDate: day(o.deliveryDate), value: 0, labels: 0, lines: [] }; docs.set(o.docNo, d); }
+      d.value += Number(o.value) || 0;
+      d.labels += Number(o.labels) || 0;
+      d.lines.push({ code: o.code, name: o.name, level: o.level, unit: o.unit, qty: Number(o.qty) || 0, baseQty: Number(o.baseQty) || 0, baseUnit: o.baseUnit, batch: o.batch, mfg: day(o.mfg), exp: day(o.exp), packUnit: o.packUnit, labels: Number(o.labels) || 0, value: Number(o.value) || 0 });
+    }
+    const num = (x) => Number(String(x).replace(/^.*\//, '')) || 0;
+    return { ok: true, range, rows: rows.T.length, vouchers: [...docs.values()].sort((a, b) => num(b.docNo) - num(a.docNo)) };
+  } finally {
+    await page.close().catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------- --local (owner 2026-12-16)
+// "When I click Post to PACT it must open Chrome on the SAME PC and post there: no server, no other
+// system, no extension." The web app (opsdashboard, in this PC's Chrome) talks to this helper on
+// http://127.0.0.1:8791 only. The helper opens the Stock Inward Chrome window on this PC, posts the
+// bill in PACT web, presses Save & Barcode on the saved voucher (PACT prints the labels here) and
+// hands the result back to the page, which saves it on the bill. No Supabase key or token needed.
+const LOCAL_PORT = Number(process.env.SI_LOCAL_PORT || 8791);
+const LOCAL_ORIGINS = /^https:\/\/([a-z0-9-]+\.)*sukhnafoods\.com$|^https:\/\/[a-z0-9-]+\.vercel\.app$|^http:\/\/localhost(:\d+)?$/i;
+function local() {
+  const http = require('http');
+  const jobs = new Map();
+  let seq = 0;
+  const slots = new Set();
+  const send = (req, res, code, obj) => {
+    const o = req.headers.origin || '';
+    const h = { 'content-type': 'application/json', 'cache-control': 'no-store' };
+    if (LOCAL_ORIGINS.test(o)) Object.assign(h, { 'access-control-allow-origin': o, 'access-control-allow-headers': 'content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-private-network': 'true', vary: 'origin' });
+    res.writeHead(code, h); res.end(obj == null ? '' : JSON.stringify(obj));
+  };
+  const server = http.createServer((req, res) => {
+    const o = req.headers.origin || '';
+    if (o && !LOCAL_ORIGINS.test(o)) return send(req, res, 403, { ok: false, error: 'origin' });
+    if (req.method === 'OPTIONS') return send(req, res, 204, null);
+    const url = new URL(req.url, 'http://x');
+    if (req.method === 'GET' && url.pathname === '/ping') return send(req, res, 200, { ok: true, host: os.hostname(), version: 2, running: slots.size });
+    const m = /^\/job\/(\d+)$/.exec(url.pathname);
+    if (req.method === 'GET' && m) { const j = jobs.get(Number(m[1])); return send(req, res, j ? 200 : 404, j ? { ok: true, ...j } : { ok: false, error: 'unknown job' }); }
+    if (req.method === 'POST' && url.pathname === '/list') {
+      const id = ++seq;
+      const st = { state: 'running', step: 'Opening the PACT window on this PC\u2026', started: Date.now() };
+      jobs.set(id, st);
+      let slot = 0; while (slots.has(slot)) slot++;
+      slots.add(slot);
+      log(`PACT Stock Inward list: window ${slot + 1}`);
+      const from = /^\d{2}\/\d{2}\/\d{4}$/.test(url.searchParams.get('from') || '') ? url.searchParams.get('from') : '';
+      listStockInward(slot, (t) => { st.step = t; }, from)
+        .then((r) => { Object.assign(st, { state: 'done', result: r }); log(`  list: ${r.vouchers.length} vouchers (${r.rows} lines, ${r.range})`); })
+        .catch((e) => { Object.assign(st, { state: 'failed', result: { ok: false, error: String(e.message || e).split('\n')[0] } }); log('  list failed: ' + st.result.error); })
+        .finally(() => { slots.delete(slot); st.finished = Date.now(); setTimeout(() => jobs.delete(id), 10 * 60000); });
+      return send(req, res, 200, { ok: true, id });
+    }
+    if (req.method === 'POST' && url.pathname === '/run') {
+      let body = '';
+      req.on('data', (c) => { body += c; if (body.length > 2e6) req.destroy(); });
+      req.on('end', () => {
+        let job; try { job = JSON.parse(body).job; } catch { return send(req, res, 400, { ok: false, error: 'bad json' }); }
+        if (!job || !job.bill || !job.bill.billNo) return send(req, res, 400, { ok: false, error: 'no bill' });
+        const id = ++seq;
+        const st = { state: 'running', step: 'Opening the PACT window on this PC\u2026', started: Date.now() };
+        jobs.set(id, st);
+        let slot = 0; while (slots.has(slot)) slot++;
+        slots.add(slot);
+        const tag = job.mode === 'labels' ? `labels ${job.docNo}` : `bill ${job.bill.supplier} / ${job.bill.billNo}`;
+        log(`${tag}: window ${slot + 1}`);
+        post({ id: `L${id}`, job }, slot, (t) => { st.step = t; }, !process.env.SI_LOCAL_TEST)
+          .then(({ res: r }) => {
+            (r.log || []).slice(-5).forEach((l) => log(`  ${tag}: ${l}`));
+            Object.assign(st, { state: r.ok && (r.posted || r.labelsOnly) ? 'done' : 'failed', result: { ...r, log: (r.log || []).slice(-40) } });
+            log(`  ${tag} ${st.state.toUpperCase()} ${r.docNo || ''} ${r.error || ''}`);
+          })
+          .catch((e) => { Object.assign(st, { state: 'failed', result: { ok: false, error: String(e.message || e).split('\n')[0] + ' (nothing posted)' } }); log(`  ${tag} failed: ${st.result.error}`); })
+          .finally(() => { slots.delete(slot); st.finished = Date.now(); setTimeout(() => jobs.delete(id), 30 * 60000); });
+        send(req, res, 200, { ok: true, id });
+      });
+      return;
+    }
+    send(req, res, 404, { ok: false, error: 'not found' });
+  });
+  server.on('error', (e) => { log('helper could not start: ' + e.message + (e.code === 'EADDRINUSE' ? ' (it is already running on this PC)' : '')); process.exit(e.code === 'EADDRINUSE' ? 3 : 1); });
+  server.listen(LOCAL_PORT, '127.0.0.1', () => log(`PACT Stock Inward helper ready on this PC (port ${LOCAL_PORT}). Keep this window open.`));
+  // self-update: exit when the helper files change (run-si-helper.bat starts it again)
+  const watched = ['si_agent.js', 'si-filler.js'].map((f) => path.join(HERE, f));
+  const stamp = () => watched.map((f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } }).join('|');
+  const s0 = stamp();
+  setInterval(() => { if (stamp() !== s0 && slots.size === 0) { log('helper files changed: restarting'); process.exit(0); } }, 3000);
+  return new Promise(() => {});
+}
+
 async function status() {
   const rows = await sb('GET', `${QUEUE}?select=status`);
   const c = {}; (rows || []).forEach((r) => { c[r.status] = (c[r.status] || 0) + 1; });
@@ -381,7 +525,7 @@ async function status() {
 
 if (require.main === module) {
   const arg = process.argv[2] || '--once';
-  (arg === '--status' ? status() : arg === '--watch' ? watch() : once())
+  (arg === '--status' ? status() : arg === '--watch' ? watch() : arg === '--local' ? local() : once())
     .then((r) => { if (r && r !== 'idle') log('result: ' + r); process.exit(0); })
     .catch((e) => { log('error: ' + String(e.message || e).split('\n')[0]); process.exit(1); });
 }

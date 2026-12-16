@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bill, Item } from "@/lib/types";
 import { validate, allUploaded, canUpload, BUYER_GST, BUYER_NAME } from "@/lib/validate";
 import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, idealWarehouse, type PactLine } from "@/lib/pact";
@@ -12,7 +12,7 @@ import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
 import { matchSupplier, ALL_SUPPLIERS } from "@/lib/suppliers";
-import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
+import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, HELPER_ZIP, localHelper, runLocal, fetchPactStockInward, type PactSiVoucher, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
 
 type SalesOrder = { id: string; name: string; at: number; sheets: { name: string; rows: (string | number | null)[][] }[] };
 
@@ -65,6 +65,16 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [extOpen, setExtOpen] = useState(false);
   const [extVer, setExtVer] = useState("");
   useEffect(() => { const t = setTimeout(() => setExtVer(pactExtensionVersion()), 400); return () => clearTimeout(t); }, []);
+  // PACT helper on THIS PC (run-si-helper.bat, 127.0.0.1:8791), checked every 10 s.
+  const [helperHost, setHelperHost] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    const load = () => localHelper().then((h) => { if (live) setHelperHost(h ? h.host : null); });
+    load();
+    const t = setInterval(load, 10000);
+    return () => { live = false; clearInterval(t); };
+  }, []);
+  const [pactListOpen, setPactListOpen] = useState(false);
   // Stock Inward robot heartbeat (si_robot_status via /api/si-inbox), refreshed every 15 s.
   const [siRobot, setSiRobot] = useState<{ host: string; age_s: number; armed: boolean } | null>(null);
   useEffect(() => {
@@ -387,12 +397,12 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                 ping("Sync queued but hasn't finished yet — try again in a minute.");
               } catch (e) { ping("Sync failed: " + ((e as Error).message || "unknown")); }
             }}><Icon n="refresh" size={14} />Sync product master from PACT</button>
-            <button className="pmbtn" onClick={() => setExtOpen(true)} title="Post and print in this Chrome: install the Stock Inward extension (once per Chrome)"><Icon n="download" size={14} />{extVer ? "This Chrome posts \u2713" : "Chrome extension"}</button>
-            <span className="pmbtn" title={siRobot ? `Stock Inward robot on ${siRobot.host}, last seen ${siRobot.age_s} s ago${siRobot.armed ? "" : " (TEST mode: fills PACT, does not save)"}` : "The Stock Inward robot has not started on any PC yet"}
-              style={{ cursor: "default", color: siRobot && siRobot.age_s <= 40 ? "#067647" : "#b42318" }}>
-              <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 4, background: siRobot && siRobot.age_s <= 40 ? "#17b26a" : "#f04438" }} />
-              PACT robot {siRobot && siRobot.age_s <= 40 ? `online \u00b7 ${siRobot.host}${siRobot.armed ? "" : " (test)"}` : "offline"}
-            </span>
+            <button className="pmbtn" onClick={() => setPactListOpen(true)} title="Every Stock Inward voucher in PACT, with its lines, batches and a label reprint"><Icon n="inbox" size={14} />PACT Stock Inward</button>
+            <button className="pmbtn" onClick={() => setExtOpen(true)} title={helperHost ? `The PACT helper is running on this PC (${helperHost}): Post to PACT opens PACT here` : "Post to PACT needs the PACT helper running on this PC: click for the setup"}
+              style={{ color: helperHost ? "#067647" : "#b42318" }}>
+              <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: 4, background: helperHost ? "#17b26a" : "#f04438" }} />
+              {helperHost === undefined ? "PACT helper\u2026" : helperHost ? "PACT on this PC \u2713" : "PACT helper off"}
+            </button>
             <button className="pmbtn add" onClick={() => setBillOpen("add")} title="Type a bill in: party, products, quantity, unit level. No photo needed."><Icon n="plus" size={14} />Add Bill</button>
             <button className="pmbtn add" onClick={() => setBillOpen("upload")} title="Upload a photo or PDF of the bill"><Icon n="upload" size={14} />Bill Upload</button>
           </>}
@@ -541,31 +551,33 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       <OnScreenKeyboard />
       {extOpen && (
         <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) setExtOpen(false); }}>
-          <div className="pmodal" style={{ maxWidth: 620 }}>
+          <div className="pmodal" style={{ maxWidth: 640 }}>
             <div className="phead">
               <span className="pbadge"><Icon n="download" size={15} /></span>
-              <div className="pttl"><h2>Stock Inward Chrome extension</h2>
-                <span className="sub">{extVer ? `Installed in this Chrome (version ${extVer}).` : "Not installed in this Chrome yet."} Install it once on every PC / laptop that posts Stock Inward.</span></div>
+              <div className="pttl"><h2>PACT helper for this PC</h2>
+                <span className="sub">{helperHost ? `Running on this PC (${helperHost}). Post to PACT opens PACT on this PC.` : "Not running on this PC."} No Chrome extension needed.</span></div>
               <button className="mclose" onClick={() => setExtOpen(false)}><Icon n="x" size={16} /></button>
             </div>
             <div className="pbody" style={{ lineHeight: 1.7, fontSize: 14 }}>
-              <ol style={{ paddingLeft: 20, margin: "4px 0 12px" }}>
-                <li><a href={EXTENSION_ZIP} download><b>Download the extension</b></a> (a small .zip file).</li>
-                <li>Right-click the downloaded file → <b>Extract All</b> → Extract. Keep that folder (for example in Documents); do not delete it.</li>
-                <li>In Chrome open <b>chrome://extensions</b> (type it in the address bar).</li>
-                <li>Turn on <b>Developer mode</b> (top right).</li>
-                <li>Click <b>Load unpacked</b> and choose the extracted folder.</li>
-                <li>Come back here and reload this page. The button at the top then shows <b>Chrome extension ✓</b>.</li>
+              <p style={{ margin: "0 0 8px" }}>When you press <b>Confirm &amp; Post in PACT</b>, a PACT Chrome window opens <b>on this same PC</b>, the bill is posted there, and PACT prints the labels (Save &amp; Barcode) on this PC&rsquo;s label printer. Nothing goes to a server or another PC.</p>
+              <p style={{ margin: "0 0 4px" }}><b>Every day:</b> double-click <b>run-si-helper.bat</b> and keep its window open (minimised is fine).</p>
+              <p style={{ margin: "10px 0 4px" }}><b>First time on a PC</b> (once):</p>
+              <ol style={{ paddingLeft: 20, margin: "0 0 10px" }}>
+                <li>Install <b>Node.js LTS</b> from nodejs.org (if not installed).</li>
+                <li><a href={HELPER_ZIP} download><b>Download the PACT helper</b></a>, right-click it → <b>Extract All</b>, put the folder in Documents.</li>
+                <li>Double-click <b>run-si-helper.bat</b> in that folder. The first start installs itself (about a minute).</li>
+                <li>Press Post to PACT once: in the PACT window that opens, log in with <b>Remember me</b> ticked. After that it logs in by itself.</li>
+                <li>If Chrome asks to let this site reach devices on your network, press <b>Allow</b> (it only talks to this PC).</li>
               </ol>
-              <p style={{ margin: "0 0 6px" }}>With the extension, <b>Confirm &amp; Post in PACT</b> posts in THIS Chrome: a new PACT window opens, logs in with PACT’s Remember me, presses Save &amp; Barcode, and prints here. Without it, the bill goes to the Stock Inward robot PC.</p>
-              <p style={{ margin: 0, color: "#667085" }}>First time on a PC: log in to PACT once in this Chrome with <b>Remember me</b> ticked. To update the extension later: download again, replace the folder, and press the reload icon on the extension in chrome://extensions.</p>
+              <p style={{ margin: 0, color: "#667085" }}>The PACT PC already has it in Documents\GitHub\Sukhna-Foods-Operations-Dashboard\pact-worker.</p>
             </div>
             <div className="pfoot" style={{ justifyContent: "flex-end" }}>
-              <a className="btn btn-primary" style={{ padding: "10px 15px" }} href={EXTENSION_ZIP} download><Icon n="download" size={14} />Download extension</a>
+              <a className="btn btn-primary" style={{ padding: "10px 15px" }} href={HELPER_ZIP} download><Icon n="download" size={14} />Download PACT helper</a>
             </div>
           </div>
         </div>
       )}
+      {pactListOpen && <PactSiListView bills={bills} onClose={() => setPactListOpen(false)} />}
       {billOpen && <BillEntry startMode={billOpen === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
@@ -1059,49 +1071,27 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
       setPushErr(`Not posted (after ${took}): ` + fin.message);
       return;
     }
-    // No extension in this Chrome: the Stock Inward robot PC posts it (like WIP), in its own Chrome window.
-    let r: { ok?: boolean; error?: string; pact_doc?: string } = {};
-    try {
-      r = await (await fetch("/api/si-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ billId: b.id, job }) })).json();
-    } catch { r = { ok: false, error: "unavailable" }; }
-    if (!r.ok) {
+    // No extension: the PACT helper on THIS PC (run-si-helper.bat) opens the Stock Inward Chrome window
+    // here and posts (owner 2026-12-16: same PC only, no server, no other system).
+    say("Looking for the PACT helper on this PC\u2026");
+    const helper = await localHelper();
+    if (!helper) {
       setPushing(false);
-      setPushErr(r.error === "posted" ? `Already in PACT${r.pact_doc ? " as " + r.pact_doc : ""}; not sent again.`
-        : r.error === "busy" ? "The PACT robot is posting this bill right now. Wait a minute and reopen it."
-        : r.error === "table_missing" ? "Posting is not set up yet: the si_pact_queue table is missing in Supabase (sql/si_pact_queue.sql)."
-        : "Could not send to PACT: " + (r.error || "unknown error"));
+      setPushErr("The PACT helper is not running on this PC. Double-click run-si-helper.bat (pact-worker folder) and keep its window open, then press Confirm & Post again. First time on this PC? Use \"PACT helper\" at the top of Stock Inward for the setup.");
       return;
     }
-    say("Opening a PACT window to post it\u2026");
-    const sentAt = Date.now();
-    const my = ++pollRef.current;
-    const until = Date.now() + 8 * 60 * 1000;
-    while (pollRef.current === my && Date.now() < until) {
-      await new Promise((res) => setTimeout(res, 2000));
-      let q: { status?: string; pact_doc?: string | null; note?: string | null; batches?: { line: number; batch: string; mfg: string; exp: string }[] } | undefined;
-      let robot: { age_s: number; host: string; armed: boolean } | null = null;
-      try { const d = await (await fetch(`/api/si-inbox?ids=${b.id}`, { cache: "no-store" })).json(); q = (d.items || {})[b.id]; robot = d.robot || null; } catch { continue; }
-      if (!q) continue;
-      const offline = !robot || robot.age_s > 40;
-      if (q.status === "pending") say(offline && Date.now() - sentAt > 6000
-        ? (robot ? `The Stock Inward robot PC (${robot.host}) is offline since ${Math.round(robot.age_s / 60)} min. The bill is saved and will post as soon as the robot runs again.` : "The Stock Inward robot is not running on any PC yet. The bill is saved and will post as soon as it runs.")
-        : "Opening a PACT window to post it\u2026");
-      else if (q.status === "processing") say("Posting in PACT now (its own PACT window)\u2026");
-      else if (q.status === "done") {
-        setPushing(false);
-        const doc = q.pact_doc || "";
-        const took = elapsed(t0);
-        const lab = /labels printed/.test(q.note || "") ? " Labels printed by PACT." : /labels not printed: ?(.*)/.test(q.note || "") ? ` Labels NOT printed (${(q.note || "").replace(/^.*labels not printed: ?/, "")}): use Print labels in the inbox.` : "";
-        setPushDone(doc ? `Posted in PACT as Stock Inward ${doc} (took ${took}).${lab}` : `Posted in PACT in ${took}. ${q.note || ""}`);
-        afterPosted(doc, (q as { batches?: { line: number; batch: string; mfg: string; exp: string }[] }).batches);
-        return;
-      } else if (q.status === "failed") {
-        setPushing(false);
-        setPushErr("Not posted: " + (q.note || "PACT stopped") + " \u2014 fix it and press Confirm & Post again to retry.");
-        return;
-      }
+    say(`Opening a PACT window on this PC (${helper.host})\u2026`);
+    const fin = await runLocal(job, say);
+    setPushing(false);
+    const took = elapsed(t0);
+    if (fin.ok && fin.posted) {
+      const sure = fin.docNoConfirmed !== false && !!fin.docNo;
+      const lab = fin.labels === "printed" ? " Labels printed by PACT." : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
+      setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}).${lab}` : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
+      afterPosted(sure ? fin.docNo || "" : "", fin.batches);
+      return;
     }
-    if (pollRef.current === my) { setPushing(false); say("Not posted yet. Is the Stock Inward robot (run-si-local.bat) running on the PACT PC? The bill will be posted as soon as it runs."); }
+    setPushErr(`Not posted (after ${took}): ${fin.error || "PACT stopped"}`);
   }
 
   return (
@@ -1363,27 +1353,17 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
   const [lblMsg, setLblMsg] = useState("");
   const [lblBusy, setLblBusy] = useState(false);
   async function askPactLabels() {
-    setLblBusy(true); setLblMsg("Asking PACT to print the labels\u2026");
-    let r: { ok?: boolean; error?: string; labelId?: number } = {};
-    try { r = await (await fetch("/api/si-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ billId: b.id, action: "labels" }) })).json(); } catch { r = { ok: false, error: "unavailable" }; }
-    if (!r.ok || !r.labelId) {
-      setLblBusy(false);
-      setLblMsg(r.error === "not_posted" ? "This bill was not posted by the Stock Inward robot, so PACT cannot be asked from here: open the voucher in PACT and press Save & Barcode." : r.error === "busy" ? "Labels for this bill are already being printed." : "Could not ask PACT: " + (r.error || "error"));
-      return;
-    }
+    const doc = billVoucher(b.items);
+    if (!doc) { setLblMsg("No PACT voucher number on this bill."); return; }
+    setLblBusy(true); setLblMsg("Looking for the PACT helper on this PC\u2026");
+    if (!(await localHelper())) { setLblBusy(false); setLblMsg("The PACT helper is not running on this PC: double-click run-si-helper.bat, then press Print labels again."); return; }
     const t0 = Date.now();
-    while (Date.now() - t0 < 5 * 60 * 1000) {
-      await new Promise((res) => setTimeout(res, 2000));
-      let l: { status?: string; note?: string | null } | null = null;
-      try { l = (await (await fetch(`/api/si-inbox?labels=${r.labelId}`, { cache: "no-store" })).json()).label; } catch { continue; }
-      if (!l) continue;
-      const s = Math.round((Date.now() - t0) / 1000);
-      if (l.status === "pending") setLblMsg(`Waiting for the PACT robot\u2026 ${s} s`);
-      else if (l.status === "processing") setLblMsg(`PACT is printing the labels (Save & Barcode)\u2026 ${s} s`);
-      else if (l.status === "done") { setLblBusy(false); setLblMsg(`Labels printed by PACT (${s} s).`); onPrinted(b.id); return; }
-      else { setLblBusy(false); setLblMsg("Labels not printed: " + (l.note || "PACT stopped")); return; }
-    }
-    setLblBusy(false); setLblMsg("No answer from the PACT robot. Is it running on the PACT PC?");
+    const first = b.items.find((it) => it.pactCode);
+    const r = await runLocal({ jobId: `lbl-${b.id}-${t0}`, dryRun: false, mode: "labels", docNo: doc, bill: { billNo: b.invoice, items: first ? [{ code: first.pactCode }] : [] } },
+      (st) => setLblMsg(`${st} (${Math.round((Date.now() - t0) / 1000)} s)`));
+    setLblBusy(false);
+    if (r.ok && r.labels === "printed") { setLblMsg(`Labels printed by PACT (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
+    else setLblMsg("Labels not printed: " + (r.error || r.labels || "PACT stopped"));
   }
   // Stickers carry the PACT batch number, so a bill must be in PACT first.
   const [pbLoaded, setPbLoaded] = useState(b.items.every((it) => !!it.pactBatch));
@@ -3602,4 +3582,168 @@ function printSiStickers(b: Bill, counts: number[], after?: () => void) {
   window.addEventListener("afterprint", done);
   window.print();   // Chrome: blocks until the print dialog closes, then afterprint fires
   setTimeout(done, 1500);
+}
+
+
+// ---------------------------------------------------------------- PACT Stock Inward list (owner 2026-12-16)
+// "Fetch all Stock Inward from PACT, see all bills entered in PACT, with a reprint sticker option."
+// Read through the PACT helper on this PC (PACT's own "List Of Stock Inward Reports Detailed"); the last
+// list is kept in this browser so it opens at once. Reprint = PACT's own Save & Barcode on that voucher.
+const SI_LIST_KEY = "si-pact-list-v1";
+function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void }) {
+  const [data, setData] = useState<{ at: number; range: string; vouchers: PactSiVoucher[] } | null>(() => {
+    try { const v = localStorage.getItem(SI_LIST_KEY); return v ? JSON.parse(v) : null; } catch { return null; }
+  });
+  const [busy, setBusy] = useState(false);
+  const [step, setStep] = useState("");
+  const [err, setErr] = useState("");
+  const [q, setQ] = useState("");
+  const [sup, setSup] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const [lbl, setLbl] = useState<Record<string, string>>({});
+  const [lblBusy, setLblBusy] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  const t0 = useRef(0);
+  const [, tick] = useState(0);
+  useEffect(() => { if (!busy) return; const t = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(t); }, [busy]);
+
+  async function refresh() {
+    setErr(""); setBusy(true); t0.current = Date.now(); setStep("Looking for the PACT helper on this PC\u2026");
+    if (!(await localHelper())) { setBusy(false); setErr("The PACT helper is not running on this PC: double-click run-si-helper.bat (see \u201cPACT helper\u201d at the top), then press Refresh."); return; }
+    const r = await fetchPactStockInward(setStep);
+    setBusy(false);
+    if (!r.ok || !r.vouchers) { setErr("Could not read PACT: " + (r.error || "no answer")); return; }
+    const d = { at: Date.now(), range: r.range || "", vouchers: r.vouchers };
+    setData(d); setPage(0);
+    try { localStorage.setItem(SI_LIST_KEY, JSON.stringify(d)); } catch { /* too big for this browser: keep in memory */ }
+  }
+  useEffect(() => { if (!data) refresh(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function reprint(v: PactSiVoucher) {
+    if (lblBusy) return;
+    setLblBusy(v.docNo); const s0 = Date.now();
+    setLbl((m) => ({ ...m, [v.docNo]: "Looking for the PACT helper\u2026" }));
+    if (!(await localHelper())) { setLblBusy(null); setLbl((m) => ({ ...m, [v.docNo]: "PACT helper not running on this PC" })); return; }
+    const r = await runLocal({ jobId: `lbl-${v.docNo}-${s0}`, dryRun: false, mode: "labels", docNo: v.docNo, bill: { billNo: v.billNo, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } },
+      (st) => setLbl((m) => ({ ...m, [v.docNo]: `${st} (${Math.round((Date.now() - s0) / 1000)} s)` })));
+    setLblBusy(null);
+    setLbl((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? `Labels printed by PACT (${Math.round((Date.now() - s0) / 1000)} s)` : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
+  }
+
+  const dmyNum = (d: string) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || ""); return m ? Number(m[3] + m[2] + m[1]) : 0; };
+  const isoNum = (d: string) => (d ? Number(d.replace(/-/g, "")) : 0);
+  const inDash = useMemo(() => {
+    const m = new Map<string, Bill>();
+    bills.forEach((b) => { const v = billVoucher(b.items); if (v) m.set(v, b); });
+    return m;
+  }, [bills]);
+  const all = data ? data.vouchers : [];
+  const suppliers = useMemo(() => [...new Set(all.map((v) => v.supplier))].sort(), [all]);
+  const ql = q.trim().toLowerCase();
+  const list = all.filter((v) => {
+    if (sup && v.supplier !== sup) return false;
+    const dn = dmyNum(v.docDate);
+    if (from && dn < isoNum(from)) return false;
+    if (to && dn > isoNum(to)) return false;
+    if (ql && !(v.docNo.toLowerCase().includes(ql) || (v.supplier || "").toLowerCase().includes(ql) || String(v.billNo || "").toLowerCase().includes(ql)
+      || v.lines.some((l) => (l.code || "").toLowerCase().includes(ql) || (l.name || "").toLowerCase().includes(ql) || (l.batch || "").toLowerCase().includes(ql)))) return false;
+    return true;
+  });
+  const totValue = list.reduce((a, v) => a + v.value, 0);
+  const totLabels = list.reduce((a, v) => a + v.labels, 0);
+  const PER = 50;
+  const pages = Math.max(1, Math.ceil(list.length / PER));
+  const shown = list.slice(page * PER, page * PER + PER);
+  const inr = (n: number) => "\u20b9" + Math.round(n).toLocaleString("en-IN");
+  const ago = data ? Math.round((Date.now() - data.at) / 60000) : 0;
+  const th: React.CSSProperties = { textAlign: "left", padding: "9px 10px", fontSize: 12, color: "#475467", fontWeight: 600, borderBottom: "1px solid #eaecf0", background: "#f9fafb", position: "sticky", top: 0, zIndex: 1 };
+  const td: React.CSSProperties = { padding: "9px 10px", fontSize: 13, borderBottom: "1px solid #f2f4f7", verticalAlign: "top" };
+
+  return (
+    <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="pmodal" style={{ maxWidth: 1240, width: "96vw", height: "92vh", display: "flex", flexDirection: "column" }}>
+        <div className="phead">
+          <span className="pbadge"><Icon n="inbox" size={15} /></span>
+          <div className="pttl"><h2>Stock Inward in PACT</h2>
+            <span className="sub">{data ? `${all.length.toLocaleString("en-IN")} vouchers \u00b7 ${data.range} \u00b7 read from PACT ${ago < 1 ? "just now" : ago < 60 ? `${ago} min ago` : new Date(data.at).toLocaleString("en-IN")}` : "Reading PACT\u2026"}</span></div>
+          <button className="pmbtn" style={{ marginLeft: "auto", marginRight: 8 }} disabled={busy} onClick={refresh}><Icon n="refresh" size={14} />{busy ? `Reading PACT\u2026 ${Math.round((Date.now() - t0.current) / 1000)} s` : "Refresh from PACT"}</button>
+          <button className="mclose" onClick={onClose}><Icon n="x" size={16} /></button>
+        </div>
+        <div style={{ padding: "12px 20px 0", display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
+          {[["Vouchers", list.length.toLocaleString("en-IN")], ["Suppliers", String(new Set(list.map((v) => v.supplier)).size)], ["Value", inr(totValue)], ["Labels (PACT)", totLabels.toLocaleString("en-IN")]].map(([k, v]) => (
+            <div key={k} style={{ border: "1px solid #eaecf0", borderRadius: 10, padding: "10px 14px" }}>
+              <div style={{ fontSize: 12, color: "#667085" }}>{k}</div><div style={{ fontSize: 20, fontWeight: 700, color: "#101828" }}>{v}</div>
+            </div>))}
+        </div>
+        <div style={{ padding: "12px 20px", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <input value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} placeholder="Search voucher, bill no, supplier, product, batch\u2026" style={{ flex: "1 1 280px", padding: "8px 10px", border: "1px solid #d0d5dd", borderRadius: 8 }} />
+          <select value={sup} onChange={(e) => { setSup(e.target.value); setPage(0); }} style={{ padding: "8px 10px", border: "1px solid #d0d5dd", borderRadius: 8, maxWidth: 260 }}>
+            <option value="">All suppliers</option>{suppliers.map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>
+          <label style={{ fontSize: 13, color: "#475467" }}>From <input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(0); }} style={{ padding: 6, border: "1px solid #d0d5dd", borderRadius: 8 }} /></label>
+          <label style={{ fontSize: 13, color: "#475467" }}>To <input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(0); }} style={{ padding: 6, border: "1px solid #d0d5dd", borderRadius: 8 }} /></label>
+          {(q || sup || from || to) && <button className="mini" onClick={() => { setQ(""); setSup(""); setFrom(""); setTo(""); setPage(0); }}>Clear</button>}
+        </div>
+        {(busy || err) && <div style={{ margin: "0 20px 10px", padding: "8px 12px", borderRadius: 8, fontSize: 13, background: err ? "#fef3f2" : "#f0f9ff", color: err ? "#b42318" : "#026aa2" }}>{err || step}</div>}
+        <div style={{ flex: 1, overflow: "auto", margin: "0 20px", border: "1px solid #eaecf0", borderRadius: 10 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr>
+              <th style={th}>Voucher</th><th style={th}>Date</th><th style={th}>Supplier</th><th style={th}>Bill no</th><th style={th}>Bill date</th>
+              <th style={{ ...th, textAlign: "right" }}>Lines</th><th style={{ ...th, textAlign: "right" }}>Value</th><th style={{ ...th, textAlign: "right" }}>Labels</th><th style={th}>Dashboard</th><th style={th}></th>
+            </tr></thead>
+            <tbody>
+              {shown.map((v) => {
+                const isOpen = open === v.docNo;
+                const d = inDash.get(v.docNo);
+                return (
+                  <Fragment key={v.docNo}>
+                    <tr style={{ cursor: "pointer", background: isOpen ? "#f5faf5" : undefined }} onClick={() => setOpen(isOpen ? null : v.docNo)}>
+                      <td style={{ ...td, fontWeight: 600, color: "#1E4221", whiteSpace: "nowrap" }}>{isOpen ? "\u25be " : "\u25b8 "}{v.docNo}</td>
+                      <td style={{ ...td, whiteSpace: "nowrap" }}>{v.docDate}</td>
+                      <td style={td}>{v.supplier}</td>
+                      <td style={td}>{v.billNo}</td>
+                      <td style={{ ...td, whiteSpace: "nowrap" }}>{v.billDate}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{v.lines.length}</td>
+                      <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap" }}>{inr(v.value)}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{v.labels || "\u2014"}</td>
+                      <td style={td}>{d ? <span style={{ color: "#067647", fontSize: 12 }}>\u2713 bill {d.invoice}</span> : <span style={{ color: "#98a2b3", fontSize: 12 }}>PACT only</span>}</td>
+                      <td style={{ ...td, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                        <button className="btn btn-print" style={{ padding: "6px 10px", fontSize: 12 }} disabled={!!lblBusy} onClick={() => reprint(v)} title="PACT opens this voucher and presses Save & Barcode: the labels print on this PC's label printer">
+                          <Icon n="printer" size={13} />{lblBusy === v.docNo ? "Printing\u2026" : "Reprint labels"}</button>
+                        {lbl[v.docNo] && <div style={{ fontSize: 11, marginTop: 4, maxWidth: 220, whiteSpace: "normal", color: /^Not|not running/.test(lbl[v.docNo]) ? "#b42318" : /printed by/.test(lbl[v.docNo]) ? "#067647" : "#475467" }}>{lbl[v.docNo]}</div>}
+                      </td>
+                    </tr>
+                    {isOpen && <tr><td colSpan={10} style={{ padding: "4px 14px 14px", background: "#fcfdfc", borderBottom: "1px solid #eaecf0" }}>
+                      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                        <thead><tr>{["Code", "Product", "Qty", "Base qty", "Batch", "Mfg", "Exp", "Labels", "Value"].map((h) => <th key={h} style={{ ...th, position: "static", background: "transparent", fontSize: 11 }}>{h}</th>)}</tr></thead>
+                        <tbody>{v.lines.map((l, i) => (
+                          <tr key={i}>
+                            <td style={{ ...td, fontSize: 12 }}>{l.code}</td><td style={{ ...td, fontSize: 12 }}>{l.name}</td>
+                            <td style={{ ...td, fontSize: 12, whiteSpace: "nowrap" }}>{l.qty} {l.unit} <span style={{ color: "#98a2b3" }}>{l.level}</span></td>
+                            <td style={{ ...td, fontSize: 12, whiteSpace: "nowrap" }}>{l.baseQty} {l.baseUnit}</td>
+                            <td style={{ ...td, fontSize: 12 }}>{l.batch || "\u2014"}</td><td style={{ ...td, fontSize: 12 }}>{l.mfg}</td><td style={{ ...td, fontSize: 12 }}>{l.exp}</td>
+                            <td style={{ ...td, fontSize: 12 }}>{l.labels || "\u2014"}{l.packUnit && l.packUnit !== "-" ? ` \u00d7 ${l.packUnit}` : ""}</td>
+                            <td style={{ ...td, fontSize: 12, whiteSpace: "nowrap" }}>{inr(l.value)}</td>
+                          </tr>))}</tbody>
+                      </table>
+                    </td></tr>}
+                  </Fragment>
+                );
+              })}
+              {!shown.length && <tr><td colSpan={10} style={{ ...td, textAlign: "center", color: "#667085", padding: 30 }}>{busy ? "Reading PACT\u2026" : data ? "No voucher matches." : "Press Refresh from PACT."}</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        <div className="pfoot" style={{ justifyContent: "space-between" }}>
+          <span style={{ fontSize: 13, color: "#667085" }}>{list.length ? `${page * PER + 1}\u2013${Math.min(list.length, page * PER + PER)} of ${list.length.toLocaleString("en-IN")}` : ""}</span>
+          <span style={{ display: "flex", gap: 8 }}>
+            <button className="mini" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>\u2190 Previous</button>
+            <button className="mini" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next \u2192</button>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
 }
