@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "gen:seed": "node supabase/gen-seed.mjs",
-    "test:print": "node --test tests/fg-print.test.mjs pact-worker/fg-print/test_fg_print_agent.js"
+    "test:print": "node --test tests/fg-print.test.mjs pact-worker/fg-print/test_fg_print_agent.js",
+    "build:extension": "cd chrome-extension && rm -f ../public/extension/sukhna-pact-extension.zip && mkdir -p ../public/extension && zip -q -r ../public/extension/sukhna-pact-extension.zip . -x '*.DS_Store'"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
