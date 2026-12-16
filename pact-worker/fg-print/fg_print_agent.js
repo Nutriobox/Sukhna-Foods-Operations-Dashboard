@@ -180,7 +180,8 @@ async function pactLabelTspl(job, settings) {
   fs.writeFileSync(pdf, Buffer.from(await r.arrayBuffer()));
   const py = path.join(HERE, 'pyenv', 'Scripts', 'python.exe');
   return new Promise((resolve) => {
-    execFile(py, [path.join(HERE, 'pdf2tspl.py'), pdf, String(job.count), String(settings.sticker_w_mm || 101.6), String(settings.sticker_h_mm || 101.6), prn],
+    execFile(py, [path.join(HERE, 'pdf2tspl.py'), pdf, String(job.count), String(settings.sticker_w_mm || 101.6), String(settings.sticker_h_mm || 101.6), prn,
+      String((job.values && job.values.batch_no) || '')],             // the sticker must carry this challan's lot
       { timeout: 120000, windowsHide: true }, (err, out, errOut) => {
         let bytes = null;
         try { if (/^OK/m.test(String(out || ''))) bytes = fs.readFileSync(prn); } catch (e) { /* below */ }

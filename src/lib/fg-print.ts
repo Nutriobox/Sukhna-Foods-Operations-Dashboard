@@ -193,7 +193,9 @@ export function buildPrintData(q: QueueRow, slip: RobotSlip, stickers: number | 
   }
   if (!stickerDate(mfgIso)) problems.push("manufacturing (challan) date missing");
   const nwKey = [product.toUpperCase(), String(q.job_key || "").toUpperCase()].find((k) => k && s.net_weights[k]);
-  const netWeight = (nwKey && s.net_weights[nwKey]) || netWeightFromName(product);
+  const netWeight = (nwKey && s.net_weights[nwKey]) || netWeightFromName(product)
+    // the fast robot (15 Dec 2026) cut the name to "Aloo Samosa": the weight is in the job name it was cut from
+    || (product && String(q.job_name || "").toUpperCase().startsWith(product.toUpperCase()) ? netWeightFromName(String(q.job_name)) : "");
   if (slip && !netWeight) problems.push("net weight not found in the product name: add it under Print settings > Net weights");
   // Owner 2026-12-12: no Stickers box; the sticker count is always the Challan FG qty
   // (an old stored Stickers value is ignored).

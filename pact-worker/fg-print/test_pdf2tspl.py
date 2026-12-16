@@ -16,6 +16,14 @@ class Tspl(unittest.TestCase):
         self.assertEqual(bits[0], 0xFF)                     # margin: no dots
         self.assertEqual(bits[400 * 102 + 50], 0x00)        # centre: black (the label area fills the sticker)
 
+    def test_wrong_label(self):
+        ours = "Batch no\r\n16-Dec-2026\r\nFNO668/16122601"      # PACT's font: letter O for the digit 0
+        self.assertIsNone(P.wrong_label(ours, 20, "FN0668/16122601", 20))
+        self.assertIn("WRONG STICKER", P.wrong_label("FNO835/16122601", 96, "FN0668/16122601", 20))   # DASH-FG-311
+        self.assertIn("243 packs", P.wrong_label(ours, 243, "FN0668/16122601", 10))                   # DASH-FG-289
+        self.assertTrue(P.wrong_label("no lot here", 20, "FN0668/16122601", 20))
+        self.assertTrue(P.wrong_label(ours, 20, "", 20))
+
     def test_blank_page_refused(self):
         from PIL import Image
         with self.assertRaises(ValueError):

@@ -3,11 +3,29 @@ Owner 2026-12-11: "print sticker through PACT, same as PACT". Microsoft Print to
 a Letter page; the printed area is cropped and fitted to the label (2 mm margin), black and white, 203 dpi.
 Every page of PACT's PDF is the same sticker (one per pack), so page 1 is printed `copies` times.
 
-    python pdf2tspl.py label.pdf copies width_mm height_mm out.prn
+    python pdf2tspl.py label.pdf copies width_mm height_mm out.prn lot
 Needs pypdfium2 + pillow (C:\\pact-fg-print\\pyenv). Prints nothing itself."""
+import re
 import sys
 
 DOTS_PER_MM = 8
+
+
+def wrong_label(text, pages, lot, copies):
+    """Pure, tested. 2026-12-16 DASH-FG-311 / 313: the robot saved another person's receipt, so an Aloo Samosa
+    challan got a Dhaba Dal sticker. None when this PDF is ours: the lot on it is `lot` (PACT's label font
+    has the letter O for the digit 0) and it has one page per pack; else the reason. Nothing prints then."""
+    key = lambda s: re.sub(r"\s+", "", str(s or "")).upper().replace("O", "0")
+    if not key(lot):
+        return "the challan's lot number is not known, so the sticker cannot be checked"
+    seen = re.findall(r"[A-Z][A-Z0-9]+\s*/\s*\d{6,10}", str(text or "").upper())
+    if not seen:
+        return "no lot number read on PACT's sticker, so it cannot be checked"
+    if any(key(x) != key(lot) for x in seen):
+        return "WRONG STICKER: it is for lot %s, the challan is lot %s" % (" / ".join(seen), lot)
+    if pages != copies:
+        return "WRONG STICKER: PACT's sticker file is for %d packs, the challan is for %d (another receipt)" % (pages, copies)
+    return None
 
 
 def tspl(img_l, w_mm, h_mm, copies):
@@ -42,6 +60,9 @@ def main(argv):
     if not 1 <= copies <= 5000:
         raise SystemExit("copies out of range")
     doc = pdfium.PdfDocument(pdf)
+    why = wrong_label(doc[0].get_textpage().get_text_range(), len(doc), argv[6] if len(argv) > 6 else "", copies)
+    if why:
+        raise SystemExit(why)
     img = doc[0].render(scale=600 / 72).to_pil().convert("L")
     data = tspl(img, w_mm, h_mm, copies)
     open(out, "wb").write(data)

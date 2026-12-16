@@ -68,6 +68,12 @@ test("mismatches between challan and PACT block printing", () => {
   assert.match(P.buildPrintData(row(), slip({ product: "Pizza Base 6 Pkt" }), null, S).problems.join(), /net weight not found/);
 });
 
+test("name cut short by the robot: net weight from the job name", () => {
+  const d = P.buildPrintData(row(), slip({ product: "Aloo Samosa" }), null, S);      // DASH-FG-311
+  assert.equal(d.values.net_weight, "500 Gms");
+  assert.equal(d.ready, true);
+});
+
 test("net weight setting overrides the name", () => {
   const s = P.cleanSettings({ net_weights: { "pizza base 6 pkt": "6 x 150 Gms" } }).settings;
   const d = P.buildPrintData(row(), slip({ product: "Pizza Base 6 Pkt" }), null, s);
