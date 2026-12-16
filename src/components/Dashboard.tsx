@@ -532,6 +532,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {smOpen && <SupplierMaster onClose={() => setSmOpen(false)} />}
 
       {/* Manual bill entry */}
+      <OnScreenKeyboard />
       {billOpen && <BillEntry startMode={billOpen === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
@@ -825,7 +826,8 @@ function Combobox({ value, options, onChange, disabled, placeholder, codeFor }: 
   const openIt = () => { if (disabled) return; place(); setQ(""); setOpen(true); };
   useEffect(() => {
     if (!open) return;
-    const onDoc = (e: MouseEvent) => { if (!popRef.current?.contains(e.target as Node) && !btnRef.current?.contains(e.target as Node)) setOpen(false); };
+    // the on-screen keyboard (OnScreenKeyboard) types into this search box: tapping it must not close the list
+    const onDoc = (e: MouseEvent) => { if ((e.target as Element)?.closest?.("[data-osk]")) return; if (!popRef.current?.contains(e.target as Node) && !btnRef.current?.contains(e.target as Node)) setOpen(false); };
     const onMove = () => place();
     document.addEventListener("mousedown", onDoc);
     window.addEventListener("scroll", onMove, true);
@@ -3327,5 +3329,77 @@ function ProductMaster({ onClose }: { onClose: () => void }) {
         )}
       </div>
     </div>
+  );
+}
+
+
+/* On-screen keyboard (owner 2026-12-16: "for touch screens, when you tap a search box the keyboard
+   opens"). Appears only after a TOUCH tap on a text / number box inside a Stock Inward window
+   (Add bill, Upload to PACT, the party / product search lists). Mouse and keyboard users never see it.
+   Windows' own touch keyboard is kept away (inputMode "none") so only this one shows. */
+function OnScreenKeyboard() {
+  const [target, setTarget] = useState<HTMLInputElement | null>(null);
+  const [shift, setShift] = useState(false);
+  const lastPointer = useRef<string>("mouse");
+  useEffect(() => {
+    const onPtr = (e: PointerEvent) => { lastPointer.current = e.pointerType || "mouse"; };
+    const usable = (el: EventTarget | null): el is HTMLInputElement =>
+      el instanceof HTMLInputElement && ["text", "search", "number", "tel", ""].includes(el.type) && !el.readOnly && !el.disabled
+      && !!el.closest(".pmodal, .cbx-pop, .overlay");
+    const onFocus = (e: FocusEvent) => {
+      if (!usable(e.target)) return;
+      if (lastPointer.current !== "touch" && !window.matchMedia("(pointer: coarse)").matches) return;
+      const el = e.target as HTMLInputElement;
+      el.inputMode = "none";
+      setTarget(el);
+    };
+    const onBlurCheck = () => setTimeout(() => {
+      const a = document.activeElement;
+      if (!usable(a)) setTarget((t) => (t && document.body.contains(t) && document.activeElement === t ? t : null));
+    }, 150);
+    document.addEventListener("pointerdown", onPtr, true);
+    document.addEventListener("focusin", onFocus, true);
+    document.addEventListener("focusout", onBlurCheck, true);
+    return () => { document.removeEventListener("pointerdown", onPtr, true); document.removeEventListener("focusin", onFocus, true); document.removeEventListener("focusout", onBlurCheck, true); };
+  }, []);
+  if (!target || !document.body.contains(target)) return null;
+  const numeric = target.type === "number";
+  const put = (v: string) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setter.call(target, v);
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const press = (k: string) => {
+    const v = target.value || "";
+    if (k === "\u232b") put(v.slice(0, -1));
+    else if (k === "Clear") put("");
+    else if (k === "Done") { target.blur(); setTarget(null); }
+    else if (k === "Shift") setShift((x) => !x);
+    else if (k === "Space") put(v + " ");
+    else { put(v + (shift ? k.toUpperCase() : k)); if (shift) setShift(false); }
+    target.focus();
+  };
+  const rows = numeric
+    ? [["7", "8", "9"], ["4", "5", "6"], ["1", "2", "3"], [".", "0", "\u232b"], ["Clear", "Done"]]
+    : [["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"], ["a", "s", "d", "f", "g", "h", "j", "k", "l", "/"],
+       ["Shift", "z", "x", "c", "v", "b", "n", "m", "-", "\u232b"], ["Clear", "Space", ".", "Done"]];
+  return createPortal(
+    <div data-osk="1" onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()}
+      style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 100000, background: "#1f2937", padding: "8px 8px 12px", boxShadow: "0 -6px 24px rgba(0,0,0,.25)", touchAction: "manipulation" }}>
+      <div style={{ maxWidth: numeric ? 360 : 980, margin: "0 auto", display: "flex", flexDirection: "column", gap: 6 }}>
+        {rows.map((r, i) => (
+          <div key={i} style={{ display: "flex", gap: 6 }}>
+            {r.map((k) => (
+              <button key={k} type="button" onClick={() => press(k)}
+                style={{ flex: k === "Space" ? 4 : k === "Done" || k === "Clear" || k === "Shift" ? 1.6 : 1, height: 52, borderRadius: 8, border: 0, fontSize: 20, fontWeight: 600,
+                         background: k === "Done" ? "#1E8E5A" : k === "Shift" && shift ? "#3b82f6" : "#374151", color: "#fff" }}>
+                {k === "Space" ? "space" : k.length === 1 && shift ? k.toUpperCase() : k}
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>,
+    document.body
   );
 }
