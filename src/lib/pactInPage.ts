@@ -1,0 +1,122 @@
+// Stock Inward posting in THIS Chrome, from the web app alone (owner 2026-12-16: "all settings in the web
+// app only, not system to system"). PACT web is served under the dashboard's own address
+// (/PACTALLUSUREWEB/, see next.config.mjs), so the PACT window opened here is the same site and this page
+// can fill it with the same filler the robot used (public/extension/pact-filler.js).
+// Nothing to install on any PC. PACT's login is remembered per Chrome (log in once, Remember me).
+import type { LocalResult, PactSiList, PactSiVoucher } from "@/lib/pactExtension";
+
+const PACT_PAGE = "/PACTALLUSUREWEB/index.html";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+/** Opens the PACT window. Call it straight from the click (before any await) or Chrome blocks it. */
+export function openPactWindow(): Window | null {
+  const n = Math.floor(Math.random() * 6);
+  return window.open(PACT_PAGE, `pact-si-${Date.now()}`, `popup=yes,width=1480,height=1000,left=${20 + n * 40},top=${10 + n * 30}`);
+}
+
+const vis = (e: Element | null | undefined) => !!e && (e as HTMLElement).getBoundingClientRect().width > 0;
+
+async function login(w: Window, onStep: (s: string) => void) {
+  const t0 = Date.now();
+  let pressed = 0, asked = false, lastPress = 0;
+  for (;;) {
+    await sleep(500);
+    if (w.closed) throw new Error("the PACT window was closed");
+    let st: { ready: boolean; login: boolean; filled: boolean } | null = null;
+    try {
+      const d = w.document;
+      const u = [...d.querySelectorAll<HTMLInputElement>("#txtUserName")].find(vis);
+      const p = [...d.querySelectorAll<HTMLInputElement>("#txtPassword")].find(vis);
+      st = { ready: [...d.querySelectorAll(".PACTTabItemTitle")].some(vis), login: !!u || /#\/login/i.test(w.location.hash), filled: !!(u && u.value.trim() && p && p.value) };
+    } catch { /* the window is still loading */ }
+    const since = Date.now() - t0;
+    if (st && st.ready && !st.login) { await sleep(1200); return; }
+    if (st && st.login && since > 2000) {
+      if (st.filled && pressed < 3 && Date.now() - lastPress > 6000 && !asked) {
+        pressed++; lastPress = Date.now();
+        onStep("Logging in to PACT…");
+        try { const b = [...w.document.querySelectorAll("button")].find((x) => /^\s*log\s*in\s*$/i.test(x.innerText || "") && vis(x)); if (b) b.click(); } catch { /* retry */ }
+      } else if (!st.filled || pressed >= 3) {
+        asked = true;
+        onStep("Log in to PACT in the window that opened (tick Remember me). It continues by itself.");
+      }
+    }
+    if (since > (asked ? 5 * 60000 : 90000)) throw new Error(asked ? "nobody logged in to PACT within 5 minutes" : "PACT did not open within 90 s");
+  }
+}
+
+/** Posts a Stock Inward (or job.mode "labels": Save & Barcode on a saved voucher) in the PACT window. */
+export async function runInPact(w: Window, job: object, onStep: (s: string) => void): Promise<LocalResult> {
+  try {
+    onStep("Opening PACT in this Chrome…");
+    await login(w, onStep);
+    const code = await (await fetch("/extension/pact-filler.js", { cache: "no-store" })).text();
+    const s = w.document.createElement("script"); s.textContent = code; w.document.head.appendChild(s);
+    w.addEventListener("message", (e: MessageEvent) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) onStep(e.data.sukhnaPactStep.text); });
+    const fill = (w as any).sukhnaFillStockInward;
+    if (typeof fill !== "function") throw new Error("could not start the PACT filler in that window");
+    const res: LocalResult = await Promise.race([
+      fill(job) as Promise<LocalResult>,
+      sleep(4 * 60000).then(() => ({ ok: false, error: "PACT took more than 4 minutes; check PACT for this bill before trying again" })),
+      (async () => { while (!w.closed) await sleep(1000); return { ok: false, error: "the PACT window was closed before it finished: check PACT for this bill before trying again" }; })(),
+    ]);
+    return res;
+  } catch (e) {
+    return { ok: false, error: String((e as Error).message || e) + " (nothing posted)" };
+  } finally {
+    try { w.close(); } catch { /* already closed */ }
+  }
+}
+
+const LIST_COLS = ["docNo", "docDate", "supplier", "billNo", "billDate", "deliveryDate", "code", "name", "warehouse", "hsn", "level", "unit", "qty", "rejectedQty", "baseQty", "baseUnit", "rate", "batch", "mfg", "exp", "printLevel", "packUnit", "packSize", "labels", "labelQty", "netWeight", "value"];
+
+/** Reads PACT's "List Of Stock Inward Reports Detailed" (financial year to date) in the PACT window. Read only. */
+export async function listInPact(w: Window, onStep: (s: string) => void): Promise<PactSiList> {
+  try {
+    onStep("Opening PACT in this Chrome…");
+    await login(w, onStep);
+    onStep("Opening PACT’s List Of Stock Inward…");
+    const W = w as any;
+    W.__siCap = [];
+    const o = W.XMLHttpRequest.prototype.open, sd = W.XMLHttpRequest.prototype.send;
+    W.XMLHttpRequest.prototype.open = function (m: string, u: string) { this.__u = u; return o.apply(this, arguments); };
+    W.XMLHttpRequest.prototype.send = function () { const x = this; if (/ReportDataSet/i.test(x.__u || "")) x.addEventListener("load", () => W.__siCap.push(x.responseText)); return sd.apply(this, arguments); };
+    const d = w.document;
+    const until = async (f: () => boolean, ms: number, what: string) => { const t = Date.now(); while (!f()) { if (w.closed) throw new Error("the PACT window was closed"); if (Date.now() - t > ms) throw new Error("PACT: no " + what); await sleep(400); } };
+    const link = () => [...d.querySelectorAll<HTMLElement>(".dashfavbtn a")].find((e) => /List Of Stock\s*Inward\s*Reports/i.test(e.textContent || ""));
+    await until(() => !!link(), 30000, "“List Of Stock Inward Reports” in Flows for this user");
+    link()!.click();
+    const ok = () => [...d.querySelectorAll<HTMLElement>("button")].find((b) => vis(b) && b.innerText.trim() === "OK");
+    await until(() => !!ok() && !!d.querySelector("#dbcol_dt3"), 30000, "report date box");
+    const range = `${(d.querySelector("#dbcol_dt3") as HTMLInputElement).value} to ${((d.querySelector("#dbcol_dt4") as HTMLInputElement) || {}).value}`;
+    W.__siCap.length = 0;
+    ok()!.click();
+    onStep(`Reading Stock Inward ${range} from PACT…`);
+    let T: any[] | null = null, C: string[] = [];
+    await until(() => {
+      for (const txt of W.__siCap as string[]) {
+        if (txt.length < 1000) continue;
+        try { const j = JSON.parse(txt); if (j.Tables && Array.isArray(j.Tables[0]) && j.Tables[0].length) { T = j.Tables[0]; C = (Array.isArray(j.Columns) && j.Columns[0]) || Object.keys(j.Tables[0][0]); return true; } } catch { /* not this one */ }
+      }
+      return false;
+    }, 180000, "answer for the Stock Inward list within 3 minutes");
+    const keys = C.filter((k) => !/Ver$/.test(k));
+    const day = (v: unknown) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v || "")); return m ? `${m[3]}/${m[2]}/${m[1]}` : String(v || ""); };
+    const docs = new Map<string, PactSiVoucher>();
+    for (const r of T!) {
+      const x: any = {}; LIST_COLS.forEach((c, i) => { x[c] = r[keys[i]]; });
+      if (!x.docNo) continue;
+      let v = docs.get(x.docNo);
+      if (!v) { v = { docNo: x.docNo, docDate: day(x.docDate), supplier: x.supplier, billNo: String(x.billNo ?? ""), billDate: day(x.billDate), deliveryDate: day(x.deliveryDate), value: 0, labels: 0, lines: [] }; docs.set(x.docNo, v); }
+      v.value += Number(x.value) || 0; v.labels += Number(x.labels) || 0;
+      v.lines.push({ code: x.code, name: x.name, level: x.level, unit: x.unit, qty: Number(x.qty) || 0, baseQty: Number(x.baseQty) || 0, baseUnit: x.baseUnit, batch: x.batch, mfg: day(x.mfg), exp: day(x.exp), packUnit: x.packUnit, labels: Number(x.labels) || 0, value: Number(x.value) || 0 });
+    }
+    const num = (s: string) => Number(String(s).replace(/^.*\//, "")) || 0;
+    return { ok: true, range, rows: T!.length, vouchers: [...docs.values()].sort((a, b) => num(b.docNo) - num(a.docNo)) };
+  } catch (e) {
+    return { ok: false, error: String((e as Error).message || e) };
+  } finally {
+    try { w.close(); } catch { /* already closed */ }
+  }
+}
