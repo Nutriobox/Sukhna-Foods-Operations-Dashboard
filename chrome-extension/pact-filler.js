@@ -249,6 +249,11 @@ async function sukhnaFillStockInward(job) {
       return { ok: true, dryRun: true, posted: false, docNo, summary, log };
     }
 
+    if (job.stopBeforePost) {
+      step('Filled and batch saved; stopped before Post as asked', { done: true });
+      return { ok: true, posted: false, stoppedBeforePost: true, docNo, summary, log };
+    }
+
     // ---------- 5. Post (once) ----------
     step(`Posting ${docNo}`);
     const postBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
