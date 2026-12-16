@@ -836,6 +836,10 @@ def dump_form(w):
     return out
 
 
+LOOK_EXTRA = False   # set by run_pact for no-save runs only
+USED_UP_SEEN = []
+
+
 def link_info(w, dlg, out_dir, log):
     """Read Link Info by OCR, choose the FG stage + item. Returns the chosen stage and row."""
     R = dlg.rectangle()
@@ -948,6 +952,13 @@ def link_info(w, dlg, out_dir, log):
     shot = D.shot(os.path.join(out_dir, "3-link-info-fg-item-ticked.jpg"), R)
     log("FG stage %s, item %s ticked (screenshot %s)" % (stage, rows[0]["words"][0], shot))
     used = link_info_used_up(rows[0]["words"])
+    if used and LOOK_EXTRA:
+        # owner 2026-12-16 "i want add extra" / "Yes, find out": a no-save test run goes on past this stop to
+        # show what PACT does with an extra qty on a full batch (rate, Qty, lot window). A real save still stops.
+        USED_UP_SEEN.append(used)
+        log("LOOK: PACT already has %s of %s received (item %s); test run goes on, nothing is saved"
+            % (used[1], used[0], rows[0]["words"][0]))
+        used = None
     if used:
         # owner 2026-12-11: DASH-FG-170/173/174 went on to the rate step and stopped there with
         # "rate NaN" (PACT has no FG left on the batch) -> stop here, sooner and with the real reason.
@@ -3234,6 +3245,9 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
     res = {}
     w = None
     really = mode == "save"
+    global LOOK_EXTRA
+    LOOK_EXTRA = not really
+    del USED_UP_SEEN[:]
     if really and not ARMED:
         raise Stop("save mode without arm()")
     FAST = mode in ("check", "save") and not os.path.exists(FAST_OFF_FILE)
@@ -3288,7 +3302,9 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         if not li.get("accepted"):
             res.update(ok=True, status="dry", note="test mode: stopped before Link Info Add Rows; nothing saved")
             return res
-        if FAST:
+        if USED_UP_SEEN:
+            res["look_used_up"] = list(USED_UP_SEEN[0])
+        if FAST and not USED_UP_SEEN:   # full batch look: the old check path reads line 1 (rate) too
             pre = fast_fill(w, row, li, res, really, out_dir, log)
         else:
             nap(2.0)
