@@ -279,7 +279,7 @@ async function sukhnaFillStockInward(job) {
     const NO_RE = /STI-\d{2}-\d{2}\/\d+/i;
     const seen = (txt) => {
       const m = String(txt || '').match(/Saved as\s+(\S+)\s*\[\s*Posted\s*\]/i);
-      if (m) { if (!banner) banner = m[0].replace(/\s+/g, ' ').trim(); if (!savedNo) savedNo = m[1]; }
+      if (m) { if (!banner) { banner = m[0].replace(/\s+/g, ' ').trim(); savedNo = m[1]; } }   // the banner is PACT's own word: it wins over the reply sniff
     };
     const mo = new MutationObserver((muts) => { for (const mu of muts) { const t = mu.target; seen(t && t.nodeType === 3 ? t.nodeValue : ''); mu.addedNodes && mu.addedNodes.forEach((n) => seen(n.textContent)); } });
     mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
