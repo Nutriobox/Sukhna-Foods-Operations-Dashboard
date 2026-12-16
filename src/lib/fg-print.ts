@@ -189,7 +189,11 @@ export function buildPrintData(q: QueueRow, slip: RobotSlip, stickers: number | 
     if (slip.batch_alloc && slip.batch_alloc.replace(/\s+/g, " ").trim().toLowerCase() !== `batch ${q.batch}`) problems.push(`batch differs: challan Batch ${q.batch}, PACT ${slip.batch_alloc}`);
     const ld = lotDate(batchNo);
     if (batchNo && !ld) problems.push(`batch no ${batchNo} has no ddmmyy date in it`);
-    if (ld && ld !== mfgIso) problems.push(`batch no ${batchNo} is dated ${stickerDate(ld)}, but the manufacturing date is ${stickerDate(mfgIso)}`);
+    // Next-day entries (challan 15 Dec, posted 16 Dec): PACT dates the lot by the posting day. Allowed from the
+    // challan date up to the day it was posted (India time); any other lot date still blocks.
+    const postedMs = Date.parse(String(q.finished_at || ""));
+    const postedIso = Number.isFinite(postedMs) ? new Date(postedMs + 330 * 60000).toISOString().slice(0, 10) : mfgIso;
+    if (ld && ld !== mfgIso && !(ld > mfgIso && ld <= postedIso)) problems.push(`batch no ${batchNo} is dated ${stickerDate(ld)}, but the manufacturing date is ${stickerDate(mfgIso)}`);
   }
   if (!stickerDate(mfgIso)) problems.push("manufacturing (challan) date missing");
   const nwKey = [product.toUpperCase(), String(q.job_key || "").toUpperCase()].find((k) => k && s.net_weights[k]);

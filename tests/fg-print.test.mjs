@@ -74,6 +74,13 @@ test("name cut short by the robot: net weight from the job name", () => {
   assert.equal(d.ready, true);
 });
 
+test("next-day entry: lot dated the posting day prints, other dates do not", () => {
+  const r = row({ finished_at: "2026-12-12T05:58:00+00:00" });                     // challan 11 Dec, posted 12 Dec
+  assert.equal(P.buildPrintData(r, slip({ batch_no: "FN0668/12122601" }), null, S).ready, true);
+  assert.match(P.buildPrintData(r, slip({ batch_no: "FN0668/13122601" }), null, S).problems.join(), /is dated/);
+  assert.match(P.buildPrintData(r, slip({ batch_no: "FN0668/10122601" }), null, S).problems.join(), /is dated/);
+});
+
 test("net weight setting overrides the name", () => {
   const s = P.cleanSettings({ net_weights: { "pizza base 6 pkt": "6 x 150 Gms" } }).settings;
   const d = P.buildPrintData(row(), slip({ product: "Pizza Base 6 Pkt" }), null, s);
