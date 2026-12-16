@@ -1800,6 +1800,10 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
             out["after_lot_read"] = {"error": str(e)}
         log("lot window after Save & Add: %s" % json.dumps(out["after_lot_read"])[:1500])
         tick("watched Save & Add")
+    if row.get("really"):   # a real (armed) run: the lot is saved; the window is closed by its Save
+        out["lot_save"] = sp_save_lot(w, dlg, FD, D, want_lot, out_dir, log)
+        tick("lot saved")
+        return finish_fill(w, FD, D, row, plan, out, out_dir, log, tick)
     # closed WITHOUT saving: ONE click on the icon above Close, then wait. 16 Dec 09:30: a second click
     # at the same place (window already gone) landed on PACT's own screen and the draft tab was gone.
     lines = split_lines(D.ocr_rect(R))
@@ -1817,6 +1821,14 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         raise Stop("after the lot window closed, the Stock Secondary Packing draft tab is not open any more "
                    "(nothing was saved: no save button was pressed); stopped")
     tick("lot window closed")
+    return finish_fill(w, FD, D, row, plan, out, out_dir, log, tick)
+
+
+def finish_fill(w, FD, D, row, plan, out, out_dir, log, tick):
+    """After the lot window: Warehouse, Batch Allocation, one screen read of line 1. In a real run
+    anything not as wanted stops here, BEFORE Post (the lot record may already be saved)."""
+    if not any(t == "Stock Secondary Packing" for _, t, _ in D.screen_tabs(w)):
+        raise Stop("the Stock Secondary Packing draft tab is not open after the lot window; stopped before Post")
     out["warehouse"] = set_warehouse(w, FD, D, row, out_dir, log)
     tick("Warehouse")
     shown = (row1_from_ocr(D.ocr_rect(w.rectangle())).get("qty") or [None])[0]
@@ -1827,6 +1839,8 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     except Exception as e:
         out["batch_allocation"] = "not chosen: %s" % e
         log("Batch Allocation: %s" % e)
+        if row.get("really"):
+            raise Stop("Batch Allocation Batch %s not chosen (%s): stopped before Post" % (row["batch"], e))
     tick("Batch Allocation")
     D.shot(os.path.join(out_dir, "3f-draft-filled.jpg"), w.rectangle())
     got = row1_from_ocr(D.ocr_rect(w.rectangle()))   # one screen read (the UIA read took 135 s)
@@ -1834,7 +1848,147 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     out["head"] = {}
     tick("filled draft read")
     log("line after the test: %s; header %s" % (json.dumps((out["lines"] or [{}])[0]), json.dumps(out["head"])))
+    why = pre_post_problem_sp(out, plan)
+    out["pre_post_problem"] = why
+    if row.get("really") and why:
+        raise Stop("before Post: %s; NOT posted" % why)
     return out
+
+
+def post_step(w, FD, D, row, out_dir, log, tick):
+    """Narration "Entered by AI - <ref>" (as FG / WIP), then Post. A no-save run only finds the Post
+    button (nothing pressed); an armed run presses it once (FG's post_receipt: a confirm gets Yes once,
+    'Saved as SSP-26-27/NNNN' gets Ok) and must end with PACT's voucher number."""
+    out = {}
+    try:
+        FD.set_narration(w, row["ref"], out_dir, log)
+        out["narration"] = narration_text(row["ref"])
+    except Exception as e:
+        if row.get("really"):
+            raise Stop("narration not typed (%s): NOT posted" % e)
+        out["narration"] = "not typed: %s" % e
+    tick("narration")
+    try:
+        p = FD.post_receipt(w, out_dir, log, bool(row.get("really")), batch=int(row["batch"]))
+    except Exception as e:
+        if row.get("really"):
+            raise
+        out["post"] = "Post button not found: %s" % e
+        log("no-save: %s" % out["post"])
+        tick("Post located")
+        return out
+    out.update({k: p.get(k) for k in ("before", "post_at", "doc", "doc_range", "messages", "after") if k in p})
+    if row.get("really"):
+        WRITES_SP.append("post")
+        if not p.get("doc"):
+            raise Stop("POSTED? check PACT: no SSP voucher number read after Post")
+        log("POSTED: %s" % p["doc"])
+    tick("Post" if row.get("really") else "Post located (not pressed)")
+    return out
+
+
+def pre_post_problem_sp(out, plan):
+    """Pure, tested. A filled draft -> the reason it must NOT be posted, else None. Every part the
+    owner set must be read back as wanted (owner 2026-12-16: stop and show the reason)."""
+    cells = out.get("cells") or {}
+    for c in ("ManualBatch", "Qty"):
+        if not (cells.get(c) or {}).get("ok"):
+            v = cells.get(c) or {}
+            return "%s not read back as %s (screen shows %r)" % (c, plan.get(c), v.get("shown"))
+    if not out.get("lot_as_rule"):
+        return "the lot window did not show the FG receipt's Batch No %s" % plan.get("ManualBatch")
+    lot_dates = out.get("lot_dates") or {}
+    want = [plan.get("Mfg.Date"), plan.get("Exp.Date")]
+    if "shown by PACT" in lot_dates:
+        seen = " ".join(lot_dates["shown by PACT"])
+        dates_ok = all(d and d in seen for d in want)
+    else:
+        dates_ok = [lot_dates.get("Manufactury Date"), lot_dates.get("Expiry Date")] == want
+    if not dates_ok:
+        return "lot dates not %s / %s (lot window: %s)" % (want[0], want[1], lot_dates)
+    if not (out.get("warehouse") or {}).get("ok"):
+        return "Warehouse %s not set (%s)" % (WAREHOUSE, (out.get("warehouse") or {}).get("why") or "cell read differs")
+    if not str(out.get("batch_allocation") or "").endswith("chosen") or "not chosen" in str(out.get("batch_allocation")):
+        return "Batch Allocation %s" % (out.get("batch_allocation") or "not chosen")
+    q = ((out.get("lines") or [{}])[0] or {}).get("Qty")
+    if not cell_shows("Qty", q, plan.get("Qty")):
+        return "line 1 Qty reads %r, not %s" % (q, plan.get("Qty"))
+    return None
+
+
+def sp_save_lot(w, dlg, FD, D, lot, out_dir, log):
+    """Armed run only. The lot window after the dates (same steps as the FG robot's save_lot, with the
+    lot KNOWN: the FG receipt's Batch No, already in the greyed box from ManualBatch): nothing listed
+    yet -> Save & Add once -> exactly our lot listed -> its Quantity = Y of "Added: X of Y" -> the
+    window's Save -> closed. "Duplicate batch number" or anything else stops (never a new lot guessed)."""
+    st = FD.lot_read(dlg)
+    if st["rows"]:
+        raise Stop("lot window already lists %s; a person checks this batch (nothing saved)" % [r[0] for r in st["rows"]])
+    if not st["save_add"] or not st["save"]:
+        raise Stop("lot window: Save & Add / Save not read (nothing saved)")
+    FD.press(*st["save_add"], label="Save & Add")
+    WRITES_SP.append("lot " + lot)
+    log("Save & Add pressed for lot %s" % lot)
+    got = None
+    for _ in range(30):
+        FD.nap(0.5)
+        if not D.dialogs(w):
+            raise Stop("PACT closed the lot window by itself after Save & Add for %s: NOT posted, a person checks "
+                       "the draft" % lot)
+        if len(D.dialogs(w)) > 1:
+            FD.answer_message(w, log, out_dir, "3h-lot-saved-message.jpg")
+            continue
+        s2 = FD.lot_read(dlg)
+        if re.search(r"Duplicate\s*batch", s2["text"], re.I):
+            D.shot(os.path.join(out_dir, "3h-duplicate.jpg"), dlg.rectangle())
+            raise Stop("PACT says 'Duplicate batch number' for %s on Save & Add: no lot made, NOT posted "
+                       "(a new lot is never guessed)" % lot)
+        if s2["rows"]:
+            got = s2
+            break
+    listed = [r[0] for r in got["rows"]] if got else []
+    if len(listed) != 1 or not lot_box_shows(listed[0], lot):
+        raise Stop("after Save & Add the lot window lists %s, not only %s: NOT posted" % (listed or "nothing", lot))
+    counts = FD.lot_counts(dlg, got)
+    need = (counts or (None, None))[1]
+    if not need or need <= 0:
+        raise Stop("lot window: 'Added: Batch Numbers X of Y' not read: NOT posted")
+    qh = got["qty_header"]
+    qx, ry = qh["x"] + qh["w"] / 2, got["rows"][0][1]["y"] + got["rows"][0][1]["h"] / 2
+    done, now = False, None
+    for tries in (1, 2, 3):
+        D.click(qx, ry, double=(tries == 2)); time.sleep(0.5 * tries)
+        if tries == 3:
+            D.keys("{F2}"); time.sleep(0.3)
+        if tries == 1:
+            FD.paste("%g" % need)
+        else:
+            D.keys("^a" + "%g" % need)
+        time.sleep(0.2)
+        D.keys("{TAB}"); FD.nap(1.0)
+        now = FD.lot_counts(dlg)
+        log("lot Quantity try %d: %s" % (tries, now))
+        if now and now[0] == need and now[1] == need:
+            done = True
+            break
+    D.shot(os.path.join(out_dir, "3h-lot-qty-set.jpg"), dlg.rectangle())
+    if not done:
+        raise Stop("lot %s made but its Quantity is not %g (%s): NOT posted" % (lot, need, now))
+    st3 = FD.lot_read(dlg)
+    if not st3["save"]:
+        raise Stop("lot window: Save not read after the Quantity: NOT posted")
+    FD.press(*st3["save"], label="Save")
+    log("lot window Save pressed")
+    for _ in range(40):
+        FD.nap(0.5)
+        ds = D.dialogs(w)
+        if not ds:
+            break
+        if len(ds) > 1:
+            FD.answer_message(w, log, out_dir, "3h-lot-save-message.jpg")
+    if D.dialogs(w):
+        raise Stop("lot window still open after its Save: NOT posted")
+    return {"lot": lot, "qty": need, "saved": True}
 
 
 def left_open(w, D, title):
@@ -1868,6 +2022,13 @@ def run_pact(row, out_dir, log, line=False):
     import wip_desktop as W
     FD = fd(form)
     FD.PAST_LINK_INFO = bool(line)   # True only here: Add Rows / Ok of Link Info (no save), never a voucher button
+    if hasattr(FD, "ALLOWED"):
+        FD.ARMED = False
+        FD.ALLOWED.clear()
+    if row.get("really"):   # save_main only (SAVE_READY + arm file): one SSP voucher's buttons, counted
+        if not (SAVE_READY and os.path.exists(ARM_FILE)):
+            raise Stop("not armed: nothing saved")
+        FD.arm()
     D = FD.D
     res = {"form": form["title"], "timing": []}
     t0 = [time.time(), time.time()]
@@ -1945,8 +2106,11 @@ def run_pact(row, out_dir, log, line=False):
                 row["_row1_at"] = res["draft"].get("row1_at")
                 try:
                     res["fill"] = fill_draft(w, form_el, FD, D, row, res["draft"]["line"], out_dir, log, tick)
+                    res["post"] = post_step(w, FD, D, row, out_dir, log, tick)
                 finally:
                     res["writes"] = list(WRITES_SP)
+                if row.get("really"):
+                    return res
                 res.update(ok=all(v.get("ok") for v in res["fill"]["cells"].values()) and bool(res["fill"].get("lot_as_rule")),
                            status="checked",
                            note="job test step 3 (no save): job found, Link Info %s item %s, %s; line brought into a "
@@ -2094,6 +2258,48 @@ def finish_run(res, notes, out_dir):
     return 0 if res.get("ok") else 1
 
 
+def prepare_lot(js, row, res, log):
+    """The lot of a carton challan: the Batch No of the FG receipt of the product inside, from PACT's
+    BatchWise Stock Analysis as synced to inventory_snapshots (owner 2026-12-16). Sets row inside_lot
+    and lot_mfg; anything unclear stops (never a made-up lot)."""
+    from urllib.parse import quote
+    dm = DATE_IN_NAME.search(row["job_name"])
+    fg = js.sb("GET", "pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries&job_name=ilike.%s"
+               % quote("*%s*" % (dm.group(0) if dm else "no-date"), safe="")) or []
+    snap = js.sb("GET", "inventory_snapshots?select=synced_at,data&status=eq.ok&order=synced_at.desc&limit=1") or []
+    if not snap:
+        raise Stop("PACT BatchWise stock (inventory_snapshots) not readable: Batch No not known, stopped, nothing saved")
+    add_stock_lots(fg, snap[0].get("data") or [])
+    res["stock_synced_at"] = snap[0].get("synced_at")
+    log("PACT BatchWise stock as synced at %s: %d lines" % (snap[0].get("synced_at"), len(snap[0].get("data") or [])))
+    row["inside_lot"], hit, row["lot_mfg"] = inside_lot(row["job_name"], row["batch"], fg)
+    res["inside_lot"] = {"lot": row["inside_lot"], "mfg": row["lot_mfg"], "fg_job": hit.get("job_name"),
+                         "fg_code": hit.get("product_code"), "fg_docs": [e.get("doc") for e in hit.get("entries") or ()],
+                         "pact_stock": hit.get("stock")}
+    log("inside FG lot: %s (%s)" % (row["inside_lot"], json.dumps(res["inside_lot"])))
+
+
+def claim_row(js, row):
+    """pending -> processing, only while still pending (PATCH with status filter). Returns the row or None."""
+    got = js.sb("PATCH", "%s?id=eq.%d&status=eq.pending" % (QUEUE, int(row["id"])),
+                body={"status": "processing", "started_at": now_iso(), "attempts": int(row.get("attempts") or 0) + 1,
+                      "updated_at": now_iso()}, headers={"Prefer": "return=representation"}) or []
+    return got[0] if got else None
+
+
+def finish_row(js, row, status, note, doc=None, qty=None):
+    body = {"status": status, "note": str(note or "")[:900], "finished_at": now_iso(), "updated_at": now_iso()}
+    if doc:
+        body["pact_doc"] = doc
+    if qty is not None:
+        body["pact_qty"] = qty
+    js.sb("PATCH", "%s?id=eq.%d&status=eq.processing" % (QUEUE, int(row["id"])), body=body)
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def test_main(ref):
     """Test run (no save): nothing claimed, queue untouched, stops at Link Info (Close)."""
     out_dir, log, notes = new_run_dir(ref)
@@ -2109,20 +2315,7 @@ def test_main(ref):
                 t["challan_date"] = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5.5 * 3600))
             row = valid_row(job_test_row(ref, t, cache))
             if t.get("fill"):
-                from urllib.parse import quote
-                dm = DATE_IN_NAME.search(row["job_name"])
-                fg = js.sb("GET", "pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries&job_name=ilike.%s"
-                           % quote("*%s*" % (dm.group(0) if dm else "no-date"), safe="")) or []
-                snap = js.sb("GET", "inventory_snapshots?select=synced_at,data&status=eq.ok&order=synced_at.desc&limit=1") or []
-                if not snap:
-                    raise Stop("PACT BatchWise stock (inventory_snapshots) not readable: Batch No not known, stopped, nothing saved")
-                add_stock_lots(fg, snap[0].get("data") or [])
-                res["stock_synced_at"] = snap[0].get("synced_at")
-                log("PACT BatchWise stock as synced at %s: %d lines" % (snap[0].get("synced_at"), len(snap[0].get("data") or [])))
-                row["inside_lot"], hit, row["lot_mfg"] = inside_lot(row["job_name"], row["batch"], fg)
-                res["inside_lot"] = {"lot": row["inside_lot"], "mfg": row["lot_mfg"], "fg_job": hit.get("job_name"), "fg_code": hit.get("product_code"),
-                                     "fg_docs": [e.get("doc") for e in hit.get("entries") or ()], "pact_stock": hit.get("stock")}
-                log("inside FG lot: %s (%s)" % (row["inside_lot"], json.dumps(res["inside_lot"])))
+                prepare_lot(js, row, res, log)
             res.update(run_pact(row, out_dir, log, line=True) if t["line"] else run_pact(row, out_dir, log))
         else:
             row = valid_row(load_row(js, ref))
@@ -2145,19 +2338,63 @@ def test_main(ref):
 
 
 def save_main(ref):
-    """Real run. Locked until the save steps are built: nothing is claimed, the queue row stays as it is."""
+    """Real run (armed only): pending -> processing (claim) -> lot from the FG receipt -> filled draft ->
+    lot Save & Add / Save -> Post -> done with PACT's SSP number, or failed with the reason
+    ("POSTED? check PACT" once anything was written). Locked while SAVE_READY is False or the arm
+    file is missing: then nothing is claimed and the row stays as it is."""
     out_dir, log, notes = new_run_dir(ref)
     res = {"ok": False, "mode": "save", "saved": False, "ref": ref, "writes": []}
+    js, held = None, None
     try:
         valid_ref(ref)
         if job_test(ref):
             raise Stop("%s is a job-test ref: it is never saved (nothing done)" % ref)
-        why = save_refusal(SAVE_READY, os.path.exists(ARM_FILE), None)
-        res["not_ready"] = why == NOT_READY
-        raise Stop(why or NOT_READY)
+        why = save_refusal(SAVE_READY, os.path.exists(ARM_FILE), "pending")
+        if why:   # locked: nothing read, nothing claimed
+            res["not_ready"] = why == NOT_READY
+            raise Stop(why)
+        js = queue()
+        row = load_row(js, ref)
+        why = save_refusal(SAVE_READY, os.path.exists(ARM_FILE), row.get("status"))
+        if why:
+            res["not_ready"] = why == NOT_READY
+            raise Stop(why)
+        if row.get("pact_doc"):
+            raise Stop("queue row %s already has PACT doc %s (nothing done)" % (ref, row["pact_doc"]))
+        valid_row(row)
+        held = claim_row(js, row)
+        if not held:
+            raise Stop("queue row %s was taken by someone else (nothing done)" % ref)
+        log("claimed %s: %s batch %s qty %s" % (ref, held.get("job_name"), held.get("batch"), held.get("qty")))
+        held.update(fill=True, really=True, challan_date=str(held["production_date"])[:10])
+        prepare_lot(js, held, res, log)
+        WRITES_SP.clear()
+        res.update(run_pact(held, out_dir, log, line=True))
+        doc = (res.get("post") or {}).get("doc")
+        if not doc:
+            raise Stop("POSTED? check PACT: no SSP voucher number read after Post")
+        res.update(ok=True, saved=True, doc=doc, status="done",
+                   note="saved as %s (desktop robot), lot %s" % (doc, held.get("inside_lot")))
+        finish_row(js, held, "done", res["note"], doc, float(held["qty"]))
     except Stop as e:
+        res.update(getattr(e, "res", {}) or {})
         res["error"] = str(e)
-        log(str(e))
+        log("stopped: %s" % e)
+    except Exception:
+        res["error"] = traceback.format_exc().strip().splitlines()[-1]
+        log(traceback.format_exc())
+    res["writes"] = list(WRITES_SP)
+    if held and not res.get("ok"):
+        note = res.get("error") or "stopped"
+        if WRITES_SP and not note.startswith("POSTED?"):
+            note = "POSTED? check PACT (written: %s): %s" % (", ".join(WRITES_SP), note)
+        try:
+            finish_row(js, held, "failed", note)
+        except Exception as e:
+            log("queue finish failed: %s" % e)
+    if js is not None:
+        res["log"] = notes[-60:]
+        upload_run(js, ref, res, out_dir, log)
     return finish_run(res, notes, out_dir)
 
 

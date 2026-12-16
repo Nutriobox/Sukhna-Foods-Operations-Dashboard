@@ -1391,6 +1391,19 @@ class FillRules(unittest.TestCase):
             S.SEARCH_WAIT = saved[1]
             S.SEARCH_RECT[:] = saved[2]
 
+    def test_pre_post(self):
+        plan = {"Qty": "2", "ManualBatch": "FNO840/07122601", "Mfg.Date": "07/12/2026", "Exp.Date": "06/12/2027"}
+        good = {"cells": {"ManualBatch": {"ok": True}, "Qty": {"ok": True}}, "lot_as_rule": True,
+                "lot_dates": {"Manufactury Date": "07/12/2026", "Expiry Date": "06/12/2027"},
+                "warehouse": {"ok": True}, "batch_allocation": "Batch 1 chosen", "lines": [{"Qty": "2.0000"}]}
+        self.assertIsNone(S.pre_post_problem_sp(good, plan))
+        for k, v, word in (("lot_as_rule", False, "Batch No"), ("warehouse", {"ok": False}, "Warehouse"),
+                           ("batch_allocation", "not chosen: x", "Batch Allocation"), ("lines", [{"Qty": "3"}], "Qty"),
+                           ("lot_dates", {"Manufactury Date": "16/12/2026", "Expiry Date": "15/12/2027"}, "dates"),
+                           ("cells", {"ManualBatch": {"ok": False, "shown": "x"}, "Qty": {"ok": True}}, "ManualBatch")):
+            self.assertIn(word, S.pre_post_problem_sp(dict(good, **{k: v}), plan))
+        self.assertIsNone(S.pre_post_problem_sp(dict(good, lot_dates={"shown by PACT": ["07/12/2026", "06/12/2027"]}), plan))
+
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]
         self.assertEqual(S.warehouse_hit(lines)["text"], "Ante cold room warehouse")
