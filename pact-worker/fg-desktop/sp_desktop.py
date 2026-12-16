@@ -454,7 +454,7 @@ def draft_note(draft):
 # (a save run refuses to start without it).
 SP_EXPIRY_DAYS = 364
 WRITES_SP = []   # what a watched test wrote in PACT (step 4 only)
-WAREHOUSE = "Ante cold room"   # owner 2026-12-16 (PACT name starts so: "Ante cold room w..." on SSP 4514)
+WAREHOUSE = "Ante cold room warehouse"   # exact PACT name (BatchWise stock report); owner 2026-12-16 (PACT name starts so: "Ante cold room w..." on SSP 4514)
 
 
 def sp_lot(alias, iso_date, batch):
@@ -540,8 +540,41 @@ def inside_lot(carton_job, batch, fg_rows):
     if len(lots) != 1:
         raise Stop("Batch No of the FG receipt of %s (%s, %s, batch %s) %s: no lot typed, stopped, nothing saved"
                    % (code, hit.get("product_name") or "", docs, batch,
-                      "is not known to the robot" if not lots else "is not one: %s" % ", ".join(lots)))
-    return lots[0], hit, "%s-%s-%s" % (m.group(3), m.group(2), m.group(1))
+                      "is not in PACT's BatchWise stock (not synced yet, or none left)" if not lots
+                      else "is not one: %s" % ", ".join(lots)))
+    mfgs = {stock_date(x.get("mfg")) for x in hit.get("stock") or () if str(x.get("batch") or "").strip() == lots[0]}
+    mfgs.discard(None)
+    if len(mfgs) > 1:
+        raise Stop("FG receipt Batch No %s has more than one Mfg date in PACT (%s): stopped, nothing saved" % (lots[0], sorted(mfgs)))
+    return lots[0], hit, (mfgs.pop() if mfgs else "%s-%s-%s" % (m.group(3), m.group(2), m.group(1)))
+
+
+MON = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
+
+
+def stock_date(t):
+    """Pure, tested. BatchWise stock dates "07/Dec/2026" (or 07/12/2026) -> "2026-12-07", else None."""
+    m = re.match(r"^\s*(\d{1,2})[/-]([A-Za-z]{3}|\d{1,2})[/-](\d{4})", str(t or ""))
+    if not m:
+        return None
+    mo = MON.get(m.group(2).lower()) if m.group(2).isalpha() else int(m.group(2))
+    return "%s-%02d-%02d" % (m.group(3), mo, int(m.group(1))) if mo else None
+
+
+def add_stock_lots(fg_rows, stock):
+    """Pure, tested. The real Batch No of each FG receipt from PACT's BatchWise Stock Analysis
+    (inventory_snapshots, synced from PACT): stock lines of the same product AND the same FGRN voucher.
+    Owner 2026-12-16: the lot is never made up, so a receipt without such a line gets no lot."""
+    by = {}
+    for x in stock or ():
+        k = (str(x.get("code") or "").strip().upper(), str(x.get("doc") or "").strip().upper())
+        by.setdefault(k, []).append(x)
+    for r in fg_rows or ():
+        code = str(r.get("product_code") or "").strip().upper()
+        hits = [x for e in r.get("entries") or () for x in by.get((code, str(e.get("doc") or "").strip().upper()), ())]
+        r["lots"] = sorted({str(x.get("batch") or "").strip() for x in hits} - {"", "-", "\u2014"})
+        r["stock"] = [{k: x.get(k) for k in ("batch", "doc", "mfg", "exp", "warehouse")} for x in hits][:6]
+    return fg_rows
 
 
 def _num(s):
@@ -2022,9 +2055,15 @@ def test_main(ref):
                 dm = DATE_IN_NAME.search(row["job_name"])
                 fg = js.sb("GET", "pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries&job_name=ilike.%s"
                            % quote("*%s*" % (dm.group(0) if dm else "no-date"), safe="")) or []
+                snap = js.sb("GET", "inventory_snapshots?select=synced_at,data&status=eq.ok&order=synced_at.desc&limit=1") or []
+                if not snap:
+                    raise Stop("PACT BatchWise stock (inventory_snapshots) not readable: Batch No not known, stopped, nothing saved")
+                add_stock_lots(fg, snap[0].get("data") or [])
+                res["stock_synced_at"] = snap[0].get("synced_at")
+                log("PACT BatchWise stock as synced at %s: %d lines" % (snap[0].get("synced_at"), len(snap[0].get("data") or [])))
                 row["inside_lot"], hit, row["lot_mfg"] = inside_lot(row["job_name"], row["batch"], fg)
                 res["inside_lot"] = {"lot": row["inside_lot"], "mfg": row["lot_mfg"], "fg_job": hit.get("job_name"), "fg_code": hit.get("product_code"),
-                                     "fg_docs": [e.get("doc") for e in hit.get("entries") or ()]}
+                                     "fg_docs": [e.get("doc") for e in hit.get("entries") or ()], "pact_stock": hit.get("stock")}
                 log("inside FG lot: %s (%s)" % (row["inside_lot"], json.dumps(res["inside_lot"])))
             res.update(run_pact(row, out_dir, log, line=True) if t["line"] else run_pact(row, out_dir, log))
         else:

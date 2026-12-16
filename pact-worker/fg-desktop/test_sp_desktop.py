@@ -1238,7 +1238,7 @@ class FillRules(unittest.TestCase):
         row = dict(self.ROW, inside_lot="FNO840/07122601.", lot_mfg="2026-12-07")
         self.assertEqual(S.sp_fill_plan(self.LINE, row), [
             ("Qty", "2"), ("ManualBatch", "FNO840/07122601."), ("Mfg.Date", "07/12/2026"), ("Exp.Date", "06/12/2027"),
-            ("Warehouse", "Ante cold room")])
+            ("Warehouse", "Ante cold room warehouse")])
         with self.assertRaises(S.Stop):                     # more than PACT's balance on the line
             S.sp_fill_plan(self.LINE, dict(row, qty=26))
         with self.assertRaises(S.Stop):                     # not the job's line (no alias code)
@@ -1277,7 +1277,7 @@ class FillRules(unittest.TestCase):
         self.assertEqual((lot, mfg), ("FNO840/07122601.", "2026-12-07"))   # exactly as the FG receipt has it
         with self.assertRaises(S.Stop) as e:
             S.inside_lot(carton, 2, fg)          # FG receipt found but its Batch No not known: never made up
-        self.assertIn("not known", str(e.exception))
+        self.assertIn("not in PACT", str(e.exception))
         two = [dict(r1, lots=["FNO840/07122601.", "FNO840/07122602."])]
         with self.assertRaises(S.Stop):
             S.inside_lot(carton, 1, two)         # two Batch Nos: not guessed
@@ -1288,6 +1288,24 @@ class FillRules(unittest.TestCase):
         other = fg + [{"job_name": "PANEER BHURJI SAMOSA - APNI MANDI 07-12-2026 x", "batch_no": 1, "product_code": "FGO841", "lots": ["Y"]}]
         with self.assertRaises(S.Stop):
             S.inside_lot(carton, 1, other)       # two different FG products
+
+    def test_stock_lots(self):
+        carton = "PANEER BHURJI SAMOSA APNI MANDI ( 300 GMS 12 CARTON) 25 CARTON SECONDRY 07-12-2026"
+        fg = [{"job_name": "PANEER BHURJI SAMOSA - APNI MANDI  07-12-2026 5-batch", "batch_no": 1, "product_code": "FGO840",
+               "entries": [{"doc": "FGRN-26-27/8366"}]}]
+        stock = [{"code": "FGO840", "batch": "FNO840/07122601", "doc": "FGRN-26-27/8366", "mfg": "07/Dec/2026", "exp": "06/Dec/2027",
+                  "warehouse": "Ante cold room warehouse"},
+                 {"code": "FGO840", "batch": "FNO840/01122601", "doc": "FGRN-26-27/8001"},          # another receipt
+                 {"code": "FGO841", "batch": "ZZ", "doc": "FGRN-26-27/8366"}]                        # another product
+        S.add_stock_lots(fg, stock)
+        self.assertEqual(fg[0]["lots"], ["FNO840/07122601"])
+        self.assertEqual(S.inside_lot(carton, 1, fg)[::2], ("FNO840/07122601", "2026-12-07"))
+        self.assertEqual(S.stock_date("06/Dec/2027"), "2027-12-06")
+        self.assertIsNone(S.stock_date("-"))
+        S.add_stock_lots(fg, stock[1:])                     # receipt not in the stock report: no lot, stop
+        with self.assertRaises(S.Stop) as e:
+            S.inside_lot(carton, 1, fg)
+        self.assertIn("BatchWise", str(e.exception))
 
     def test_no_lot_no_plan(self):
         with self.assertRaises(S.Stop):
