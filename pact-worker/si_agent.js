@@ -163,29 +163,48 @@ async function openPactTab(slot = 0) {
   return { browser, page };
 }
 
-// Uses the PACT login remembered in the PACT Chrome window. Never types a password.
+// Logs in to PACT in this window. PACT keeps each login per window: its "Remember me" fills the
+// user + password, then we press Log in. If nothing is remembered, PACT_USER / PACT_PASSWORD from
+// this PC's .env are typed. The page is read directly every 0.5 s (no Playwright locators: PACT's
+// login page has more than one user box, which made a strict locator fail at once on 16 Dec).
 async function loginRemembered(page) {
   await page.goto(PACT_URL, { waitUntil: 'domcontentloaded', timeout: 60000 });
-  const ready = page.locator('.PACTTabItemTitle').first();
-  const user = page.locator('#txtUserName');
-  const first = await Promise.race([
-    ready.waitFor({ state: 'visible', timeout: 45000 }).then(() => 'home'),
-    user.waitFor({ state: 'visible', timeout: 45000 }).then(() => 'form'),
-  ]).catch(() => 'none');
-  if (first === 'home') return;
-  if (first !== 'form') throw new Error('PACT did not open (no login page, no home page)');
-  await page.waitForTimeout(1500);   // Chrome / PACT fill the remembered login
-  if (!(await user.inputValue().catch(() => '')).trim()) {
-    // Not remembered in this window: use the PACT login kept in this PC's .env (PACT_USER / PACT_PASSWORD).
-    const u = process.env.PACT_USER, pw = process.env.PACT_PASSWORD || process.env.PACT_PASS;
-    if (!u || !pw) throw new Error('PACT is not logged in in the Stock Inward Chrome window, and PACT_USER / PACT_PASSWORD are not in the .env: log in there once with Remember me');
-    await user.fill(u);
-    await page.locator('#txtPassword').fill(pw);
+  const state = () => page.evaluate(() => {
+    const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+    const u = [...document.querySelectorAll('#txtUserName')].find(vis);
+    const p = [...document.querySelectorAll('#txtPassword')].find(vis);
+    return {
+      ready: [...document.querySelectorAll('.PACTTabItemTitle')].some(vis),
+      login: !!u || /#\/login/i.test(location.hash),
+      user: !!(u && u.value.trim()), pass: !!(p && p.value),
+    };
+  }).catch(() => null);
+  const t0 = Date.now();
+  let pressed = 0, typed = false;
+  for (;;) {
+    await page.waitForTimeout(500);
+    const st = await state();
+    if (st && st.ready && !st.login) { await page.waitForTimeout(1200); return; }
+    const since = Date.now() - t0;
+    if (st && st.login && since > 1500) {
+      if (!(st.user && st.pass) && !typed && since > 4000) {
+        const u = process.env.PACT_USER, pw = process.env.PACT_PASSWORD || process.env.PACT_PASS;
+        if (!u || !pw) throw new Error('PACT is not logged in in the Stock Inward Chrome window: open it (start-si-chrome.bat), log in once with Remember me ticked, then press Retry');
+        await page.locator('#txtUserName:visible').first().fill(u);
+        await page.locator('#txtPassword:visible').first().fill(pw);
+        typed = true;
+        continue;
+      }
+      if ((st.user && st.pass) && pressed < 3 && since > 1500 + pressed * 6000) {
+        pressed++;
+        await page.evaluate(() => {
+          const b = [...document.querySelectorAll('button')].find((x) => /^\s*log\s*in\s*$/i.test(x.innerText || '') && x.getBoundingClientRect().width > 0);
+          if (b) b.click();
+        }).catch(() => {});
+      }
+    }
+    if (since > 60000) throw new Error(st && st.login ? 'PACT login did not go through within 60 s (check the user / password, or log in once in the Stock Inward Chrome window)' : 'PACT did not load within 60 s');
   }
-  const btn = page.getByRole('button', { name: /^(Log in|Select)$/ }).first();
-  await btn.click();
-  await ready.waitFor({ state: 'visible', timeout: 45000 }).catch(() => { throw new Error('PACT login with the remembered password did not reach the home page'); });
-  await page.waitForTimeout(1500);
 }
 
 // ---------------------------------------------------------------- one bill
