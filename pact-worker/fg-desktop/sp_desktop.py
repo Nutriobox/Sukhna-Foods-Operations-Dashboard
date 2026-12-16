@@ -540,6 +540,12 @@ def batch_box_label(lines):
     return min(c, key=lambda l: l["y"]) if c else None
 
 
+def lot_seen(text, want):
+    """Pure, tested. Does a screen read of the Batch Number box show the lot no? (O/0, I/1 alike.)"""
+    look = lambda t: re.sub(r"[\s.]+", "", str(t or "").upper().translate(str.maketrans("O0IL|", "00111")))
+    return bool(text) and bool(want) and look(want) in look(text)
+
+
 def lot_dates_open(lines):
     """Pure, tested. True when the lot window shows its date BOX labels ("Manufactury Date"), not
     only the grid's cut header "Manufactu..." (seen 2026-12-16: Add Batch folded)."""
@@ -1356,7 +1362,7 @@ def alias_from_clip(text, ocr_alias):
 def exact_alias(w, form_el, FD, D, row, log):
     """Line 1's Product Alias Code exactly: the cell clicked (its place from the screen read), Ctrl+C,
     clipboard read. Else UIA of that one cell. Read only."""
-    at = (row.get("_row1_at") or {}).get("alias")
+    at = None   # Ctrl+C on the cell gave nothing (16 Dec); the one-cell UIA read below is exact
     if at:
         clip_empty()   # emptied first (no key pressed), so an old text is never taken
         D.click(at[1], at[2]); FD.nap(0.3)
@@ -1461,25 +1467,40 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         bx, by = box["x"], box["y"] + box["h"]
         near = [l["text"] for l in lines if bx - 6 <= l["x"] <= bx + 500 and by - 2 <= l["y"] <= by + 26]
         if not any(FD.lot_norm(t) for t in near):
-            D.click(bx + 120, by + 12); FD.nap(0.3)
-            FD.paste(want_lot); time.sleep(0.2)
-            D.keys("{TAB}"); FD.nap(0.6)
+            for attempt in (1, 2):
+                D.click(bx + 120, by + 12); FD.nap(0.3)
+                if attempt == 1:
+                    FD.paste(want_lot); time.sleep(0.2)
+                else:   # 16 Dec 09:43: the paste did not show; typed one key at a time (FG date step's try 2)
+                    D.keys("^a"); D.keys("{DEL}"); time.sleep(0.2)
+                    for ch in want_lot:
+                        D.keys(ch); time.sleep(0.08)
+                D.keys("{TAB}"); FD.nap(0.6)
+                strip = " ".join(l["text"] for l in D.ocr(int(bx) - 4, int(by) + 1, int(bx) + 700, int(by) + 26, scale=3))
+                ok = lot_seen(strip, want_lot)
+                D.shot(os.path.join(out_dir, "3e2-lot-no-try%d.jpg" % attempt), R)
+                log("lot window Batch Number %s %s (try %d), shows %r" % ("pasted" if attempt == 1 else "typed", want_lot, attempt, strip))
+                if ok:
+                    break
             out["lot_typed"] = want_lot
-            D.shot(os.path.join(out_dir, "3e2-lot-no-pasted.jpg"), R)
-            log("lot window: Batch Number box was empty; pasted %s (FG rule)" % want_lot)
-            tick("lot no pasted")
+            out["proposed_lot"] = strip if ok else None
+            out["lot_as_rule"] = ok
+            tick("lot no entered" if ok else "lot no NOT taken by the box")
     else:
         log("lot window: 'Batch Number *' box label not read")
-    try:
-        st = FD.save_lot(w, dlg, float(plan["Qty"]), out_dir, log, really=False)
+    st = {}
+    try:   # one screen read of the window: counts "Added X of Y", Save & Add / Save located (never pressed)
+        st = FD.lot_read(dlg)
+        out["lot_read"] = {"counts": st.get("counts"), "rows": [r[0] for r in st.get("rows") or ()],
+                           "save_add_at": st.get("save_add"), "save_at": st.get("save")}
     except FD.Stop as e:
-        st = {"stopped": str(e)}
-    out["lot_read"] = {k: v for k, v in st.items() if k in ("lot_no", "rows_before", "counts_before", "save_add_at", "save_at", "stopped")}
-    got = (st.get("lot_no") or [None])[0] if isinstance(st.get("lot_no"), list) else st.get("lot_no")
-    out["proposed_lot"] = got
-    look = lambda t: re.sub(r"\s+", "", str(t or "").upper().translate(str.maketrans("O0IL|", "00111")))
-    out["lot_as_rule"] = bool(got) and look(got) == look(want_lot)   # screen read: O and 0 look alike
-    log("lot no PACT proposes %r, FG rule gives %s: %s" % (got, want_lot, "same" if out["lot_as_rule"] else "DIFFERENT"))
+        out["lot_read"] = {"stopped": str(e)}
+    if "proposed_lot" not in out:   # PACT filled the box itself (as on the FG receipt)
+        got = (st.get("box_lots") or [None])[0] if isinstance(out["lot_read"], dict) and "stopped" not in out["lot_read"] else None
+        out["proposed_lot"] = got
+        out["lot_as_rule"] = lot_seen(got, want_lot)
+    log("lot window: %s; lot no %r vs FG rule %s: %s" % (json.dumps(out["lot_read"]), out.get("proposed_lot"), want_lot,
+        "same" if out["lot_as_rule"] else "DIFFERENT"))
     tick("lot window read back (nothing pressed)")
     # closed WITHOUT saving: ONE click on the icon above Close, then wait. 16 Dec 09:30: a second click
     # at the same place (window already gone) landed on PACT's own screen and the draft tab was gone.
@@ -1508,8 +1529,9 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         log("Batch Allocation: %s" % e)
     tick("Batch Allocation")
     D.shot(os.path.join(out_dir, "3f-draft-filled.jpg"), w.rectangle())
-    out["lines"] = grid_lines(form_el, w, FD, D, log)
-    out["head"] = head_read(form_el, log)
+    got = row1_from_ocr(D.ocr_rect(w.rectangle()))   # one screen read (the UIA read took 135 s)
+    out["lines"] = [{"Qty": (got.get("qty") or [None])[0]}]
+    out["head"] = {}
     tick("filled draft read")
     log("line after the test: %s; header %s" % (json.dumps((out["lines"] or [{}])[0]), json.dumps(out["head"])))
     return out

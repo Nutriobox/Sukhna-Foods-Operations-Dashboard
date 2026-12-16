@@ -1258,6 +1258,11 @@ class FillRules(unittest.TestCase):
         self.assertFalse(S.lot_dates_open(folded))                # only the grid's cut header
         self.assertTrue(S.lot_dates_open(folded + [{"text": "Manufactury Date"}]))
 
+    def test_lot_seen(self):
+        self.assertTrue(S.lot_seen("FN01233/16122601", "FNO1233/16122601"))
+        self.assertFalse(S.lot_seen(".", "FNO1233/16122601"))
+        self.assertFalse(S.lot_seen(None, "FNO1233/16122601"))
+
     def test_split_lines(self):
         W = lambda t, x, w=40: {"text": t, "x": x, "y": 9, "w": w, "h": 10}
         one = [{"text": "Batch Number * Manufactury Date *", "x": 17, "y": 9, "w": 900, "h": 10,
