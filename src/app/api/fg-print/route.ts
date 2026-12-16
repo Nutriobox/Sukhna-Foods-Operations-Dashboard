@@ -100,8 +100,16 @@ export async function GET(req: Request) {
       const lease = await takeLease(pc);
       if (!lease.mine) return json({ ok: true, standby: true, active_pc: lease.active, active_seen_s: lease.ago_s, jobs: [] });
       const s = await loadSettings();
-      const jobs = await rows<Job>(`${JOBS}?select=*&status=eq.pending&order=entry_id.asc&limit=20`);
-      if (!jobs) return json({ ok: false, error: "no_table" });
+      // 16 Dec 2026 (DASH-FG-335/342 never printed): the 20 oldest pending jobs were challans that never
+      // posted (failed in PACT), so newer posted ones were never handed out. Only posted challans count now.
+      const pend = await rows<Job>(`${JOBS}?select=*&status=eq.pending&order=entry_id.asc&limit=500`);
+      if (!pend) return json({ ok: false, error: "no_table" });
+      const ids = pend.map((j) => j.entry_id).filter((n) => Number.isInteger(n));
+      const done = ids.length
+        ? new Set(((await rows<{ entry_id: number }>(`${FG_QUEUE}?select=entry_id&status=eq.done&entry_id=in.(${ids.join(",")})`)) || [])
+            .map((r) => r.entry_id))
+        : new Set<number>();
+      const jobs = pend.filter((j) => done.has(j.entry_id)).slice(0, 20);
       const out = [];
       for (const j of jobs) {
         // The report is read BEFORE the print data: uploaded between the two reads, it looked present here but
