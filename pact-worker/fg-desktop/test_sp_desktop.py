@@ -462,12 +462,12 @@ class JobTest(unittest.TestCase):
     """A test on the PACT job itself (no challan): the ref, the row it walks, what is read from the draft."""
 
     def test_ref(self):
-        self.assertEqual(S.job_test(JOB_REF), {"job_code": "A003770", "batch": 1, "qty": 1, "line": True, "fill": False, "save_add": False})
+        self.assertEqual(S.job_test(JOB_REF), {"job_code": "A003770", "batch": 1, "qty": 1, "line": True, "fill": False, "save_add": False, "watched_post": False})
         self.assertEqual(S.job_test("DASH-SP-93003770010001")["fill"], True)      # step 3: draft filled, no save
         self.assertTrue(S.job_test("DASH-SP-93003770010001")["line"])
         self.assertEqual(S.job_test_ref("A003770", 1, 2, fill=True), "DASH-SP-93003770010002")
         self.assertFalse(S.job_test("DASH-SP-91003770010001")["line"])            # step 1: the walk only
-        for ref in ("DASH-SP-215", "DASH-SP-9200377001000", "DASH-SP-920037700100011", "DASH-SP-95003770010001",
+        for ref in ("DASH-SP-215", "DASH-SP-9200377001000", "DASH-SP-920037700100011", "DASH-SP-96003770010001",
                     "DASH-FG-92003770010001", "DASH-WIP-92003770010001", "", None):
             self.assertIsNone(S.job_test(ref), ref)                               # a challan ref is never a job test
         for bad in ("DASH-SP-92003770000001", "DASH-SP-92003770010000"):          # batch 0, quantity 0
@@ -1258,6 +1258,13 @@ class FillRules(unittest.TestCase):
         folded = [{"text": "Add Batch"}, {"text": "Batch Number Manufactu... Expiry Date Quantity"}]
         self.assertFalse(S.lot_dates_open(folded))                # only the grid's cut header
         self.assertTrue(S.lot_dates_open(folded + [{"text": "Manufactury Date"}]))
+
+    def test_step5_watched_voucher_only_a003770(self):
+        t = S.job_test("DASH-SP-95003770010002")
+        self.assertTrue(t["watched_post"] and t["fill"] and t["line"])
+        for bad in ("DASH-SP-95003770010003", "DASH-SP-95003870010001"):
+            with self.assertRaises(S.Stop):
+                S.job_test(bad)
 
     def test_step4_only_watched_job(self):
         t = S.job_test("DASH-SP-94003770010002")

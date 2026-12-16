@@ -192,7 +192,7 @@ def report_path(ref, stamp):
 
 
 # ---------------------------------------------------------------- job test (no challan): pure helpers (tested)
-JOB_TEST_RE = re.compile(r"^DASH-SP-9([1234])(\d{6})(\d{2})(\d{4})$")
+JOB_TEST_RE = re.compile(r"^DASH-SP-9([12345])(\d{6})(\d{2})(\d{4})$")
 JOB_CACHE = "pact_jobs_cache"
 SSP_FORM = "ssp"   # the only screen a job test's step 2 (line into a draft) runs on
 
@@ -206,11 +206,11 @@ def job_test(ref):
     batch, qty = int(m.group(3)), int(m.group(4))
     if not (1 <= batch <= 99 and 1 <= qty <= 9999):
         raise Stop("job test ref %r: bad batch or quantity; nothing done" % ref)
-    if m.group(1) == "4" and not (m.group(2) == "003770" and qty <= 2):
+    if m.group(1) in "45" and not (m.group(2) == "003770" and qty <= 2):
         raise Stop("job test step 4 (one watched Save & Add) is allowed only on job A003770 with at most 2 cartons "
                    "(owner 2026-12-16); nothing done")
-    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) in "234",
-            "fill": m.group(1) in "34", "save_add": m.group(1) == "4"}
+    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) in "2345",
+            "fill": m.group(1) in "345", "save_add": m.group(1) == "4", "watched_post": m.group(1) == "5"}
 
 
 def job_test_ref(job_code, batch, qty, line=True, fill=False):
@@ -233,7 +233,7 @@ def job_test_row(ref, t, cache_rows):
     return {"ref": ref, "kind": "sp", "job_name": str(rows[0]["name"]).strip(), "batch": t["batch"],
             "qty": t["qty"], "production_date": str(rows[0].get("production_date") or ""), "job_test": True,
             "challan_date": t.get("challan_date") or "", "fill": bool(t.get("fill")),
-            "save_add": bool(t.get("save_add"))}
+            "save_add": bool(t.get("save_add")), "watched_post": bool(t.get("watched_post"))}
 
 
 def _one_line(s):
@@ -497,6 +497,10 @@ def draft_note(draft):
 # Warehouse: the owner names it; until then WAREHOUSE is "" and the field is left as PACT has it
 # (a save run refuses to start without it).
 SP_EXPIRY_DAYS = 364
+# Owner 2026-12-16 "Yes, I'll watch now": ONE real Stock Secondary Packing voucher on job A003770 (<= 2 cartons),
+# with the owner watching, as job test step 5 (DASH-SP-95003770BBQQQQ). The queue stays locked (SAVE_READY False,
+# no arm file). After it ran (posted or not, once anything was pressed) this file is left so it never runs again.
+WATCHED_ONCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "SP_WATCHED_VOUCHER_DONE")
 WRITES_SP = []   # what a watched test wrote in PACT (step 4 only)
 WAREHOUSE = "Ante cold room warehouse"   # exact PACT name (BatchWise stock report); owner 2026-12-16 (PACT name starts so: "Ante cold room w..." on SSP 4514)
 
@@ -1883,6 +1887,13 @@ def post_step(w, FD, D, row, out_dir, log, tick):
         if not p.get("doc"):
             raise Stop("POSTED? check PACT: no SSP voucher number read after Post")
         log("POSTED: %s" % p["doc"])
+        try:   # read only: which sticker buttons PACT shows now (the SSP has no plain Barcode button)
+            R = w.rectangle()
+            D.shot(os.path.join(out_dir, "13-after-post-toolbar.jpg"), (R.left, R.top, R.right, R.top + 260))
+            out["toolbar_after_post"] = [l["text"] for l in D.ocr(R.left, R.top, R.right, R.top + 260)][:60]
+            log("toolbar after Post: %s" % out["toolbar_after_post"])
+        except Exception as e:
+            log("toolbar read: %s" % e)
     tick("Post" if row.get("really") else "Post located (not pressed)")
     return out
 
@@ -2025,8 +2036,8 @@ def run_pact(row, out_dir, log, line=False):
     if hasattr(FD, "ALLOWED"):
         FD.ARMED = False
         FD.ALLOWED.clear()
-    if row.get("really"):   # save_main only (SAVE_READY + arm file): one SSP voucher's buttons, counted
-        if not (SAVE_READY and os.path.exists(ARM_FILE)):
+    if row.get("really"):   # save_main (SAVE_READY + arm file) or the owner's one watched voucher: one SSP voucher's buttons, counted
+        if not ((SAVE_READY and os.path.exists(ARM_FILE)) or (row.get("watched_post") and not os.path.exists(WATCHED_ONCE))):
             raise Stop("not armed: nothing saved")
         FD.arm()
     D = FD.D
@@ -2314,9 +2325,28 @@ def test_main(ref):
             if t.get("fill"):   # no challan: the date a challan entered today would carry (IST)
                 t["challan_date"] = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5.5 * 3600))
             row = valid_row(job_test_row(ref, t, cache))
+            if t.get("watched_post"):
+                if os.path.exists(WATCHED_ONCE):
+                    raise Stop("the one watched voucher was already run (%s): nothing done"
+                               % open(WATCHED_ONCE, encoding="utf-8").read().strip()[:200])
+                row["really"] = True
+                res["mode"] = "watched voucher (owner 2026-12-16)"
+                WRITES_SP.clear()
+                log("WATCHED VOUCHER: this run SAVES and POSTS one Stock Secondary Packing voucher (owner watching)")
             if t.get("fill"):
                 prepare_lot(js, row, res, log)
-            res.update(run_pact(row, out_dir, log, line=True) if t["line"] else run_pact(row, out_dir, log))
+            try:
+                res.update(run_pact(row, out_dir, log, line=True) if t["line"] else run_pact(row, out_dir, log))
+            finally:
+                if t.get("watched_post") and WRITES_SP:
+                    with open(WATCHED_ONCE, "w", encoding="utf-8") as f:
+                        f.write("%s %s writes=%s doc=%s" % (time.strftime("%Y-%m-%d %H:%M:%S"), ref, WRITES_SP,
+                                                             (res.get("post") or {}).get("doc")))
+            if t.get("watched_post"):
+                doc = (res.get("post") or {}).get("doc")
+                res.update(ok=bool(doc), saved=bool(doc), doc=doc, writes=list(WRITES_SP),
+                           note=("WATCHED VOUCHER posted as %s: lot %s, qty %s cartons" % (doc, row.get("inside_lot"), row["qty"]))
+                           if doc else "WATCHED VOUCHER: POSTED? check PACT (written: %s)" % WRITES_SP)
         else:
             row = valid_row(load_row(js, ref))
             res.update(run_pact(row, out_dir, log))
