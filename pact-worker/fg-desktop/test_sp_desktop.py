@@ -1266,6 +1266,27 @@ class FillRules(unittest.TestCase):
                 S.job_test(bad)
         self.assertFalse(S.job_test("DASH-SP-93003770010002")["save_add"])
 
+    def test_inside_lot(self):
+        carton = "PANEER BHURJI SAMOSA APNI MANDI ( 300 GMS 12 CARTON) 25 CARTON SECONDRY 07-12-2026"
+        fg = [{"job_name": "PANEER BHURJI SAMOSA - APNI MANDI  07-12-2026 5-batch", "batch_no": 1, "product_code": "FGO840"},
+              {"job_name": "PANEER BHURJI SAMOSA - APNI MANDI  07-12-2026 5-batch", "batch_no": 2, "product_code": "FGO840"},
+              {"job_name": "EGG CURRY (1 KG) - APNI MANDI 07-12-2026 2-BATCH", "batch_no": 1, "product_code": "FGO827"},
+              {"job_name": carton, "batch_no": 1, "product_code": "FGO1233"}]
+        self.assertEqual(S.inside_lot(carton, 1, fg)[0], "FNO840/07122601")
+        self.assertEqual(S.inside_lot(carton, 2, fg)[0], "FNO840/07122602")
+        self.assertEqual(S.inside_lot("EGG CURRY (1 KG) - APNI MANDI CARTON SECONDRY 07-12-2026", 1, fg)[0], "FNO827/07122601")
+        with self.assertRaises(S.Stop):
+            S.inside_lot(carton, 3, fg)                    # no inside FG receipt for batch 3
+        with self.assertRaises(S.Stop):
+            S.inside_lot("PANEER BHURJI SAMOSA CARTON", 1, fg)   # no date in the name
+        two = fg + [{"job_name": "PANEER BHURJI SAMOSA - APNI MANDI 07-12-2026 x", "batch_no": 1, "product_code": "FGO841"}]
+        with self.assertRaises(S.Stop):
+            S.inside_lot(carton, 1, two)                   # two different FG products: never picked
+
+    def test_plan_inside_lot(self):
+        row = {"qty": 2, "batch": 1, "challan_date": "2026-12-16", "inside_lot": "FNO840/07122601"}
+        self.assertEqual(dict(S.sp_fill_plan({"Product Alias Code": "FNO1233", "Qty": "25"}, row))["ManualBatch"], "FNO840/07122601")
+
     def test_lot_seen(self):
         self.assertTrue(S.lot_seen("FN01233/16122601", "FNO1233/16122601"))
         self.assertFalse(S.lot_seen(".", "FNO1233/16122601"))
@@ -1300,8 +1321,10 @@ class FillRules(unittest.TestCase):
                             W("Product", 163, 383), W("Code", 210, 383), W("Qty", 646, 383, 18)]},
                  {"words": [W("1", 40, 404, 8), W("FNO1233", 52, 404, 52), W("FGO1233", 158, 404, 52),
                             W("Stage", 240, 404), W("1", 282, 404, 8), W("carton", 560, 404), W("25", 676, 404, 16)]}]
+        lines[0]["words"].append(W("ManualBatch", 450, 383, 70))
         got = S.row1_from_ocr(lines)
         self.assertEqual(got["alias"][0], "FNO1233")
+        self.assertEqual(got["manual"][1], 485.0)
         self.assertEqual(got["qty"][:2], ("25", 684.0))
         self.assertEqual(S.row1_from_ocr([]), {})
 

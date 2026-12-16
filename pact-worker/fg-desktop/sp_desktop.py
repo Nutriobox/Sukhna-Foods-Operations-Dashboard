@@ -484,11 +484,48 @@ def sp_fill_plan(line, row):
     if bal is not None and qty > bal + 1e-9:
         raise Stop("challan %g cartons is more than PACT's balance %g on the line; nothing typed" % (qty, bal))
     f = lambda x: x.strftime("%d/%m/%Y")
-    plan = [("Qty", "%g" % qty), ("ManualBatch", sp_lot(alias, date, int(row["batch"]))),
+    lot = row.get("inside_lot") or sp_lot(alias, date, int(row["batch"]))
+    plan = [("Qty", "%g" % qty), ("ManualBatch", lot),
             ("Mfg.Date", f(d)), ("Exp.Date", f(d + dt.timedelta(days=SP_EXPIRY_DAYS)))]
     if WAREHOUSE:
         plan.append(("Warehouse", WAREHOUSE))
     return plan
+
+
+DATE_IN_NAME = re.compile(r"(\d{2})-(\d{2})-(\d{4})")
+
+
+def _words(t):
+    return [w for w in re.split(r"[^A-Z]+", str(t or "").upper()) if w]
+
+
+def inside_lot(carton_job, batch, fg_rows):
+    """Pure, tested. Owner 2026-12-16 step 1 (read from PACT's own data): staff give a carton the FG lot
+    of the packs INSIDE it (SSP 4514: Egg Curry carton -> FNO827/12122601 = FGRN 8619 Egg Curry 1 Kg,
+    12 Dec, Batch 1). Carton job name + batch + FG receipt rows (pact_fg_receipts) -> (lot, row).
+    The inside job: same date in its name, same batch, its name starts with the carton name's first
+    three words, NOT a carton job. Exactly one FG product, else Stop. Lot = alias (FG->FN) / DDMMYY + batch."""
+    m = DATE_IN_NAME.search(str(carton_job or ""))
+    if not m:
+        raise Stop("carton job name has no date (dd-mm-yyyy): inside FG lot not found; nothing typed")
+    date = m.group(0)
+    key = _words(carton_job)[:3]
+    hits = []
+    for r in fg_rows or ():
+        name = str(r.get("job_name") or "")
+        if date not in name or int(r.get("batch_no") or 0) != int(batch) or re.search(r"CARTON|SECOND", name.upper()):
+            continue
+        if _words(name)[:3] == key:
+            hits.append(r)
+    codes = sorted({str(h.get("product_code") or "").upper() for h in hits})
+    if len(codes) != 1:
+        raise Stop("inside FG lot for %r batch %s: %d FG product(s) found (%s); nothing typed"
+                   % (str(carton_job)[:60], batch, len(codes), ", ".join(codes) or "none"))
+    code = codes[0]
+    if not re.fullmatch(r"FG[A-Z0-9]{2,8}", code):
+        raise Stop("inside FG product code %r is not an FG code; nothing typed" % code)
+    lot = "FN%s/%s%s%s%02d" % (code[2:], m.group(1), m.group(2), m.group(3)[2:], int(batch))
+    return lot, hits[0]
 
 
 def _num(s):
@@ -576,6 +613,10 @@ def row1_from_ocr(lines):
     if codes:
         c = codes[0]
         out["alias"] = (c["text"].strip(), c["x"] + c["w"] / 2, c["y"] + c["h"] / 2)
+    mh = next((wd for wd in head if re.fullmatch(r"Manual\s*Batch|ManualBatch", wd["text"].strip(), re.I)), None)
+    if mh and band:
+        ry = sum(wd["y"] + wd["h"] / 2 for wd in band) / len(band)
+        out["manual"] = ("", mh["x"] + mh["w"] / 2, ry)
     qh = next((wd for wd in head if wd["text"].strip() == "Qty"), None)
     if qh:
         cx = qh["x"] + qh["w"] / 2
@@ -602,7 +643,7 @@ def fill_note(fill):
         parts.append("WATCHED Save & Add pressed once; PACT then showed %s; lot window after: %s"
                      % (fill.get("after_save_add"), fill.get("after_lot_read")))
     if fill.get("lot_dates"):
-        parts.append("lot dates set: " + ", ".join("%s %s" % kv for kv in fill["lot_dates"].items()))
+        parts.append("lot dates: " + ", ".join("%s %s" % kv for kv in fill["lot_dates"].items()))
     ba = fill.get("batch_allocation")
     if ba:
         parts.append("Batch Allocation %s" % ba)
@@ -1427,6 +1468,25 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     out["dates"] = [plan["Mfg.Date"], plan["Exp.Date"]]
     log("FG rules (owner 2026-12-16): qty %s, Mfg %s, Exp %s, lot expected %s"
         % (plan["Qty"], plan["Mfg.Date"], plan["Exp.Date"], want_lot))
+    mb = (row.get("_row1_at") or {}).get("manual")
+    if not mb:
+        raise Stop("ManualBatch column not found on the screen: no lot typed, nothing saved")
+    # Step 2 (owner 2026-12-16): the inside product's FG lot into the line's ManualBatch BEFORE Qty, so the
+    # lot window (opened by Qty) can carry it (its greyed Batch Number box showed "." = empty ManualBatch).
+    D.click(mb[1], mb[2]); FD.nap(0.3)
+    D.keys("{F2}"); time.sleep(0.2)
+    FD.paste(want_lot); time.sleep(0.2)
+    D.keys("{TAB}"); FD.nap(0.6)
+    if D.dialogs(w):
+        R0 = D.dialogs(w)[0].rectangle()
+        said = " | ".join(l["text"] for l in D.ocr_rect(R0))[:300]
+        D.shot(os.path.join(out_dir, "3e0-pop-up-after-manualbatch.jpg"), R0)
+        raise Stop("PACT answered ManualBatch %s with a pop-up: %s (nothing saved)" % (want_lot, said))
+    strip = " ".join(l["text"] for l in D.ocr(int(mb[1]) - 120, int(mb[2]) - 12, int(mb[1]) + 160, int(mb[2]) + 12, scale=3))
+    out["cells"]["ManualBatch"] = {"typed": want_lot, "shown": strip, "ok": lot_seen(strip, want_lot)}
+    D.shot(os.path.join(out_dir, "3d2-manualbatch.jpg"), w.rectangle())
+    log("ManualBatch pasted %s, screen shows %r" % (want_lot, strip))
+    tick("ManualBatch")
     at = (row.get("_row1_at") or {}).get("qty")
     if at:
         D.click(at[1], at[2]); FD.nap(0.3)
@@ -1477,7 +1537,13 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
     out["lot_window"] = [l["text"] for l in lines][:60]
     tick("lot window read")
-    out["lot_dates"] = FD.fill_lot_dates(dlg, lines, (plan["Mfg.Date"], plan["Exp.Date"]), out_dir, log)
+    out["lot_window_first"] = [l["text"] for l in lines][:40]
+    shown_dates = [l["text"] for l in lines if re.search(r"\d{2}/\d{2}/\d{4}", l["text"])]
+    if shown_dates:   # PACT took them from the existing lot: kept as PACT shows them
+        out["lot_dates"] = {"shown by PACT": shown_dates}
+        log("lot window: dates already shown by PACT %s: not typed" % shown_dates)
+    else:
+        out["lot_dates"] = FD.fill_lot_dates(dlg, lines, (plan["Mfg.Date"], plan["Exp.Date"]), out_dir, log)
     tick("lot dates")
     # Seen 16 Dec 09:13: on this screen PACT leaves the Batch Number box EMPTY (the FG receipt fills it).
     # Then the lot no by FG's rule is pasted into it (a screen change; nothing is written before Save & Add).
@@ -1872,6 +1938,15 @@ def test_main(ref):
             if t.get("fill"):   # no challan: the date a challan entered today would carry (IST)
                 t["challan_date"] = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5.5 * 3600))
             row = valid_row(job_test_row(ref, t, cache))
+            if t.get("fill"):
+                from urllib.parse import quote
+                dm = DATE_IN_NAME.search(row["job_name"])
+                fg = js.sb("GET", "pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries&job_name=ilike.%s"
+                           % quote("*%s*" % (dm.group(0) if dm else "no-date"), safe="")) or []
+                row["inside_lot"], hit = inside_lot(row["job_name"], row["batch"], fg)
+                res["inside_lot"] = {"lot": row["inside_lot"], "fg_job": hit.get("job_name"), "fg_code": hit.get("product_code"),
+                                     "fg_docs": [e.get("doc") for e in hit.get("entries") or ()]}
+                log("inside FG lot: %s (%s)" % (row["inside_lot"], json.dumps(res["inside_lot"])))
             res.update(run_pact(row, out_dir, log, line=True) if t["line"] else run_pact(row, out_dir, log))
         else:
             row = valid_row(load_row(js, ref))
