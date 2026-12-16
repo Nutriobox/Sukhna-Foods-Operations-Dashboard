@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Sukhna Stock Inward (PACT)",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Posts Stock Inward bills from the Sukhna Ops Dashboard into PACT web: each bill in its own new PACT window in this Chrome.",
   "icons": {
     "128": "icon128.png"
