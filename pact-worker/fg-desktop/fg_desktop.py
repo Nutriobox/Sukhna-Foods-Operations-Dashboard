@@ -1056,7 +1056,15 @@ def link_info(w, dlg, out_dir, log, _again=False):
                 # worked. Wait and read the whole stage list once more before stopping. Nothing was written.
                 log("Link Info not ready (%s): reading it again in 4 s" % e)
                 nap(4.0)
-                return link_info(w, dlg, out_dir, log, _again=True)
+                try:
+                    return link_info(w, dlg, out_dir, log, _again=True)
+                except Stop:
+                    raise
+                except Exception as e2:
+                    # 2026-12-17 DASH-FG-405: the second read crashed on an empty grid ('lower' < 'upper');
+                    # report the real reason instead (batch fully received in PACT, or Link Info not loaded)
+                    log("Link Info second read failed: %s" % e2)
+                    raise Stop("%s: PACT shows no FG left to receive on this batch (is it fully received?)" % e)
             if not LOOK_EXTRA:
                 raise
             # owner 2026-12-16 "Test the manual line": in a no-save test, Link Info with no FG row is closed
