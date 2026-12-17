@@ -1826,6 +1826,10 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         tick("watched Save & Add")
     if row.get("really"):   # a real (armed) run: the lot is saved; the window is closed by its Save
         lr = out.get("lot_read") or {}
+        if too_late_to_save():
+            close_lot_window(w, D, dlg.rectangle(), out_dir, log)
+            raise Stop("PACT is slow today: %.0f s gone before the lot save (limit %d s, the box stops a run at 420 s); "
+                       "nothing saved, try again" % (time.time() - RUN_T0, SAVE_LATEST))
         try:
             out["lot_save"] = sp_save_lot(w, dlg, FD, D, want_lot, out_dir, log, at=(lr.get("save_add_at"), lr.get("save_at")))
         except DuplicateLot:
@@ -1960,6 +1964,15 @@ def pre_post_problem_sp(out, plan):
 
 class DuplicateLot(Stop):
     """PACT answered Save & Add with "Duplicate batch number" (no lot made), or the no-save redo check."""
+
+
+RUN_T0 = None
+SAVE_LATEST = 230   # s from the run's start: the box stops a run at 420 s (fg_watch RUN_TIMEOUT); 17 Dec 04:56 a slow
+                    # PACT (Search 124 s) ran into it. No Save & Add is started this late, so a save is never cut off.
+
+
+def too_late_to_save():
+    return RUN_T0 is not None and time.time() - RUN_T0 > SAVE_LATEST
 
 
 LOT_DOTS_MAX = 2   # owner 2026-12-16 "Yes, add a dot": PACT shows lot + "."; on a duplicate one more "." is typed,
@@ -2121,6 +2134,8 @@ def run_pact(row, out_dir, log, line=False):
     D = FD.D
     res = {"form": form["title"], "timing": []}
     t0 = [time.time(), time.time()]
+    global RUN_T0
+    RUN_T0 = t0[0]
 
     def tick(name):   # owner 2026-12-16: every step timed (seconds since the step before, and since the start)
         now = time.time()
@@ -2365,7 +2380,12 @@ def prepare_lot(js, row, res, log):
     dm = DATE_IN_NAME.search(row["job_name"])
     fg = js.sb("GET", "pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries&job_name=ilike.%s"
                % quote("*%s*" % (dm.group(0) if dm else "no-date"), safe="")) or []
-    snap = js.sb("GET", "inventory_snapshots?select=synced_at,data&status=eq.ok&order=synced_at.desc&limit=1") or []
+    # 17 Dec 04:59: two syncs write here; one has no "doc" (voucher) column, so the lot cannot be matched to the
+    # FGRN. Take the latest snapshot whose lines carry "doc" (a small probe first, then that one snapshot).
+    probe = js.sb("GET", "inventory_snapshots?select=synced_at,probe:data->0&status=eq.ok&order=synced_at.desc&limit=8") or []
+    at = next((p.get("synced_at") for p in probe if isinstance(p.get("probe"), dict) and "doc" in p["probe"]), None)
+    snap = js.sb("GET", "inventory_snapshots?select=synced_at,data&status=eq.ok&synced_at=eq.%s&limit=1"
+                 % quote(str(at), safe="")) if at else []
     if not snap:
         raise Stop("PACT BatchWise stock (inventory_snapshots) not readable: Batch No not known, stopped, nothing saved")
     add_stock_lots(fg, snap[0].get("data") or [])
