@@ -719,6 +719,16 @@ class FastFlow(unittest.TestCase):
     def test_fast_is_off_by_default(self):
         self.assertFalse(F.FAST)   # the WIP / Secondary robots import this file: only run_pact turns it on
         self.assertEqual(F.FAST_NARRATION, "Created by AI")
+class SmallStickers(unittest.TestCase):
+    """Owner 2026-12-17: big + small stickers per challan (fg_print_jobs.small_stickers)."""
+    def test_small_count(self):
+        self.assertEqual(F.small_count(4, 10), 4)
+        self.assertEqual(F.small_count(10, 10), 10)
+        self.assertEqual(F.small_count(None, 10), 0)
+        self.assertEqual(F.small_count(0, 10), 0)
+        self.assertEqual(F.small_count(11, 10), 0)        # over the packs: ignored, FG Label only
+        self.assertEqual(F.small_count("x", 10), 0)
+        self.assertEqual(F.SMALL_LAYOUT, "Sticker_Small")
 
 
 if __name__ == "__main__":

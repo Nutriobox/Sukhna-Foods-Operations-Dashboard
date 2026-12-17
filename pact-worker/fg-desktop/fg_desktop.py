@@ -3164,8 +3164,9 @@ def upload_report(js, held, res, notes, out_dir, log):
             b = _io.BytesIO(); im.save(b, "JPEG", quality=72)
             put(dst, b.getvalue(), "image/jpeg")
             rep["images"].append({"name": dst, "from": src})
-        if "fg-label.pdf" in names:   # PACT's own sticker (pact_sticker), printed by the office print program
-            put("fg-label.pdf", open(os.path.join(out_dir, "fg-label.pdf"), "rb").read(), "application/pdf")
+        for pdfn in ("fg-label.pdf", "fg-label-small.pdf"):   # PACT's own stickers (pact_sticker): big, and small if asked
+            if pdfn in names:
+                put(pdfn, open(os.path.join(out_dir, pdfn), "rb").read(), "application/pdf")
         put("report.json", json.dumps(rep, default=str).encode("utf-8"), "application/json")
         log("robot report uploaded for the dashboard (%d screenshots)" % len(rep["images"]))
     except Exception as e:
@@ -3569,7 +3570,7 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
             if res["doc"] and not os.path.exists(STICKER_OFF_FILE):
                 lot = next((x[4:].split(" qty ")[0].strip() for x in WRITES if str(x).startswith("lot ")), "")
                 want = {"code": (res.get("line_before_post") or {}).get("Product Code"), "lot": lot, "qty": row.get("qty"),
-                        "layout": sticker_layout_for(row.get("ref"), log)}
+                        "small": small_stickers_for(row.get("ref"), row.get("qty"), log)}
 
                 def right_number(d):
                     res.update(doc=d, note="posted by the desktop robot as %s" % d)
@@ -3743,25 +3744,34 @@ def find_own_receipt(w, guess, want, log):
                % (want.get("code"), want.get("lot"), want.get("qty"), ", ".join(looked)))
 
 
-def sticker_layout_for(ref, log):
-    """Owner 2026-12-17 "ask me which sticker I want ... save the choice with the challan so Retry and Reprint
-    use it": the layout picked on the FG page (fg_print_jobs.sticker_layout). Unreadable / not picked / column
-    not made yet = PACT's usual FG Label, as before."""
-    import pact_explore as PX
+SMALL_LAYOUT = "Sticker_Small"
+
+
+def small_count(v, qty):
+    """Pure, tested. fg_print_jobs.small_stickers -> how many packs get the small sticker (0..qty), 0 if unusable."""
+    try:
+        n, q = int(v or 0), float(qty or 0)
+    except (TypeError, ValueError):
+        return 0
+    return n if 0 < n <= q else 0
+
+
+def small_stickers_for(ref, qty, log):
+    """Owner 2026-12-17 "add big and small sticker" next to the Challan FG qty: of this challan's packs, how many
+    get PACT's Sticker_Small (fg_print_jobs.small_stickers); the rest the big FG Label. Unreadable / none /
+    column not made yet = 0 = only the FG Label, as before."""
     if not ref:
-        return PX.DEFAULT_LAYOUT
+        return 0
     try:
         import jobs_sync as js
-        rows = js.sb("GET", "fg_print_jobs?select=sticker_layout&ref=eq.%s" % ref) or []
-        lay = ((rows[0] or {}).get("sticker_layout") if rows else None) or PX.DEFAULT_LAYOUT
+        rows = js.sb("GET", "fg_print_jobs?select=small_stickers&ref=eq.%s" % ref) or []
+        n = small_count((rows[0] or {}).get("small_stickers") if rows else None, qty)
     except Exception as e:
-        log("sticker layout not read (%s): PACT's usual %s" % (str(e)[:120], PX.DEFAULT_LAYOUT))
-        return PX.DEFAULT_LAYOUT
-    if lay not in PX.LAYOUTS:
-        log("sticker layout %r is not one of PACT's: %s used" % (lay, PX.DEFAULT_LAYOUT))
-        return PX.DEFAULT_LAYOUT
-    log("sticker layout for %s: %s" % (ref, lay))
-    return lay
+        log("small sticker count not read (%s): only the FG Label" % str(e)[:120])
+        return 0
+    if n:
+        log("small stickers for %s: %d of %s (PACT %s, made after the FG Label)" % (ref, n, qty, SMALL_LAYOUT))
+    return n
 
 
 def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
@@ -3788,39 +3798,35 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
                    if (b.element_info.element.CurrentHelpText or "").strip() == "Barcode"), None)
         if not bc:
             raise Stop("Barcode button not found")
-        log("sticker: Barcode on posted receipt %s" % doc)
-        r = bc.rectangle()
-        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-        def print_window():
-            # 2026-12-16 DASH-FG-351: PACT was busy after Barcode and its window could not be looked up for a
-            # while (pywinauto 'PACT RevenU' not found) -> that ended the sticker; now it only means "not yet"
+
+        def one_print(layout, name):
+            """Barcode -> PACT Print window -> `layout` -> Microsoft Print to PDF -> `name`. Raises Stop."""
+            log("sticker: Barcode on posted receipt %s (%s)" % (doc, layout))
+            r = bc.rectangle()
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            return _sticker_window_print(w, layout, name, out_dir, log)
+
+        res = one_print(PX.DEFAULT_LAYOUT, "fg-label.pdf")
+        out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"), file="fg-label.pdf", layout=PX.DEFAULT_LAYOUT)
+        log("sticker: PACT FG Label PDF made, %s page(s)" % res.get("pages"))
+        small = int((want or {}).get("small") or 0)
+        if small:
+            # Owner 2026-12-17: big + small. The FG Label is made first (it never waits on the small one); a problem
+            # with the small sticker is reported on its own and the big one still prints.
+            out["small"] = {"count": small, "layout": SMALL_LAYOUT}
             try:
-                return next((x for x in D.dialogs(w)
-                             if PX.is_print_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle())))), None)
-            except Exception:
-                return None
-        lay = D.wait_until(print_window, 60, 1.0)
-        if lay is None:
-            raise Stop("PACT's Print window (FG Label) did not open")
-        try:
-            import win32print
-            printer = win32print.GetDefaultPrinter()
-        except Exception:
-            printer = PX.PDF_PRINTER   # the Windows Print window is checked again before OK
-        if printer != PX.PDF_PRINTER:
-            PX._close_window(lay, D, log)
-            raise Stop("default printer is %r, not %s: no sticker made" % (printer, PX.PDF_PRINTER))
-        layout = (want or {}).get("layout") or PX.DEFAULT_LAYOUT
-        out["layout"] = layout
-        why = PX.choose_layout(lay, layout, D, log)
-        if why:
-            PX._close_window(lay, D, log)
-            raise Stop(why)
-        res = PX.print_to_pdf(w, lay, D, out_dir, log)
-        if res.get("error"):
-            raise Stop(res["error"])
-        out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"), file="fg-label.pdf")
-        log("sticker: PACT %s PDF made, %s page(s)" % (layout, res.get("pages")))
+                nap(2.0)
+                rs = one_print(SMALL_LAYOUT, "fg-label-small.pdf")
+                out["small"].update(ok=True, pages=rs.get("pages"), bytes=rs.get("bytes"), file="fg-label-small.pdf")
+                log("sticker: PACT %s PDF made, %s page(s)" % (SMALL_LAYOUT, rs.get("pages")))
+            except Exception as e:
+                out["small"].update(ok=False, error=str(e)[:300])
+                log("small sticker NOT made (the FG Label is made): %s" % out["small"]["error"])
+                try:
+                    for x in list(D.dialogs(w))[::-1]:
+                        PX._close_window(x, D, log)
+                except Exception:
+                    pass
     except Exception as e:
         out["error"] = str(e)[:300]
         log("sticker NOT made (the receipt stays posted): %s" % out["error"])
@@ -3830,6 +3836,38 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
         except Exception:
             pass
     return out
+
+
+def _sticker_window_print(w, layout, name, out_dir, log):
+    """After Barcode: wait for PACT's Print window, set `layout`, print it to PDF as `name`. Raises Stop."""
+    import pact_explore as PX
+    def print_window():
+        # 2026-12-16 DASH-FG-351: PACT was busy after Barcode and its window could not be looked up for a
+        # while (pywinauto 'PACT RevenU' not found) -> that ended the sticker; now it only means "not yet"
+        try:
+            return next((x for x in D.dialogs(w)
+                         if PX.is_print_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle())))), None)
+        except Exception:
+            return None
+    lay = D.wait_until(print_window, 60, 1.0)
+    if lay is None:
+        raise Stop("PACT's Print window (%s) did not open" % layout)
+    try:
+        import win32print
+        printer = win32print.GetDefaultPrinter()
+    except Exception:
+        printer = PX.PDF_PRINTER   # the Windows Print window is checked again before OK
+    if printer != PX.PDF_PRINTER:
+        PX._close_window(lay, D, log)
+        raise Stop("default printer is %r, not %s: no sticker made" % (printer, PX.PDF_PRINTER))
+    why = PX.choose_layout(lay, layout, D, log)
+    if why:
+        PX._close_window(lay, D, log)
+        raise Stop(why)
+    res = PX.print_to_pdf(w, lay, D, out_dir, log, name=name)
+    if res.get("error"):
+        raise Stop(res["error"])
+    return res
 
 
 def load_rates():

@@ -318,8 +318,8 @@ def _press(b, D):
         D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
 
 
-def print_to_pdf(w, lay, D, out_dir, log):
-    """PACT Print window (FG Label) -> OK -> the 'Save Print Output As' window -> fg-label.pdf in out_dir."""
+def print_to_pdf(w, lay, D, out_dir, log, name="fg-label.pdf"):
+    """PACT Print window -> OK -> the 'Save Print Output As' window -> `name` (fg-label.pdf) in out_dir."""
     res = {}
     btns, names = _buttons(lay)
     i = ok_choice(names)
@@ -327,7 +327,7 @@ def print_to_pdf(w, lay, D, out_dir, log):
         res["error"] = "OK button not found in the Print window"
         return res
     before = set(_top_windows())
-    pdf = os.path.join(out_dir, "fg-label.pdf")
+    pdf = os.path.join(out_dir, name)
     log("pressing OK in PACT's Print window (FG Label), default printer %s" % PDF_PRINTER)
     _press(btns[i], D)
 
@@ -390,10 +390,10 @@ def print_to_pdf(w, lay, D, out_dir, log):
     size = D.wait_until(lambda: os.path.exists(pdf) and os.path.getsize(pdf) > 0 and os.path.getsize(pdf), 90, 1.0)
     time.sleep(3)   # let the spooler finish writing
     if not size:
-        res["error"] = "fg-label.pdf was not written within 90 s"
+        res["error"] = "%s was not written within 90 s" % name
         return res
     data = open(pdf, "rb").read()
-    res.update({"file": "fg-label.pdf", "bytes": len(data), "pages": pdf_pages(data)})
+    res.update({"file": name, "bytes": len(data), "pages": pdf_pages(data)})
     log("PACT FG Label saved: %d bytes, %d page(s)" % (len(data), res["pages"]))
     time.sleep(2)
     D.shot(os.path.join(out_dir, "7-after-pdf.jpg"))
