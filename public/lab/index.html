@@ -31,7 +31,7 @@ button,input,select,textarea{font-family:inherit;font-size:14px}
 .chip{background:#F0F2F5;border-radius:999px;padding:7px 13px}
 .dayhead{width:100%;min-height:54px;display:flex;align-items:center;gap:12px;padding:0 18px;border:0;background:#fff;cursor:pointer;text-align:left}
 .dayhead b{font-size:16px}
-.grid{display:grid;grid-template-columns:.8fr 1.3fr 1.5fr 1.9fr 1fr .8fr;gap:12px;align-items:center}
+.grid{display:grid;grid-template-columns:1fr .8fr 1.2fr 1.4fr 1.9fr .9fr .7fr;gap:12px;align-items:center}
 .thead{padding:9px 18px;font-size:12px;font-weight:600;color:#5B6671;background:#FAFBFC;border-top:1px solid #E6E9EE}
 .itembar{display:flex;align-items:center;gap:10px;padding:8px 18px;background:#F3F5F8;border-top:1px solid #E6E9EE;flex-wrap:wrap}
 .itembar .name{border:0;background:none;padding:6px 0;cursor:pointer;text-align:left;flex:1 1 260px;color:#15181C}
@@ -216,6 +216,21 @@ function buildDrafts() {
     });
   });
 }
+// When an item with a spec is chosen in the filter and it has no test today, show its
+// tests straight away as an unsaved entry for today, ready to fill in.
+function ensureVirtual() {
+  if (!S.user) return;
+  const today = iso(new Date());
+  const item = specItems().find((n) => n.toLowerCase() === S.item.trim().toLowerCase());
+  const want = !!item && today >= S.from && today <= S.to && !S.reports.some((r) => r.id !== 0 && r.item_name === item && r.sample_date === today);
+  const cur = S.reports.find((r) => r.id === 0);
+  if (cur && (!want || cur.item_name !== item)) { S.reports = S.reports.filter((r) => r.id !== 0); delete S.drafts[0]; delete S.dirty[0]; }
+  if (want && !S.reports.some((r) => r.id === 0)) {
+    S.drafts[0] = specFor(item).map((t) => draftOf({ verdict: "NOT_TESTED" }, t));
+    S.reports.unshift({ id: 0, report_no: "Not saved yet", item_name: item, batch_no: "", sample_date: today, results: [], tested_by: S.user.name });
+    S.vbatch = ""; S.open["d:" + today] = true; S.open["r:0"] = true;
+  }
+}
 const overallOf = (ds) => { const vs = ds.map(verdictOf); return vs.includes("FAIL") ? "FAIL" : vs.includes("NOT_TESTED") ? "PENDING" : "PASS"; };
 
 // ---------- data ----------
@@ -227,7 +242,7 @@ async function loadAll() {
       rpc("list_lab_reports", { p_token: S.user.token, p_from: S.from, p_to: S.to }),
     ]);
     S.tests = tests || []; S.formulas = {}; (formulas || []).forEach((f) => (S.formulas[f.test_name] = f));
-    S.reports = reports || []; buildDrafts();
+    S.reports = reports || []; buildDrafts(); ensureVirtual();
   } catch (e) {
     S.msg = e.message === "not authorized" ? "This login does not have Lab access. Ask an admin to switch on Lab in User Management of the Sukhna Ops app." : "Could not load lab data. Check the connection and refresh.";
   }
@@ -253,7 +268,7 @@ function doneText(ds) {
 }
 const domainOf = (d) => (d.t ? d.t.lab_domain : d.line.domain);
 const visibleDrafts = (r) => S.drafts[r.id].map((d, i) => [d, i]).filter(([d]) => !S.type || domainOf(d) === S.type);
-const visibleReports = () => S.reports.filter((r) => (!S.item || r.item_name.toLowerCase().includes(S.item.toLowerCase())) && visibleDrafts(r).length);
+const visibleReports = () => S.reports.filter((r) => (!S.item || r.item_name === S.item) && visibleDrafts(r).length);
 
 function readingCell(r, d, i) {
   const id = `${r.id}:${i}`;
@@ -293,25 +308,30 @@ function render() {
   const all = vis.flatMap((r) => visibleDrafts(r).map(([d]) => d));
   const chips = TYPES.map(([t, s]) => { const a = all.filter((d) => domainOf(d) === t); return `<div class="chip" id="chip-${s}"><b>${s}</b> ${a.filter((d) => verdictOf(d) !== "NOT_TESTED").length} / ${a.length}</div>`; }).join("");
   const byDate = {}; vis.forEach((r) => (byDate[r.sample_date] = byDate[r.sample_date] || []).push(r));
-  const dates = Object.keys(byDate).sort().reverse();
+  const dates = [];
+  for (let d = new Date(S.to + "T00:00:00"), n = 0; iso(d) >= S.from && n < 62; d.setDate(d.getDate() - 1), n++) dates.push(iso(d));
+  Object.keys(byDate).forEach((d) => { if (!dates.includes(d)) dates.push(d); });
+  dates.sort().reverse();
 
   const days = dates.map((date, di) => {
-    const list = byDate[date], dKey = "d:" + date, dOpen = S.open[dKey] ?? di === 0;
+    const list = byDate[date] || [], dKey = "d:" + date, dOpen = S.open[dKey] ?? di === 0;
     const ds = list.flatMap((r) => visibleDrafts(r).map(([d]) => d));
     const pend = ds.filter((d) => verdictOf(d) === "NOT_TESTED").length;
-    const body = !dOpen ? "" : `<div class="scroll"><div class="minw">
-      <div class="grid thead"><div>Test type</div><div>Test name</div><div>Ideal (from database)</div><div>Lab reading</div><div>Result</div><div>Status</div></div>
+    const body = !dOpen ? "" : !list.length ? `<div class="muted" style="padding:14px 18px;border-top:1px solid #E6E9EE">No tests on this date.${date === iso(new Date()) ? " Choose an RM / FG name above to enter its tests, or click + New test." : ""}</div>` : `<div class="scroll"><div class="minw">
+      <div class="grid thead"><div>RM / FG name</div><div>Test type</div><div>Test name</div><div>Ideal (from database)</div><div>Lab reading</div><div>Result</div><div>Status</div></div>
       ${list.map((r) => {
-        const rOpen = S.open["r:" + r.id] ?? true, dr = S.drafts[r.id], ov = overallOf(dr), left = dr.filter((d) => verdictOf(d) === "NOT_TESTED").length;
+        const rOpen = S.open["r:" + r.id] ?? false, dr = S.drafts[r.id], ov = overallOf(dr), left = dr.filter((d) => verdictOf(d) === "NOT_TESTED").length;
         return `<div class="itembar">
           <button class="name" data-act="toggle" data-key="r:${r.id}" aria-expanded="${rOpen}"><b>${esc(r.item_name)}</b>
             <div class="small muted">${esc([r.report_no, r.batch_no ? "Batch " + r.batch_no : null, r.supplier, r.tested_by].filter(Boolean).join(" · "))} · Done <span id="done-${r.id}">${esc(doneText(dr))}</span></div></button>
           <span id="ov-${r.id}">${ov === "PENDING" ? `<span class="pill s-pend">${left} pending</span>` : pill(ov)}</span>
+          ${r.id === 0 ? `<input class="in noprint" id="vbatch" placeholder="Batch / Lot no." value="${esc(S.vbatch || "")}" aria-label="Batch or lot number" style="width:170px;height:34px">` : ""}
           <button class="btn sm primary noprint" data-act="save" data-id="${r.id}" id="save-${r.id}" ${S.dirty[r.id] ? "" : "disabled"}>Save</button>
-          ${S.user.admin ? `<button class="btn sm noprint" data-act="del" data-id="${r.id}">Delete</button>` : ""}
+          ${S.user.admin && r.id !== 0 ? `<button class="btn sm noprint" data-act="del" data-id="${r.id}">Delete</button>` : ""}
           <button class="btn sm noprint" data-act="toggle" data-key="r:${r.id}">${rOpen ? "▲ Hide" : "▼ Show"}</button>
         </div>
         ${!rOpen ? "" : visibleDrafts(r).map(([d, i]) => `<div class="grid row">
+          <div class="muted small">${esc(r.item_name)}</div>
           <div><span class="pill t-${esc(domainOf(d))}">${esc(domainOf(d))}</span></div>
           <div style="font-weight:500">${esc(d.t ? d.t.test_name : d.line.test_name)}</div>
           <div>${idealCell(d)}</div>
@@ -335,14 +355,14 @@ function render() {
       <button class="btn noprint" data-act="logout">Sign out</button>
     </div>
     <div class="card noprint"><div class="filters">
-      <div class="field" style="flex:1 1 240px"><label for="fItem">RM / FG name</label><input class="in" id="fItem" list="allItems" placeholder="All PACT RM / FG" value="${esc(S.item)}" autocomplete="off"></div>
+      <div class="field" style="flex:1 1 240px"><label for="fItem">RM / FG name</label><select class="in" id="fItem"><option value="">All PACT RM / FG</option>${specItems().map((n) => `<option${S.item === n ? " selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
       <div class="field" style="flex:0 1 170px"><label for="fType">Test type</label><select class="in" id="fType"><option value="">All types</option>${TYPES.map(([t]) => `<option${S.type === t ? " selected" : ""}>${t}</option>`).join("")}</select></div>
       <div class="field"><label for="fFrom">From</label><input class="in" id="fFrom" type="date" value="${S.from}"></div>
       <div class="field"><label for="fTo">To</label><input class="in" id="fTo" type="date" value="${S.to}"></div>
       <div class="field" style="flex:1 1 240px"><label>Tests done (done / total)</label><div class="chips">${chips}</div></div>
     </div></div>
     ${S.msg ? `<div class="card" style="padding:16px 18px" role="alert"><span class="err">${esc(S.msg)}</span></div>` : ""}
-    ${S.loading ? `<div class="muted" style="padding:20px">Loading…</div>` : days || (S.msg ? "" : `<div class="muted" style="padding:20px">${S.reports.length ? "No tests match the filters." : "No tests in these dates. Click + New test to add one."}</div>`)}
+    ${S.loading ? `<div class="muted" style="padding:20px">Loading…</div>` : days}
   </div>`;
 }
 
@@ -369,12 +389,13 @@ document.addEventListener("input", (e) => {
     if (k === "var") d.inputs[el.dataset.var] = el.value; else d[k] = el.value;
     S.dirty[rid] = true; refreshRow(rid, i); return;
   }
-  if (el.id === "fItem") { S.item = el.value; clearTimeout(S._t); S._t = setTimeout(() => { render(); const f = $("fItem"); f.focus(); f.setSelectionRange(f.value.length, f.value.length); }, 250); }
+  if (el.id === "vbatch") { S.vbatch = el.value; return; }
   if (el.id === "nItem") { const v = el.value.trim(); $("nHint").textContent = !v ? "" : specFor(v).length ? specFor(v).length + " tests in the lab database for this item." : "No spec in the lab database for this item yet, so it cannot be tested here."; }
 });
 document.addEventListener("change", (e) => {
   const el = e.target;
   if (el.id === "fType") { S.type = el.value; render(); }
+  if (el.id === "fItem") { S.item = el.value; ensureVirtual(); render(); }
   if (el.id === "fFrom" || el.id === "fTo") {
     if (Object.values(S.dirty).some(Boolean) && !confirm("You have unsaved readings. Change dates and lose them?")) { el.value = el.id === "fFrom" ? S.from : S.to; return; }
     if (el.id === "fFrom") S.from = el.value; else S.to = el.value;
@@ -385,14 +406,23 @@ document.addEventListener("change", (e) => {
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-act]"); if (!el) return;
   const act = el.dataset.act;
-  if (act === "toggle") { const k = el.dataset.key, cur = S.open[k] ?? (k.startsWith("r:") ? true : el.getAttribute("aria-expanded") === "true"); S.open[k] = !cur; render(); }
+  if (act === "toggle") { const k = el.dataset.key, cur = S.open[k] ?? el.getAttribute("aria-expanded") === "true"; S.open[k] = !cur; render(); }
   if (act === "mode") { const [rid, i] = el.dataset.id.split(":").map(Number), d = S.drafts[rid][i]; d.mode = d.mode === "calc" ? "direct" : "calc"; S.dirty[rid] = true; render(); }
-  if (act === "print") { Object.keys(S.open).forEach((k) => (S.open[k] = true)); visibleReports().forEach((r) => { S.open["d:" + r.sample_date] = true; }); render(); window.print(); }
+  if (act === "print") { visibleReports().forEach((r) => { S.open["d:" + r.sample_date] = true; S.open["r:" + r.id] = true; }); render(); window.print(); }
   if (act === "logout") { sessionStorage.removeItem("labUser"); S.user = null; S.msg = ""; render(); }
   if (act === "new") { $("nItem").value = ""; $("nBatch").value = ""; $("nSupplier").value = ""; $("nDate").value = iso(new Date()); $("nHint").textContent = ""; $("nErr").textContent = ""; $("newDlg").showModal(); }
   if (act === "save") {
     const rid = +el.dataset.id, r = S.reports.find((x) => x.id === rid), dr = S.drafts[rid];
+    if (rid === 0 && !(S.vbatch || "").trim()) { S.msg = "Enter the batch / lot number next to the item name, then save."; render(); const b = $("vbatch"); if (b) b.focus(); return; }
     el.disabled = true; el.textContent = "Saving…";
+    if (rid === 0) {
+      try {
+        await rpc("save_lab_report", { p_token: S.user.token, p_item: r.item_name, p_batch: S.vbatch.trim(), p_supplier: "", p_sample_date: r.sample_date, p_remarks: "", p_overall: overallOf(dr), p_results: dr.map(toLine) });
+        S.msg = ""; S.reports = S.reports.filter((x) => x.id !== 0); delete S.drafts[0]; delete S.dirty[0];
+        await loadAll();
+      } catch (err) { S.msg = err.message === "not authorized" ? "Your sign-in has expired or lost Lab access. Sign in again." : "Could not save. Check the connection and try again."; render(); }
+      return;
+    }
     try {
       const lines = dr.map(toLine);
       await rpc("update_lab_report", { p_token: S.user.token, p_id: rid, p_batch: r.batch_no || "", p_supplier: r.supplier || "", p_sample_date: r.sample_date, p_remarks: r.remarks || "", p_overall: overallOf(dr), p_results: lines });
