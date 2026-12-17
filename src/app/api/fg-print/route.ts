@@ -9,6 +9,9 @@
  *   GET  ?entry_id=N&file=sticker|slip[&guide=1]  -> the PDF (Preview on the FG page; guide = label edge + notes)
  *   GET  ?entry_id=N&file=data                    -> the checked values and layouts (JSON)
  *   GET  ?settings=1                              -> { ok, settings }
+ *   GET  ?printers=1                              -> { ok, report: { pc, at, printers:[{ role, name, ip, connected, detail }] }, age_s, stale,
+ *                                                    last_sticker_at, last_slip_at, last_failed }   (owner 2026-12-17, read only)
+ *   POST { action:"printers", pc, printers }  (header x-print-agent-key) -> from printer_status.js on the print PC
  *   GET  ?agent=jobs   (header x-print-agent-key)  -> jobs ready to print, for the print program
  *   (?agent=jobs&pc=NAME: only one PC prints; another PC gets standby until the first has been silent 90 s)
  *   GET  ?agent=label&entry_id=N (agent key)        -> PACT's own sticker PDF (FG Label) the robot saved after the post
@@ -21,7 +24,7 @@
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
-import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip } from "@/lib/fg-print";
+import { BIG_LAYOUT, PRINTER_REPORT_STALE_S, SMALL_LAYOUT, buildPrintData, cleanPrinterReport, cleanSettings, leaseDecision, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 export const dynamic = "force-dynamic";
@@ -29,6 +32,7 @@ export const dynamic = "force-dynamic";
 const JOBS = "fg_print_jobs";
 const BUCKET = "fg-robot";
 const SETTINGS_PATH = "_print/settings.json";
+const PRINTERS_PATH = "_print/printers.json";   // status reporter on the print PC (owner 2026-12-17)
 const QCOLS = "ref,entry_id,production_date,job_key,job_name,batch,qty,status,pact_doc,finished_at,note";
 type Job = { entry_id: number; ref: string; stickers: number | null; status: string; note: string | null; attempts: number; reprints: number; printed_at: string | null; small_stickers?: number | null };
 
@@ -94,6 +98,23 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   try {
     if (sp.get("settings")) return json({ ok: true, settings: await loadSettings() });
+
+    // Owner 2026-12-17: which printers the print PC sees (Connected / Not connected) + the last FG print times.
+    // Read only; the status reporter on the print PC sends it (action "printers"); printing is not involved.
+    if (sp.get("printers")) {
+      const rep = (await storageJson(PRINTERS_PATH)) as { pc?: string; at?: string; printers?: unknown[] } | null;
+      const age = rep && rep.at ? Math.round((Date.now() - Date.parse(rep.at)) / 1000) : null;
+      const [lp] = (await rows<{ ref: string; printed_at: string }>(`${JOBS}?select=ref,printed_at&status=eq.printed&printed_at=not.is.null&order=printed_at.desc&limit=1`)) || [];
+      const [ls] = (await rows<{ ref: string; updated_at: string }>(`${JOBS}?select=ref,updated_at&status=eq.failed&note=like.slip%20printed*&order=updated_at.desc&limit=1`)) || [];
+      const [lf] = (await rows<{ ref: string; updated_at: string; note: string | null }>(`${JOBS}?select=ref,updated_at,note&status=eq.failed&order=updated_at.desc&limit=1`)) || [];
+      const later = (a?: string, b?: string) => (!a ? b || null : !b ? a : Date.parse(a) >= Date.parse(b) ? a : b);
+      return json({
+        ok: true, report: rep, age_s: age, stale: age === null || age > PRINTER_REPORT_STALE_S, stale_after_s: PRINTER_REPORT_STALE_S,
+        last_sticker_at: lp ? lp.printed_at : null, last_sticker_ref: lp ? lp.ref : null,
+        last_slip_at: later(lp?.printed_at, ls?.updated_at),
+        last_failed: lf ? { ref: lf.ref, at: lf.updated_at, note: lf.note } : null,
+      });
+    }
 
     if (sp.get("agent") === "jobs") {
       if (!agentOk(req)) return agentDeny();
@@ -192,7 +213,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
-  let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown };
+  let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown; pc?: unknown; printers?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -206,6 +227,16 @@ export async function POST(req: Request) {
         method: "POST", headers: sh({ "content-type": "application/json", "x-upsert": "true" }), body: JSON.stringify(settings),
       });
       return json({ ok: r.ok, settings });
+    }
+    if (body?.action === "printers") {   // status reporter on the print PC: what it sees, nothing printed
+      if (!agentOk(req)) return agentDeny();
+      const rep = cleanPrinterReport(body);
+      if (!rep) return json({ ok: false, error: "bad_input" }, 400);
+      const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${PRINTERS_PATH}`, {
+        method: "POST", headers: sh({ "content-type": "application/json", "x-upsert": "true" }),
+        body: JSON.stringify({ ...rep, at: now }),
+      });
+      return json({ ok: r.ok });
     }
     if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
 

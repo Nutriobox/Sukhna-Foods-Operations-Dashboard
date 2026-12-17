@@ -14,6 +14,25 @@
 /** Owner 2026-12-17 ("add big and small sticker" next to the Challan FG qty): of a challan's packs, how many get
  *  PACT's small sticker (layout Sticker_Small, small roll); the rest get the big FG Label. Kept with the challan
  *  (fg_print_jobs.small_stickers) so Retry and Reprint use it. Big + Small = the challan qty. */
+/** Owner 2026-12-17 "show which printer is connected" on the FG page: what the print PC's status reporter
+ *  (pact-worker/fg-print/printer_status.js) sends. Pure, tested: keeps only the known fields, short strings,
+ *  at most 12 printers. role = sticker | slip | other. */
+export type PrinterState = { role: string; name: string; ip: string; connected: boolean; detail: string };
+export function cleanPrinterReport(v: unknown): { pc: string; printers: PrinterState[] } | null {
+  const o = (v && typeof v === "object" ? v : {}) as { pc?: unknown; printers?: unknown };
+  const pc = String(o.pc || "").trim().slice(0, 60);
+  if (!pc || !Array.isArray(o.printers)) return null;
+  const s = (x: unknown, n: number) => String(x ?? "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, n);
+  const printers = o.printers.slice(0, 12).map((p) => {
+    const q = (p && typeof p === "object" ? p : {}) as Record<string, unknown>;
+    const role = ["sticker", "slip"].includes(String(q.role)) ? String(q.role) : "other";
+    return { role, name: s(q.name, 80), ip: s(q.ip, 40), connected: q.connected === true, detail: s(q.detail, 160) };
+  }).filter((p) => p.name || p.ip);
+  return { pc, printers };
+}
+/** Pure, tested. A report older than this many seconds means the reporter (or the print PC) is not running. */
+export const PRINTER_REPORT_STALE_S = 180;
+
 export const BIG_LAYOUT = "FG Label";
 export const SMALL_LAYOUT = "Sticker_Small";
 /** Pure, tested. Small count from the page -> null (none: all big), the count, or "bad" (not whole / over qty). */

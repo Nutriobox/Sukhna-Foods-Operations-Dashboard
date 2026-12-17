@@ -265,6 +265,15 @@
   #wipLock .acts{display:flex;gap:10px;justify-content:center;margin-top:18px}
   #wipLock .acts button{margin-top:0;min-width:110px;justify-content:center}
   #wipLock .lk.noprn .acts button{min-width:140px}
+  /* FG printers indicator (owner 2026-12-17) */
+  .fgprn{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin-top:8px;padding:7px 10px;border:1px solid #e5e7eb;border-radius:9px;background:#fafafa;font-size:12px;color:#374151}
+  .fgprn .pn{display:inline-flex;align-items:center;gap:5px}
+  .fgprn .dot{width:8px;height:8px;border-radius:50%;background:#9ca3af;display:inline-block}
+  .fgprn .on .dot{background:#16a34a}.fgprn .off .dot{background:#dc2626}
+  .fgprn .off b{color:#b91c1c}
+  .fgprn .lt{color:#6b7280}
+  .fgprn.bad{border-color:#fca5a5;background:#fef2f2}
+  .fgprn .warn{flex-basis:100%;color:#b91c1c;font-weight:600}
   /* FG big / small stickers (owner 2026-12-17) */
   .stk{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:5px;font-size:11.5px;color:#4b5563;white-space:nowrap}
   .stk select{padding:3px 6px;font-size:12px;border:1px solid #d1d5db;border-radius:6px;background:#fff}
@@ -1105,8 +1114,10 @@
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
       + (WK === 'wip' && !wipIsSample ? '<br><span class="rsw" id="wipRobotSw"></span>' : '')
       + (WK === 'fg' ? ' <button type="button" class="qbtn" onclick="fgPrintSettings()" title="Printer names / IPs, sticker position, net weights, QR text">Print settings</button>' : '')
+      + (WK === 'fg' && !wipIsSample ? '<div class="fgprn" id="fgPrinters">Printers: checking&hellip;</div>' : '')
       + (WK === 'wip' && !wipIsSample ? ' <button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '');
     wipRobotPaint(); wipRobotLoad();
+    if (WK === 'fg' && !wipIsSample) fgPrintersLoad();
     wipJobMode = true;
     wipJobGate();
     wipJobPending();
@@ -1615,6 +1626,42 @@
      challan: Print pending / Printed / Print failed (reason) + Reprint (never posts again) and
      Preview (the two PDFs). Not printed by this page. */
   var fgPrintAll = {};   // date -> { enabled, items: { entry_id: { status, note, ready, problems, count, ... } } }
+  /* FG printers indicator (owner 2026-12-17: "show which printer is connected ... Connected or Not connected,
+     and the last print time. If a printer is offline, show it clearly before I click Submit and Print").
+     Read only: what the status reporter on the print PC last saw (/api/fg-print?printers=1). Nothing here prints. */
+  var fgPrintersTimer = null, fgPrintersData = null;
+  function fgPrintersLoad(){
+    clearTimeout(fgPrintersTimer);
+    fetch('/api/fg-print?printers=1', { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){ fgPrintersData = d; fgPrintersPaint(); });
+    fgPrintersTimer = setTimeout(function(){ if (WK === 'fg' && document.getElementById('fgPrinters')) fgPrintersLoad(); }, 60000);
+  }
+  function fgPrintersPaint(){
+    var el = document.getElementById('fgPrinters'); if (!el) return;
+    var d = fgPrintersData, esc = function(t){ return String(t || '').replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    var tm = function(iso){ var x = iso ? new Date(iso) : null; return x && !isNaN(x) ? x.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never'; };
+    if (!d || !d.ok){ el.className = 'fgprn'; el.innerHTML = 'Printers: status not available'; return; }
+    var rep = d.report || {}, list = (rep.printers || []).filter(function(p){ return p.role === 'sticker' || p.role === 'slip'; });
+    var others = (rep.printers || []).filter(function(p){ return p.role === 'other' && p.connected; });
+    var label = { sticker: 'Sticker', slip: 'Slip' }, last = { sticker: d.last_sticker_at, slip: d.last_slip_at };
+    var html = '<b>Printers</b>' + (rep.pc ? ' <span class="lt">on ' + esc(rep.pc) + '</span>' : ''), bad = [];
+    if (d.stale){
+      bad.push('the print PC has not reported for ' + (d.age_s === null ? 'a long time' : Math.round(d.age_s / 60) + ' min') + ' (print PC off, or its printer status program is not running): stickers and slips may not print');
+    }
+    list.forEach(function(p){
+      var ok = p.connected && !d.stale;
+      if (!p.connected) bad.push(label[p.role] + ' printer ' + (p.name || p.ip) + ' is NOT connected');
+      html += '<span class="pn ' + (ok ? 'on' : 'off') + '" title="' + esc(p.detail) + '"><span class="dot"></span>' + label[p.role] + ': ' + esc(p.name || p.ip)
+        + ' <b>' + (p.connected ? 'Connected' : 'Not connected') + '</b> <span class="lt">&middot; last print ' + esc(tm(last[p.role])) + '</span></span>';
+    });
+    others.forEach(function(p){ html += '<span class="pn on" title="' + esc(p.detail) + '"><span class="dot"></span>' + esc(p.name) + ' <span class="lt">also connected</span></span>'; });
+    if (!list.length && !d.stale) html += ' <span class="lt">no printer set in Print settings</span>';
+    if (d.last_failed && d.last_failed.note) html += '<span class="lt" title="' + esc(d.last_failed.note) + '">last problem: ' + esc(d.last_failed.ref) + ' ' + esc(tm(d.last_failed.at)) + '</span>';
+    if (bad.length) html += '<span class="warn">&#9888; ' + esc(bad.join('; ')) + '. Submit &amp; Print still posts in PACT; the print waits for Reprint.</span>';
+    el.className = 'fgprn' + (bad.length ? ' bad' : '');
+    el.innerHTML = html;
+  }
   function fgPrintLoad(date, cb){
     fetch('/api/fg-print?date=' + encodeURIComponent(date), { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })

@@ -152,3 +152,21 @@ test("big / small stickers (owner 2026-12-17): small <= qty, whole numbers, empt
   assert.equal(P.smallOf(-1, 10), "bad");
   assert.equal(P.smallOf(2, 2.5), "bad");                             // qty not whole: no per-pack stickers
 });
+
+test("printer status report (owner 2026-12-17): known fields only, roles, connected must be true", () => {
+  assert.equal(P.cleanPrinterReport(null), null);
+  assert.equal(P.cleanPrinterReport({ pc: "", printers: [] }), null);
+  const r = P.cleanPrinterReport({ pc: "DESKTOP-4DKU7TL", printers: [
+    { role: "sticker", name: "TSC TE244", connected: true, detail: "USB001", junk: 1 },
+    { role: "slip", ip: "192.168.1.179", connected: "yes" },
+    { role: "boss", name: "x\u0007y" },
+    { role: "sticker" },
+  ] });
+  assert.equal(r.pc, "DESKTOP-4DKU7TL");
+  assert.equal(r.printers.length, 3);                                     // the one with no name / ip is dropped
+  assert.deepEqual(r.printers[0], { role: "sticker", name: "TSC TE244", ip: "", connected: true, detail: "USB001" });
+  assert.equal(r.printers[1].connected, false);                           // only true counts as connected
+  assert.equal(r.printers[2].role, "other");
+  assert.equal(r.printers[2].name, "x y");                                // control characters removed
+  assert.ok(P.PRINTER_REPORT_STALE_S >= 60);
+});
