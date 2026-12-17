@@ -37,6 +37,10 @@ button,input,select,textarea{font-family:inherit;font-size:14px}
 .itembar .name{border:0;background:none;padding:6px 0;cursor:pointer;text-align:left;flex:1 1 260px;color:#15181C}
 .itembar .name b{font-size:15px}
 .donebig{font-size:17px;font-weight:700;color:#15181C;background:#fff;border:1px solid #D5DAE0;border-radius:10px;padding:6px 12px;white-space:nowrap}
+.photos{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 18px;border-top:1px solid #EEF0F3;background:#FCFCFD}
+.photos .ph{position:relative;width:84px;height:84px;border-radius:10px;overflow:hidden;border:1px solid #D5DAE0;padding:0;background:#fff;cursor:pointer}
+.photos .ph img{width:100%;height:100%;object-fit:cover;display:block}
+.photos .tag{position:absolute;left:0;right:0;bottom:0;background:rgba(21,24,28,.72);color:#fff;font-size:10px;text-align:center;padding:2px}
 .row{padding:10px 18px;border-top:1px solid #EEF0F3}
 .pill{display:inline-block;border-radius:999px;padding:4px 11px;font-size:12px;font-weight:700;white-space:nowrap}
 .t-Physical{background:#DFF2E6;color:#1E6B45}.t-Chemical{background:#E1EDFB;color:#27476F}.t-Micro{background:#ECE7FB;color:#4B3A86}
@@ -92,6 +96,14 @@ dialog::backdrop{background:rgba(21,24,28,.45)}
     </div>
   </form>
 </dialog>
+<dialog id="photoDlg" style="width:min(900px,96vw)">
+  <div id="photoBody" style="text-align:center;min-height:120px"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+    <button class="btn" type="button" id="phDelete">Delete picture</button>
+    <button class="btn primary" type="button" id="phClose">Close</button>
+  </div>
+</dialog>
+<input type="file" id="photoIn" accept="image/*" multiple style="display:none">
 <datalist id="allItems"></datalist>
 
 <script>
@@ -179,7 +191,7 @@ const numOf = (s) => { const v = parseFloat(String(s ?? "").replace(/,/g, "")); 
 
 // ---------- state ----------
 const S = {
-  user: null, tests: [], formulas: {}, reports: [], pact: [], arrivals: [], arrivalsOk: true, vb: {}, vseq: 0,
+  user: null, tests: [], formulas: {}, reports: [], pact: [], arrivals: [], arrivalsOk: true, vb: {}, vseq: 0, photos: {}, pending: {},
   from: iso(new Date(Date.now() - 6 * 864e5)), to: iso(new Date()),
   item: "", type: "", open: {}, drafts: {}, dirty: {}, msg: "", loading: false,
 };
@@ -249,14 +261,14 @@ function ensureVirtual() {
   [...wanted.keys()].forEach((k) => { const a = wanted.get(k); if (S.reports.some((r) => r.id > 0 && r.item_name === a.spec && r.sample_date === a.date)) wanted.delete(k); });
   S.reports = S.reports.filter((r) => {
     if (r.id > 0 || wanted.has(r.sample_date + "|" + r.item_name)) return true;
-    delete S.drafts[r.id]; delete S.dirty[r.id]; delete S.vb[r.id]; return false;
+    delete S.drafts[r.id]; delete S.dirty[r.id]; delete S.vb[r.id]; delete S.pending[r.id]; return false;
   });
   wanted.forEach((a) => {
     if (S.reports.some((r) => r.id < 0 && r.item_name === a.spec && r.sample_date === a.date)) return;
     const id = --S.vseq;
     S.drafts[id] = specFor(a.spec).map((t) => draftOf({ verdict: "NOT_TESTED" }, t));
     S.vb[id] = a.batch || "";
-    S.reports.unshift({ id, report_no: "Arrived" + (a.docNo ? " " + a.docNo : "") + (a.name !== a.spec ? " as " + a.name : "") + " · not saved yet", item_name: a.spec, batch_no: "", supplier: a.supplier || "", sample_date: a.date, results: [], tested_by: "" });
+    S.reports.unshift({ id, report_no: [a.docNo ? "Inward no. " + a.docNo : null, a.name !== a.spec ? a.name : null].filter(Boolean).join(" · "), item_name: a.spec, batch_no: "", supplier: a.supplier || "", sample_date: a.date, results: [], tested_by: "" });
   });
 }
 const overallOf = (ds) => { const vs = ds.map(verdictOf); return vs.includes("FAIL") ? "FAIL" : vs.includes("NOT_TESTED") ? "PENDING" : "PASS"; };
@@ -274,12 +286,69 @@ async function loadAll() {
     keep.forEach((r) => { kd[r.id] = S.drafts[r.id]; kdirty[r.id] = S.dirty[r.id]; });
     S.reports = reports || []; buildDrafts();
     S.reports = keep.concat(S.reports); Object.assign(S.drafts, kd); Object.assign(S.dirty, kdirty);
-    matchArrivals(); ensureVirtual();
+    matchArrivals(); ensureVirtual(); loadPhotos();
   } catch (e) {
     S.msg = e.message === "not authorized" ? "This login does not have Lab access. Ask an admin to switch on Lab in User Management of the Sukhna Ops app." : "Could not load lab data. Check the connection and refresh.";
   }
   S.loading = false; render(); fillItemList();
 }
+// ---------- pictures ----------
+// Saved pictures per test (S.photos) and pictures added to an entry that is not saved yet (S.pending).
+async function loadPhotos() {
+  const ids = S.reports.filter((r) => r.id > 0).map((r) => r.id);
+  if (!ids.length) { S.photos = {}; return; }
+  try {
+    const list = (await rpc("list_lab_photos", { p_token: S.user.token, p_report_ids: ids })) || [];
+    S.photos = {}; list.forEach((p) => (S.photos[p.report_id] = S.photos[p.report_id] || []).push(p));
+    if (!S.loading) render();
+  } catch (e) { /* pictures are optional; the register still works */ }
+}
+// Shrinks a picture in the browser: a full copy (max 1280 px) and a small preview (max 360 px).
+function shrink(file) {
+  return new Promise((res, rej) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const make = (max, q) => {
+        const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement("canvas");
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        return c.toDataURL("image/jpeg", q).split(",")[1];
+      };
+      const out = { mime: "image/jpeg", data: make(1280, 0.8), thumb: make(360, 0.7) };
+      URL.revokeObjectURL(url); res(out);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("img")); };
+    img.src = url;
+  });
+}
+async function uploadPhoto(rid, p) {
+  const r = await rpc("add_lab_photo", { p_token: S.user.token, p_report_id: rid, p_mime: p.mime, p_data: p.data, p_thumb: p.thumb });
+  (S.photos[rid] = S.photos[rid] || []).push({ id: r.id, report_id: rid, mime: p.mime, thumb: p.thumb });
+}
+async function addPhotos(rid, files) {
+  const have = (S.photos[rid] || []).length + (S.pending[rid] || []).length;
+  const list = [...files].slice(0, Math.max(0, 6 - have));
+  if (!list.length) { S.msg = "Each item can have up to 6 pictures."; render(); return; }
+  S.msg = "";
+  for (const f of list) {
+    try {
+      const p = await shrink(f);
+      if (rid > 0) await uploadPhoto(rid, p); else (S.pending[rid] = S.pending[rid] || []).push(p);
+    } catch (e) {
+      S.msg = e.message === "img" ? "That file is not a picture." : e.message === "not authorized" ? "Your sign-in has expired. Sign in again." : "Could not add the picture. Check the connection and try again.";
+    }
+  }
+  S.open["r:" + rid] = true; render();
+}
+function photoStrip(r) {
+  const saved = S.photos[r.id] || [], pend = S.pending[r.id] || [];
+  if (!saved.length && !pend.length) return "";
+  return `<div class="photos"><span class="small muted">Pictures</span>` +
+    saved.map((p) => `<button class="ph" data-act="photo" data-id="${p.id}" data-rid="${r.id}" aria-label="Open picture"><img src="data:${esc(p.mime)};base64,${p.thumb}" alt="Picture of ${esc(r.item_name)}"></button>`).join("") +
+    pend.map((p, i) => `<button class="ph" data-act="pphoto" data-i="${i}" data-rid="${r.id}" aria-label="Open picture, not saved yet"><img src="data:image/jpeg;base64,${p.thumb}" alt="Picture of ${esc(r.item_name)}, not saved yet"><span class="tag">not saved yet</span></button>`).join("") +
+    `</div>`;
+}
+
 // Stock Inward arrivals for the dates on screen, from this dashboard's own bills.
 function matchArrivals() {
   const spec = specItems();
@@ -409,13 +478,15 @@ function render() {
         return `<div class="itembar">
           <button class="name" data-act="toggle" data-key="r:${r.id}" aria-expanded="${rOpen}"><b>${esc(r.item_name)}</b>
             <div class="small muted">${esc([r.report_no, r.batch_no ? "Batch " + r.batch_no : null, r.supplier, r.tested_by].filter(Boolean).join(" · "))}</div></button>
-          <span class="donebig" title="Tests done / total — C Chemical, P Physical, M Micro">Done <span id="done-${r.id}">${esc(doneText(dr))}</span></span>
+          <span class="donebig" title="Tests done / total — C Chemical, P Physical, M Micro"><span id="done-${r.id}">${esc(doneText(dr))}</span></span>
           <span id="ov-${r.id}">${ov === "PENDING" ? `<span class="pill s-pend">${left} pending</span>` : pill(ov)}</span>
           ${r.id < 0 ? `<input class="in noprint" data-vb="${r.id}" id="vbatch${r.id}" placeholder="Batch / Lot no." value="${esc(S.vb[r.id] || "")}" aria-label="Batch or lot number for ${esc(r.item_name)}" style="width:190px;height:34px">` : ""}
-          <button class="btn sm primary noprint" data-act="save" data-id="${r.id}" id="save-${r.id}" ${S.dirty[r.id] ? "" : "disabled"}>Save</button>
+          <button class="btn sm noprint" data-act="addphoto" data-id="${r.id}" title="Add a picture of this item" style="display:inline-flex;align-items:center;gap:6px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg>Picture${(S.photos[r.id] || []).length + (S.pending[r.id] || []).length ? " (" + ((S.photos[r.id] || []).length + (S.pending[r.id] || []).length) + ")" : ""}</button>
+          <button class="btn sm primary noprint" data-act="save" data-id="${r.id}" id="save-${r.id}" ${S.dirty[r.id] || (S.pending[r.id] || []).length ? "" : "disabled"}>Save</button>
           ${S.user.admin && r.id > 0 ? `<button class="btn sm noprint" data-act="del" data-id="${r.id}">Delete</button>` : ""}
           <button class="btn sm noprint" data-act="toggle" data-key="r:${r.id}">${rOpen ? "▲ Hide" : "▼ Show"}</button>
         </div>
+        ${!rOpen ? "" : photoStrip(r)}
         ${!rOpen ? "" : visibleDrafts(r).map(([d, i]) => `<div class="grid row">
           <div class="muted small">${esc(r.item_name)}</div>
           <div><span class="pill t-${esc(domainOf(d))}">${esc(domainOf(d))}</span></div>
@@ -512,6 +583,16 @@ document.addEventListener("click", async (e) => {
     $("pFrom").value = open.length ? open[open.length - 1] : S.from; $("pTo").value = open.length ? open[0] : S.to;
     $("pFrom").max = $("pTo").max = iso(new Date()); $("pErr").textContent = ""; $("pdfDlg").showModal();
   }
+  if (act === "addphoto") { S.photoTarget = +el.dataset.id; const f = $("photoIn"); f.value = ""; f.click(); }
+  if (act === "photo" || act === "pphoto") {
+    const rid = +el.dataset.rid, body = $("photoBody"); S.viewing = { act, rid, id: +el.dataset.id, i: +el.dataset.i };
+    body.innerHTML = `<span class="muted">Loading…</span>`; $("photoDlg").showModal();
+    try {
+      const src = act === "pphoto" ? "data:image/jpeg;base64," + S.pending[rid][S.viewing.i].data
+        : await rpc("get_lab_photo", { p_token: S.user.token, p_id: S.viewing.id }).then((p) => "data:" + p.mime + ";base64," + p.data);
+      body.innerHTML = `<img src="${src}" alt="Picture of the item" style="max-width:100%;max-height:72vh;border-radius:10px">`;
+    } catch (err) { body.innerHTML = `<span class="err">Could not load the picture.</span>`; }
+  }
   if (act === "more") {
     if (Object.values(S.dirty).some(Boolean) && !confirm("You have unsaved readings. Load earlier days and lose them?")) return;
     S.from = iso(new Date(new Date(S.from + "T00:00:00").getTime() - 7 * 864e5)); loadAll(); loadArrivals();
@@ -524,8 +605,10 @@ document.addEventListener("click", async (e) => {
     el.disabled = true; el.textContent = "Saving…";
     if (rid < 0) {
       try {
-        await rpc("save_lab_report", { p_token: S.user.token, p_item: r.item_name, p_batch: S.vb[rid].trim(), p_supplier: r.supplier || "", p_sample_date: r.sample_date, p_remarks: "", p_overall: overallOf(dr), p_results: dr.map(toLine) });
-        S.msg = ""; S.reports = S.reports.filter((x) => x.id !== rid); delete S.drafts[rid]; delete S.dirty[rid]; delete S.vb[rid];
+        const made = await rpc("save_lab_report", { p_token: S.user.token, p_item: r.item_name, p_batch: S.vb[rid].trim(), p_supplier: r.supplier || "", p_sample_date: r.sample_date, p_remarks: "", p_overall: overallOf(dr), p_results: dr.map(toLine) });
+        S.msg = "";
+        for (const p of S.pending[rid] || []) { try { await uploadPhoto(made.id, p); } catch (e2) { S.msg = "The test was saved, but a picture could not be uploaded. Add it again."; } }
+        delete S.pending[rid]; S.open["r:" + made.id] = true; S.reports = S.reports.filter((x) => x.id !== rid); delete S.drafts[rid]; delete S.dirty[rid]; delete S.vb[rid];
         await loadAll();
       } catch (err) { S.msg = err.message === "not authorized" ? "Your sign-in has expired or lost Lab access. Sign in again." : "Could not save. Check the connection and try again."; render(); }
       return;
@@ -573,7 +656,9 @@ document.addEventListener("submit", async (e) => {
       if (!reports.length) throw new Error("none");
       reports.sort((a, b) => (a.sample_date === b.sample_date ? a.id - b.id : a.sample_date < b.sample_date ? 1 : -1));
       await loadPdfLibs();
-      buildPdf(reports, from, to).save("lab-report-" + from + "_to_" + to + ".pdf");
+      const photoMap = {};
+      try { ((await rpc("list_lab_photos", { p_token: S.user.token, p_report_ids: reports.map((r) => r.id) })) || []).forEach((p) => (photoMap[p.report_id] = photoMap[p.report_id] || []).push(p)); } catch (e2) { /* report without pictures */ }
+      finishPdf(buildPdf(reports, from, to, photoMap)).save("lab-report-" + from + "_to_" + to + ".pdf");
       $("pdfDlg").close();
     } catch (err) {
       $("pErr").textContent = err.message === "none" ? "No saved tests in these dates. Tests must be saved before they appear in the report." : err.message === "not authorized" ? "Your sign-in has expired. Sign in again." : err.message === "lib" ? "Could not load the PDF tool. Check the internet connection." : "Could not make the report. Try again.";
@@ -599,6 +684,16 @@ document.addEventListener("submit", async (e) => {
 });
 $("nCancel").addEventListener("click", () => $("newDlg").close());
 $("pCancel").addEventListener("click", () => $("pdfDlg").close());
+$("phClose").addEventListener("click", () => $("photoDlg").close());
+$("photoIn").addEventListener("change", (e) => { if (e.target.files.length && S.photoTarget != null) addPhotos(S.photoTarget, e.target.files); });
+$("phDelete").addEventListener("click", async () => {
+  const v = S.viewing; if (!v || !confirm("Delete this picture?")) return;
+  try {
+    if (v.act === "pphoto") S.pending[v.rid].splice(v.i, 1);
+    else { await rpc("delete_lab_photo", { p_token: S.user.token, p_id: v.id }); S.photos[v.rid] = (S.photos[v.rid] || []).filter((p) => p.id !== v.id); }
+    $("photoDlg").close(); render();
+  } catch (err) { $("photoBody").innerHTML = `<span class="err">Could not delete the picture.</span>`; }
+});
 
 // ---------- PDF report ----------
 const PDF_LIBS = [
@@ -626,7 +721,7 @@ function lineResult(l) {
   if (l.verdict === "NOT_TESTED") return "-";
   return l.note || (l.verdict === "PASS" ? "Complies" : "Does not comply");
 }
-function buildPdf(reports, from, to) {
+function buildPdf(reports, from, to, photoMap) {
   const doc = new window.jspdf.jsPDF({ unit: "pt", format: "a4" });
   const W = doc.internal.pageSize.getWidth(), L = 36;
   const overall = (r) => (r.overall === "PASS" || r.overall === "FAIL" ? r.overall : "PENDING");
@@ -644,8 +739,9 @@ function buildPdf(reports, from, to) {
     body: reports.map((r) => [showDate(r.sample_date), r.report_no, r.item_name, r.batch_no || "-", r.supplier || "-", r.tested_by || "-", overall(r)].map(pdfText)),
     didParseCell: (c) => { if (c.section === "body" && c.column.index === 6) { c.cell.styles.textColor = colour(c.cell.raw); c.cell.styles.fontStyle = "bold"; } },
   });
+  let bottom = doc.lastAutoTable.finalY;
   reports.forEach((r) => {
-    let y = doc.lastAutoTable.finalY + 26;
+    let y = bottom + 26;
     if (y > doc.internal.pageSize.getHeight() - 140) { doc.addPage(); y = 46; }
     doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(20); doc.text(pdfText(r.item_name + "  -  " + r.report_no), L, y);
     doc.setTextColor(...colour(overall(r))); doc.text(overall(r), W - L, y, { align: "right" });
@@ -660,7 +756,27 @@ function buildPdf(reports, from, to) {
         lineResult(l), l.verdict === "NOT_TESTED" ? "Pending" : l.verdict].map(pdfText)),
       didParseCell: (c) => { if (c.section === "body" && c.column.index === 5) { c.cell.styles.textColor = colour(c.cell.raw); c.cell.styles.fontStyle = "bold"; } },
     });
+    bottom = doc.lastAutoTable.finalY;
+    const thumbs = ((photoMap || {})[r.id] || []).map((p) => p.thumb).filter(Boolean);
+    if (thumbs.length) bottom = addPdfPhotos(doc, bottom + 8, thumbs);
   });
+  return doc;
+}
+function addPdfPhotos(doc, y, thumbs) {
+  // Small pictures in a row under an item's table; returns the new bottom edge.
+  const L = 36, size = 92, gap = 8, H = doc.internal.pageSize.getHeight();
+  if (y + size + 20 > H - 30) { doc.addPage(); y = 40; }
+  let x = L;
+  thumbs.slice(0, 6).forEach((t) => {
+    try {
+      const src = "data:image/jpeg;base64," + t, pr = doc.getImageProperties(src), w = Math.min(160, size * pr.width / pr.height);
+      doc.addImage(src, "JPEG", x, y, w, size); x += w + gap;
+    } catch (e) {}
+  });
+  return y + size;
+}
+function finishPdf(doc) {
+  const W = doc.internal.pageSize.getWidth(), L = 36;
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text("Page " + i + " of " + pages, W - L, doc.internal.pageSize.getHeight() - 20, { align: "right" }); }
   return doc;
