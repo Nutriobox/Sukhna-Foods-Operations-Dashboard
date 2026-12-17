@@ -265,11 +265,6 @@
   #wipLock .acts{display:flex;gap:10px;justify-content:center;margin-top:18px}
   #wipLock .acts button{margin-top:0;min-width:110px;justify-content:center}
   #wipLock .lk.noprn .acts button{min-width:140px}
-  /* FG sticker choice (owner 2026-12-17) */
-  #wipLock .lays{display:flex;flex-direction:column;gap:6px;margin-top:14px;text-align:left}
-  #wipLock .lays label{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid #d1d5db;border-radius:9px;cursor:pointer;font-size:14px}
-  #wipLock .lays label.on{border-color:#0b7a3b;background:#f0fdf4;font-weight:600}
-  #wipLock .lays input{margin:0;accent-color:#0b7a3b}
   @keyframes wippop{from{transform:scale(.94);opacity:0}to{transform:none;opacity:1}}
   @media print{
     body.slipmode > *:not(#wipSlip){display:none!important}
@@ -1419,9 +1414,7 @@
           var p = x.k.lastIndexOf('|');
           return { item_code: x.k.slice(0, p), item_name: x.name || null, batch: Number(x.k.slice(p + 1)), challan_wip: Number(x.qty), at: x.at,
                    pact_qty: (x.pact === null || x.pact === undefined) ? null : Number(x.pact),
-                   stickers: (x.stickers === null || x.stickers === undefined) ? null : Number(x.stickers),
-                   // FG only (owner 2026-12-17): PACT sticker layout picked in the pop-up; WIP / SP send nothing new
-                   sticker_layout: kind === 'fg' && x.layout ? String(x.layout) : undefined };
+                   stickers: (x.stickers === null || x.stickers === undefined) ? null : Number(x.stickers) };
         }) }) })
         .then(function(r){ return r.json().catch(function(){ return null; }); })
         .catch(function(){ return null; })
@@ -1456,7 +1449,7 @@
           (local[k] || []).forEach(function(e){
             if (!e || e.synced === true || !(isFinite(Number(e.qty)) && Number(e.qty) > 0)) return;
             if (!e.at) e.at = stamp;                 // old entries without a time: stamp once so they match after upload
-            pend.push({ k: k, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null, layout: e.layout || null });
+            pend.push({ k: k, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null });
           });
         });
         if (pend.length){ all[date] = local; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){} }
@@ -1614,35 +1607,7 @@
   function fgPrintLoad(date, cb){
     fetch('/api/fg-print?date=' + encodeURIComponent(date), { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
-      .then(function(d){ if (d && d.ok) fgPrintAll[date] = { enabled: !!d.enabled, items: d.items || {}, layouts: d.layouts || [], def: d.default_layout || 'FG Label', layout_ready: !!d.layout_ready }; if (cb) cb(); });
-  }
-  /* FG sticker choice (owner 2026-12-17): which PACT sticker layout the robot prints for this challan.
-     Remembered per product on this computer as the next default. cb(layout) on Submit; Cancel = nothing sent. */
-  var fgLayoutNext = null, FG_LAYOUT_LS = 'sukhna_fg_layout_v1';
-  function fgAskLayout(jname, cb){
-    var d = fgPrintAll[wipCurrentDate] || {}, list = d.layouts || [], mem = {};
-    try { mem = JSON.parse(localStorage.getItem(FG_LAYOUT_LS) || '{}') || {}; } catch(e){}
-    var cur = list.indexOf(mem[jname]) >= 0 ? mem[jname] : (d.def || 'FG Label');
-    var esc = function(t){ return String(t || '').replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
-    wipLockBusy = true;
-    wipLockShow('ask', 'Which sticker?', 'PACT prints this sticker after the post. Retry and Reprint use the same one.');
-    var lk = document.querySelector('#wipLock .lk'); if (!lk) return;
-    lk.insertAdjacentHTML('afterbegin', '<div class="ico">' + WIP_ICO_PRN + '</div>');
-    lk.insertAdjacentHTML('beforeend', '<div class="lays" role="radiogroup">' + list.map(function(l, i){
-        return '<label class="' + (l === cur ? 'on' : '') + '"><input type="radio" name="fglay" value="' + esc(l) + '"' + (l === cur ? ' checked' : '') + '> ' + esc(l)
-          + (l === (d.def || 'FG Label') ? ' <span style="color:#6b7280;font-weight:400">(usual)</span>' : '') + '</label>';
-      }).join('') + '</div>'
-      + '<div class="acts"><button type="button" class="btn" id="fgLayNo">Cancel</button><button type="button" class="btn prim" id="fgLayYes">Submit &amp; Print</button></div>');
-    Array.prototype.forEach.call(lk.querySelectorAll('.lays input'), function(inp){
-      inp.onchange = function(){ Array.prototype.forEach.call(lk.querySelectorAll('.lays label'), function(x){ x.classList.toggle('on', x.contains(inp)); }); };
-    });
-    document.getElementById('fgLayNo').onclick = function(){ wipLockHide(); };
-    document.getElementById('fgLayYes').onclick = function(){
-      var sel = lk.querySelector('.lays input:checked'); var l = sel ? sel.value : cur;
-      mem[jname] = l; try { localStorage.setItem(FG_LAYOUT_LS, JSON.stringify(mem)); } catch(e){}
-      wipLockHide(); cb(l);
-    };
-    document.getElementById('fgLayYes').focus();
+      .then(function(d){ if (d && d.ok) fgPrintAll[date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); });
   }
   function fgPrintBadge(id){
     var d = fgPrintAll[wipCurrentDate], p = d && d.enabled ? d.items[id] : null;
@@ -1651,8 +1616,7 @@
     if (!d.enabled) return '<span class="pst"><span class="qs qn" title="Print status needs sql/fg_print_jobs.sql in Supabase">Print: not set up</span></span>';
     var prev = ' <a href="/api/fg-print?file=sticker&guide=1&entry_id=' + id + '" target="_blank" rel="noopener" title="Stickers as PDF (layout check)">Preview stickers</a>'
       + ' <a href="/api/fg-print?file=slip&guide=1&entry_id=' + id + '" target="_blank" rel="noopener" title="Receipt slip as PDF (layout check)">slip</a>';
-    var n = (p && p.count ? ' &middot; ' + p.count + ' sticker' + (p.count === 1 ? '' : 's') : '')
-      + (p && p.sticker_layout ? ' &middot; ' + esc(p.sticker_layout) : '');   // owner 2026-12-17: the chosen PACT sticker
+    var n = p && p.count ? ' &middot; ' + p.count + ' sticker' + (p.count === 1 ? '' : 's') : '';
     var reprint = ' <button type="button" class="qbtn" onclick="fgReprint(' + id + ')" title="Print the same stickers and slip again (PACT is not touched)">Reprint</button>';
     var why = p && p.problems && p.problems.length ? '<span class="why">' + esc(p.problems.join('; ')) + '</span>' : '';
     if (!p || !p.status) return '<span class="pst"><span class="qs qn" title="No print job for this challan (submitted before printing was set up)">Print: none</span>' + prev + reprint + why + '</span>';
@@ -1894,19 +1858,11 @@
       + (closeBtn ? '<button type="button" class="btn prim" onclick="wipLockHide()">OK</button>' : '') + '</div>';
   }
   function wipLockHide(){ var el = document.getElementById('wipLock'); if (el) el.remove(); wipLockBusy = false; }
-  function wipJobSubmitPrint(jIdx, layout){
+  function wipJobSubmitPrint(jIdx){
     if (wipLockBusy) return;                       // a second click while it runs does nothing
     var typed = wipJobRows.some(function(r, i){ return r.j === jIdx && r.dirty && wipJobVal(i) !== null; });
     if (!typed){ wipJobSubmit(jIdx); return; }     // shows "Enter a new Challan value first."
     var full = wipJobFull(jIdx), jname = (wipJobRows.filter(function(r){ return r.j === jIdx; })[0] || {}).name;
-    // Owner 2026-12-17: "On Submit and Print, ask me which sticker I want in a pop-up". FG only, and only once
-    // the server keeps the choice (layout_ready); Cancel submits nothing. Asked first, so the questions
-    // below come once, after the choice.
-    var pd = fgPrintAll[wipCurrentDate];
-    if (layout === undefined && WK === 'fg' && wipQueueOn() && pd && pd.layout_ready && pd.layouts && pd.layouts.length){
-      fgAskLayout(jname, function(l){ wipJobSubmitPrint(jIdx, l); });
-      return;
-    }
     if (full && !wipFullOk[jname]){
       if (!window.confirm('PACT job full: PACT refused FG on this job (no room left for any batch).\n\nPress OK ONLY if stores has raised the job quantity in PACT. Otherwise press Cancel: it would fail again.')) return;
       wipFullOk[jname] = true;
@@ -1920,9 +1876,8 @@
           + ' is already full in PACT.\n\nPACT may refuse more FG on it unless stores has raised the job quantity. Submit anyway?')) return;
     }
     wipLockBusy = true;
-    wipLockShow('busy', 'Submitting&hellip;', 'Saving the challan&hellip;' + (WK === 'fg' && layout ? '<br>Sticker: <b>' + String(layout).replace(/[&<>"]/g, '') + '</b>' : ''));
+    wipLockShow('busy', 'Submitting&hellip;', 'Saving the challan&hellip;');
     var date = wipCurrentDate;
-    fgLayoutNext = WK === 'fg' && layout ? layout : null;    // read (and cleared) by wipJobSubmit
     wipJobSubmit(jIdx, function(res){
       if (res.invalid){ wipLockShow('err', 'Not submitted', res.invalid, true); return; }
       if (!res.ok){ wipLockShow('err', 'Submission failed', res.msg + ' Nothing was sent to PACT or printed.', true); return; }
@@ -2257,7 +2212,6 @@
   function wipJobSubmit(jIdx, done){
     // Only batches with a NEW Challan typed since the last submit are added (no double counting).
     var entries = [], bad = false, now = new Date().toISOString(), touched = [];
-    var fgLay = WK === 'fg' ? fgLayoutNext : null; fgLayoutNext = null;   // FG sticker choice for this submit only
     wipJobRows.forEach(function(r, i){
       if (r.j !== jIdx || !r.dirty) return;
       var v = wipJobVal(i);
@@ -2269,7 +2223,7 @@
     if (bad){ saved.textContent = 'Challan ' + wkL() + ' must be more than 0.'; if (done) done({ invalid: saved.textContent }); return; }
     if (!touched.length){ saved.textContent = 'Enter a new Challan ' + wkL() + ' value first.'; if (done) done({ invalid: saved.textContent }); return; }
     touched.forEach(function(t){
-      t.r.entries.push(fgLay ? { qty: t.v, at: now, pact: t.r.pact, layout: fgLay } : { qty: t.v, at: now, pact: t.r.pact }); t.r.dirty = false;
+      t.r.entries.push({ qty: t.v, at: now, pact: t.r.pact }); t.r.dirty = false;
       entries.push({ item_code: t.r.key, item_name: t.r.name, batch: t.r.batch, challan_wip: t.v, punched_wip: wipJobSum(t.r) });
     });
     // Keep the entries on this computer (merged with other jobs for the same date).
@@ -2287,7 +2241,7 @@
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
     var date = wipCurrentDate;
-    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, layout: fgLay }; }), function(ok, refused){
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null }; }), function(ok, refused){
       refused = refused || [];
       touched.forEach(function(t){
         var k = t.r.key + '|' + t.r.batch;
