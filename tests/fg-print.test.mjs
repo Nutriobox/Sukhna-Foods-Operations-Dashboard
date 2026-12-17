@@ -138,3 +138,17 @@ test("slip_format: receipt unless label is chosen", () => {
   assert.equal(P.cleanSettings({ slip_format: "label" }).settings.slip_format, "label");
   assert.equal(P.cleanSettings({ slip_format: "x" }).settings.slip_format, "receipt");
 });
+
+test("big / small stickers (owner 2026-12-17): small <= qty, whole numbers, empty or 0 = all big", () => {
+  assert.equal(P.BIG_LAYOUT, "FG Label");
+  assert.equal(P.SMALL_LAYOUT, "Sticker_Small");
+  assert.equal(P.smallOf(undefined, 10), null);
+  assert.equal(P.smallOf("", 10), null);
+  assert.equal(P.smallOf(0, 10), null);
+  assert.equal(P.smallOf(4, 10), 4);
+  assert.equal(P.smallOf("10", 10), 10);                              // all small
+  assert.equal(P.smallOf(11, 10), "bad");                             // more than the packs
+  assert.equal(P.smallOf(2.5, 10), "bad");
+  assert.equal(P.smallOf(-1, 10), "bad");
+  assert.equal(P.smallOf(2, 2.5), "bad");                             // qty not whole: no per-pack stickers
+});

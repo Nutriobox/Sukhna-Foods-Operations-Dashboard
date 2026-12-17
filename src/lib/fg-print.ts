@@ -11,6 +11,21 @@
  * blocks printing and is shown on the dashboard. Nothing here touches PACT or posts anything.
  */
 
+/** Owner 2026-12-17 ("add big and small sticker" next to the Challan FG qty): of a challan's packs, how many get
+ *  PACT's small sticker (layout Sticker_Small, small roll); the rest get the big FG Label. Kept with the challan
+ *  (fg_print_jobs.small_stickers) so Retry and Reprint use it. Big + Small = the challan qty. */
+export const BIG_LAYOUT = "FG Label";
+export const SMALL_LAYOUT = "Sticker_Small";
+/** Pure, tested. Small count from the page -> null (none: all big), the count, or "bad" (not whole / over qty). */
+export function smallOf(v: unknown, qty: unknown): number | null | "bad" {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v), q = Number(qty);
+  if (!Number.isInteger(n) || n < 0) return "bad";
+  if (n === 0) return null;
+  if (!Number.isInteger(q) || q < 1 || n > q) return "bad";
+  return n;
+}
+
 export type PrintSettings = {
   sticker_printer: string;      // Windows printer name on the print PC (empty = use sticker_printer_ip)
   sticker_printer_ip: string;   // network label printer, raw port 9100 (TSPL)
