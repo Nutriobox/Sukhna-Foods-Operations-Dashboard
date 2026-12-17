@@ -59,10 +59,68 @@ def close_choice(buttons):
 PDF_PRINTER = "Microsoft Print to PDF"
 
 
-def is_print_window(ocr_text):
-    """Pure, tested. PACT's Barcode window: 'Print' with a 'Print Layout' drop-down showing FG Label."""
+# PACT's sticker layouts in the Print window's "Print Layout" drop-down, in PACT's order (owner screenshot
+# 2026-12-17). Owner: "ask me which sticker I want ... then print that sticker" -> the dashboard keeps the
+# choice in fg_print_jobs.sticker_layout and the robot picks it here. The drop-down's items have no UIA names
+# (all "PACT.COMMON.ComboBoxItems"), so the choice is made by keys (Home, Down x position) and CHECKED by OCR.
+LAYOUTS = ["AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small"]
+DEFAULT_LAYOUT = "FG Label"
+LAYOUT_RX = {
+    "AllSure Label": r"All\s*Sure\s*Label",
+    "FG Label": r"F\s*G\s*Label",
+    "Manufacture For": r"Manufactur\w*\s*For",
+    "Small Label": r"Small\s*Label",
+    "Sticker_Small": r"Sticker\s*[_\-\s.]?\s*Small",
+}
+
+
+def layout_shown(ocr_text):
+    """Pure, tested. OCR of the Print Layout box -> the layout it shows, or None (none / more than one)."""
     t = ocr_text or ""
-    return bool(re.search(r"Print\s*Layout", t, re.I) and re.search(r"FG\s*Label", t, re.I))
+    hits = [n for n in LAYOUTS if re.search(LAYOUT_RX[n], t, re.I)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def is_print_window(ocr_text):
+    """Pure, tested. PACT's Barcode window: 'Print' with a 'Print Layout' drop-down showing one of PACT's
+    sticker layouts (PACT may open on the layout picked last time, not always FG Label)."""
+    t = ocr_text or ""
+    return bool(re.search(r"Print\s*Layout", t, re.I) and any(re.search(r, t, re.I) for r in LAYOUT_RX.values()))
+
+
+def choose_layout(lay, layout, D, log):
+    """Set PACT's Print Layout drop-down to `layout` and check it by OCR. Returns None when the box shows it,
+    else the reason (the caller closes the window: nothing printed). Only keys and one click on the box."""
+    if layout not in LAYOUTS:
+        return "unknown sticker layout %r" % (layout,)
+    combo = None
+    for c in lay.descendants(control_type="ComboBox"):
+        r = c.rectangle()
+        if r.right - r.left > 40 and r.bottom - r.top > 8:
+            combo = c
+            break
+    if combo is None:
+        return "Print Layout box not found in PACT's Print window"
+    R = combo.rectangle()
+
+    def shown():
+        return layout_shown(" | ".join(l["text"] for l in D.ocr(R.left - 2, R.top - 2, R.right + 2, R.bottom + 2)))
+    now = shown()
+    if now == layout:
+        log("sticker layout: PACT already shows %s" % layout)
+        return None
+    log("sticker layout: PACT shows %s, choosing %s" % (now, layout))
+    for attempt in range(2):
+        D.click((R.left + R.right) / 2, (R.top + R.bottom) / 2)
+        time.sleep(1.0)
+        D.keys("{HOME}" + "{DOWN}" * LAYOUTS.index(layout) + "{ENTER}")
+        time.sleep(1.2)
+        now = shown()
+        if now == layout:
+            log("sticker layout: %s chosen (checked on screen)" % layout)
+            return None
+        log("sticker layout: box shows %r after try %d" % (now, attempt + 1))
+    return "PACT's Print Layout box shows %r, not %s: no sticker printed" % (now, layout)
 
 
 def ok_choice(buttons):
@@ -356,6 +414,19 @@ def explore_target():
         return None
 
 
+def explore_layout():
+    """Owner 2026-12-17 (sticker choice): explore-target.json may also name the layout to print,
+    {"doc": "8895", "layout": "Small Label"}; none = PACT's usual FG Label."""
+    try:
+        import jobs_sync as js
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/explore-target.json" % (js.SB_URL, BUCKET),
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+        lay = str(json.loads(urllib.request.urlopen(req, timeout=20).read()).get("layout") or "").strip()
+        return lay if lay in LAYOUTS else None
+    except Exception:
+        return None
+
+
 def target_step(doc, target, badge):
     """Pure, tested. After a Previous press: "stop" (this is the receipt), "on" (keep pressing) or "past"."""
     if not target:
@@ -436,6 +507,13 @@ def barcode_look(w, D, out_dir, log):
     if not wins:
         log("Barcode opened no window (it may print straight away, or need a line selected)")
     lay = next((x for k, x in wins if k == "pact" and is_print_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle())))), None)
+    want_layout = explore_layout()
+    if lay is not None and want_layout:
+        out["layout"] = want_layout
+        why = choose_layout(lay, want_layout, D, log)
+        if why:
+            out["layout_error"] = why
+            lay = None          # nothing printed; the windows are closed below
     if lay is not None and out.get("default_printer") == PDF_PRINTER:
         out["pdf"] = print_to_pdf(w, lay, D, out_dir, log)
     elif lay is not None:

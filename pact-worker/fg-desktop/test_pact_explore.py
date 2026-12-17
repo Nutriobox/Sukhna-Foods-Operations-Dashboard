@@ -47,6 +47,58 @@ class BarcodeLook(unittest.TestCase):
         self.assertEqual(X.badge_of("FG Receipt from Production [Draft]"), "Draft")
         self.assertEqual(X.badge_of("FG Receipt from Production [Posted] | Doc Date"), "Posted")
         self.assertEqual(X.badge_of("FG Receipt from Production"), "")
+class StickerLayout(unittest.TestCase):
+    """Owner 2026-12-17: the sticker chosen on Submit & Print is picked in PACT's Print Layout box."""
+    def test_layout_shown(self):
+        self.assertEqual(X.layout_shown("FG Label"), "FG Label")
+        self.assertEqual(X.layout_shown("Small Label"), "Small Label")
+        self.assertEqual(X.layout_shown("Sticker_Small"), "Sticker_Small")
+        self.assertEqual(X.layout_shown("Sticker Small"), "Sticker_Small")      # OCR drops the underscore
+        self.assertEqual(X.layout_shown("AllSure Label"), "AllSure Label")
+        self.assertEqual(X.layout_shown("Manufacture For"), "Manufacture For")
+        self.assertIsNone(X.layout_shown(""))
+        self.assertIsNone(X.layout_shown("FG Label | Small Label"))           # two = unsure
+        self.assertTrue(X.is_print_window("Print | Print Layout | Small Label | OK Cancel"))
+        self.assertTrue(X.is_print_window("Print | Print Layout | Sticker_Small | OK Cancel"))
+
+    def _fake(self, shows_after):
+        class R:
+            left, top, right, bottom = 1240, 561, 1390, 582
+        class Combo:
+            def rectangle(self): return R()
+        class Lay:
+            def descendants(self, control_type=None): return [Combo()]
+        state = {"shows": "FG Label", "keys": []}
+        class D:
+            @staticmethod
+            def ocr(l, t, r, b, scale=2): return [{"text": state["shows"]}]
+            @staticmethod
+            def click(x, y, double=False): pass
+            @staticmethod
+            def keys(seq):
+                state["keys"].append(seq)
+                state["shows"] = shows_after(seq)
+        return Lay(), D, state
+
+    def test_choose_by_keys_and_checked(self):
+        X.time.sleep = lambda s: None
+        lay, D, st = self._fake(lambda seq: X.LAYOUTS[seq.count("{DOWN}")])
+        self.assertIsNone(X.choose_layout(lay, "Small Label", D, lambda m: None))
+        self.assertEqual(st["keys"], ["{HOME}{DOWN}{DOWN}{DOWN}{ENTER}"])
+        self.assertEqual(st["shows"], "Small Label")
+
+    def test_already_shown_no_keys(self):
+        lay, D, st = self._fake(lambda seq: "Small Label")
+        self.assertIsNone(X.choose_layout(lay, "FG Label", D, lambda m: None))
+        self.assertEqual(st["keys"], [])
+
+    def test_not_shown_stops(self):
+        X.time.sleep = lambda s: None
+        lay, D, st = self._fake(lambda seq: "FG Label")                       # the box never changes
+        why = X.choose_layout(lay, "Sticker_Small", D, lambda m: None)
+        self.assertIn("not Sticker_Small", why)
+        self.assertEqual(len(st["keys"]), 2)
+        self.assertIn("unknown", X.choose_layout(lay, "Big Label", D, lambda m: None))
 
 
 if __name__ == "__main__":

@@ -3568,7 +3568,8 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                     log("queue update right after Post failed (done again at the end): %r" % (e,))
             if res["doc"] and not os.path.exists(STICKER_OFF_FILE):
                 lot = next((x[4:].split(" qty ")[0].strip() for x in WRITES if str(x).startswith("lot ")), "")
-                want = {"code": (res.get("line_before_post") or {}).get("Product Code"), "lot": lot, "qty": row.get("qty")}
+                want = {"code": (res.get("line_before_post") or {}).get("Product Code"), "lot": lot, "qty": row.get("qty"),
+                        "layout": sticker_layout_for(row.get("ref"), log)}
 
                 def right_number(d):
                     res.update(doc=d, note="posted by the desktop robot as %s" % d)
@@ -3742,6 +3743,27 @@ def find_own_receipt(w, guess, want, log):
                % (want.get("code"), want.get("lot"), want.get("qty"), ", ".join(looked)))
 
 
+def sticker_layout_for(ref, log):
+    """Owner 2026-12-17 "ask me which sticker I want ... save the choice with the challan so Retry and Reprint
+    use it": the layout picked on the FG page (fg_print_jobs.sticker_layout). Unreadable / not picked / column
+    not made yet = PACT's usual FG Label, as before."""
+    import pact_explore as PX
+    if not ref:
+        return PX.DEFAULT_LAYOUT
+    try:
+        import jobs_sync as js
+        rows = js.sb("GET", "fg_print_jobs?select=sticker_layout&ref=eq.%s" % ref) or []
+        lay = ((rows[0] or {}).get("sticker_layout") if rows else None) or PX.DEFAULT_LAYOUT
+    except Exception as e:
+        log("sticker layout not read (%s): PACT's usual %s" % (str(e)[:120], PX.DEFAULT_LAYOUT))
+        return PX.DEFAULT_LAYOUT
+    if lay not in PX.LAYOUTS:
+        log("sticker layout %r is not one of PACT's: %s used" % (lay, PX.DEFAULT_LAYOUT))
+        return PX.DEFAULT_LAYOUT
+    log("sticker layout for %s: %s" % (ref, lay))
+    return lay
+
+
 def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
     """Owner 2026-12-11 "print sticker through PACT, same as PACT": after the receipt is POSTED, PACT's own
     sticker: Previous back to the posted receipt, Barcode -> Print Layout "FG Label" -> OK -> Windows Print
@@ -3788,11 +3810,17 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
         if printer != PX.PDF_PRINTER:
             PX._close_window(lay, D, log)
             raise Stop("default printer is %r, not %s: no sticker made" % (printer, PX.PDF_PRINTER))
+        layout = (want or {}).get("layout") or PX.DEFAULT_LAYOUT
+        out["layout"] = layout
+        why = PX.choose_layout(lay, layout, D, log)
+        if why:
+            PX._close_window(lay, D, log)
+            raise Stop(why)
         res = PX.print_to_pdf(w, lay, D, out_dir, log)
         if res.get("error"):
             raise Stop(res["error"])
         out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"), file="fg-label.pdf")
-        log("sticker: PACT FG Label PDF made, %s page(s)" % res.get("pages"))
+        log("sticker: PACT %s PDF made, %s page(s)" % (layout, res.get("pages")))
     except Exception as e:
         out["error"] = str(e)[:300]
         log("sticker NOT made (the receipt stays posted): %s" % out["error"])
