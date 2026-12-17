@@ -1117,7 +1117,7 @@
       + (WK === 'fg' && !wipIsSample ? '<div class="fgprn" id="fgPrinters">Printers: checking&hellip;</div>' : '')
       + (WK === 'wip' && !wipIsSample ? ' <button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '');
     wipRobotPaint(); wipRobotLoad();
-    if (WK === 'fg' && !wipIsSample) fgPrintersLoad();
+    if (WK === 'fg' && !wipIsSample){ fgPrintersPaint(); fgPrintersLoad(); }
     wipJobMode = true;
     wipJobGate();
     wipJobPending();
@@ -1634,11 +1634,12 @@
     clearTimeout(fgPrintersTimer);
     fetch('/api/fg-print?printers=1', { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
-      .then(function(d){ fgPrintersData = d; fgPrintersPaint(); });
+      .then(function(d){ fgPrintersData = d || { ok: false }; fgPrintersPaint(); setTimeout(fgPrintersPaint, 1500); });
     fgPrintersTimer = setTimeout(function(){ if (WK === 'fg' && document.getElementById('fgPrinters')) fgPrintersLoad(); }, 60000);
   }
   function fgPrintersPaint(){
     var el = document.getElementById('fgPrinters'); if (!el) return;
+    if (!fgPrintersData) return;            // keeps "checking..." until the first answer
     var d = fgPrintersData, esc = function(t){ return String(t || '').replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
     var tm = function(iso){ var x = iso ? new Date(iso) : null; return x && !isNaN(x) ? x.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never'; };
     if (!d || !d.ok){ el.className = 'fgprn'; el.innerHTML = 'Printers: status not available'; return; }
@@ -1665,7 +1666,7 @@
   function fgPrintLoad(date, cb){
     fetch('/api/fg-print?date=' + encodeURIComponent(date), { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
-      .then(function(d){ if (d && d.ok) fgPrintAll[date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); });
+      .then(function(d){ if (d && d.ok) fgPrintAll[date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); fgPrintersPaint(); });
   }
   /* FG big / small sticker (owner 2026-12-17): Big or Small for the whole challan. Small = every pack gets PACT's
      Sticker_Small, saved as small_stickers = the challan qty; Big = nothing extra sent (as before). */
