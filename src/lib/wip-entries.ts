@@ -147,8 +147,9 @@ export async function addFgPrintJobs(saved: (EntryRow & { id: number })[], stick
   try {
     const res = await post(rows);
     if (res.ok || !withLayout) return res.ok;
-    // Column not there yet: keep the print job (the default FG Label prints) rather than none.
-    const plain = rows.map((r) => { const c: Record<string, unknown> = { ...r }; delete c.sticker_layout; return c; });
+    // Column not there yet: keep the print job (the default FG Label prints) rather than none, and say so on it.
+    const plain = rows.map((r) => { const c: Record<string, unknown> = { ...r }; delete c.sticker_layout;
+      return { ...c, note: `sticker choice not saved (server said ${res.status}): FG Label prints` }; });
     return (await post(plain)).ok;
   } catch {
     return false;

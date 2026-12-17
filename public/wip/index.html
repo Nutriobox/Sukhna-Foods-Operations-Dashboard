@@ -1920,7 +1920,7 @@
           + ' is already full in PACT.\n\nPACT may refuse more FG on it unless stores has raised the job quantity. Submit anyway?')) return;
     }
     wipLockBusy = true;
-    wipLockShow('busy', 'Submitting&hellip;', 'Saving the challan&hellip;');
+    wipLockShow('busy', 'Submitting&hellip;', 'Saving the challan&hellip;' + (WK === 'fg' && layout ? '<br>Sticker: <b>' + String(layout).replace(/[&<>"]/g, '') + '</b>' : ''));
     var date = wipCurrentDate;
     fgLayoutNext = WK === 'fg' && layout ? layout : null;    // read (and cleared) by wipJobSubmit
     wipJobSubmit(jIdx, function(res){
