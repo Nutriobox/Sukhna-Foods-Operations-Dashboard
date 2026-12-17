@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lab · Sukhna Foods Operations</title>
 <link rel="icon" href="/logo.png">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="preconnect" href="https://lfclpcjqkwsxfeqfthzh.supabase.co" crossorigin>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" media="print" onload="this.media='all'">
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#F6F7F9;font-family:Inter,system-ui,sans-serif;color:#15181C;font-size:14px}
@@ -191,7 +193,7 @@ const numOf = (s) => { const v = parseFloat(String(s ?? "").replace(/,/g, "")); 
 
 // ---------- state ----------
 const S = {
-  user: null, tests: [], formulas: {}, reports: [], pact: [], arrivals: [], arrivalsOk: true, vb: {}, vseq: 0, photos: {}, pending: {},
+  user: null, tests: [], formulas: {}, reports: [], arrivals: [], arrivalsOk: true, vb: {}, vseq: 0, photos: {}, photosLoaded: {}, pending: {},
   from: iso(new Date(Date.now() - 6 * 864e5)), to: iso(new Date()),
   item: "", type: "", open: {}, drafts: {}, dirty: {}, msg: "", loading: false,
 };
@@ -274,14 +276,29 @@ function ensureVirtual() {
 const overallOf = (ds) => { const vs = ds.map(verdictOf); return vs.includes("FAIL") ? "FAIL" : vs.includes("NOT_TESTED") ? "PENDING" : "PASS"; };
 
 // ---------- data ----------
-async function loadAll() {
-  S.loading = true; S.msg = ""; render();
+// The spec list and formulas rarely change, so they are kept in this browser tab for 10 minutes
+// and shown at once; only the tests for the dates on screen are fetched every time.
+function readMaster() {
+  try { const m = JSON.parse(sessionStorage.getItem("labMaster") || "null"); return m && Date.now() - m.at < 10 * 60000 ? m : null; } catch (e) { return null; }
+}
+function useMaster(tests, formulas) {
+  S.tests = tests || []; S.formulas = {}; (formulas || []).forEach((f) => (S.formulas[f.test_name] = f));
+}
+async function fetchMaster() {
+  const [tests, formulas] = await Promise.all([rpc("list_lab_qc_tests"), rpc("list_lab_formula_tests")]);
+  try { sessionStorage.setItem("labMaster", JSON.stringify({ at: Date.now(), tests, formulas })); } catch (e) {}
+  return { tests, formulas };
+}
+async function loadAll(opts) {
+  const fresh = opts && opts.fresh;
+  S.loading = !S.tests.length; S.msg = ""; if (S.loading) render();
   try {
-    const [tests, formulas, reports] = await Promise.all([
-      rpc("list_lab_qc_tests"), rpc("list_lab_formula_tests"),
+    const cached = fresh ? null : (S.tests.length ? { tests: S.tests, formulas: Object.values(S.formulas) } : readMaster());
+    const [master, reports] = await Promise.all([
+      cached ? Promise.resolve(cached) : fetchMaster(),
       rpc("list_lab_reports", { p_token: S.user.token, p_from: S.from, p_to: S.to }),
     ]);
-    S.tests = tests || []; S.formulas = {}; (formulas || []).forEach((f) => (S.formulas[f.test_name] = f));
+    useMaster(master.tests, master.formulas);
     const keep = S.reports.filter((r) => r.id < 0), kd = {}, kdirty = {};
     keep.forEach((r) => { kd[r.id] = S.drafts[r.id]; kdirty[r.id] = S.dirty[r.id]; });
     S.reports = reports || []; buildDrafts();
@@ -294,14 +311,17 @@ async function loadAll() {
 }
 // ---------- pictures ----------
 // Saved pictures per test (S.photos) and pictures added to an entry that is not saved yet (S.pending).
-async function loadPhotos() {
-  const ids = S.reports.filter((r) => r.id > 0).map((r) => r.id);
-  if (!ids.length) { S.photos = {}; return; }
+async function loadPhotos(only) {
+  // Previews are fetched for the items that are open (or the one asked for), not for every test on screen.
+  const ids = (only ? [only] : S.reports.filter((r) => r.id > 0 && (S.open["r:" + r.id] ?? false)).map((r) => r.id)).filter((id) => !(id in S.photosLoaded));
+  if (!ids.length) return;
+  ids.forEach((id) => (S.photosLoaded[id] = true));
   try {
     const list = (await rpc("list_lab_photos", { p_token: S.user.token, p_report_ids: ids })) || [];
-    S.photos = {}; list.forEach((p) => (S.photos[p.report_id] = S.photos[p.report_id] || []).push(p));
+    ids.forEach((id) => (S.photos[id] = []));
+    list.forEach((p) => S.photos[p.report_id].push(p));
     if (!S.loading) render();
-  } catch (e) { /* pictures are optional; the register still works */ }
+  } catch (e) { ids.forEach((id) => delete S.photosLoaded[id]); /* pictures are optional */ }
 }
 // Shrinks a picture in the browser: a full copy (max 1280 px) and a small preview (max 360 px).
 function shrink(file) {
@@ -323,6 +343,7 @@ function shrink(file) {
 }
 async function uploadPhoto(rid, p) {
   const r = await rpc("add_lab_photo", { p_token: S.user.token, p_report_id: rid, p_mime: p.mime, p_data: p.data, p_thumb: p.thumb });
+  S.photosLoaded[rid] = S.photosLoaded[rid] || true;
   (S.photos[rid] = S.photos[rid] || []).push({ id: r.id, report_id: rid, mime: p.mime, thumb: p.thumb });
 }
 async function addPhotos(rid, files) {
@@ -362,18 +383,11 @@ async function loadArrivals() {
     const r = await fetch("/api/lab-arrivals?from=" + S.from + "&to=" + S.to); const j = await r.json();
     S.arrivalsOk = !!j.ok; S.arrivals = j.items || [];
   } catch (e) { S.arrivalsOk = false; S.arrivals = []; }
-  matchArrivals(); ensureVirtual(); if (S.user && !S.loading) render();
-}
-async function loadPact() {
-  try {
-    const r = await fetch("/api/product-master"); const j = await r.json();
-    S.pact = (j.products || []).filter((p) => /raw material|finished goods/i.test(p.group || "")).map((p) => p.name).filter(Boolean);
-    fillItemList();
-  } catch (e) { /* PACT list is optional */ }
+  matchArrivals(); ensureVirtual(); fillItemList(); if (S.user && !S.loading) render();
 }
 function fillItemList() {
   const spec = specItems(), seen = new Set(spec.map((s) => s.toLowerCase()));
-  const extra = [...new Set(S.pact)].filter((n) => !seen.has(n.toLowerCase())).sort();
+  const extra = [...new Set(S.arrivals.map((a) => a.name))].filter((n) => !seen.has(n.toLowerCase())).sort();
   $("allItems").innerHTML = spec.map((n) => `<option value="${esc(n)}">`).join("") + extra.map((n) => `<option value="${esc(n)}" label="no spec yet">`).join("");
 }
 
@@ -575,7 +589,7 @@ document.addEventListener("change", (e) => {
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-act]"); if (!el) return;
   const act = el.dataset.act;
-  if (act === "toggle") { const k = el.dataset.key, cur = S.open[k] ?? el.getAttribute("aria-expanded") === "true"; S.open[k] = !cur; render(); }
+  if (act === "toggle") { const k = el.dataset.key, cur = k.startsWith("d:") ? dateOpen(k.slice(2)) : (S.open[k] ?? +k.slice(2) < 0); S.open[k] = !cur; render(); if (k.startsWith("r:") && !cur) loadPhotos(+k.slice(2)); }
   if (act === "cal") { const c = $("calPick"); if (c.showPicker) c.showPicker(); else c.click(); }
   if (act === "mode") { const [rid, i] = el.dataset.id.split(":").map(Number), d = S.drafts[rid][i]; d.mode = d.mode === "calc" ? "direct" : "calc"; S.dirty[rid] = true; render(); }
   if (act === "print") {
@@ -639,7 +653,7 @@ document.addEventListener("submit", async (e) => {
       if (!keys.includes("lab") && !keys.includes("user_admin")) throw new Error("nolab");
       S.user = { name: u.display_name, token: u.token, admin: keys.includes("user_admin") };
       sessionStorage.setItem("labUser", JSON.stringify(S.user)); S.msg = "";
-      loadAll(); loadPact(); loadArrivals();
+      loadAll(); loadArrivals();
     } catch (err) {
       $("lErr").textContent = err.message === "nolab" ? "This login does not have Lab access." : err.message === "bad" ? "Wrong username or password." : "Could not sign in. Check the connection.";
       $("lBtn").disabled = false;
@@ -784,7 +798,7 @@ function finishPdf(doc) {
 window.addEventListener("beforeunload", (e) => { if (Object.values(S.dirty).some(Boolean)) { e.preventDefault(); e.returnValue = ""; } });
 
 render();
-if (S.user) { loadAll(); loadPact(); loadArrivals(); }
+if (S.user) { loadAll(); loadArrivals(); }
 </script>
 </body>
 </html>
