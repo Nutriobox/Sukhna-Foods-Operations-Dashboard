@@ -292,7 +292,7 @@ function doneText(ds) {
 }
 const domainOf = (d) => (d.t ? d.t.lab_domain : d.line.domain);
 const visibleDrafts = (r) => S.drafts[r.id].map((d, i) => [d, i]).filter(([d]) => !S.type || domainOf(d) === S.type);
-const visibleReports = () => S.reports.filter((r) => (!S.item || r.item_name === S.item) && visibleDrafts(r).length);
+const visibleReports = () => S.reports.filter((r) => (!S.item.trim() || (r.item_name + " " + r.report_no).toLowerCase().includes(S.item.trim().toLowerCase())) && visibleDrafts(r).length);
 
 function readingCell(r, d, i) {
   const id = `${r.id}:${i}`;
@@ -309,16 +309,13 @@ function readingCell(r, d, i) {
     ${d.f ? `<button class="link noprint" data-act="mode" data-id="${id}">use calculator</button>` : ""}`;
 }
 
+// Search suggestions: items that arrived in these dates and can be tested, plus items already tested.
 function itemOptions() {
-  const seen = new Set(), arr = [];
-  S.arrivals.forEach((a) => { const k = (a.spec || a.name).toLowerCase(); if (!seen.has(k)) { seen.add(k); arr.push(a); } });
-  const older = [...new Set(S.reports.map((r) => r.item_name))].filter((n) => !seen.has(n.toLowerCase())).sort();
-  const opt = (v, label, dis) => `<option value="${esc(v)}"${S.item === v ? " selected" : ""}${dis ? " disabled" : ""}>${esc(label)}</option>`;
-  return `<option value="">All RM / FG arrived in these dates (${arr.length})</option>` +
-    (arr.length ? `<optgroup label="Arrived (Stock Inward)">${arr.map((a) => (a.spec ? opt(a.spec, a.spec === a.name ? a.spec : a.name + " (spec: " + a.spec + ")") : opt("", a.name + " — no lab spec yet", true))).join("")}</optgroup>` : "") +
-    (older.length ? `<optgroup label="Other items tested in these dates">${older.map((n) => opt(n, n)).join("")}</optgroup>` : "");
+  const names = new Set();
+  S.arrivals.forEach((a) => { if (a.spec) names.add(a.spec); });
+  S.reports.forEach((r) => names.add(r.item_name));
+  return [...names].sort().map((n) => `<option value="${esc(n)}">`).join("");
 }
-
 const noSpecCount = (date) => new Set(S.arrivals.filter((a) => a.date === date && !a.spec).map((a) => a.name)).size;
 function emptyDayText(date) {
   if (!S.arrivalsOk) return "No tests on this date. The Stock Inward list could not be read.";
@@ -398,14 +395,12 @@ function render() {
       <button class="btn noprint" data-act="logout">Sign out</button>
     </div>
     <div class="card noprint"><div class="filters">
-      <div class="field" style="flex:1 1 240px"><label for="fItem">RM / FG name</label><select class="in" id="fItem">${itemOptions()}</select></div>
+      <div class="field" style="flex:1 1 240px"><label for="fItem">RM / FG name</label><input class="in" id="fItem" type="search" list="arrItems" placeholder="RM / FG — click and type to search" value="${esc(S.item)}" autocomplete="off"><datalist id="arrItems">${itemOptions()}</datalist></div>
       <div class="field" style="flex:0 1 170px"><label for="fType">Test type</label><select class="in" id="fType"><option value="">All types</option>${TYPES.map(([t]) => `<option${S.type === t ? " selected" : ""}>${t}</option>`).join("")}</select></div>
-      <div class="field"><label for="fFrom">From</label><input class="in" id="fFrom" type="date" value="${S.from}"></div>
-      <div class="field"><label for="fTo">To</label><input class="in" id="fTo" type="date" value="${S.to}"></div>
       <div class="field" style="flex:1 1 240px"><label>Tests done (done / total)</label><div class="chips">${chips}</div></div>
     </div></div>
     ${S.msg ? `<div class="card" style="padding:16px 18px" role="alert"><span class="err">${esc(S.msg)}</span></div>` : ""}
-    ${S.loading ? `<div class="muted" style="padding:20px">Loading…</div>` : days}
+    ${S.loading ? `<div class="muted" style="padding:20px">Loading…</div>` : days + `<div class="noprint" style="text-align:center;margin-top:6px"><button class="btn" data-act="more">Show 7 earlier days</button></div>`}
   </div>`;
 }
 
@@ -433,12 +428,16 @@ document.addEventListener("input", (e) => {
     S.dirty[rid] = true; refreshRow(rid, i); return;
   }
   if (el.dataset.vb) { S.vb[+el.dataset.vb] = el.value; return; }
+  if (el.id === "fItem") {
+    S.item = el.value; clearTimeout(S._t);
+    S._t = setTimeout(() => { render(); const f = $("fItem"); if (f) { f.focus(); try { f.setSelectionRange(f.value.length, f.value.length); } catch (e) {} } }, 300);
+  }
   if (el.id === "nItem") { const v = el.value.trim(); $("nHint").textContent = !v ? "" : specFor(v).length ? specFor(v).length + " tests in the lab database for this item." : "No spec in the lab database for this item yet, so it cannot be tested here."; }
 });
 document.addEventListener("change", (e) => {
   const el = e.target;
   if (el.id === "fType") { S.type = el.value; render(); }
-  if (el.id === "fItem") { S.item = el.value; render(); }
+
   if (el.id === "fFrom" || el.id === "fTo") {
     if (Object.values(S.dirty).some(Boolean) && !confirm("You have unsaved readings. Change dates and lose them?")) { el.value = el.id === "fFrom" ? S.from : S.to; return; }
     if (el.id === "fFrom") S.from = el.value; else S.to = el.value;
@@ -452,6 +451,10 @@ document.addEventListener("click", async (e) => {
   if (act === "toggle") { const k = el.dataset.key, cur = S.open[k] ?? el.getAttribute("aria-expanded") === "true"; S.open[k] = !cur; render(); }
   if (act === "mode") { const [rid, i] = el.dataset.id.split(":").map(Number), d = S.drafts[rid][i]; d.mode = d.mode === "calc" ? "direct" : "calc"; S.dirty[rid] = true; render(); }
   if (act === "print") { visibleReports().forEach((r) => { S.open["d:" + r.sample_date] = true; S.open["r:" + r.id] = true; }); render(); window.print(); }
+  if (act === "more") {
+    if (Object.values(S.dirty).some(Boolean) && !confirm("You have unsaved readings. Load earlier days and lose them?")) return;
+    S.from = iso(new Date(new Date(S.from + "T00:00:00").getTime() - 7 * 864e5)); loadAll(); loadArrivals();
+  }
   if (act === "logout") { sessionStorage.removeItem("labUser"); S.user = null; S.msg = ""; render(); }
   if (act === "new") { $("nItem").value = ""; $("nBatch").value = ""; $("nSupplier").value = ""; $("nDate").value = iso(new Date()); $("nHint").textContent = ""; $("nErr").textContent = ""; $("newDlg").showModal(); }
   if (act === "save") {
