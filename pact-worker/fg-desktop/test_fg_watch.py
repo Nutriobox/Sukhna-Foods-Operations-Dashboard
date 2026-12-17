@@ -142,3 +142,34 @@ class FgFirst(__import__("unittest").TestCase):
     def test_only_sp_yields(self):
         import fg_watch as W
         self.assertEqual(W.YIELD_TO_FG, ("sp",))
+
+
+class ReceiptNow(__import__("unittest").TestCase):
+    """Owner 2026-12-17: a robot-saved FG receipt shows on the FG card at once."""
+    ROWS = [{"job_name": "RAJMA - APNI MANDI (1 KG) 15-12-2026 2-BATCH", "batch_no": 1, "product_code": "FG0150",
+             "product_name": "Rajma", "qty": 152, "docs": 2, "last_doc_date": "2026-12-15",
+             "entries": [{"doc": "FGRN-26-27/8700", "qty": 152, "date": "2026-12-15"}]},
+            {"job_name": "RAJMA - APNI MANDI (1 KG) 15-12-2026 2-BATCH", "batch_no": 2, "product_code": "FG0150",
+             "product_name": "Rajma", "qty": 101, "docs": 1, "last_doc_date": "2026-12-15",
+             "entries": [{"doc": "FGRN-26-27/8701", "qty": 101, "date": "2026-12-15"}]}]
+
+    def test_adds_to_the_batch_row(self):
+        import fg_watch as W
+        k, key, f = W.receipt_entry(self.ROWS, "x", 2, 10, "26-27/8864", "2026-12-17", "t")
+        self.assertEqual(k, "patch")
+        self.assertEqual(key[1:], (2, "FG0150"))
+        self.assertEqual((f["qty"], f["docs"], f["last_doc_date"]), (111, 2, "2026-12-17"))
+        self.assertEqual(f["entries"][-1]["doc"], "FGRN-26-27/8864")
+
+    def test_never_twice(self):
+        import fg_watch as W
+        self.assertIsNone(W.receipt_entry(self.ROWS, "x", 2, 10, "FGRN-26-27/8701", "2026-12-17", "t"))
+
+    def test_new_batch_row_uses_the_job_product(self):
+        import fg_watch as W
+        k, key, row = W.receipt_entry(self.ROWS, "x", 3, 5, "26-27/8870", "2026-12-17", "t")
+        self.assertEqual((k, row["batch_no"], row["product_code"], row["qty"]), ("post", 3, "FG0150", 5))
+
+    def test_no_product_known(self):
+        import fg_watch as W
+        self.assertIsNone(W.receipt_entry([], "x", 1, 5, "26-27/8870", "2026-12-17", "t"))

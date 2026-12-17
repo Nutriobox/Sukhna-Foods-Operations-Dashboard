@@ -352,10 +352,65 @@ def run_one(row):
         fail(ref, "PACT robot stopped mid-run: check PACT on the AWS box (an unsaved draft may be open), then press Retry", "processing")
 
 
+def receipt_entry(rows, job, batch, qty, doc, day, seen):
+    """Pure, tested. Owner 2026-12-17 ("Do 1 and 2"): the FG card shows a robot-saved receipt at once
+    instead of waiting for the next PACT report read. rows = this job's pact_fg_receipts rows (any batch).
+    -> ("patch", row_key, fields) to add it to the batch's row, ("post", None, row) for a new row, or None
+    (already there / no product code known). The next report read replaces it with PACT's own figures."""
+    doc = "FGRN-" + doc if doc and not doc.upper().startswith("FGRN") else doc
+    if not doc or not qty:
+        return None
+    mine = [r for r in rows or [] if int(r.get("batch_no") or -1) == int(batch)]
+    for r in mine:
+        if any((e or {}).get("doc") == doc for e in r.get("entries") or []):
+            return None
+    entry = {"doc": doc, "qty": qty, "date": day, "seen": seen, "by": "robot"}
+    if mine:
+        r = mine[0]
+        return ("patch", (r["job_name"], r["batch_no"], r["product_code"]), {
+            "qty": round(float(r.get("qty") or 0) + float(qty), 3), "docs": int(r.get("docs") or 0) + 1,
+            "entries": (r.get("entries") or []) + [entry], "last_doc_date": max(str(r.get("last_doc_date") or ""), day)})
+    other = next((r for r in rows or [] if r.get("product_code")), None)
+    if not other:
+        return None
+    return ("post", None, {"job_name": other["job_name"], "batch_no": int(batch), "product_code": other["product_code"],
+                           "product_name": other.get("product_name"), "qty": qty, "docs": 1, "last_doc_date": day,
+                           "entries": [entry], "synced_at": seen})
+
+
+def receipt_now(ref):
+    """FG only: after a saved challan, add its receipt to pact_fg_receipts (the FG card's Punched FG)."""
+    if RA.MODULE != "fg":
+        return
+    try:
+        q = (sb("GET", "%s?select=job_name,batch,qty,pact_doc&ref=eq.%s&status=eq.done" % (QUEUE, ref)) or [{}])[0]
+        if not q.get("pact_doc"):
+            return
+        from urllib.parse import quote
+        rows = sb("GET", "pact_fg_receipts?select=job_name,batch_no,product_code,product_name,qty,docs,entries,last_doc_date"
+                         "&job_name=ilike.%s" % quote(q["job_name"].strip().replace("*", ""))) or []
+        ist = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=5, minutes=30)))
+        act = receipt_entry(rows, q["job_name"], q["batch"], q["qty"], q["pact_doc"], ist.strftime("%Y-%m-%d"), now_iso())
+        if not act:
+            log("%s: receipt %s not added to the FG card (already there or no product code yet)" % (ref, q["pact_doc"]))
+            return
+        kind, key, body = act
+        if kind == "patch":
+            sb("PATCH", "pact_fg_receipts?job_name=eq.%s&batch_no=eq.%d&product_code=eq.%s"
+               % (quote(key[0]), int(key[1]), quote(key[2])), body)
+        else:
+            sb("POST", "pact_fg_receipts", body)
+        log("%s: receipt %s added to the FG card at once (%s)" % (ref, q["pact_doc"], kind))
+    except Exception as e:   # never stops the robot; the next PACT report read fills it in anyway
+        log("%s: receipt not added to the FG card: %s" % (ref, e))
+
+
 def after_run(ref):
     """Auto-fix: a screen-reading slip before any lot was made -> back to pending (at most AUTO_MAX times)."""
     row = (sb("GET", "%s?select=status,note,pact_doc&ref=eq.%s" % (QUEUE, ref)) or [{}])[0]
     STATE["last_job"] = {"ref": ref, "status": row.get("status"), "doc": row.get("pact_doc"), "at": now_iso()}
+    if row.get("status") == "done" and row.get("pact_doc"):
+        receipt_now(ref)
     if row.get("status") != "failed" or not RA.auto_retryable(row.get("note")):
         return
     n = int(RA.auto_counts().get(ref) or 0)
