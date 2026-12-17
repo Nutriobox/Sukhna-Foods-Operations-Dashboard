@@ -131,16 +131,25 @@ export function stickersOf(v: unknown): number | null | "bad" {
   return Number.isInteger(n) && n >= 1 && n <= 5000 ? n : "bad";
 }
 
-export async function addFgPrintJobs(saved: (EntryRow & { id: number })[], stickers: (number | null)[]): Promise<boolean> {
+export async function addFgPrintJobs(saved: (EntryRow & { id: number })[], stickers: (number | null)[],
+  layouts: (string | null)[] = []): Promise<boolean> {
+  // FG only. sticker_layout (owner 2026-12-17) is sent only when one was chosen, so the insert is exactly as
+  // before for challans without a choice (and before sql/fg_print_jobs_sticker_layout.sql is run).
+  const withLayout = saved.some((r) => r.kind === "fg" && layouts[saved.indexOf(r)]);
   const rows = saved.filter((r) => r.kind === "fg").map((r) => ({
     entry_id: r.id, ref: fgRefFor(r.id), stickers: stickers[saved.indexOf(r)] ?? null, status: "pending",
+    ...(withLayout ? { sticker_layout: layouts[saved.indexOf(r)] ?? null } : {}),
   }));
   if (!rows.length) return true;
+  const post = (body: unknown) => sb(`${FG_PRINT_JOBS}?on_conflict=entry_id`, {
+    method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify(body),
+  });
   try {
-    const res = await sb(`${FG_PRINT_JOBS}?on_conflict=entry_id`, {
-      method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify(rows),
-    });
-    return res.ok;
+    const res = await post(rows);
+    if (res.ok || !withLayout) return res.ok;
+    // Column not there yet: keep the print job (the default FG Label prints) rather than none.
+    const plain = rows.map((r) => { const c: Record<string, unknown> = { ...r }; delete c.sticker_layout; return c; });
+    return (await post(plain)).ok;
   } catch {
     return false;
   }

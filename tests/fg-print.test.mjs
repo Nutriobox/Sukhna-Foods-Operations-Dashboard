@@ -138,3 +138,14 @@ test("slip_format: receipt unless label is chosen", () => {
   assert.equal(P.cleanSettings({ slip_format: "label" }).settings.slip_format, "label");
   assert.equal(P.cleanSettings({ slip_format: "x" }).settings.slip_format, "receipt");
 });
+
+test("sticker layout choice (owner 2026-12-17): PACT's five layouts, empty = FG Label", () => {
+  assert.deepEqual([...P.STICKER_LAYOUTS], ["AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small"]);
+  assert.equal(P.DEFAULT_LAYOUT, "FG Label");
+  assert.equal(P.layoutOf(undefined), null);
+  assert.equal(P.layoutOf(""), null);
+  assert.equal(P.layoutOf("Small Label"), "Small Label");
+  assert.equal(P.layoutOf(" Sticker_Small "), "Sticker_Small");
+  assert.equal(P.layoutOf("small label"), "bad");                     // exact PACT names only
+  assert.equal(P.layoutOf("Drop table"), "bad");
+});

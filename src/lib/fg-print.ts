@@ -11,6 +11,19 @@
  * blocks printing and is shown on the dashboard. Nothing here touches PACT or posts anything.
  */
 
+/** PACT's own sticker layouts in the FG receipt's Barcode -> Print window ("Print Layout" drop-down), in
+ *  PACT's order (owner 2026-12-17: "ask me which sticker I want" on Submit & Print). The choice is kept with
+ *  the challan (fg_print_jobs.sticker_layout, null = FG Label) so Retry and Reprint use it; the FG robot picks
+ *  it in PACT's Print window after the post. */
+export const STICKER_LAYOUTS = ["AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small"] as const;
+export const DEFAULT_LAYOUT = "FG Label";
+/** Pure, tested. A layout from the page -> null (empty = FG Label), the layout, or "bad". */
+export function layoutOf(v: unknown): string | null | "bad" {
+  if (v === null || v === undefined || v === "") return null;
+  const s = String(v).trim();
+  return (STICKER_LAYOUTS as readonly string[]).includes(s) ? s : "bad";
+}
+
 export type PrintSettings = {
   sticker_printer: string;      // Windows printer name on the print PC (empty = use sticker_printer_ip)
   sticker_printer_ip: string;   // network label printer, raw port 9100 (TSPL)

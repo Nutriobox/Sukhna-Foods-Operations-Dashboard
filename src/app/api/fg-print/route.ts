@@ -4,7 +4,8 @@
  * challan qty) and the receipt slip (80 mm), slip last. Values are checked against what the robot
  * posted (src/lib/fg-print.ts). Printing never posts and never changes fg_pact_queue.
  *
- *   GET  ?date=YYYY-MM-DD                         -> { ok, enabled, items: { <entry_id>: { status, note, stickers, count, ready, problems, printed_at, reprints } } }
+ *   GET  ?date=YYYY-MM-DD                         -> { ok, enabled, items: { <entry_id>: { status, note, stickers, count, ready, problems, printed_at, reprints, sticker_layout } },
+ *                                                    layouts, default_layout, layout_ready }   (sticker_layout: owner 2026-12-17)
  *   GET  ?entry_id=N&file=sticker|slip[&guide=1]  -> the PDF (Preview on the FG page; guide = label edge + notes)
  *   GET  ?entry_id=N&file=data                    -> the checked values and layouts (JSON)
  *   GET  ?settings=1                              -> { ok, settings }
@@ -20,7 +21,7 @@
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
-import { buildPrintData, cleanSettings, leaseDecision, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip } from "@/lib/fg-print";
+import { DEFAULT_LAYOUT, STICKER_LAYOUTS, buildPrintData, cleanSettings, leaseDecision, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +30,7 @@ const JOBS = "fg_print_jobs";
 const BUCKET = "fg-robot";
 const SETTINGS_PATH = "_print/settings.json";
 const QCOLS = "ref,entry_id,production_date,job_key,job_name,batch,qty,status,pact_doc,finished_at,note";
-type Job = { entry_id: number; ref: string; stickers: number | null; status: string; note: string | null; attempts: number; reprints: number; printed_at: string | null };
+type Job = { entry_id: number; ref: string; stickers: number | null; status: string; note: string | null; attempts: number; reprints: number; printed_at: string | null; sticker_layout?: string | null };
 
 const sh = (extra: Record<string, string> = {}) => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra });
 async function storageJson(path: string): Promise<unknown> {
@@ -123,7 +124,7 @@ export async function GET(req: Request) {
         // ~30 s later. Wait for it (10 min) instead of failing the print (DASH-FG-182, 11 Dec 2026).
         const postedAgo = d.q.finished_at ? Date.now() - Date.parse(d.q.finished_at) : Infinity;
         if ((!rep.slip || !st) && postedAgo < 10 * 60 * 1000) continue;
-        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.data.ready, problems: d.data.problems, count: d.data.count,
+        out.push({ entry_id: j.entry_id, ref: j.ref, sticker_layout: j.sticker_layout || DEFAULT_LAYOUT, ready: d.data.ready, problems: d.data.problems, count: d.data.count,
           values: d.data.values, sticker: stickerLayout(d.data.values, s), slip: slipLines(d.data.values),
           pact_label: !!(st && st.ok), pact_label_pages: st && st.ok ? st.pages || null : null,
           pact_label_error: st && !st.ok ? st.error || "not made" : st ? null : "the robot made no PACT sticker for this receipt" });
@@ -180,9 +181,13 @@ export async function GET(req: Request) {
         status: j ? j.status : null, note: j?.note || null, stickers: j ? j.stickers : null, printed_at: j?.printed_at || null,
         reprints: j?.reprints || 0, posted: d.posted, ready: j?.status === "printed" ? true : d.ready,
         problems: j?.status === "printed" ? [] : d.problems, count: d.count, count_from: d.count_from,
+        sticker_layout: j?.sticker_layout || null,
       };
     }));
-    return json({ ok: true, enabled: true, items });
+    // Owner 2026-12-17: the sticker pop-up on Submit & Print shows only once the column exists
+    // (sql/fg_print_jobs_sticker_layout.sql), so a choice is never silently dropped.
+    const layoutReady = (await rows<unknown>(`${JOBS}?select=sticker_layout&limit=1`)) !== null;
+    return json({ ok: true, enabled: true, items, layouts: STICKER_LAYOUTS, default_layout: DEFAULT_LAYOUT, layout_ready: layoutReady });
   } catch {
     return json({ ok: false, error: "unavailable" });
   }
