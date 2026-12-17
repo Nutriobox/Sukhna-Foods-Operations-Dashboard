@@ -2008,6 +2008,16 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
             <span className="tile-go">Open {TileSvg.arrow}</span>
           </span>
         </a>
+        <a className="tile lab" href="/lab/index.html">
+          <span className="tile-band" />
+          <span className="tile-body">
+            <span className="tile-ic">{TileSvg.clipboard}</span>
+            <span className="tile-ttl">Lab</span>
+            <span className="tile-sub">QC test register &mdash; enter lab readings for each RM / FG, checked against the ideal values, with pass / fail and saved reports.</span>
+            <span className="tile-meta">Date-wise register · shared with the Sukhna Ops app</span>
+            <span className="tile-go">Open {TileSvg.arrow}</span>
+          </span>
+        </a>
       </div>
     </div>
   );

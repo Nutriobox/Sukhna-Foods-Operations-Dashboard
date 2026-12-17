@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lab · Sukhna Foods Operations</title>
+<link rel="icon" href="/logo.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#F6F7F9;font-family:Inter,system-ui,sans-serif;color:#15181C;font-size:14px}
+button,input,select,textarea{font-family:inherit;font-size:14px}
+.wrap{max-width:1320px;margin:0 auto;padding:22px 26px 60px}
+.top{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px;margin-bottom:16px}
+.top h1{margin:0;font-size:28px}
+.muted{color:#5B6671}
+.small{font-size:12px}
+.btn{height:42px;padding:0 16px;border:1px solid #D5DAE0;border-radius:11px;background:#fff;color:#15181C;font-weight:600;cursor:pointer}
+.btn:hover{background:#F3F5F8}
+.btn.primary{background:#E23D28;border-color:#E23D28;color:#fff}
+.btn.primary:hover{background:#C93220}
+.btn.sm{height:34px;padding:0 12px;font-size:13px;border-radius:9px}
+.btn:disabled{opacity:.5;cursor:default}
+.card{background:#fff;border-radius:16px;margin-bottom:12px;overflow:hidden}
+.filters{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;padding:16px 18px}
+.field{display:flex;flex-direction:column;gap:4px}
+.field label{font-size:12px;color:#5B6671}
+.in{height:42px;border:1px solid #D5DAE0;border-radius:10px;padding:0 10px;background:#fff;color:#15181C;width:100%}
+.in:focus{outline:2px solid #3E7AD1;outline-offset:1px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;height:42px;align-items:center}
+.chip{background:#F0F2F5;border-radius:999px;padding:7px 13px}
+.dayhead{width:100%;min-height:54px;display:flex;align-items:center;gap:12px;padding:0 18px;border:0;background:#fff;cursor:pointer;text-align:left}
+.dayhead b{font-size:16px}
+.grid{display:grid;grid-template-columns:.8fr 1.3fr 1.5fr 1.9fr 1fr .8fr;gap:12px;align-items:center}
+.thead{padding:9px 18px;font-size:12px;font-weight:600;color:#5B6671;background:#FAFBFC;border-top:1px solid #E6E9EE}
+.itembar{display:flex;align-items:center;gap:10px;padding:8px 18px;background:#F3F5F8;border-top:1px solid #E6E9EE;flex-wrap:wrap}
+.itembar .name{border:0;background:none;padding:6px 0;cursor:pointer;text-align:left;flex:1 1 260px;color:#15181C}
+.itembar .name b{font-size:15px}
+.row{padding:10px 18px;border-top:1px solid #EEF0F3}
+.pill{display:inline-block;border-radius:999px;padding:4px 11px;font-size:12px;font-weight:700;white-space:nowrap}
+.t-Physical{background:#DFF2E6;color:#1E6B45}.t-Chemical{background:#E1EDFB;color:#27476F}.t-Micro{background:#ECE7FB;color:#4B3A86}
+.s-pass{background:#DDF3E8;color:#14633F}.s-fail{background:#FBE1E1;color:#9F2222}.s-pend{background:#E9ECF0;color:#3B444D}
+.vars{display:flex;gap:6px;flex-wrap:wrap}
+.vars .v{display:flex;flex-direction:column;gap:2px;flex:1 1 84px;min-width:76px}
+.vars .v{justify-content:flex-end}
+.vars .v span{font-size:11px;color:#5B6671;line-height:1.25}
+.vars .in,.row .in{height:38px}
+.link{border:0;background:none;color:#27476F;cursor:pointer;padding:4px 0;font-size:12px;text-decoration:underline}
+.scroll{overflow-x:auto}.minw{min-width:1020px}
+.err{color:#9F2222}
+.login{max-width:380px;margin:9vh auto;background:#fff;border-radius:18px;padding:28px}
+.login h1{margin:0 0 4px;font-size:24px}
+dialog{border:0;border-radius:16px;padding:22px;width:min(480px,92vw)}
+dialog::backdrop{background:rgba(21,24,28,.45)}
+@media print{
+  body{background:#fff}.noprint{display:none!important}.card{border:1px solid #ddd;break-inside:avoid}
+  .scroll{overflow:visible}.minw{min-width:0}.in{border:0;padding:0;height:auto}
+}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<dialog id="newDlg">
+  <form method="dialog" id="newForm">
+    <h2 style="margin:0 0 12px">New test</h2>
+    <div class="field" style="margin-bottom:10px"><label for="nItem">RM / FG name</label>
+      <input class="in" id="nItem" list="allItems" placeholder="Type to search" autocomplete="off" required></div>
+    <div class="small muted" id="nHint" style="min-height:18px;margin-bottom:8px"></div>
+    <div class="field" style="margin-bottom:10px"><label for="nBatch">Batch / Lot no.</label><input class="in" id="nBatch" required></div>
+    <div class="field" style="margin-bottom:10px"><label for="nSupplier">Supplier (optional)</label><input class="in" id="nSupplier"></div>
+    <div class="field" style="margin-bottom:14px"><label for="nDate">Sample date</label><input class="in" id="nDate" type="date" required></div>
+    <div class="err small" id="nErr" style="min-height:18px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" type="button" id="nCancel">Cancel</button>
+      <button class="btn primary" type="submit" id="nSave">Add to register</button>
+    </div>
+  </form>
+</dialog>
+<datalist id="allItems"></datalist>
+
+<script>
+// Lab register for the Sukhna Foods Operations dashboard.
+// Reads and saves in the Sukhna Ops Supabase project through the same token-checked
+// functions the Sukhna Ops phone app uses, so both show the same tests.
+const SUPA = "https://lfclpcjqkwsxfeqfthzh.supabase.co";
+const KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxmY2xwY2pxa3dzeGZlcWZ0aHpoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTMxNzc2NTIsImV4cCI6MjEwODc1MzY1Mn0.uv_XsDays6X4_QE-3P25bxe9njBG7KaZRSAbdrs7pnY"; // public anon key
+const TYPES = [["Chemical", "C"], ["Physical", "P"], ["Micro", "M"]];
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const iso = (d) => { const z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 10); };
+const showDate = (s) => { const d = new Date(s + "T00:00:00"); return isNaN(d) ? s : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); };
+
+async function rpc(fn, body) {
+  const r = await fetch(SUPA + "/rest/v1/rpc/" + fn, {
+    method: "POST",
+    headers: { apikey: KEY, Authorization: "Bearer " + KEY, "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  const text = await r.text();
+  if (!r.ok) throw new Error(text.includes("not authorized") ? "not authorized" : "Server error (" + r.status + ")");
+  return text ? JSON.parse(text) : null;
+}
+
+// ---------- calculation and comparison (same rules as the phone app) ----------
+function fmt(v) { if (!isFinite(v)) return "—"; return String(parseFloat(v.toFixed(3))); }
+function sci(v) {
+  if (!isFinite(v)) return "—";
+  if (Math.abs(v) < 1000) return fmt(v);
+  const e = Math.floor(Math.log10(Math.abs(v))); const m = parseFloat((v / Math.pow(10, e)).toFixed(2));
+  const sup = String(e).split("").map((c) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[+c]).join("");
+  return (m === 1 ? "" : m + "×") + "10" + sup;
+}
+function ruleOf(t) {
+  const c = (t.comparison_criteria || "").trim().toLowerCase();
+  if (c === "in range" && t.range_start_value != null && t.range_finish_value != null) return "range";
+  if (c === "less than") return "lt";
+  if (c === "equal to") return "eq";
+  return "le";
+}
+const isNum = (t) => t.range_start_value != null || t.range_finish_value != null;
+const unitOf = (t) => (t.is_percent ? "%" : t.unit || "");
+const lo = (t) => (t.range_start_value == null ? null : t.is_percent ? t.range_start_value * 100 : t.range_start_value);
+const hi = (t) => (t.range_finish_value == null ? null : t.is_percent ? t.range_finish_value * 100 : t.range_finish_value);
+function limitText(t) {
+  const show = (raw, v) => (raw == null || raw === "" ? null : v == null ? raw : t.is_percent ? fmt(v) + "%" : t.unit ? sci(v) + " " + t.unit : fmt(v));
+  const s = show(t.range_start, lo(t)), f = show(t.range_finish, hi(t));
+  if (s == null && f == null) return null;
+  if (!isNum(t)) return s || f;
+  const r = ruleOf(t);
+  return r === "range" ? s + " – " + f : r === "lt" ? "< " + (f || s) : r === "eq" ? "= " + (s || f) : "≤ " + (s || f);
+}
+function judge(t, v) {
+  const a = lo(t), b = hi(t), r = ruleOf(t);
+  if (r === "range") return v >= a && v <= b;
+  if (r === "lt") return v < (b ?? a);
+  if (r === "eq") return v.toFixed(2) === (a ?? b).toFixed(2);
+  return v <= (a ?? b);
+}
+// Small arithmetic parser: + - * / ( ) numbers and single-letter variables. No eval().
+function evalFormula(src, vars) {
+  const s = src.replace(/[{\[]/g, "(").replace(/[}\]]/g, ")"); let p = 0;
+  const ws = () => { while (p < s.length && /\s/.test(s[p])) p++; };
+  const peek = () => { ws(); return s[p]; };
+  function expr() { let v = term(); for (;;) { const c = peek(); if (c === "+") { p++; v += term(); } else if (c === "-") { p++; v -= term(); } else return v; } }
+  function term() { let v = factor(); for (;;) { const c = peek(); if (c === "*" || c === "×") { p++; v *= factor(); } else if (c === "/" || c === "÷") { p++; v /= factor(); } else return v; } }
+  function factor() {
+    const c = peek(); if (c === undefined) throw 0;
+    if (c === "-") { p++; return -factor(); }
+    if (c === "+") { p++; return factor(); }
+    if (c === "(") { p++; const v = expr(); if (peek() !== ")") throw 0; p++; return v; }
+    if (/[0-9.]/.test(c)) { const st = p; while (p < s.length && /[0-9.]/.test(s[p])) p++; return parseFloat(s.slice(st, p)); }
+    if (/[A-Za-z]/.test(c)) { const st = p; while (p < s.length && /[A-Za-z]/.test(s[p])) p++; const k = s.slice(st, p).toUpperCase(); if (!(k in vars)) throw 0; return vars[k]; }
+    throw 0;
+  }
+  try { const v = expr(); ws(); return p === s.length && isFinite(v) ? v : null; } catch (e) { return null; }
+}
+const requiredVars = (f) => f.variables.filter((v) => new RegExp("(?<![A-Za-z])" + v.key + "(?![A-Za-z])").test(f.formula || ""));
+const numOf = (s) => { const v = parseFloat(String(s ?? "").replace(/,/g, "")); return String(s ?? "").trim() === "" || isNaN(v) ? null : v; };
+
+// ---------- state ----------
+const S = {
+  user: null, tests: [], formulas: {}, reports: [], pact: [],
+  from: iso(new Date(Date.now() - 6 * 864e5)), to: iso(new Date()),
+  item: "", type: "", open: {}, drafts: {}, dirty: {}, msg: "", loading: false,
+};
+try { S.user = JSON.parse(sessionStorage.getItem("labUser") || "null"); } catch (e) { S.user = null; }
+const specItems = () => [...new Set(S.tests.map((t) => t.item_name))];
+const specFor = (item) => S.tests.filter((t) => t.item_name === item);
+
+// A draft is the editable copy of one saved line.
+function draftOf(line, t) {
+  const d = { t, line, mode: "none", inputs: {}, direct: "", manual: "", note: line.note || "" };
+  if (!t) return d;
+  const f = t.formula_test ? S.formulas[t.formula_test] : null;
+  if (!isNum(t)) { d.mode = "eye"; d.manual = line.verdict === "PASS" ? "ok" : line.verdict === "FAIL" ? "no" : ""; return d; }
+  d.f = f && f.formula ? f : null;
+  const inputs = line.inputs || {};
+  if (d.f && (Object.keys(inputs).length || line.value == null)) { d.mode = "calc"; Object.keys(inputs).forEach((k) => (d.inputs[k] = fmt(inputs[k]))); }
+  else { d.mode = "direct"; d.direct = line.value == null ? "" : String(line.value); }
+  return d;
+}
+function valueOf(d) {
+  if (d.mode === "direct") return numOf(d.direct);
+  if (d.mode !== "calc") return null;
+  const vars = {}; Object.keys(d.inputs).forEach((k) => { const v = numOf(d.inputs[k]); if (v != null) vars[k] = v; });
+  return requiredVars(d.f).every((v) => v.key in vars) ? evalFormula(d.f.formula, vars) : null;
+}
+function verdictOf(d) {
+  if (!d.t) return d.line.verdict || "NOT_TESTED";
+  if (d.mode === "eye") return d.manual === "ok" ? "PASS" : d.manual === "no" ? "FAIL" : "NOT_TESTED";
+  const v = valueOf(d); return v == null ? "NOT_TESTED" : judge(d.t, v) ? "PASS" : "FAIL";
+}
+function resultText(d) {
+  if (!d.t) { const l = d.line; return l.value != null ? fmt(l.value) + (l.unit === "%" ? "%" : l.unit ? " " + l.unit : "") : l.verdict === "NOT_TESTED" ? "—" : l.note || l.verdict; }
+  if (d.mode === "eye") return d.manual === "ok" ? "Complies" : d.manual === "no" ? "Does not comply" : "—";
+  const v = valueOf(d); if (v == null) return "—";
+  const u = unitOf(d.t); return (u === "CFU/g" ? sci(v) : fmt(v)) + (u === "%" ? "%" : u ? " " + u : "");
+}
+function toLine(d) {
+  if (!d.t) return d.line;
+  const v = valueOf(d), calc = d.mode === "calc" && v != null, inputs = {};
+  if (calc) Object.keys(d.inputs).sort().forEach((k) => { const n = numOf(d.inputs[k]); if (n != null) inputs[k] = n; });
+  return {
+    test_name: d.t.test_name, domain: d.t.lab_domain, limit: limitText(d.t) || d.t.remarks || null,
+    method: calc ? d.f.test_name : null, formula: calc ? d.f.formula : null, inputs,
+    value: v == null ? null : parseFloat(v.toFixed(6)), unit: isNum(d.t) ? unitOf(d.t) || null : null, verdict: verdictOf(d), note: d.note.trim() || null,
+  };
+}
+function buildDrafts() {
+  S.drafts = {}; S.dirty = {};
+  S.reports.forEach((r) => {
+    const left = specFor(r.item_name).slice();
+    S.drafts[r.id] = (r.results || []).map((l) => {
+      const i = left.findIndex((t) => t.test_name === l.test_name && t.lab_domain === l.domain);
+      return draftOf(l, i < 0 ? null : left.splice(i, 1)[0]);
+    });
+  });
+}
+const overallOf = (ds) => { const vs = ds.map(verdictOf); return vs.includes("FAIL") ? "FAIL" : vs.includes("NOT_TESTED") ? "PENDING" : "PASS"; };
+
+// ---------- data ----------
+async function loadAll() {
+  S.loading = true; S.msg = ""; render();
+  try {
+    const [tests, formulas, reports] = await Promise.all([
+      rpc("list_lab_qc_tests"), rpc("list_lab_formula_tests"),
+      rpc("list_lab_reports", { p_token: S.user.token, p_from: S.from, p_to: S.to }),
+    ]);
+    S.tests = tests || []; S.formulas = {}; (formulas || []).forEach((f) => (S.formulas[f.test_name] = f));
+    S.reports = reports || []; buildDrafts();
+  } catch (e) {
+    S.msg = e.message === "not authorized" ? "This login does not have Lab access. Ask an admin to switch on Lab in User Management of the Sukhna Ops app." : "Could not load lab data. Check the connection and refresh.";
+  }
+  S.loading = false; render(); fillItemList();
+}
+async function loadPact() {
+  try {
+    const r = await fetch("/api/product-master"); const j = await r.json();
+    S.pact = (j.products || []).filter((p) => /raw material|finished goods/i.test(p.group || "")).map((p) => p.name).filter(Boolean);
+    fillItemList();
+  } catch (e) { /* PACT list is optional */ }
+}
+function fillItemList() {
+  const spec = specItems(), seen = new Set(spec.map((s) => s.toLowerCase()));
+  const extra = [...new Set(S.pact)].filter((n) => !seen.has(n.toLowerCase())).sort();
+  $("allItems").innerHTML = spec.map((n) => `<option value="${esc(n)}">`).join("") + extra.map((n) => `<option value="${esc(n)}" label="no spec yet">`).join("");
+}
+
+// ---------- rendering ----------
+const pill = (v) => `<span class="pill ${v === "PASS" ? "s-pass" : v === "FAIL" ? "s-fail" : "s-pend"}">${v === "NOT_TESTED" ? "Pending" : v}</span>`;
+function doneText(ds) {
+  return TYPES.map(([t, s]) => { const a = ds.filter((d) => (d.t ? d.t.lab_domain : d.line.domain) === t); return a.length ? `${s} ${a.filter((d) => verdictOf(d) !== "NOT_TESTED").length}/${a.length}` : null; }).filter(Boolean).join(" · ");
+}
+const domainOf = (d) => (d.t ? d.t.lab_domain : d.line.domain);
+const visibleDrafts = (r) => S.drafts[r.id].map((d, i) => [d, i]).filter(([d]) => !S.type || domainOf(d) === S.type);
+const visibleReports = () => S.reports.filter((r) => (!S.item || r.item_name.toLowerCase().includes(S.item.toLowerCase())) && visibleDrafts(r).length);
+
+function readingCell(r, d, i) {
+  const id = `${r.id}:${i}`;
+  if (!d.t) return `<span class="muted small">Not in the spec list — read only</span>`;
+  if (d.mode === "eye") return `<select class="in" data-k="manual" data-id="${id}" aria-label="${esc(d.t.test_name)} check">
+      <option value="">Select…</option><option value="ok"${d.manual === "ok" ? " selected" : ""}>Complies</option><option value="no"${d.manual === "no" ? " selected" : ""}>Does not comply</option></select>`;
+  if (d.mode === "calc") {
+    const req = new Set(requiredVars(d.f).map((v) => v.key));
+    return `<div class="vars">${d.f.variables.map((v) => `<div class="v"><span title="${esc(v.name)}">${esc(v.key)} ${esc(v.name.trim())}${v.uom ? " (" + esc(v.uom) + ")" : ""}${req.has(v.key) ? "" : " · opt"}</span>
+        <input class="in" inputmode="decimal" data-k="var" data-var="${esc(v.key)}" data-id="${id}" value="${esc(d.inputs[v.key] || "")}" aria-label="${esc(d.t.test_name)} ${esc(v.key)} ${esc(v.name)}"></div>`).join("")}</div>
+      <div class="small muted" style="margin-top:3px">Result = ${esc(d.f.formula)} <button class="link noprint" data-act="mode" data-id="${id}">enter result directly</button></div>`;
+  }
+  return `<input class="in" inputmode="decimal" data-k="direct" data-id="${id}" value="${esc(d.direct)}" placeholder="Result${unitOf(d.t) ? " (" + esc(unitOf(d.t)) + ")" : ""}" aria-label="${esc(d.t.test_name)} result">
+    ${d.f ? `<button class="link noprint" data-act="mode" data-id="${id}">use calculator</button>` : ""}`;
+}
+
+function idealCell(d) {
+  if (!d.t) return esc(d.line.limit || "—");
+  const lim = limitText(d.t), rem = d.t.remarks;
+  if (lim) return esc(lim) + (rem ? `<div class="small muted">${esc(rem)}</div>` : "");
+  return esc(rem || "—");
+}
+
+function render() {
+  const app = $("app");
+  if (!S.user) {
+    app.innerHTML = `<form class="login" id="loginForm">
+      <h1>Lab</h1><div class="muted" style="margin-bottom:16px">Sign in with your Sukhna Ops app username.</div>
+      <div class="field" style="margin-bottom:10px"><label for="lu">Username</label><input class="in" id="lu" autocomplete="username" required></div>
+      <div class="field" style="margin-bottom:12px"><label for="lp">Password</label><input class="in" id="lp" type="password" autocomplete="current-password" required></div>
+      <div class="err small" id="lErr" style="min-height:18px">${esc(S.msg)}</div>
+      <button class="btn primary" style="width:100%" id="lBtn">Sign in</button>
+      <div style="margin-top:14px"><a href="/" class="small muted">← Back to dashboard</a></div></form>`;
+    return;
+  }
+  const vis = visibleReports();
+  const all = vis.flatMap((r) => visibleDrafts(r).map(([d]) => d));
+  const chips = TYPES.map(([t, s]) => { const a = all.filter((d) => domainOf(d) === t); return `<div class="chip" id="chip-${s}"><b>${s}</b> ${a.filter((d) => verdictOf(d) !== "NOT_TESTED").length} / ${a.length}</div>`; }).join("");
+  const byDate = {}; vis.forEach((r) => (byDate[r.sample_date] = byDate[r.sample_date] || []).push(r));
+  const dates = Object.keys(byDate).sort().reverse();
+
+  const days = dates.map((date, di) => {
+    const list = byDate[date], dKey = "d:" + date, dOpen = S.open[dKey] ?? di === 0;
+    const ds = list.flatMap((r) => visibleDrafts(r).map(([d]) => d));
+    const pend = ds.filter((d) => verdictOf(d) === "NOT_TESTED").length;
+    const body = !dOpen ? "" : `<div class="scroll"><div class="minw">
+      <div class="grid thead"><div>Test type</div><div>Test name</div><div>Ideal (from database)</div><div>Lab reading</div><div>Result</div><div>Status</div></div>
+      ${list.map((r) => {
+        const rOpen = S.open["r:" + r.id] ?? true, dr = S.drafts[r.id], ov = overallOf(dr), left = dr.filter((d) => verdictOf(d) === "NOT_TESTED").length;
+        return `<div class="itembar">
+          <button class="name" data-act="toggle" data-key="r:${r.id}" aria-expanded="${rOpen}"><b>${esc(r.item_name)}</b>
+            <div class="small muted">${esc([r.report_no, r.batch_no ? "Batch " + r.batch_no : null, r.supplier, r.tested_by].filter(Boolean).join(" · "))} · Done <span id="done-${r.id}">${esc(doneText(dr))}</span></div></button>
+          <span id="ov-${r.id}">${ov === "PENDING" ? `<span class="pill s-pend">${left} pending</span>` : pill(ov)}</span>
+          <button class="btn sm primary noprint" data-act="save" data-id="${r.id}" id="save-${r.id}" ${S.dirty[r.id] ? "" : "disabled"}>Save</button>
+          ${S.user.admin ? `<button class="btn sm noprint" data-act="del" data-id="${r.id}">Delete</button>` : ""}
+          <button class="btn sm noprint" data-act="toggle" data-key="r:${r.id}">${rOpen ? "▲ Hide" : "▼ Show"}</button>
+        </div>
+        ${!rOpen ? "" : visibleDrafts(r).map(([d, i]) => `<div class="grid row">
+          <div><span class="pill t-${esc(domainOf(d))}">${esc(domainOf(d))}</span></div>
+          <div style="font-weight:500">${esc(d.t ? d.t.test_name : d.line.test_name)}</div>
+          <div>${idealCell(d)}</div>
+          <div>${readingCell(r, d, i)}</div>
+          <div style="font-weight:700" id="res-${r.id}-${i}">${esc(resultText(d))}</div>
+          <div id="st-${r.id}-${i}">${pill(verdictOf(d))}</div>
+        </div>`).join("")}`;
+      }).join("")}
+    </div></div>`;
+    return `<div class="card"><button class="dayhead" data-act="toggle" data-key="${dKey}" aria-expanded="${dOpen}">
+      <b>${esc(showDate(date))}</b><span class="muted small" style="flex:1">${list.length} items · ${ds.length} tests · <span id="pend-${date}">${pend}</span> pending</span>
+      <span class="muted small noprint">${dOpen ? "▲ Hide" : "▼ Show"}</span></button>${body}</div>`;
+  }).join("");
+
+  app.innerHTML = `<div class="wrap">
+    <div class="top">
+      <div style="flex:1 1 300px"><h1>Lab</h1><div class="muted">Sukhna Foods · QC test register · ${esc(S.user.name)}</div></div>
+      <a class="btn noprint" href="/" style="display:inline-flex;align-items:center;text-decoration:none">Home</a>
+      <button class="btn noprint" data-act="print">Download PDF</button>
+      <button class="btn primary noprint" data-act="new">+ New test</button>
+      <button class="btn noprint" data-act="logout">Sign out</button>
+    </div>
+    <div class="card noprint"><div class="filters">
+      <div class="field" style="flex:1 1 240px"><label for="fItem">RM / FG name</label><input class="in" id="fItem" list="allItems" placeholder="All PACT RM / FG" value="${esc(S.item)}" autocomplete="off"></div>
+      <div class="field" style="flex:0 1 170px"><label for="fType">Test type</label><select class="in" id="fType"><option value="">All types</option>${TYPES.map(([t]) => `<option${S.type === t ? " selected" : ""}>${t}</option>`).join("")}</select></div>
+      <div class="field"><label for="fFrom">From</label><input class="in" id="fFrom" type="date" value="${S.from}"></div>
+      <div class="field"><label for="fTo">To</label><input class="in" id="fTo" type="date" value="${S.to}"></div>
+      <div class="field" style="flex:1 1 240px"><label>Tests done (done / total)</label><div class="chips">${chips}</div></div>
+    </div></div>
+    ${S.msg ? `<div class="card" style="padding:16px 18px" role="alert"><span class="err">${esc(S.msg)}</span></div>` : ""}
+    ${S.loading ? `<div class="muted" style="padding:20px">Loading…</div>` : days || (S.msg ? "" : `<div class="muted" style="padding:20px">${S.reports.length ? "No tests match the filters." : "No tests in these dates. Click + New test to add one."}</div>`)}
+  </div>`;
+}
+
+// Update one row's result and status, plus the item bar and chips, without redrawing inputs.
+function refreshRow(rid, i) {
+  const d = S.drafts[rid][i], res = $(`res-${rid}-${i}`), st = $(`st-${rid}-${i}`);
+  if (res) res.textContent = resultText(d);
+  if (st) st.innerHTML = pill(verdictOf(d));
+  const dr = S.drafts[rid], ov = overallOf(dr), left = dr.filter((x) => verdictOf(x) === "NOT_TESTED").length;
+  if ($("ov-" + rid)) $("ov-" + rid).innerHTML = ov === "PENDING" ? `<span class="pill s-pend">${left} pending</span>` : pill(ov);
+  if ($("done-" + rid)) $("done-" + rid).textContent = doneText(dr);
+  if ($("save-" + rid)) $("save-" + rid).disabled = false;
+  const rep = S.reports.find((x) => x.id === rid), pe = rep && $("pend-" + rep.sample_date);
+  if (pe) pe.textContent = visibleReports().filter((x) => x.sample_date === rep.sample_date).flatMap((x) => visibleDrafts(x)).filter(([x]) => verdictOf(x) === "NOT_TESTED").length;
+  const all = visibleReports().flatMap((r) => visibleDrafts(r).map(([x]) => x));
+  TYPES.forEach(([t, s]) => { const a = all.filter((x) => domainOf(x) === t); if ($("chip-" + s)) $("chip-" + s).innerHTML = `<b>${s}</b> ${a.filter((x) => verdictOf(x) !== "NOT_TESTED").length} / ${a.length}`; });
+}
+
+// ---------- events ----------
+document.addEventListener("input", (e) => {
+  const el = e.target, k = el.dataset.k;
+  if (k) {
+    const [rid, i] = el.dataset.id.split(":").map(Number), d = S.drafts[rid][i];
+    if (k === "var") d.inputs[el.dataset.var] = el.value; else d[k] = el.value;
+    S.dirty[rid] = true; refreshRow(rid, i); return;
+  }
+  if (el.id === "fItem") { S.item = el.value; clearTimeout(S._t); S._t = setTimeout(() => { render(); const f = $("fItem"); f.focus(); f.setSelectionRange(f.value.length, f.value.length); }, 250); }
+  if (el.id === "nItem") { const v = el.value.trim(); $("nHint").textContent = !v ? "" : specFor(v).length ? specFor(v).length + " tests in the lab database for this item." : "No spec in the lab database for this item yet, so it cannot be tested here."; }
+});
+document.addEventListener("change", (e) => {
+  const el = e.target;
+  if (el.id === "fType") { S.type = el.value; render(); }
+  if (el.id === "fFrom" || el.id === "fTo") {
+    if (Object.values(S.dirty).some(Boolean) && !confirm("You have unsaved readings. Change dates and lose them?")) { el.value = el.id === "fFrom" ? S.from : S.to; return; }
+    if (el.id === "fFrom") S.from = el.value; else S.to = el.value;
+    if (S.from > S.to) { const t = S.from; S.from = S.to; S.to = t; }
+    loadAll();
+  }
+});
+document.addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-act]"); if (!el) return;
+  const act = el.dataset.act;
+  if (act === "toggle") { const k = el.dataset.key, cur = S.open[k] ?? (k.startsWith("r:") ? true : el.getAttribute("aria-expanded") === "true"); S.open[k] = !cur; render(); }
+  if (act === "mode") { const [rid, i] = el.dataset.id.split(":").map(Number), d = S.drafts[rid][i]; d.mode = d.mode === "calc" ? "direct" : "calc"; S.dirty[rid] = true; render(); }
+  if (act === "print") { Object.keys(S.open).forEach((k) => (S.open[k] = true)); visibleReports().forEach((r) => { S.open["d:" + r.sample_date] = true; }); render(); window.print(); }
+  if (act === "logout") { sessionStorage.removeItem("labUser"); S.user = null; S.msg = ""; render(); }
+  if (act === "new") { $("nItem").value = ""; $("nBatch").value = ""; $("nSupplier").value = ""; $("nDate").value = iso(new Date()); $("nHint").textContent = ""; $("nErr").textContent = ""; $("newDlg").showModal(); }
+  if (act === "save") {
+    const rid = +el.dataset.id, r = S.reports.find((x) => x.id === rid), dr = S.drafts[rid];
+    el.disabled = true; el.textContent = "Saving…";
+    try {
+      const lines = dr.map(toLine);
+      await rpc("update_lab_report", { p_token: S.user.token, p_id: rid, p_batch: r.batch_no || "", p_supplier: r.supplier || "", p_sample_date: r.sample_date, p_remarks: r.remarks || "", p_overall: overallOf(dr), p_results: lines });
+      r.results = lines; r.overall = overallOf(dr); S.dirty[rid] = false; S.msg = "";
+    } catch (err) { S.msg = err.message === "not authorized" ? "Your sign-in has expired or lost Lab access. Sign in again." : "Could not save. Check the connection and try again."; }
+    render();
+  }
+  if (act === "del") {
+    const rid = +el.dataset.id, r = S.reports.find((x) => x.id === rid);
+    if (!confirm(`Delete ${r.report_no} for ${r.item_name}? This removes it for everyone and cannot be undone.`)) return;
+    try { await rpc("delete_lab_report", { p_token: S.user.token, p_id: rid }); S.reports = S.reports.filter((x) => x.id !== rid); delete S.drafts[rid]; }
+    catch (err) { S.msg = "Could not delete. Only admins can delete tests."; }
+    render();
+  }
+});
+document.addEventListener("submit", async (e) => {
+  if (e.target.id === "loginForm") {
+    e.preventDefault(); $("lBtn").disabled = true; $("lErr").textContent = "";
+    try {
+      const rows = await rpc("app_login", { p_username: $("lu").value.trim(), p_password: $("lp").value });
+      const u = Array.isArray(rows) ? rows[0] : rows;
+      if (!u || !u.token) throw new Error("bad");
+      const keys = u.app_keys || [];
+      if (!keys.includes("lab") && !keys.includes("user_admin")) throw new Error("nolab");
+      S.user = { name: u.display_name, token: u.token, admin: keys.includes("user_admin") };
+      sessionStorage.setItem("labUser", JSON.stringify(S.user)); S.msg = "";
+      loadAll(); loadPact();
+    } catch (err) {
+      $("lErr").textContent = err.message === "nolab" ? "This login does not have Lab access." : err.message === "bad" ? "Wrong username or password." : "Could not sign in. Check the connection.";
+      $("lBtn").disabled = false;
+    }
+  }
+  if (e.target.id === "newForm") {
+    e.preventDefault();
+    const typed = $("nItem").value.trim(), item = specItems().find((n) => n.toLowerCase() === typed.toLowerCase());
+    if (!item) { $("nErr").textContent = "Pick an item that has a spec in the lab database."; return; }
+    $("nSave").disabled = true; $("nErr").textContent = "";
+    try {
+      const lines = specFor(item).map((t) => toLine(draftOf({ verdict: "NOT_TESTED" }, t)));
+      const date = $("nDate").value;
+      await rpc("save_lab_report", { p_token: S.user.token, p_item: item, p_batch: $("nBatch").value.trim(), p_supplier: $("nSupplier").value.trim(), p_sample_date: date, p_remarks: "", p_overall: "PENDING", p_results: lines });
+      $("newDlg").close();
+      if (date < S.from) S.from = date; if (date > S.to) S.to = date;
+      await loadAll();
+    } catch (err) { $("nErr").textContent = err.message === "not authorized" ? "Your sign-in has expired. Sign in again." : "Could not add the test. Check the connection."; }
+    $("nSave").disabled = false;
+  }
+});
+$("nCancel").addEventListener("click", () => $("newDlg").close());
+window.addEventListener("beforeunload", (e) => { if (Object.values(S.dirty).some(Boolean)) { e.preventDefault(); e.returnValue = ""; } });
+
+render();
+if (S.user) { loadAll(); loadPact(); }
+</script>
+</body>
+</html>
