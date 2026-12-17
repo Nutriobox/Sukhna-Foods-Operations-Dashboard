@@ -309,12 +309,21 @@ function readingCell(r, d, i) {
     ${d.f ? `<button class="link noprint" data-act="mode" data-id="${id}">use calculator</button>` : ""}`;
 }
 
-// Search suggestions: items that arrived in these dates and can be tested, plus items already tested.
+// Search suggestions: every item in PACT Stock Inward for these dates, plus items already tested.
 function itemOptions() {
-  const names = new Set();
-  S.arrivals.forEach((a) => { if (a.spec) names.add(a.spec); });
-  S.reports.forEach((r) => names.add(r.item_name));
-  return [...names].sort().map((n) => `<option value="${esc(n)}">`).join("");
+  const names = new Map();
+  S.arrivals.forEach((a) => { if (!names.has(a.name)) names.set(a.name, a.spec ? "" : "no lab spec yet"); });
+  S.reports.forEach((r) => { if (r.id > 0 && !names.has(r.item_name)) names.set(r.item_name, ""); });
+  return [...names.keys()].sort().map((n) => `<option value="${esc(n)}"${names.get(n) ? ` label="${esc(n)} — ${names.get(n)}"` : ""}>`).join("");
+}
+// When the search matches arrived items that have no lab spec, say so.
+function noSpecNote() {
+  const q = S.item.trim().toLowerCase(); if (!q) return "";
+  const hit = S.arrivals.filter((a) => !a.spec && a.name.toLowerCase().includes(q));
+  if (!hit.length) return "";
+  const names = [...new Set(hit.map((a) => a.name))];
+  const dates = [...new Set(hit.map((a) => a.date))].sort().reverse().map(showDate);
+  return (names.length === 1 ? names[0] : names.length + " matching items") + " arrived on " + dates.slice(0, 4).join(", ") + (dates.length > 4 ? " and more" : "") + ". No lab spec yet, so there are no tests to enter.";
 }
 const noSpecCount = (date) => new Set(S.arrivals.filter((a) => a.date === date && !a.spec).map((a) => a.name)).size;
 function emptyDayText(date) {
@@ -395,10 +404,11 @@ function render() {
       <button class="btn noprint" data-act="logout">Sign out</button>
     </div>
     <div class="card noprint"><div class="filters">
-      <div class="field" style="flex:1 1 240px"><label for="fItem">RM / FG name</label><input class="in" id="fItem" type="search" list="arrItems" placeholder="RM / FG — click and type to search" value="${esc(S.item)}" autocomplete="off"><datalist id="arrItems">${itemOptions()}</datalist></div>
+      <div class="field" style="flex:1 1 240px"><label for="fItem">RM / FG name</label><input class="in" id="fItem" type="search" list="arrItems" placeholder="RM / FG — click to see items from PACT Stock Inward" value="${esc(S.item)}" autocomplete="off"><datalist id="arrItems">${itemOptions()}</datalist></div>
       <div class="field" style="flex:0 1 170px"><label for="fType">Test type</label><select class="in" id="fType"><option value="">All types</option>${TYPES.map(([t]) => `<option${S.type === t ? " selected" : ""}>${t}</option>`).join("")}</select></div>
       <div class="field" style="flex:1 1 240px"><label>Tests done (done / total)</label><div class="chips">${chips}</div></div>
     </div></div>
+    ${noSpecNote() ? `<div class="card" style="padding:14px 18px">${esc(noSpecNote())}</div>` : ""}
     ${S.msg ? `<div class="card" style="padding:16px 18px" role="alert"><span class="err">${esc(S.msg)}</span></div>` : ""}
     ${S.loading ? `<div class="muted" style="padding:20px">Loading…</div>` : days + `<div class="noprint" style="text-align:center;margin-top:6px"><button class="btn" data-act="more">Show 7 earlier days</button></div>`}
   </div>`;
