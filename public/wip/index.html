@@ -1866,6 +1866,14 @@
     if (full && !wipFullOk[jname]){
       if (!window.confirm('PACT job full: PACT refused FG on this job (no room left for any batch).\n\nPress OK ONLY if stores has raised the job quantity in PACT. Otherwise press Cancel: it would fail again.')) return;
       wipFullOk[jname] = true;
+    } else if (WK === 'fg' && !full){
+      // Owner 2026-12-17 ("Yes, add the warning"): a challan typed on a batch PACT already has in full
+      // (Punched FG >= Ideal FG) is often refused (DASH-FG-405 Roti 40/40). Ask first; OK still submits.
+      var fullB = wipJobRows.map(function(r, i){ return { r: r, i: i }; }).filter(function(x){
+        var r = x.r; return r.j === jIdx && r.dirty && wipJobVal(x.i) > 0 && r.pact !== null && r.ideal !== null && r.ideal > 0 && wipJobPunched(x.i) >= r.ideal;
+      });
+      if (fullB.length && !window.confirm('Batch ' + fullB.map(function(x){ return x.r.batch + ' (' + wipJobPunched(x.i) + ' of ' + x.r.ideal + ' ' + (x.r.unit || '') + ')'; }).join(', ')
+          + ' is already full in PACT.\n\nPACT may refuse more FG on it unless stores has raised the job quantity. Submit anyway?')) return;
     }
     wipLockBusy = true;
     wipLockShow('busy', 'Submitting&hellip;', 'Saving the challan&hellip;');
