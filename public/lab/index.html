@@ -77,6 +77,21 @@ dialog::backdrop{background:rgba(21,24,28,.45)}
     </div>
   </form>
 </dialog>
+<dialog id="pdfDlg">
+  <form method="dialog" id="pdfForm">
+    <h2 style="margin:0 0 4px">Download report</h2>
+    <div class="small muted" style="margin-bottom:14px">Choose the dates. The PDF includes every saved test in that period.</div>
+    <div style="display:flex;gap:10px;margin-bottom:10px">
+      <div class="field" style="flex:1"><label for="pFrom">From</label><input class="in" id="pFrom" type="date" required></div>
+      <div class="field" style="flex:1"><label for="pTo">To</label><input class="in" id="pTo" type="date" required></div>
+    </div>
+    <div class="err small" id="pErr" style="min-height:18px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" type="button" id="pCancel">Cancel</button>
+      <button class="btn primary" type="submit" id="pSave">Download PDF</button>
+    </div>
+  </form>
+</dialog>
 <datalist id="allItems"></datalist>
 
 <script>
@@ -493,11 +508,9 @@ document.addEventListener("click", async (e) => {
   if (act === "cal") { const c = $("calPick"); if (c.showPicker) c.showPicker(); else c.click(); }
   if (act === "mode") { const [rid, i] = el.dataset.id.split(":").map(Number), d = S.drafts[rid][i]; d.mode = d.mode === "calc" ? "direct" : "calc"; S.dirty[rid] = true; render(); }
   if (act === "print") {
-    // Prints the open dates (with their items opened up); with every date closed, prints them all.
-    let open = (S.dates || []).filter(dateOpen);
-    if (!open.length) { open = [...new Set(visibleReports().map((r) => r.sample_date))]; open.forEach((d) => (S.open["d:" + d] = true)); }
-    visibleReports().forEach((r) => { if (open.includes(r.sample_date)) S.open["r:" + r.id] = true; });
-    render(); window.print();
+    const open = (S.dates || []).filter(dateOpen);   // start from the date on screen, if one is open
+    $("pFrom").value = open.length ? open[open.length - 1] : S.from; $("pTo").value = open.length ? open[0] : S.to;
+    $("pFrom").max = $("pTo").max = iso(new Date()); $("pErr").textContent = ""; $("pdfDlg").showModal();
   }
   if (act === "more") {
     if (Object.values(S.dirty).some(Boolean) && !confirm("You have unsaved readings. Load earlier days and lose them?")) return;
@@ -549,6 +562,25 @@ document.addEventListener("submit", async (e) => {
       $("lBtn").disabled = false;
     }
   }
+  if (e.target.id === "pdfForm") {
+    e.preventDefault();
+    let from = $("pFrom").value, to = $("pTo").value;
+    if (!from || !to) { $("pErr").textContent = "Choose both dates."; return; }
+    if (from > to) { const t = from; from = to; to = t; }
+    $("pSave").disabled = true; $("pSave").textContent = "Preparing…"; $("pErr").textContent = "";
+    try {
+      const reports = (await rpc("list_lab_reports", { p_token: S.user.token, p_from: from, p_to: to })) || [];
+      if (!reports.length) throw new Error("none");
+      reports.sort((a, b) => (a.sample_date === b.sample_date ? a.id - b.id : a.sample_date < b.sample_date ? 1 : -1));
+      await loadPdfLibs();
+      buildPdf(reports, from, to).save("lab-report-" + from + "_to_" + to + ".pdf");
+      $("pdfDlg").close();
+    } catch (err) {
+      $("pErr").textContent = err.message === "none" ? "No saved tests in these dates. Tests must be saved before they appear in the report." : err.message === "not authorized" ? "Your sign-in has expired. Sign in again." : err.message === "lib" ? "Could not load the PDF tool. Check the internet connection." : "Could not make the report. Try again.";
+    }
+    $("pSave").disabled = false; $("pSave").textContent = "Download PDF";
+    return;
+  }
   if (e.target.id === "newForm") {
     e.preventDefault();
     const typed = $("nItem").value.trim(), item = specItems().find((n) => n.toLowerCase() === typed.toLowerCase());
@@ -566,6 +598,73 @@ document.addEventListener("submit", async (e) => {
   }
 });
 $("nCancel").addEventListener("click", () => $("newDlg").close());
+$("pCancel").addEventListener("click", () => $("pdfDlg").close());
+
+// ---------- PDF report ----------
+const PDF_LIBS = [
+  ["https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js", "https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"],
+  ["https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js", "https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js"],
+];
+function loadScript(urls) {
+  return new Promise((res, rej) => {
+    const next = (i) => {
+      if (i >= urls.length) return rej(new Error("lib"));
+      const el = document.createElement("script"); el.src = urls[i]; el.onload = () => res(); el.onerror = () => { el.remove(); next(i + 1); };
+      document.head.appendChild(el);
+    };
+    next(0);
+  });
+}
+async function loadPdfLibs() { if (!(window.jspdf && window.jspdf.jsPDF)) await loadScript(PDF_LIBS[0]); if (!window.jspdf.jsPDF.API.autoTable) await loadScript(PDF_LIBS[1]); }
+// The PDF's built-in font has no ≤, superscripts or dashes, so write them in plain characters.
+function pdfText(v) {
+  return String(v ?? "").replace(/≤\s*/g, "Max ").replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, (m) => "^" + m.split("").map((c) => "⁰¹²³⁴⁵⁶⁷⁸⁹".indexOf(c)).join(""))
+    .replace(/×/g, "x").replace(/[–—]/g, "-").replace(/·/g, "-").replace(/…/g, "...").replace(/[^\x20-\x7E]/g, "");
+}
+function lineResult(l) {
+  if (l.value != null) return (l.unit === "CFU/g" ? cfuText(l.value) : fmt(l.value)) + (l.unit === "%" ? "%" : l.unit ? " " + l.unit : "");
+  if (l.verdict === "NOT_TESTED") return "-";
+  return l.note || (l.verdict === "PASS" ? "Complies" : "Does not comply");
+}
+function buildPdf(reports, from, to) {
+  const doc = new window.jspdf.jsPDF({ unit: "pt", format: "a4" });
+  const W = doc.internal.pageSize.getWidth(), L = 36;
+  const overall = (r) => (r.overall === "PASS" || r.overall === "FAIL" ? r.overall : "PENDING");
+  const count = (v) => reports.filter((r) => overall(r) === v).length;
+  doc.setFont("helvetica", "bold"); doc.setFontSize(18); doc.text("Sukhna Foods - Lab Test Report", L, 46);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(90);
+  doc.text(pdfText(showDate(from) + " to " + showDate(to)), L, 64);
+  doc.text(pdfText("Generated " + new Date().toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) + " by " + S.user.name), L, 78);
+  doc.setTextColor(20); doc.setFontSize(11);
+  doc.text(reports.length + " tests saved   |   " + count("PASS") + " passed   |   " + count("FAIL") + " failed   |   " + count("PENDING") + " pending", L, 98);
+  const colour = (v) => (v === "PASS" ? [20, 99, 63] : v === "FAIL" ? [159, 34, 34] : [90, 96, 104]);
+  doc.autoTable({
+    startY: 110, margin: { left: L, right: L }, theme: "grid", styles: { fontSize: 9, cellPadding: 4 }, headStyles: { fillColor: [21, 24, 28] },
+    head: [["Date", "Report", "RM / FG", "Batch / Lot", "Supplier", "Tested by", "Result"]],
+    body: reports.map((r) => [showDate(r.sample_date), r.report_no, r.item_name, r.batch_no || "-", r.supplier || "-", r.tested_by || "-", overall(r)].map(pdfText)),
+    didParseCell: (c) => { if (c.section === "body" && c.column.index === 6) { c.cell.styles.textColor = colour(c.cell.raw); c.cell.styles.fontStyle = "bold"; } },
+  });
+  reports.forEach((r) => {
+    let y = doc.lastAutoTable.finalY + 26;
+    if (y > doc.internal.pageSize.getHeight() - 140) { doc.addPage(); y = 46; }
+    doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.setTextColor(20); doc.text(pdfText(r.item_name + "  -  " + r.report_no), L, y);
+    doc.setTextColor(...colour(overall(r))); doc.text(overall(r), W - L, y, { align: "right" });
+    doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(90);
+    doc.text(pdfText([showDate(r.sample_date), r.batch_no ? "Batch " + r.batch_no : null, r.supplier, r.tested_by ? "Tested by " + r.tested_by : null].filter(Boolean).join("   |   ")), L, y + 13);
+    doc.autoTable({
+      startY: y + 20, margin: { left: L, right: L }, theme: "grid", styles: { fontSize: 8.5, cellPadding: 3.5, overflow: "linebreak" }, headStyles: { fillColor: [91, 102, 113] },
+      columnStyles: { 0: { cellWidth: 52 }, 1: { cellWidth: 100 }, 2: { cellWidth: 130 }, 4: { cellWidth: 70 }, 5: { cellWidth: 50 } },
+      head: [["Type", "Test", "Ideal", "Lab reading", "Result", "Status"]],
+      body: (r.results || []).map((l) => [l.domain, l.test_name, l.limit || "-",
+        Object.keys(l.inputs || {}).length ? Object.keys(l.inputs).sort().map((k) => k + " = " + fmt(l.inputs[k])).join(", ") + (l.formula ? "  (" + l.formula + ")" : "") : (l.value != null && l.note ? l.note : "-"),
+        lineResult(l), l.verdict === "NOT_TESTED" ? "Pending" : l.verdict].map(pdfText)),
+      didParseCell: (c) => { if (c.section === "body" && c.column.index === 5) { c.cell.styles.textColor = colour(c.cell.raw); c.cell.styles.fontStyle = "bold"; } },
+    });
+  });
+  const pages = doc.getNumberOfPages();
+  for (let i = 1; i <= pages; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text("Page " + i + " of " + pages, W - L, doc.internal.pageSize.getHeight() - 20, { align: "right" }); }
+  return doc;
+}
 window.addEventListener("beforeunload", (e) => { if (Object.values(S.dirty).some(Boolean)) { e.preventDefault(); e.returnValue = ""; } });
 
 render();
