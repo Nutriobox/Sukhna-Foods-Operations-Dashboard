@@ -700,6 +700,7 @@ def close_fg_tabs(w):
                                + " | ".join(l["text"] for l in lines)[:200])
 
 
+FORM_OK_FILE = os.path.join(HERE, "fg-form-ok.txt")   # written only when a saved challan leaves the form open
 KEEP_FORM_FILE = os.path.join(HERE, "keep-form.txt")   # option 1 switch (off unless the file exists)
 
 
@@ -1064,7 +1065,7 @@ def link_info(w, dlg, out_dir, log, _again=False):
                     # 2026-12-17 DASH-FG-405: the second read crashed on an empty grid ('lower' < 'upper');
                     # report the real reason instead (batch fully received in PACT, or Link Info not loaded)
                     log("Link Info second read failed: %s" % e2)
-                    raise Stop("%s: PACT shows no FG left to receive on this batch (is it fully received?)" % e)
+                    raise Stop("%s: PACT shows no FG row in Link Info (batch fully received, or PACT not ready)" % e)
             if not LOOK_EXTRA:
                 raise
             # owner 2026-12-16 "Test the manual line": in a no-save test, Link Info with no FG row is closed
@@ -1074,7 +1075,7 @@ def link_info(w, dlg, out_dir, log, _again=False):
                 D.click(cb["x"] + cb["w"] / 2, cb["y"] - 20)
             if not D.wait_until(lambda: not D.dialogs(w), 6):
                 D.keys("{ESC}"); nap(1.0)
-            raise ManualLook(str(e))
+            raise   # 2026-12-17: no more typing the FG line by hand in test runs (left PACT in a bad state)
 
     # Select the FG stage again and tick its row (the "√" column sits left of Product Code).
     # 2026-12-11 DASH-FG-176: with one stage (or the FG stage read last) the grid already shows it;
@@ -3422,8 +3423,17 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                 D.keys("{ESC}"); nap(1.5)
         if D.dialogs(w):
             raise Stop("a PACT pop-up is already open; close it first")
+        # 2026-12-17 DASH-FG-399/405/406/407: a draft left by a test run or a failed run was used again and
+        # Link Info then showed an empty FG grid on every job. Only a form kept by a SAVED challan is reused.
+        clean = os.path.exists(FORM_OK_FILE)
+        try:
+            os.remove(FORM_OK_FILE)
+        except Exception:
+            pass
         if FAST:
-            kept = reuse_fg_form_fast(w, log) if really else None
+            kept = reuse_fg_form_fast(w, log) if (really and clean) else None
+            if really and not clean:
+                log("FG Receipt form not kept by a saved challan: closed and opened new")
         else:
             kept = reuse_fg_form(w, log) if (really and os.path.exists(KEEP_FORM_FILE)) else None
         if kept:
@@ -3606,6 +3616,10 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                             and not D.dialogs(w) and line_one_empty(w))
                 if keep:
                     log("FG Receipt form left open (blank draft) for the next challan (keep-form)")
+                    try:
+                        open(FORM_OK_FILE, "w").write(str(row.get("ref")))
+                    except Exception:
+                        pass
                 elif not D.dialogs(w):
                     close_fg_tabs(w)
                     D.shot(os.path.join(out_dir, "5-draft-closed.jpg"), w.rectangle())
