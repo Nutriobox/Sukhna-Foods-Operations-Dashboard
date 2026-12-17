@@ -54,7 +54,7 @@ button,input,select,textarea{font-family:inherit;font-size:14px}
 dialog{border:0;border-radius:16px;padding:22px;width:min(480px,92vw)}
 dialog::backdrop{background:rgba(21,24,28,.45)}
 @media print{
-  body{background:#fff}.noprint{display:none!important}.card{border:1px solid #ddd;break-inside:avoid}
+  body{background:#fff}.noprint{display:none!important}.card.closedday{display:none}.card{border:1px solid #ddd;break-inside:avoid}
   .scroll{overflow:visible}.minw{min-width:0}.in{border:0;padding:0;height:auto}
 }
 </style>
@@ -340,6 +340,18 @@ function idealCell(d) {
   return esc(rem || "—");
 }
 
+// The "Tests done" counts follow the dates that are open: one open date shows that date,
+// several open dates show them together, and with every date closed it is the total.
+const dateOpen = (date) => S.open["d:" + date] ?? (S.dates || [])[0] === date;
+function chipScope() {
+  const open = (S.dates || []).filter(dateOpen);
+  const reps = visibleReports().filter((r) => !open.length || open.includes(r.sample_date));
+  return {
+    drafts: reps.flatMap((r) => visibleDrafts(r).map(([d]) => d)),
+    label: !open.length ? "Tests done · all dates" : open.length === 1 ? "Tests done · " + showDate(open[0]) : "Tests done · " + open.length + " open dates",
+  };
+}
+
 function render() {
   const app = $("app");
   if (!S.user) {
@@ -353,16 +365,18 @@ function render() {
     return;
   }
   const vis = visibleReports();
-  const all = vis.flatMap((r) => visibleDrafts(r).map(([d]) => d));
-  const chips = TYPES.map(([t, s]) => { const a = all.filter((d) => domainOf(d) === t); return `<div class="chip" id="chip-${s}"><b>${s}</b> ${a.filter((d) => verdictOf(d) !== "NOT_TESTED").length} / ${a.length}</div>`; }).join("");
   const byDate = {}; vis.forEach((r) => (byDate[r.sample_date] = byDate[r.sample_date] || []).push(r));
   const dates = [];
   for (let d = new Date(S.to + "T00:00:00"), n = 0; iso(d) >= S.from && n < 62; d.setDate(d.getDate() - 1), n++) dates.push(iso(d));
   Object.keys(byDate).forEach((d) => { if (!dates.includes(d)) dates.push(d); });
   dates.sort().reverse();
+  S.dates = dates;
+  const scope = chipScope(), all = scope.drafts;
+  const chips = TYPES.map(([t, s]) => { const a = all.filter((d) => domainOf(d) === t); return `<div class="chip" id="chip-${s}"><b>${s}</b> ${a.filter((d) => verdictOf(d) !== "NOT_TESTED").length} / ${a.length}</div>`; }).join("") +
+    `<div class="chip" id="chip-pend" style="background:#FBF0D4;color:#5E4508"><b>${all.filter((d) => verdictOf(d) === "NOT_TESTED").length}</b> pending</div>`;
 
   const days = dates.map((date, di) => {
-    const list = byDate[date] || [], dKey = "d:" + date, dOpen = S.open[dKey] ?? di === 0;
+    const list = byDate[date] || [], dKey = "d:" + date, dOpen = dateOpen(date);
     const ds = list.flatMap((r) => visibleDrafts(r).map(([d]) => d));
     const pend = ds.filter((d) => verdictOf(d) === "NOT_TESTED").length;
     const body = !dOpen ? "" : !list.length ? `<div class="muted" style="padding:14px 18px;border-top:1px solid #E6E9EE">${esc(emptyDayText(date))}</div>` : `<div class="scroll"><div class="minw">
@@ -390,7 +404,7 @@ function render() {
         </div>`).join("")}`;
       }).join("")}
     </div></div>`;
-    return `<div class="card"><button class="dayhead" data-act="toggle" data-key="${dKey}" aria-expanded="${dOpen}">
+    return `<div class="card${dOpen ? "" : " closedday"}" id="day-${date}"><button class="dayhead" data-act="toggle" data-key="${dKey}" aria-expanded="${dOpen}">
       <b>${esc(showDate(date))}</b><span class="muted small" style="flex:1">${list.length} items · ${ds.length} tests · <span id="pend-${date}">${pend}</span> pending${noSpecCount(date) ? " · " + noSpecCount(date) + " arrived without lab spec" : ""}</span>
       <span class="muted small noprint">${dOpen ? "▲ Hide" : "▼ Show"}</span></button>${body}</div>`;
   }).join("");
@@ -399,6 +413,7 @@ function render() {
     <div class="top">
       <div style="flex:1 1 300px"><h1>Lab</h1><div class="muted">Sukhna Foods · QC test register · ${esc(S.user.name)}</div></div>
       <a class="btn noprint" href="/" style="display:inline-flex;align-items:center;text-decoration:none">Home</a>
+      <button class="btn noprint" data-act="cal" title="Pick a date to see its tests and download its report" aria-label="Pick a date" style="display:inline-flex;align-items:center;gap:8px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>Date</button><input type="date" id="calPick" max="${iso(new Date())}" tabindex="-1" aria-hidden="true" style="position:absolute;opacity:0;pointer-events:none;width:1px;height:1px">
       <button class="btn noprint" data-act="print">Download PDF</button>
       <button class="btn primary noprint" data-act="new">+ New test</button>
       <button class="btn noprint" data-act="logout">Sign out</button>
@@ -406,7 +421,7 @@ function render() {
     <div class="card noprint"><div class="filters">
       <div class="field" style="flex:1 1 240px"><label for="fItem">RM / FG name</label><input class="in" id="fItem" type="search" list="arrItems" placeholder="RM / FG — click to see items from PACT Stock Inward" value="${esc(S.item)}" autocomplete="off"><datalist id="arrItems">${itemOptions()}</datalist></div>
       <div class="field" style="flex:0 1 170px"><label for="fType">Test type</label><select class="in" id="fType"><option value="">All types</option>${TYPES.map(([t]) => `<option${S.type === t ? " selected" : ""}>${t}</option>`).join("")}</select></div>
-      <div class="field" style="flex:1 1 240px"><label>Tests done (done / total)</label><div class="chips">${chips}</div></div>
+      <div class="field" style="flex:1 1 240px"><label id="chipLabel">${esc(scope.label)}</label><div class="chips">${chips}</div></div>
     </div></div>
     ${noSpecNote() ? `<div class="card" style="padding:14px 18px">${esc(noSpecNote())}</div>` : ""}
     ${S.msg ? `<div class="card" style="padding:16px 18px" role="alert"><span class="err">${esc(S.msg)}</span></div>` : ""}
@@ -425,8 +440,9 @@ function refreshRow(rid, i) {
   if ($("save-" + rid)) $("save-" + rid).disabled = false;
   const rep = S.reports.find((x) => x.id === rid), pe = rep && $("pend-" + rep.sample_date);
   if (pe) pe.textContent = visibleReports().filter((x) => x.sample_date === rep.sample_date).flatMap((x) => visibleDrafts(x)).filter(([x]) => verdictOf(x) === "NOT_TESTED").length;
-  const all = visibleReports().flatMap((r) => visibleDrafts(r).map(([x]) => x));
+  const all = chipScope().drafts;
   TYPES.forEach(([t, s]) => { const a = all.filter((x) => domainOf(x) === t); if ($("chip-" + s)) $("chip-" + s).innerHTML = `<b>${s}</b> ${a.filter((x) => verdictOf(x) !== "NOT_TESTED").length} / ${a.length}`; });
+  if ($("chip-pend")) $("chip-pend").innerHTML = `<b>${all.filter((x) => verdictOf(x) === "NOT_TESTED").length}</b> pending`;
 }
 
 // ---------- events ----------
@@ -447,6 +463,13 @@ document.addEventListener("input", (e) => {
 document.addEventListener("change", (e) => {
   const el = e.target;
   if (el.id === "fType") { S.type = el.value; render(); }
+  if (el.id === "calPick" && el.value) {
+    const d = el.value;
+    if (d < S.from && Object.values(S.dirty).some(Boolean) && !confirm("You have unsaved readings. Load that date and lose them?")) return;
+    (S.dates || []).forEach((x) => (S.open["d:" + x] = false)); S.open["d:" + d] = true;
+    const go = () => { const c = $("day-" + d); if (c) c.scrollIntoView({ behavior: "smooth", block: "start" }); };
+    if (d < S.from) { S.from = d; Promise.all([loadAll(), loadArrivals()]).then(() => { render(); go(); }); } else { render(); go(); }
+  }
 
   if (el.id === "fFrom" || el.id === "fTo") {
     if (Object.values(S.dirty).some(Boolean) && !confirm("You have unsaved readings. Change dates and lose them?")) { el.value = el.id === "fFrom" ? S.from : S.to; return; }
@@ -459,8 +482,15 @@ document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-act]"); if (!el) return;
   const act = el.dataset.act;
   if (act === "toggle") { const k = el.dataset.key, cur = S.open[k] ?? el.getAttribute("aria-expanded") === "true"; S.open[k] = !cur; render(); }
+  if (act === "cal") { const c = $("calPick"); if (c.showPicker) c.showPicker(); else c.click(); }
   if (act === "mode") { const [rid, i] = el.dataset.id.split(":").map(Number), d = S.drafts[rid][i]; d.mode = d.mode === "calc" ? "direct" : "calc"; S.dirty[rid] = true; render(); }
-  if (act === "print") { visibleReports().forEach((r) => { S.open["d:" + r.sample_date] = true; S.open["r:" + r.id] = true; }); render(); window.print(); }
+  if (act === "print") {
+    // Prints the open dates (with their items opened up); with every date closed, prints them all.
+    let open = (S.dates || []).filter(dateOpen);
+    if (!open.length) { open = [...new Set(visibleReports().map((r) => r.sample_date))]; open.forEach((d) => (S.open["d:" + d] = true)); }
+    visibleReports().forEach((r) => { if (open.includes(r.sample_date)) S.open["r:" + r.id] = true; });
+    render(); window.print();
+  }
   if (act === "more") {
     if (Object.values(S.dirty).some(Boolean) && !confirm("You have unsaved readings. Load earlier days and lose them?")) return;
     S.from = iso(new Date(new Date(S.from + "T00:00:00").getTime() - 7 * 864e5)); loadAll(); loadArrivals();
