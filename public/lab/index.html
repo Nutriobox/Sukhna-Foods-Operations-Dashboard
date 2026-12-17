@@ -268,7 +268,7 @@ function ensureVirtual() {
     const id = --S.vseq;
     S.drafts[id] = specFor(a.spec).map((t) => draftOf({ verdict: "NOT_TESTED" }, t));
     S.vb[id] = a.batch || "";
-    S.reports.unshift({ id, report_no: [a.docNo ? "Inward no. " + a.docNo : null, a.name !== a.spec ? a.name : null].filter(Boolean).join(" · "), item_name: a.spec, batch_no: "", supplier: a.supplier || "", sample_date: a.date, results: [], tested_by: "" });
+    S.reports.unshift({ id, report_no: [a.invoice ? "Invoice no. " + a.invoice : null, a.name !== a.spec ? a.name : null].filter(Boolean).join(" · "), item_name: a.spec, batch_no: "", supplier: a.supplier || "", sample_date: a.date, results: [], tested_by: "" });
   });
 }
 const overallOf = (ds) => { const vs = ds.map(verdictOf); return vs.includes("FAIL") ? "FAIL" : vs.includes("NOT_TESTED") ? "PENDING" : "PASS"; };

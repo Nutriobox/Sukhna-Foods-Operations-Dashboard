@@ -5,7 +5,11 @@
  * snapshot the Costing dashboard reads.
  *
  *   GET /api/lab-arrivals?from=YYYY-MM-DD&to=YYYY-MM-DD   (default: today, India time)
- *     -> { ok, from, to, synced_at, items: [{ date, code, name, supplier, docNo, spec }] }
+ *     -> { ok, from, to, synced_at, items: [{ date, code, name, supplier, docNo, invoice, spec }] }
+ *
+ * `invoice` is the supplier's invoice / bill number. PACT's synced report does not carry it,
+ * so it is filled only for inwards that were entered through this dashboard's Stock Inward
+ * page (table `bills`, matched on the PACT Doc No); otherwise it is "".
  *
  * `spec` is the item's name in the lab QC spec list when the PACT product is mapped to one
  * (src/lib/lab-pact-map.json), else null. One entry per product per day. Read-only.
@@ -40,8 +44,18 @@ export async function GET(req: Request) {
     const col = (n: string) => head.indexOf(n);
     const iDoc = col("doc no"), iDate = col("doc date"), iAcc = col("account name"), iCode = col("product code");
     if (iDate < 0 || iCode < 0) return json({ ok: false, error: "unexpected_report_shape", items: [] });
+    // Supplier invoice numbers known to the dashboard, by PACT Doc No.
+    const invoiceByDoc = new Map<string, string>();
+    try {
+      const since = encodeURIComponent(new Date(Date.parse(fromDay) - 5 * 24 * 3600 * 1000).toISOString());
+      const b = await sb(`bills?select=invoice,items&created_at=gte.${since}`);
+      if (b.ok) for (const bill of (await b.json()) as { invoice: string | null; items: { pactDocNo?: string }[] | null }[]) {
+        const inv = String(bill.invoice || "").trim();
+        if (inv) for (const it of bill.items || []) if (it && it.pactDocNo) invoiceByDoc.set(String(it.pactDocNo).trim(), inv);
+      }
+    } catch { /* invoice numbers are optional */ }
     const seen = new Set<string>();
-    const items: { date: string; code: string; name: string; supplier: string; docNo: string; spec: string | null }[] = [];
+    const items: { date: string; code: string; name: string; supplier: string; docNo: string; invoice: string; spec: string | null }[] = [];
     for (const row of snap.data.slice(1)) {
       const date = String(row[iDate] ?? "").slice(0, 10);
       const code = String(row[iCode] ?? "").trim();
@@ -50,9 +64,10 @@ export async function GET(req: Request) {
       if (seen.has(key)) continue;
       seen.add(key);
       const spec = SPEC_BY_CODE[code];
+      const docNo = iDoc >= 0 ? String(row[iDoc] ?? "").trim() : "";
       items.push({
-        date, code, name: NAME_BY_CODE.get(code) || code,
-        supplier: iAcc >= 0 ? String(row[iAcc] ?? "") : "", docNo: iDoc >= 0 ? String(row[iDoc] ?? "") : "",
+        date, code, name: NAME_BY_CODE.get(code) || code, invoice: invoiceByDoc.get(docNo) || "",
+        supplier: iAcc >= 0 ? String(row[iAcc] ?? "") : "", docNo,
         spec: typeof spec === "string" ? spec : null,
       });
     }
