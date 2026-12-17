@@ -132,13 +132,13 @@ export function stickersOf(v: unknown): number | null | "bad" {
 }
 
 export async function addFgPrintJobs(saved: (EntryRow & { id: number })[], stickers: (number | null)[],
-  layouts: (string | null)[] = []): Promise<boolean> {
-  // FG only. sticker_layout (owner 2026-12-17) is sent only when one was chosen, so the insert is exactly as
-  // before for challans without a choice (and before sql/fg_print_jobs_sticker_layout.sql is run).
-  const withLayout = saved.some((r) => r.kind === "fg" && layouts[saved.indexOf(r)]);
+  smalls: (number | null)[] = []): Promise<boolean> {
+  // FG only. small_stickers (owner 2026-12-17: big + small stickers per challan) is sent only when some were
+  // typed, so the insert is exactly as before otherwise (and before sql/fg_print_jobs_small_stickers.sql).
+  const withLayout = saved.some((r) => r.kind === "fg" && smalls[saved.indexOf(r)]);
   const rows = saved.filter((r) => r.kind === "fg").map((r) => ({
     entry_id: r.id, ref: fgRefFor(r.id), stickers: stickers[saved.indexOf(r)] ?? null, status: "pending",
-    ...(withLayout ? { sticker_layout: layouts[saved.indexOf(r)] ?? null } : {}),
+    ...(withLayout ? { small_stickers: smalls[saved.indexOf(r)] ?? null } : {}),
   }));
   if (!rows.length) return true;
   const post = (body: unknown) => sb(`${FG_PRINT_JOBS}?on_conflict=entry_id`, {
@@ -148,8 +148,8 @@ export async function addFgPrintJobs(saved: (EntryRow & { id: number })[], stick
     const res = await post(rows);
     if (res.ok || !withLayout) return res.ok;
     // Column not there yet: keep the print job (the default FG Label prints) rather than none, and say so on it.
-    const plain = rows.map((r) => { const c: Record<string, unknown> = { ...r }; delete c.sticker_layout;
-      return { ...c, note: `sticker choice not saved (server said ${res.status}): FG Label prints` }; });
+    const plain = rows.map((r) => { const c: Record<string, unknown> = { ...r }; delete c.small_stickers;
+      return { ...c, note: `small sticker count not saved (server said ${res.status}): all big stickers print` }; });
     return (await post(plain)).ok;
   } catch {
     return false;

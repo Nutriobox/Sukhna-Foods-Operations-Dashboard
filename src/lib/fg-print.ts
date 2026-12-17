@@ -11,17 +11,19 @@
  * blocks printing and is shown on the dashboard. Nothing here touches PACT or posts anything.
  */
 
-/** PACT's own sticker layouts in the FG receipt's Barcode -> Print window ("Print Layout" drop-down), in
- *  PACT's order (owner 2026-12-17: "ask me which sticker I want" on Submit & Print). The choice is kept with
- *  the challan (fg_print_jobs.sticker_layout, null = FG Label) so Retry and Reprint use it; the FG robot picks
- *  it in PACT's Print window after the post. */
-export const STICKER_LAYOUTS = ["AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small"] as const;
-export const DEFAULT_LAYOUT = "FG Label";
-/** Pure, tested. A layout from the page -> null (empty = FG Label), the layout, or "bad". */
-export function layoutOf(v: unknown): string | null | "bad" {
+/** Owner 2026-12-17 ("add big and small sticker" next to the Challan FG qty): of a challan's packs, how many get
+ *  PACT's small sticker (layout Sticker_Small, small roll); the rest get the big FG Label. Kept with the challan
+ *  (fg_print_jobs.small_stickers) so Retry and Reprint use it. Big + Small = the challan qty. */
+export const BIG_LAYOUT = "FG Label";
+export const SMALL_LAYOUT = "Sticker_Small";
+/** Pure, tested. Small count from the page -> null (none: all big), the count, or "bad" (not whole / over qty). */
+export function smallOf(v: unknown, qty: unknown): number | null | "bad" {
   if (v === null || v === undefined || v === "") return null;
-  const s = String(v).trim();
-  return (STICKER_LAYOUTS as readonly string[]).includes(s) ? s : "bad";
+  const n = Number(v), q = Number(qty);
+  if (!Number.isInteger(n) || n < 0) return "bad";
+  if (n === 0) return null;
+  if (!Number.isInteger(q) || q < 1 || n > q) return "bad";
+  return n;
 }
 
 export type PrintSettings = {

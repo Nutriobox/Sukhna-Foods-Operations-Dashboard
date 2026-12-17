@@ -139,13 +139,16 @@ test("slip_format: receipt unless label is chosen", () => {
   assert.equal(P.cleanSettings({ slip_format: "x" }).settings.slip_format, "receipt");
 });
 
-test("sticker layout choice (owner 2026-12-17): PACT's five layouts, empty = FG Label", () => {
-  assert.deepEqual([...P.STICKER_LAYOUTS], ["AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small"]);
-  assert.equal(P.DEFAULT_LAYOUT, "FG Label");
-  assert.equal(P.layoutOf(undefined), null);
-  assert.equal(P.layoutOf(""), null);
-  assert.equal(P.layoutOf("Small Label"), "Small Label");
-  assert.equal(P.layoutOf(" Sticker_Small "), "Sticker_Small");
-  assert.equal(P.layoutOf("small label"), "bad");                     // exact PACT names only
-  assert.equal(P.layoutOf("Drop table"), "bad");
+test("big / small stickers (owner 2026-12-17): small <= qty, whole numbers, empty or 0 = all big", () => {
+  assert.equal(P.BIG_LAYOUT, "FG Label");
+  assert.equal(P.SMALL_LAYOUT, "Sticker_Small");
+  assert.equal(P.smallOf(undefined, 10), null);
+  assert.equal(P.smallOf("", 10), null);
+  assert.equal(P.smallOf(0, 10), null);
+  assert.equal(P.smallOf(4, 10), 4);
+  assert.equal(P.smallOf("10", 10), 10);                              // all small
+  assert.equal(P.smallOf(11, 10), "bad");                             // more than the packs
+  assert.equal(P.smallOf(2.5, 10), "bad");
+  assert.equal(P.smallOf(-1, 10), "bad");
+  assert.equal(P.smallOf(2, 2.5), "bad");                             // qty not whole: no per-pack stickers
 });
