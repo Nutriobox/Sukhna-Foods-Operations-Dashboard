@@ -735,6 +735,10 @@ def row1_from_ocr(lines):
     if nh and band:   # "Product Name" (read-only cell): a safe place to click to leave an edited cell
         ry = sum(wd["y"] + wd["h"] / 2 for wd in band) / len(band)
         out["name"] = ("", nh["x"] + 40, ry)
+    od = next((wd for wd in head if wd["text"].strip() == "Order"), None)   # "Production Order" (not "Production Batch")
+    if od and band:
+        ry = sum(wd["y"] + wd["h"] / 2 for wd in band) / len(band)
+        out["order"] = ("", od["x"] + od["w"] / 2 - 25, ry)
     wh = next((wd for wd in head if wd["text"].strip() == "Warehouse"), None)
     if wh and band:
         ry = sum(wd["y"] + wd["h"] / 2 for wd in band) / len(band)
@@ -1625,6 +1629,69 @@ def set_warehouse(w, FD, D, row, out_dir, log):
     return {"ok": ok, "picked": hit["text"], "shown": strip, "list": seen}
 
 
+def staff_fill(w, form_el, FD, D, row, plan, out, out_dir, log, tick):
+    """The staff way (recording 17 Dec): Qty left as PACT has it when it is already the challan's; else pasted, and
+    a lot window that opens is closed WITHOUT saving (staff never use it). Then Production Order, Warehouse,
+    Batch Allocation (finish_fill). Nothing is saved here."""
+    out["staff_way"] = True
+    at = (row.get("_row1_at") or {}).get("qty")
+    if at and cell_shows("Qty", at[0], plan["Qty"]):
+        out["qty_step"] = "left as PACT has it (%s)" % at[0]
+        log("Qty: PACT already shows %s = the challan's %s: not typed (no lot window)" % (at[0], plan["Qty"]))
+    else:
+        if not at:
+            raise Stop("Qty cell of line 1 not found on the screen: nothing typed after ManualBatch, nothing saved")
+        D.click(at[1], at[2]); FD.nap(0.3)
+        D.keys("{F2}"); time.sleep(0.2)
+        D.keys("^a"); time.sleep(0.1)
+        FD.paste(plan["Qty"]); time.sleep(0.2)
+        D.keys("{TAB}")
+        dlg = D.wait_until(lambda: D.dialogs(w), 8)
+        if dlg:
+            R = steady_rect(dlg[0], FD)
+            D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
+            close_lot_window(w, D, R, out_dir, log)
+            out["qty_step"] = "typed %s; PACT's lot window closed without saving (staff never use it)" % plan["Qty"]
+        else:
+            out["qty_step"] = "typed %s; no lot window" % plan["Qty"]
+        log("Qty: %s" % out["qty_step"])
+    tick("Qty")
+    out["production_order"] = set_production_order(w, FD, D, row, out_dir, log)
+    tick("Production Order")
+    return finish_fill(w, FD, D, row, plan, out, out_dir, log, tick)
+
+
+def set_production_order(w, FD, D, row, out_dir, log):
+    """Line 1's Production Order -> "Carton Secondary", as staff do (recording 17 Dec): click the cell, open its
+    list, pick the one line starting with it, read the cell back. A screen change only (no Save)."""
+    at = (row.get("_row1_at") or {}).get("order")
+    if not at:
+        log("Production Order column not found on the screen")
+        return {"ok": False, "why": "column not found"}
+    x, y = int(at[1]), int(at[2])
+    D.click(x, y); FD.nap(0.4)
+    D.keys("%{DOWN}"); FD.nap(1.0)
+    box = (x - 200, y + 8, x + 600, y + 360)
+    lines = split_lines(D.ocr(*box))
+    D.shot(os.path.join(out_dir, "3g0-production-order-list.jpg"), w.rectangle())
+    hit = warehouse_hit(lines, PRODUCTION_ORDER)
+    seen = [l["text"] for l in lines][:25]
+    if not hit:
+        D.keys("{ESC}"); FD.nap(0.5)
+        log("Production Order list: %r has no single '%s' line: Esc, left as PACT has it" % (seen, PRODUCTION_ORDER))
+        return {"ok": False, "why": "not in the list", "list": seen}
+    D.click(box[0] + hit["x"] + 20, box[1] + hit["y"] + hit["h"] / 2); FD.nap(0.6)
+    D.keys("{TAB}"); FD.nap(0.6)
+    pn = (row.get("_row1_at") or {}).get("name")
+    if pn:   # leave the cell (read-only Product Name), then read it from its left edge
+        D.click(pn[1], pn[2]); FD.nap(0.6)
+    strip = " ".join(l["text"] for l in D.ocr(x - 85, y - 12, x + 85, y + 12, scale=3))
+    D.shot(os.path.join(out_dir, "3g0b-production-order-set.jpg"), w.rectangle())
+    ok = warehouse_shows(strip, PRODUCTION_ORDER)
+    log("Production Order picked %r, cell shows %r: %s" % (hit["text"], strip, "OK" if ok else "NOT SEEN"))
+    return {"ok": ok, "picked": hit["text"], "shown": strip, "list": seen}
+
+
 def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     """Job test step 3 (NO SAVE). Seen 2026-12-16 (DASH-SP-93003770010002): the Qty pasted on the SSP
     line opens PACT's lot window "Generate Batch Numbers", the FG receipt's own window, with its
@@ -1671,6 +1738,8 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     D.shot(os.path.join(out_dir, "3d2-manualbatch.jpg"), w.rectangle())
     log("ManualBatch pasted %s, screen shows %r" % (want_lot, strip))
     tick("ManualBatch")
+    if STAFF_WAY:
+        return staff_fill(w, form_el, FD, D, row, plan, out, out_dir, log, tick)
     at = (row.get("_row1_at") or {}).get("qty")
     if at:
         D.click(at[1], at[2]); FD.nap(0.3)
@@ -1941,6 +2010,10 @@ def pre_post_problem_sp(out, plan):
         if not (cells.get(c) or {}).get("ok"):
             v = cells.get(c) or {}
             return "%s not read back as %s (screen shows %r)" % (c, plan.get(c), v.get("shown"))
+    if out.get("staff_way"):
+        if not (out.get("production_order") or {}).get("ok"):
+            return "Production Order %s not set (%s)" % (PRODUCTION_ORDER, (out.get("production_order") or {}).get("why") or "cell read differs")
+        return pre_post_rest(out, plan)
     if not out.get("lot_as_rule"):
         return "the lot window did not show the FG receipt's Batch No %s" % plan.get("ManualBatch")
     lot_dates = out.get("lot_dates") or {}
@@ -1952,6 +2025,10 @@ def pre_post_problem_sp(out, plan):
         dates_ok = [lot_dates.get("Manufactury Date"), lot_dates.get("Expiry Date")] == want
     if not dates_ok:
         return "lot dates not %s / %s (lot window: %s)" % (want[0], want[1], lot_dates)
+    return pre_post_rest(out, plan)
+
+
+def pre_post_rest(out, plan):
     if not (out.get("warehouse") or {}).get("ok"):
         return "Warehouse %s not set (%s)" % (WAREHOUSE, (out.get("warehouse") or {}).get("why") or "cell read differs")
     if not str(out.get("batch_allocation") or "").endswith("chosen") or "not chosen" in str(out.get("batch_allocation")):
@@ -1965,6 +2042,12 @@ def pre_post_problem_sp(out, plan):
 class DuplicateLot(Stop):
     """PACT answered Save & Add with "Duplicate batch number" (no lot made), or the no-save redo check."""
 
+
+# Staff recording 17 Dec (SSP-26-27/4535, Aloo Sabji): staff NEVER open the lot window. They type the inside FG lot
+# as it is (no dot) in ManualBatch, set Production Order "Carton Secondary", choose Batch Allocation, then Post.
+# PACT takes the lot and its dates from the existing FG lot. Every Save & Add in the lot window got "Duplicate".
+STAFF_WAY = True
+PRODUCTION_ORDER = "Carton Secondary"
 
 RUN_T0 = None
 SAVE_LATEST = 230   # s from the run's start: the box stops a run at 420 s (fg_watch RUN_TIMEOUT); 17 Dec 04:56 a slow

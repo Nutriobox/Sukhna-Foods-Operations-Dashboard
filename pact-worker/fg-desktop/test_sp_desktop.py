@@ -1379,6 +1379,9 @@ class FillRules(unittest.TestCase):
         self.assertEqual(got["alias"][0], "FNO1233")
         self.assertEqual(got["manual"][1], 485.0)
         self.assertEqual(got["qty"][:2], ("25", 684.0))
+        self.assertNotIn("order", got)
+        lines[0]["words"] += [W("Production", 680, 383, 60), W("Order", 745, 383, 30), W("Production", 900, 383, 60), W("Batch", 965, 383, 30)]
+        self.assertEqual(S.row1_from_ocr(lines)["order"][1], 735.0)
         self.assertEqual(S.row1_from_ocr([]), {})
 
     def test_search_reread(self):
@@ -1433,6 +1436,17 @@ class FillRules(unittest.TestCase):
                            ("cells", {"ManualBatch": {"ok": False, "shown": "x"}, "Qty": {"ok": True}}, "ManualBatch")):
             self.assertIn(word, S.pre_post_problem_sp(dict(good, **{k: v}), plan))
         self.assertIsNone(S.pre_post_problem_sp(dict(good, lot_dates={"shown by PACT": ["07/12/2026", "06/12/2027"]}), plan))
+
+    def test_pre_post_staff_way(self):
+        plan = {"Qty": "2", "ManualBatch": "FNO840/07122601", "Mfg.Date": "07/12/2026", "Exp.Date": "06/12/2027"}
+        good = {"staff_way": True, "cells": {"ManualBatch": {"ok": True}, "Qty": {"ok": True}},
+                "production_order": {"ok": True}, "warehouse": {"ok": True}, "batch_allocation": "Batch 1 chosen",
+                "lines": [{"Qty": "2.0000"}]}
+        self.assertIsNone(S.pre_post_problem_sp(good, plan))   # no lot window, no lot dates: as staff
+        self.assertIn("Production Order", S.pre_post_problem_sp(dict(good, production_order={"ok": False}), plan))
+        self.assertIn("Warehouse", S.pre_post_problem_sp(dict(good, warehouse={"ok": False}), plan))
+        self.assertTrue(S.warehouse_shows("Carton Secondary", S.PRODUCTION_ORDER))
+        self.assertEqual(S.warehouse_hit([{"text": "ALOO SABJI - APNI M"}, {"text": "Carton Secondary"}], S.PRODUCTION_ORDER)["text"], "Carton Secondary")
 
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]
