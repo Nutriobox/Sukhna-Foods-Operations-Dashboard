@@ -93,6 +93,30 @@ class ModuleFiles(unittest.TestCase):
             return   # robot box: only the robot files are downloaded, there is no project copy to check against
         for rp in RA.files_for("wip").values():
             self.assertTrue(os.path.exists(os.path.join(root, rp)), rp)
+class SelfCheck(unittest.TestCase):
+    """Owner 2026-12-18: the robot finds a saved challan's receipt by itself (never posts again)."""
+    def test_span(self):
+        self.assertEqual(RA.self_check_span("SAVED in PACT; receipt number to confirm: 26-27/8943-8944 (desktop robot)"), ("26-27/", 8943, 8947))
+        self.assertEqual(RA.self_check_span("receipt number to confirm: 26-27/8553 x"), ("26-27/", 8553, 8556))
+        self.assertEqual(RA.self_check_span('POSTED? check PACT: no FG receipt number read after Post ({"prefix": "26-27/", "no": "8957", "badge": "Draft"})'),
+                         ("26-27/", 8957, 8960))
+        self.assertIsNone(RA.self_check_span("POSTED? check PACT: refusing to press 'Ok' (already pressed)"))   # no number
+        self.assertIsNone(RA.self_check_span("PACT already has 95 of 94 received for this batch"))
+        self.assertIsNone(RA.self_check_span(""))
+
+    def test_pick(self):
+        now = 1_800_000_000
+        iso = lambda s: __import__("datetime").datetime.fromtimestamp(now - s, __import__("datetime").timezone.utc).isoformat()
+        rows = [
+            {"id": 5, "ref": "A", "note": "receipt number to confirm: 26-27/10-11", "finished_at": iso(30)},      # too fresh
+            {"id": 6, "ref": "B", "note": "receipt number to confirm: 26-27/10-11", "finished_at": iso(600)},     # tried twice
+            {"id": 7, "ref": "C", "note": 'POSTED? x {"prefix": "26-27/", "no": "12"}', "finished_at": iso(600)},
+            {"id": 8, "ref": "D", "note": "receipt number to confirm: 26-27/20", "finished_at": iso(900)},
+            {"id": 4, "ref": "E", "note": "receipt number to confirm: 26-27/9", "finished_at": iso(900), "pact_doc": "26-27/9"},
+        ]
+        self.assertEqual(RA.self_check_pick(rows, {"B": 2}, now)["ref"], "C")     # oldest eligible
+        self.assertIsNone(RA.self_check_pick(rows[:2], {"B": 2}, now))
+        self.assertIsNone(RA.self_check_pick([], {}, now))
 
 
 if __name__ == "__main__":

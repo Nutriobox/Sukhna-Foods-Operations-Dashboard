@@ -312,11 +312,18 @@ def fail(ref, note, only_status):
        {"status": "failed", "note": note, "finished_at": now_iso()})
 
 
+WAIT_PACT_NOTE = "waiting: PACT is not open on the AWS box (it opens by itself at sign-in); this challan posts when it is (nothing done yet)"
+
+
 def run_one(row):
     ref = row["ref"]
     if not pact_running():
-        log("%s: PACT desktop not open -> failed (nothing done)" % ref)
-        fail(ref, "PACT desktop app is not open on the AWS box: open and log in to PACT there, then press Retry (nothing done)", "pending")
+        # owner 2026-12-18 "fix these problems by itself": nothing was done, so the challan WAITS (stays pending, clear
+        # note) instead of failing and needing a Retry; it posts as soon as PACT is open again.
+        if (row.get("note") or "") != WAIT_PACT_NOTE:
+            log("%s: PACT desktop not open -> waits (nothing done)" % ref)
+            sb("PATCH", "%s?ref=eq.%s&status=eq.pending" % (QUEUE, ref), {"note": WAIT_PACT_NOTE, "updated_at": now_iso()})
+        time.sleep(30)
         return
     try:
         ensure_desktop()
@@ -424,6 +431,55 @@ def after_run(ref):
        {"status": "pending", "note": note, "updated_at": now_iso()})
     STATE["last_auto"] = {"ref": ref, "n": n, "at": now_iso(), "why": (row.get("note") or "")[:200]}
     log("%s: %s" % (ref, note))
+
+
+SELF_FILE = os.path.join(HERE, "self-check.json")   # ref -> self-checks done (at most RA.SELF_TRIES)
+SELF_EVERY = 60
+
+
+def self_check_rows():
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cols = "id,ref,status,note,pact_doc,finished_at,updated_at"
+    a = sb("GET", "%s?select=%s&status=eq.done&pact_doc=is.null&created_at=gte.%s&note=like.*to%%20confirm*" % (QUEUE, cols, since)) or []
+    b = sb("GET", "%s?select=%s&status=eq.failed&pact_doc=is.null&created_at=gte.%s&note=like.POSTED*" % (QUEUE, cols, since)) or []
+    return a + b
+
+
+def self_check():
+    """Owner 2026-12-18: between challans the robot looks up, by itself, a saved challan whose receipt number is not
+    sure or whose run ended 'POSTED? check PACT' (fg_desktop.py --confirm: reads receipts, never posts)."""
+    try:
+        tries = json.load(open(SELF_FILE, encoding="utf-8"))
+    except (OSError, ValueError):
+        tries = {}
+    row = RA.self_check_pick(self_check_rows(), tries, time.time())
+    if not row or not pact_running():
+        return False
+    ref = row["ref"]
+    tries[ref] = int(tries.get(ref) or 0) + 1
+    try:
+        json.dump(tries, open(SELF_FILE, "w", encoding="utf-8"))
+    except OSError:
+        pass
+    STATE["busy_ref"], STATE["busy_since"] = ref + " (checking its receipt number)", now_iso()
+    log("%s: self-check %d of %d (finds its receipt on PACT, never posts)" % (ref, tries[ref], RA.SELF_TRIES))
+    try:
+        with PactTurn(360) as got:
+            if not got:
+                return False
+            p = subprocess.run([PY, os.path.join(HERE, SCRIPT), "--confirm", "--ref", ref], cwd=HERE,
+                               capture_output=True, text=True, timeout=300, creationflags=0x08000000)
+        out = (p.stdout or "").strip().splitlines()
+        try:
+            r = json.loads(out[-1]) if out else {}
+        except ValueError:
+            r = {}
+        log("%s: self-check end: %s" % (ref, r.get("doc") or r.get("note") or r.get("error") or (p.stderr or "")[-200:]))
+    except subprocess.TimeoutExpired:
+        log("%s: self-check killed after 300 s (nothing was posted)" % ref)
+    finally:
+        STATE["busy_ref"] = STATE["busy_since"] = None
+    return True
 
 
 def status_doc():
@@ -648,11 +704,18 @@ def main():
                 except Exception as e:
                     log("receipt number check: %r" % (e,))
             held = held_keys(unconfirmed()) if RA.MODULE in RECEIPTS else set()
-            pend = sb("GET", "%s?select=id,ref,status,job_name,batch,qty&status=eq.pending&order=id.asc&limit=20" % QUEUE)
+            pend = sb("GET", "%s?select=id,ref,status,job_name,batch,qty,note&status=eq.pending&order=id.asc&limit=20" % QUEUE)
             row = pick_free(pend, held)
             if not row and pick(pend) and not STATE.get("held_said"):
                 log("pending challan waits: its job + batch has a saved receipt whose number is not confirmed yet")
                 STATE["held_said"] = True
+            if not row and RA.MODULE == "fg" and time.time() - STATE.get("self_at", 0) > SELF_EVERY:
+                STATE["self_at"] = time.time()
+                try:
+                    if self_check():
+                        continue
+                except Exception as e:
+                    log("self-check error: %r" % (e,))
             if row:
                 STATE["held_said"] = False
                 STATE["busy_ref"], STATE["busy_since"] = row["ref"], now_iso()

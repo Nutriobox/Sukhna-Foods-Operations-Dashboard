@@ -3008,12 +3008,18 @@ def main(argv=None):
     ap.add_argument("--unitcost", action="store_true", help="test only: click UnitCost after the lot window, read the rate")
     ap.add_argument("--check-save", action="store_true", help="no-save check of the save steps: rate, narration, lot window, Post button; presses nothing")
     ap.add_argument("--save", action="store_true", help="REAL: claim the queue row and post the FG receipt (needs the arm file)")
+    ap.add_argument("--confirm", action="store_true", help="self-check: find this SAVED challan's receipt on PACT (item + lot + "
+                    "qty), put its number on the challan and make its PACT sticker; reads and prints to PDF only, never posts")
     a = ap.parse_args(argv)
     if a.save and a.check_save:
         ap.error("--save and --check-save together")
     if a.save and (a.qty or a.unitcost or a.job or not a.ref):
         ap.error("--save takes only --ref (the challan's own qty, no test options)")
     global PAST_LINK_INFO
+    if a.confirm:
+        if not a.ref:
+            ap.error("--confirm needs --ref")
+        return confirm_main(a)
     if a.save:
         PAST_LINK_INFO = True   # run 2026-12-08 12:49: without this Link Info was closed and nothing posted
         return save_main(a)
@@ -3797,6 +3803,8 @@ def find_own_receipt(w, guess, want, log):
             log("receipt %s is ours (item %s, lot %s read on the form)" % (cur, want.get("code"), want.get("lot")))
             return cur
         why = own_receipt_problem(line_one_plain(w)[0], want)
+        if why is None and str(cur).strip().isdigit() and int(cur) in set(want.get("skip") or ()):
+            why = "receipt %s already belongs to another challan" % cur   # self-check: never take another's
         if why is None:
             return cur
         looked.append(cur)
@@ -3804,6 +3812,8 @@ def find_own_receipt(w, guess, want, log):
         arrow(nxt, "Next")
         now, badge = state()
         if now in looked or not badge or badge == "Draft":
+            break
+        if want.get("max_no") and str(now).strip().isdigit() and int(now) > int(want["max_no"]):
             break
         cur = now
     raise Stop("our receipt (item %s, lot %s, qty %s) not found at %s: check its number in PACT"
@@ -3967,6 +3977,133 @@ def load_rates():
         if os.path.exists(p):
             return json.load(open(p, encoding="utf-8"))
     raise Stop("fg-last-rates.json not found next to the robot (nothing saved)")
+
+
+def confirm_main(a):
+    """Self-check (owner 2026-12-18 "make the robot fix these problems by itself ... never post twice"). For a
+    challan the robot SAVED but whose number is not sure ("receipt number to confirm") or whose run ended
+    "POSTED? check PACT": open PACT's posted FG receipts from the guessed number on, read line 1 of each (item,
+    lot, qty: the exact read), skip receipts other challans already have, and keep ours. Found -> the challan is
+    done with that number and PACT's sticker is made (then printed by the sticker program). Not found -> a clear
+    note, the challan is left for a person. Presses only Previous / Next / New / Barcode / Print-to-PDF: nothing
+    is typed, saved or posted, so a challan can never be posted twice by this."""
+    global FAST
+    import robot_admin as RA
+    notes = []
+
+    def log(m):
+        notes.append(time.strftime("%H:%M:%S ") + m)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out_dir = os.path.join(D.SHOTS, "confirm-%s-%s" % (a.ref, stamp))
+    os.makedirs(out_dir, exist_ok=True)
+    res = {"ok": False, "mode": "confirm", "ref": a.ref, "saved": False}
+    try:
+        if not os.path.exists(ARM_FILE):
+            raise Stop("not armed: %s does not exist (nothing done)" % ARM_FILE)
+        os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, ".env.local"))
+        import jobs_sync as js
+        rows = js.sb("GET", "fg_pact_queue?select=id,ref,job_name,batch,qty,status,pact_doc,note&ref=eq.%s" % a.ref) or []
+        if len(rows) != 1:
+            raise Stop("queue row %s: %d found" % (a.ref, len(rows)))
+        row = rows[0]
+        note = row.get("note") or ""
+        if row.get("pact_doc"):
+            raise Stop("%s already has receipt %s (nothing done)" % (a.ref, row["pact_doc"]))
+        if not ((row.get("status") == "done" and CONFIRM_TAG in note) or (row.get("status") == "failed" and note.startswith("POSTED?"))):
+            raise Stop("%s is %s: not a saved challan waiting for its number (nothing done)" % (a.ref, row.get("status")))
+        span = RA.self_check_span(note)
+        if not span:
+            raise Stop("no receipt number to start from in the note (nothing done)")
+        prefix, lo, hi = span
+        rep = report_json(js, a.ref) or {}
+        writes = rep.get("writes") or []
+        lot = next((x[4:].split(" qty ")[0].strip() for x in writes if str(x).startswith("lot ")), "")
+        code = (rep.get("line_before_post") or {}).get("Product Code")
+        if "post" not in writes:
+            raise Stop("this run never pressed Post: nothing to look for (a person checks)")
+        if not lot or not code:
+            raise Stop("item / lot of this run not known: a person checks PACT")
+        others = js.sb("GET", "fg_pact_queue?select=ref,job_name,batch,qty,status,note&pact_doc=is.null&status=in.(done,failed)"
+                       "&batch=eq.%d&ref=neq.%s" % (int(row["batch"]), a.ref)) or []
+        twin = [o["ref"] for o in others if (o.get("job_name") or "").strip() == (row.get("job_name") or "").strip()
+                and float(o.get("qty") or 0) == float(row.get("qty") or 0) and RA.self_check_span(o.get("note"))]
+        if twin:
+            raise Stop("another saved challan of the same job, batch and qty (%s) also waits: a person checks" % ", ".join(twin))
+        taken = set()
+        for q in js.sb("GET", "fg_pact_queue?select=pact_doc&pact_doc=not.is.null&order=id.desc&limit=400") or []:
+            m = re.search(r"(\d+)\s*$", str(q.get("pact_doc") or ""))
+            if m:
+                taken.add(int(m.group(1)))
+        want = {"code": code, "lot": lot, "qty": row.get("qty"), "exact": True, "skip": sorted(taken), "max_no": hi,
+                "small": small_stickers_for(a.ref, row.get("qty"), log)}
+        log("self-check %s: receipts %s%d-%d, item %s lot %s qty %s (nothing typed or posted)" % (a.ref, prefix, lo, hi, code, lot, row.get("qty")))
+        FAST = True
+        w = D.pact_window(); w.set_focus(); nap(0.5)
+        if D.dialogs(w):
+            raise Stop("a PACT pop-up is open: left for a person (nothing done)")
+        if not reuse_fg_form_fast(w, log):
+            close_fg_tabs(w)
+            open_fg_receipt(w, log)
+        found = {}
+        st = pact_sticker(w, "%s%d" % (prefix, lo), out_dir, log, want=want, on_doc=lambda d: found.__setitem__("doc", d))
+        doc = found.get("doc") or ("%s%d" % (prefix, lo) if st.get("own_checked") else None)
+        res["sticker"] = st
+        if not doc:
+            why = "robot looked at receipts %s%d-%d itself: this challan's receipt (item %s, lot %s, qty %s) was not found" % (
+                prefix, lo, hi, code, lot, row.get("qty"))
+            if row.get("status") == "failed":
+                why += ", so it was most likely NOT saved: check the draft in PACT, then press Retry"
+            js.sb("PATCH", "fg_pact_queue?ref=eq.%s&pact_doc=is.null" % a.ref, {"note": (note + " | " + why)[:900]})
+            res["note"] = why
+            log(why)
+            return finish_run(res, notes, out_dir)
+        newnote = "saved as %s (desktop robot; number found by the robot on the receipt itself: item, lot and qty)" % doc
+        js.sb("PATCH", "fg_pact_queue?ref=eq.%s&pact_doc=is.null&status=in.(done,failed)" % a.ref,
+              {"status": "done", "pact_doc": doc, "pact_qty": float(row.get("qty") or 0), "note": newnote})
+        res.update(ok=True, doc=doc, note=newnote)
+        log("%s: receipt %s found and put on the challan%s" % (a.ref, doc, "" if st.get("ok") else "; sticker NOT made: %s" % st.get("error")))
+        if st.get("ok"):
+            put_sticker(js, a.ref, out_dir, rep, st, doc, log)
+    except Stop as e:
+        res["error"] = str(e)
+        log("self-check stopped: %s" % e)
+    except Exception:
+        res["error"] = traceback.format_exc().strip().splitlines()[-1]
+        log(traceback.format_exc())
+    return finish_run(res, notes, out_dir)
+
+
+def report_json(js, ref):
+    import urllib.request
+    try:
+        req = urllib.request.Request("%s/storage/v1/object/%s/%s/report.json?t=%d" % (js.SB_URL, REPORT_BUCKET, ref, time.time()),
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+        return json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def put_sticker(js, ref, out_dir, rep, st, doc, log):
+    """Self-check: PACT's sticker PDF(s) + the report's sticker entry, so the sticker program prints them."""
+    import urllib.request
+
+    def put(name, data, ctype):
+        req = urllib.request.Request("%s/storage/v1/object/%s/%s/%s" % (js.SB_URL, REPORT_BUCKET, ref, name), data=data, method="POST",
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY,
+                                              "Content-Type": ctype, "x-upsert": "true"})
+        urllib.request.urlopen(req, timeout=60).read()
+    try:
+        for pdfn in ("fg-label.pdf", "fg-label-small.pdf"):
+            f = os.path.join(out_dir, pdfn)
+            if os.path.exists(f):
+                put(pdfn, open(f, "rb").read(), "application/pdf")
+        rep = dict(rep or {})
+        rep["sticker"] = dict(st, doc=doc, made_by="robot self-check (no post)")
+        rep["doc"] = doc
+        put("report.json", json.dumps(rep, default=str).encode("utf-8"), "application/json")
+        log("PACT sticker of %s uploaded for printing" % doc)
+    except Exception as e:
+        log("sticker upload failed (number is on the challan): %r" % (e,))
 
 
 def save_main(a):

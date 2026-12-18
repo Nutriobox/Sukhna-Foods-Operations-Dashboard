@@ -141,6 +141,50 @@ def now_iso():
 
 # ---------------- pure helpers (tested) ----------------
 
+# ---- Self-check (owner 2026-12-18 "make the robot fix these problems by itself ... never post twice") ----
+# A saved challan whose receipt number is not sure ("to confirm") or a run that ended "POSTED? check PACT" is
+# looked up by the robot itself on PACT's posted receipts (item + lot + qty on line 1), never by posting again.
+SELF_EXTRA = 3        # receipts past the robot's guess also looked at (DASH-FG-466: 8945, guess was 8943-8944)
+SELF_TRIES = 2        # self-checks per challan
+SELF_AFTER = 90       # s after the run ended before the robot looks (PACT settles, other users' saves land)
+
+
+def self_check_span(note):
+    """Pure, tested. Queue note -> (prefix, first, last) receipt numbers to look at, else None.
+    'receipt number to confirm: 26-27/8943-8944' -> ('26-27/', 8943, 8947);
+    'POSTED? check PACT: ... {"prefix": "26-27/", "no": "8957", "badge": "Draft"}' -> ('26-27/', 8957, 8960)."""
+    n = str(note or "")
+    m = re.search(r"receipt number to confirm:\s*(\d{2}-\d{2}/)(\d+)(?:-(\d+))?", n)
+    if m:
+        lo = int(m.group(2))
+        return m.group(1), lo, int(m.group(3) or lo) + SELF_EXTRA
+    if n.startswith("POSTED?"):
+        m = re.search(r'"prefix":\s*"(\d{2}-\d{2}/)",\s*"no":\s*"(\d+)"', n)
+        if m:
+            lo = int(m.group(2))
+            return m.group(1), lo, lo + SELF_EXTRA
+    return None
+
+
+def self_check_pick(rows, tries, now_ts):
+    """Pure, tested. Queue rows (no receipt number yet) -> the oldest one the robot may look up now, else None:
+    a 'to confirm' or 'POSTED?' note with a number to start from, ended SELF_AFTER s ago, fewer than SELF_TRIES looks."""
+    ok = []
+    for r in rows or []:
+        if r.get("pact_doc") or not self_check_span(r.get("note")):
+            continue
+        if int((tries or {}).get(r.get("ref")) or 0) >= SELF_TRIES:
+            continue
+        end = str(r.get("finished_at") or r.get("updated_at") or "")
+        try:
+            t = datetime.datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if now_ts - t >= SELF_AFTER:
+            ok.append(r)
+    return min(ok, key=lambda r: r.get("id") or 0) if ok else None
+
+
 def auto_retryable(note):
     """Pure, tested. True when a failed challan's note is a screen-reading slip before any lot was made."""
     n = str(note or "").strip()
