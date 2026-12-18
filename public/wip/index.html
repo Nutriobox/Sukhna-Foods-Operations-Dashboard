@@ -1662,6 +1662,7 @@
     var reprint = ' <button type="button" class="qbtn" onclick="fgReprint(' + id + ')" title="Print the same stickers and slip again (PACT is not touched)">Reprint</button>';
     var why = p && p.problems && p.problems.length ? '<span class="why">' + esc(p.problems.join('; ')) + '</span>' : '';
     if (!p || !p.status) return '<span class="pst"><span class="qs qn" title="No print job for this challan (submitted before printing was set up)">Print: none</span>' + prev + reprint + why + '</span>';
+    if (p.screen) return fgScreenBadge(p, n, prev, reprint, esc);
     if (p.status === 'printed') return '<span class="pst"><span class="qs qd" title="' + esc(p.printed_at ? 'Printed ' + new Date(p.printed_at).toLocaleString() : '') + '">Printed' + n + '</span>' + prev + reprint + '</span>';
     if (p.status === 'failed') return '<span class="pst"><span class="qs qf" title="' + esc(p.note) + '">Print failed</span>' + prev + reprint + '<span class="why">' + esc(p.note) + '</span></span>';
     // Owner 2026-12-16 ("change it to printing soon"): right after the post the robot still needs ~2 min for
@@ -1671,6 +1672,21 @@
     if (waiting) return '<span class="pst"><span class="qs qp" title="The robot is reading the receipt back from PACT and making its sticker (about 2 minutes after posting); then the stickers and slip print by themselves">Printing soon' + n + '</span>' + prev + '<span class="why" style="color:#555">waiting for the robot\'s PACT sticker (about 2 min after posting)</span></span>';
     return '<span class="pst"><span class="qs ' + (why ? 'qf' : 'qp') + '" title="' + esc(p.note) + '">' + (why ? 'Print: blocked' : 'Print pending') + n + '</span>' + prev + why + '</span>';
   }
+  /* Owner 2026-12-18 "show clear reasons": stickers print on a screen's own Sukhna Print app, the slip at the office.
+     One line says where the stickers went and why they wait, and what the slip did. */
+  function fgScreenBadge(p, n, prev, reprint, esc){
+    var s = p.screen, at = s.at ? new Date(s.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    var slip = p.status === 'printed' ? 'slip printed' : p.status === 'failed' ? 'slip NOT printed' : 'slip pending';
+    var back = /no printer for|not connected|did not take the job|Bridge|no TSC|no TVS/.test(String(s.note || ''));
+    var cls, txt, why = '';
+    if (s.status === 'printed'){ cls = 'qd'; txt = 'Stickers printed on ' + esc(s.device) + (at ? ' ' + at : '') + n; }
+    else if (s.status === 'failed'){ cls = 'qf'; txt = 'Stickers NOT printed on ' + esc(s.device) + n;
+      why = esc(s.note) + (back ? ' &mdash; they print by themselves as soon as the printer there is back' : ''); }
+    else { cls = 'qp'; txt = 'Stickers going to ' + esc(s.device) + n; why = s.note ? esc(s.note) : ''; }
+    return '<span class="pst"><span class="qs ' + cls + '" title="' + esc(s.note || '') + '">' + txt + '</span>'
+      + ' <span class="qs ' + (p.status === 'printed' ? 'qd' : p.status === 'failed' ? 'qf' : 'qp') + '" title="' + esc(p.note || '') + '">' + slip + '</span>'
+      + prev + reprint + (why ? '<span class="why">' + why + '</span>' : '') + '</span>';
+  }
   function fgReprint(id){
     if (wipLockBusy) return;
     var date = wipCurrentDate;
@@ -1678,7 +1694,7 @@
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok)){ wipLockShow('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the reprint; try again. PACT is not touched.', true); return; }
-        wipLockShow('ok', 'Reprint queued', 'The stickers and the slip will print again (stickers first, slip last). PACT is not touched.', true);
+        wipLockShow('ok', 'Reprint queued', (d.screen ? 'The stickers print again on the same screen and the slip at the office.' : 'The stickers and the slip will print again (stickers first, slip last).') + ' PACT is not touched.', true);
         fgPrintLoad(date, wipJobRefreshLists);
       });
   }

@@ -184,11 +184,27 @@ export async function GET(req: Request) {
         small_stickers: j?.small_stickers || null,
       };
     }));
+    // Owner 2026-12-18 "show clear reasons": stickers now print on the screen's own Sukhna Print app (print_requests);
+    // the latest request per challan, with the screen's name, goes with the item (the office prints the slip).
+    const refs = qs.filter((q) => q.status === "done").map((q) => q.ref);
+    if (refs.length) {
+      const reqs = (await rows<ScreenReq>(`print_requests?select=id,ref,device_id,status,note,printed_at,updated_at&ref=in.(${refs.map((r) => `"${r}"`).join(",")})&order=id.asc`)) || [];
+      const devs = new Map(((await rows<{ id: string; name: string }>("print_devices?select=id,name")) || []).map((d) => [d.id, d.name]));
+      const last = new Map<string, ScreenReq>();
+      for (const r of reqs) if (r.status !== "cancelled") last.set(r.ref, r);
+      for (const q of qs) {
+        const r = last.get(q.ref);
+        const it = items[q.entry_id] as Record<string, unknown> | undefined;
+        if (r && it) it.screen = { device: devs.get(r.device_id) || "screen", status: r.status, note: r.note, at: r.printed_at || r.updated_at };
+      }
+    }
     return json({ ok: true, enabled: true, items });
   } catch {
     return json({ ok: false, error: "unavailable" });
   }
 }
+
+type ScreenReq = { id: number; ref: string; device_id: string; status: string; note: string | null; printed_at: string | null; updated_at: string };
 
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
@@ -247,7 +263,15 @@ export async function POST(req: Request) {
             body: JSON.stringify({ status: "pending", note: "reprint requested", reprints: job.reprints + 1, updated_at: now }),
           })
         : await sb(JOBS, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ entry_id: entryId, ref: q.ref, status: "pending", note: "reprint requested" }) });
-      return json({ ok: r.ok, status: "pending" });
+      // Owner 2026-12-18: Reprint also prints the stickers again on the screen they went to (same file, same
+      // screen; its app prints it). Nothing in PACT is touched.
+      const [sr] = (await rows<{ device_id: string; kind: string; ref: string; entry_id: number; size: string; file_path: string; bytes: number }>(
+        `print_requests?select=device_id,kind,ref,entry_id,size,file_path,bytes&ref=eq.${encodeURIComponent(q.ref)}&status=neq.cancelled&order=id.desc&limit=1`)) || [];
+      if (sr) {
+        await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ ...sr, status: "queued", note: "reprint requested on the FG page" }) });
+      }
+      return json({ ok: r.ok, status: "pending", screen: !!sr });
     }
     return json({ ok: false, error: "bad_input" }, 400);
   } catch {
