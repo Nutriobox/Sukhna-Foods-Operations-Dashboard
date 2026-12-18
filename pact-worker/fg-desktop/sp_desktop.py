@@ -503,7 +503,7 @@ SP_EXPIRY_DAYS = 364
 # with the owner watching, as job test step 5 (DASH-SP-95003770BBQQQQ). The queue stays locked (SAVE_READY False,
 # no arm file). After it ran (posted or not, once anything was pressed) this file is left so it never runs again.
 # The first watched run (13:14 UTC) ended at "Duplicate batch number"; owner "Yes, add a dot" -> one more watched run.
-WATCHED_ONCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "SP_WATCHED_VOUCHER_DONE_4")   # 3rd (17 Dec 05:12): every lot-window Save & Add "Duplicate" -> staff way   # 2nd run 13:33: Save & Add not found on the 2-dot try
+WATCHED_ONCE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "SP_WATCHED_VOUCHER_DONE_5")   # 4th (18 Dec 11:50): Post -> Packing Material Consumptions "Batch Number not defined at row 1"   # 3rd (17 Dec 05:12): every lot-window Save & Add "Duplicate" -> staff way   # 2nd run 13:33: Save & Add not found on the 2-dot try
 WRITES_SP = []   # what a watched test wrote in PACT (step 4 only)
 WAREHOUSE = "Ante cold room warehouse"   # exact PACT name (BatchWise stock report); owner 2026-12-16 (PACT name starts so: "Ante cold room w..." on SSP 4514)
 
@@ -2497,7 +2497,9 @@ def test_main(ref):
             try:
                 res.update(run_pact(row, out_dir, log, line=True) if t["line"] else run_pact(row, out_dir, log))
             finally:
-                if t.get("watched_post") and WRITES_SP:
+                # 18 Dec 11:50: Post was pressed (FG's post_receipt notes it in its own list, not WRITES_SP) and the
+                # lock was not set. A watched run now locks itself whatever happened; the next one needs the owner's OK.
+                if t.get("watched_post"):
                     with open(WATCHED_ONCE, "w", encoding="utf-8") as f:
                         f.write("%s %s writes=%s doc=%s" % (time.strftime("%Y-%m-%d %H:%M:%S"), ref, WRITES_SP,
                                                              (res.get("post") or {}).get("doc")))
