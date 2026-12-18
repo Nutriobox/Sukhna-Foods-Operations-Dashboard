@@ -170,7 +170,13 @@ function menu() {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  // started again while running (window closed or behind): bring the window back instead of a second copy
+  app.on('second-instance', () => {
+    if (!cfg || !token) return showPair();
+    if (!win || win.isDestroyed()) return showMain();
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+  });
   app.whenReady().then(() => {
     if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: true });
     menu();
