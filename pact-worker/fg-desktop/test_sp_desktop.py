@@ -1451,6 +1451,8 @@ class FillRules(unittest.TestCase):
         self.assertIsNone(S.warehouse_hit([{"text": "Dry Store"}]))
         self.assertTrue(S.warehouse_shows("Ante cold room w", "Ante cold room"))
         self.assertFalse(S.warehouse_shows("m warehousel", "Ante cold room"))
+        self.assertTrue(S.warehouse_shows("2.9320 Ante cold roc", "Ante cold room"))   # 18 Dec 11:44
+        self.assertFalse(S.warehouse_shows("82B Cold Room 2", "Ante cold room"))
 
     def test_note(self):
         n = S.fill_note({"cells": {"Qty": {"typed": "2", "shown": "2", "ok": True},

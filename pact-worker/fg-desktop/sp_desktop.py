@@ -765,7 +765,9 @@ def warehouse_hit(lines, want=None):
 def warehouse_shows(text, want=None):
     """Pure, tested. The Warehouse cell read shows the owner's warehouse (cut names "Ante cold room w..." too)."""
     key = re.sub(r"\s+", "", str(want or WAREHOUSE).lower())
-    return bool(key) and key in re.sub(r"\s+", "", str(text or "").lower())
+    # 18 Dec 11:44: the cell read "2.9320 Ante cold roc" (last letter cut by the column edge): the name's first 10
+    # letters ("antecoldro") are enough to tell it from every other warehouse in PACT's list
+    return bool(key) and key[:10] in re.sub(r"\s+", "", str(text or "").lower())
 
 
 def fill_note(fill):
@@ -1623,7 +1625,7 @@ def set_warehouse(w, FD, D, row, out_dir, log):
         pn = (row.get("_row1_at") or {}).get("name")
         if pn:
             D.click(pn[1], pn[2]); FD.nap(0.6)
-        strip = " ".join(l["text"] for l in D.ocr(x - 85, y - 12, x + 85, y + 12, scale=3))
+        strip = " ".join(l["text"] for l in D.ocr(x - 60, y - 12, x + 110, y + 12, scale=3))
     D.shot(os.path.join(out_dir, "3g2-warehouse-set.jpg"), w.rectangle())
     ok = warehouse_shows(strip, "Ante cold room")
     log("Warehouse picked %r, cell shows %r: %s" % (hit["text"], strip, "OK" if ok else "NOT SEEN"))
