@@ -1411,6 +1411,14 @@ class FillRules(unittest.TestCase):
             S.SEARCH_WAIT = saved[1]
             S.SEARCH_RECT[:] = saved[2]
 
+    def test_close_word(self):
+        W = lambda t, x: {"text": t, "x": x, "y": 30, "w": 30, "h": 10}
+        joined = [{"text": "Generate Batch Numbers", "x": 10, "y": 10, "w": 200, "words": [W("Generate", 10)]},
+                  {"text": "Save Close", "x": 2440, "y": 30, "w": 60, "words": [W("Save", 2440), W("Close", 2475)]}]
+        self.assertEqual(S.close_word(joined)["x"], 2475)
+        self.assertEqual(S.close_word([{"text": "Close", "x": 5, "y": 1, "w": 9, "words": []}])["x"], 5)
+        self.assertIsNone(S.close_word([{"text": "Closed lots", "x": 1, "y": 1, "w": 9, "words": [W("Closed", 1)]}]))
+
     def test_save_add_from_lines(self):
         L = lambda t, x, y, w: {"text": t, "x": x, "y": y, "w": w, "h": 12}
         self.assertEqual(S.save_add_from_lines([L("Generate Batch Numbers", 100, 300, 200), L("Save&Add", 1240, 493, 50)]), (1265.0, 473))

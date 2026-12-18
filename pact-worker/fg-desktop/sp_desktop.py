@@ -1887,11 +1887,20 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     return finish_fill(w, FD, D, row, plan, out, out_dir, log, tick)
 
 
+def close_word(lines):
+    """Pure, tested. The "Close" (or "Cancel") label of a window: a whole line, else the WORD inside a joined line
+    ("Save Close": 18 Dec 13:06, Aloo Sabji's lot window, its two icons read as one line). The one furthest right."""
+    hit = [l for l in lines or () if re.fullmatch(r"\s*(Close|Cancel)\s*", str(l.get("text") or ""), re.I)]
+    if not hit:
+        hit = [wd for l in lines or () for wd in l.get("words") or () if re.fullmatch(r"\s*(Close|Cancel)\s*", str(wd.get("text") or ""), re.I)]
+    return max(hit, key=lambda x: x["x"]) if hit else None
+
+
 def close_lot_window(w, D, R, out_dir, log):
     """Lot window closed WITHOUT saving: ONE click on the icon above Close, then wait. 16 Dec 09:30: a second
     click at the same place (window already gone) landed on PACT's own screen and the draft tab was gone."""
     lines = split_lines(D.ocr_rect(R))
-    cl = next((l for l in lines if re.fullmatch(r"\s*(Close|Cancel)\s*", l["text"], re.I)), None)
+    cl = close_word(lines)
     if cl:
         D.click(cl["x"] + cl["w"] / 2, cl["y"] - 20)
         D.wait_until(lambda: not D.dialogs(w), 12)
