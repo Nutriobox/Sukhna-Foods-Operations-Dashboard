@@ -139,7 +139,7 @@ export function buildSnapshot(rows: string[][], date: string, codeByName: Record
 }
 
 /** One job + batch as the Secondary Packing page reads it (same field names as the jobs list). */
-export function toPageJob(r: SpJobRow, code = "") {
+export function toPageJob(r: SpJobRow, code = "", fgLot: unknown = undefined) {
   return {
     code: code || r.job_code || "",
     name: r.job_name,
@@ -154,6 +154,7 @@ export function toPageJob(r: SpJobRow, code = "") {
     sp_product_code: r.product_code,
     sp_product_name: r.product_name,
     sp_ideal_source: r.ideal_source,
+    ...(fgLot === undefined ? {} : { sp_fg_lot: fgLot }), // the inside FG lot(s) + stock (src/lib/sp-fg-lot.ts)
   };
 }
 
@@ -186,7 +187,8 @@ export function wholeJobIdeal(rows: SpJobRow[]): SpJobRow[] {
  * Newest snapshot per production date -> the grouped list the page expects
  * ([{ date, code, jobs }], newest date first). `snapshots` may hold several per date in any order.
  */
-export function groupsFrom(snapshots: SpSnapshot[], codeByName: Record<string, string> = {}) {
+export function groupsFrom(snapshots: SpSnapshot[], codeByName: Record<string, string> = {},
+  fgLotOf?: (jobName: string, batchNo: number) => unknown) {
   const newest = new Map<string, SpSnapshot>();
   for (const s of snapshots) {
     const cur = newest.get(s.production_date);
@@ -200,6 +202,6 @@ export function groupsFrom(snapshots: SpSnapshot[], codeByName: Record<string, s
       // same order as the shared jobs list: job name, then batch
       jobs: wholeJobIdeal(Array.isArray(s.data) ? s.data : [])
         .sort((a, b) => a.job_name.localeCompare(b.job_name, "en") || a.batch_no - b.batch_no)
-        .map((r) => toPageJob(r, codeByName[nameKey(r.job_name)] || "")),
+        .map((r) => toPageJob(r, codeByName[nameKey(r.job_name)] || "", fgLotOf ? fgLotOf(r.job_name, r.batch_no) : undefined)),
     }));
 }
