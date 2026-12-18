@@ -38,7 +38,7 @@
   .nav.on{background:var(--brand-tint);color:var(--brand-d);font-weight:800}
   .nav .ic{width:22px;height:22px;flex:0 0 22px;display:flex;align-items:center;justify-content:center;color:#6b746d}
   .nav.on .ic{color:var(--brand)}
-  .nav .lbl{flex:1;overflow:hidden;line-height:1.25}
+  .nav .lbl{flex:1;overflow:hidden;line-height:1.25}  /* long names (Stock Secondary Packing) wrap, not clip */
   /* Secondary Packing only: FG lot column (owner 2026-12-18) */
   .lcell{min-width:200px;max-width:280px;font-size:12px;line-height:1.35;text-align:left}
   .lcell .lhead{color:#5b6b63;font-size:11px;margin-bottom:2px}
@@ -46,7 +46,7 @@
   .lcell .lqty{color:#0b6b3a;font-weight:600}
   .lcell .lnote,.lcell .lmuted{color:#7a867f;font-size:11px}
   .lcell .lrow+.lrow{margin-top:4px;padding-top:4px;border-top:1px dashed #d6ddd9}
-  .lcell .lwarn{margin-top:4px;color:#b54708;font-weight:600;font-size:11px}  /* long names (Stock Secondary Packing) wrap, not clip */
+  .lcell .lwarn{margin-top:4px;color:#b54708;font-weight:600;font-size:11px}
   .nav .cnt{font-size:12px;font-weight:800;color:#8a928b;background:#f0f2f0;border-radius:999px;padding:1px 9px;min-width:24px;text-align:center}
   .nav.on .cnt{color:#fff;background:var(--brand)}
   .side .spacer{flex:1}
