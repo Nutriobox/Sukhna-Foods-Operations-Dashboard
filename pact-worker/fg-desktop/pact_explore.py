@@ -599,7 +599,12 @@ def barcode_look(w, D, out_dir, log):
     # (Explore had left it at 8942; 8949 was wanted): then go forward with PACT's Next arrow instead.
     nxt = D.by_id(w, "btnNext", "Button")
     cur0 = (vno.window_text() or "").strip()
-    if target and nxt and walk_direction(cur0, target) == "next":
+    head0 = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 140, R.left + 900, R.top + 240))
+    if target and walk_direction(cur0, target) == "here" and badge_of(head0) not in ("", "Draft"):
+        # 2026-12-18: the kept tab already shows the receipt named: use it (stepping back first missed it)
+        doc, badge, loop = cur0, badge_of(head0), 0
+        log("receipt %s is already on screen (%s)" % (cur0, badge))
+    elif target and nxt and walk_direction(cur0, target) == "next":
         for n in range(40):
             r = nxt.rectangle()
             D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)

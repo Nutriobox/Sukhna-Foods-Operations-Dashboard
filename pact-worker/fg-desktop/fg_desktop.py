@@ -2659,6 +2659,7 @@ def post_receipt(w, out_dir, log, really, batch=None, pre=None):
     press(x, y, label="Post")
     WRITES.append("post")
     msgs, doc, yes_done, packed, blank_seen = [], None, False, False, False
+    moved = None   # the form state that showed the Doc No moved on (PACT saved), see keep_moved()
     reposted, packed_at, reposted_at = False, 0.0, 0.0
     busy_since = 0.0
     posted_at, blanks = time.time(), 0
@@ -2692,7 +2693,7 @@ def post_receipt(w, out_dir, log, really, batch=None, pre=None):
                     if new_draft_after_post(before, st, True):
                         log("Doc No moved on to %s after the packing Ok: PACT saved the receipt (%d s after Post)"
                             % (st["no"], time.time() - posted_at))
-                        blank_seen = True
+                        blank_seen, moved = True, dict(st)
                         break
                     if not reposted and time.time() - packed_at > PACKED_WAIT and st["badge"].startswith("Draft") \
                             and st["no"] and st["no"] == before.get("no"):
@@ -2781,6 +2782,15 @@ def post_receipt(w, out_dir, log, really, batch=None, pre=None):
     if after.get("no") and after.get("no") == before.get("no") and not (FAST and after["badge"].startswith("Posted")):
         _DOCNO.pop(id(w), None)   # same number as before Post: read the Doc No boxes afresh to be sure
         after = doc_state(w)
+    kept = keep_moved(before, after, moved)
+    if kept is not after:
+        # 2026-12-18 DASH-FG-478 / 479 / 480: PACT saved (the Doc No moved on 8957 -> 8958) but the Doc No boxes
+        # read afterwards still said the old Draft number, so the run ended 'POSTED? check PACT' and no sticker was
+        # made, though all three were posted. The earlier read wins; the sticker step still checks the receipt
+        # (item + lot) before anything prints.
+        log("the form reads Draft %s again after it showed %s: the earlier read is kept (PACT saved the receipt)"
+            % (after.get("no"), moved.get("no")))
+        after = kept
     D.shot(os.path.join(out_dir, "12-after-post.jpg"), w.rectangle())
     log("after Post: " + json.dumps(after))
     if not doc and after["badge"].startswith("Posted") and after["prefix"] and after["no"]:
@@ -2836,6 +2846,18 @@ def wait_pact_back(w, log, secs=180):
 
 
 MAX_JUMP = 10   # a new draft this many numbers higher is still "this receipt was saved"
+
+
+def keep_moved(before, after, moved):
+    """Pure, tested. After-Post form state vs the state that earlier showed the Doc No moved on (PACT saved):
+    when the later read shows the SAME Draft number as before Post, the earlier read is kept (returned as a new
+    dict); otherwise `after` itself is returned unchanged."""
+    if not moved or not (after or {}).get("no") or not str((moved or {}).get("no", "")).isdigit():
+        return after
+    if str(after.get("badge", "")).startswith("Draft") and after.get("no") == (before or {}).get("no") \
+            and str(moved["no"]) != str((before or {}).get("no")):
+        return dict(after, no=str(moved["no"]), prefix=moved.get("prefix") or after.get("prefix"))
+    return after
 
 
 def saved_range(before, after, blank):

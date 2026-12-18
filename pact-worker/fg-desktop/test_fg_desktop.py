@@ -760,6 +760,24 @@ class ConfirmAndSticker(unittest.TestCase):
         self.assertEqual(r, {"ok": True, "doc": "26-27/8949", "sticker_ok": True})
         self.assertEqual(got, ["26-27/8949"])
         self.assertEqual(res["doc"], "26-27/8949")
+class KeepMoved(unittest.TestCase):
+    """2026-12-18 DASH-FG-478/479/480: the Doc No moved on (saved), a later read showed the old Draft number."""
+    def test_keeps_the_earlier_read(self):
+        before = {"prefix": "26-27/", "no": "8957", "badge": "Draft"}
+        after = {"prefix": "26-27/", "no": "8957", "badge": "Draft"}
+        moved = {"prefix": "26-27/", "no": "8958", "badge": "Draft"}
+        k = F.keep_moved(before, after, moved)
+        self.assertEqual(k["no"], "8958")
+        self.assertEqual(F.saved_range(before, k, True), ["26-27/", 8957, 8957])   # -> our receipt is 8957
+
+    def test_leaves_other_reads_alone(self):
+        before = {"prefix": "26-27/", "no": "8957", "badge": "Draft"}
+        a = {"prefix": "26-27/", "no": "8958", "badge": "Draft"}
+        self.assertIs(F.keep_moved(before, a, {"no": "8958"}), a)            # later read agrees
+        p = {"prefix": "26-27/", "no": "8957", "badge": "Posted"}
+        self.assertIs(F.keep_moved(before, p, {"no": "8958"}), p)            # posted badge read: unchanged
+        self.assertIs(F.keep_moved(before, before, None), before)            # nothing seen moving: unchanged
+        self.assertIs(F.keep_moved(before, before, {"no": "8957"}), before)  # 'moved' to the same number: no
 
 
 if __name__ == "__main__":
