@@ -147,13 +147,40 @@ def login_window(timeout=120):
     raise RuntimeError("PACT's login window did not appear within %d s" % timeout)
 
 
+def shortcut_target(lnk):
+    """Target of a Windows .lnk (the desktop shortcut "4 PACT Desktop (Allsure)" people open PACT with)."""
+    try:
+        import win32com.client
+        return win32com.client.Dispatch("WScript.Shell").CreateShortcut(lnk).TargetPath or ""
+    except Exception:
+        return ""
+
+
+def find_pact_exe():
+    """2026-12-18 (box): PACT was not in C:\\PACT-Desktop. Look where the desktop shortcut points first."""
+    found = []
+    for desk in (os.path.join(os.environ.get("USERPROFILE", ""), "Desktop"), r"C:\Users\Public\Desktop"):
+        try:
+            for n in sorted(os.listdir(desk)):
+                if n.lower().endswith(".lnk") and "pact" in n.lower():
+                    tgt = shortcut_target(os.path.join(desk, n))
+                    if tgt.lower().endswith("pact.view.exe"):
+                        found.append(tgt)
+        except OSError:
+            pass
+    for p in found + PACT_EXE_CANDIDATES:
+        if os.path.exists(p):
+            return p
+    return None
+
+
 def start_pact():
     if pact_pids():
         log("PACT is already running (pid %s): not starting another" % pact_pids())
         return
-    exe = next((p for p in PACT_EXE_CANDIDATES if os.path.exists(p)), None)
+    exe = find_pact_exe()
     if not exe:
-        raise RuntimeError("PACT.VIEW.exe not found in %s" % PACT_EXE_CANDIDATES)
+        raise RuntimeError("PACT.VIEW.exe not found (no PACT desktop shortcut pointing to it, nor %s)" % PACT_EXE_CANDIDATES)
     subprocess.Popen([exe], cwd=os.path.dirname(exe))
     log("PACT started: %s" % exe)
 
