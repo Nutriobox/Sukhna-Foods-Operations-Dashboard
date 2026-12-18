@@ -1,7 +1,7 @@
 /* PACT labels from the web app (owner 2026-12-18). Shared by Closing Stock (batch-wise report) and Stock
  * Inward. PACT web runs under this site's own address (/PACTALLUSUREWEB/, next.config.mjs), so a PACT window
  * opened here can be driven from this page: open the voucher, Barcode > Print Layout > OK. PACT's label PDF
- * is then laid out one label per 50 x 50 mm page and Chrome's print box opens (printer chosen there once,
+ * is then cut into its labels and laid out for the sticker roll chosen here (50 x 50 two across, or 100 x 100) and Chrome's print box opens (printer chosen there once,
  * or no box at all on a PC set up with setup-label-printer.bat). Nothing is saved or posted in PACT. */
 (function () {
   "use strict";
@@ -72,7 +72,7 @@
       ]);
       try { w.close(); } catch (e) { /* closed */ }
       if (!res || !res.ok) return { ok: false, error: (res && res.error) || "PACT stopped" };
-      onStep("Laying out the labels at 50 x 50 mm\u2026");
+      onStep("Laying out the labels for " + sheetText() + " stickers\u2026");
       var n = await printPdf(res.labelUrl);
       if (n === 0) return { ok: false, error: 'PACT made an empty label for layout "' + job.labelLayout + '" (try another layout)' };
       return { ok: true, labels: n };
@@ -92,36 +92,114 @@
     document.body.appendChild(f);
   }
 
-  /* PACT's label PDF: a Letter page per label, the label in one corner. Find the printed area on page 1
-   * (all pages share the layout), cut every page to it and put each on its own 50 x 50 mm page.
-   * Returns the number of labels (-1 = printed PACT's PDF as it is, 0 = blank). */
+  /* ---------------------------------------------------------------- sticker roll (owner 2026-12-18)
+   * From the owner's label-print.js. PACT's label PDF can hold several labels side by side on a page, and
+   * the roll can be several stickers across. So: every PACT page is cut into its separate labels (PACT's
+   * own artwork, nothing redrawn), each label fills its own sticker, and one ROW of stickers is one
+   * printed page, as wide as the roll. Sheet settings are per PC (localStorage "si-label-sheet"), in mm:
+   *   across  stickers side by side     w, h  sticker size     gap  between the columns
+   *   pad     white border inside each sticker     dx, dy  fine shift of the print (right / down) */
+  var SHEET_KEY = "si-label-sheet";
+  var SHEET_PRESETS = {
+    "50x50x2": { across: 2, w: 50, h: 50, gap: 3, pad: 2, dx: 0, dy: 0 },    /* page 103 x 50 mm */
+    "100x100": { across: 1, w: 100, h: 100, gap: 0, pad: 3, dx: 0, dy: 0 }   /* page 100 x 100 mm */
+  };
+  var SHEET_DEFAULTS = SHEET_PRESETS["50x50x2"];
+  function labelSheet() {
+    var saved = {};
+    try { saved = JSON.parse(localStorage.getItem(SHEET_KEY) || "{}") || {}; } catch (e) { /* defaults */ }
+    var s = {};
+    Object.keys(SHEET_DEFAULTS).forEach(function (k) { var v = Number(saved[k]); s[k] = saved[k] != null && saved[k] !== "" && isFinite(v) ? v : SHEET_DEFAULTS[k]; });
+    s.across = Math.min(4, Math.max(1, Math.round(s.across)));
+    s.w = Math.max(10, s.w); s.h = Math.max(10, s.h); s.gap = Math.max(0, s.gap); s.pad = Math.max(0, s.pad);
+    return s;
+  }
+  function saveLabelSheet(patch) {
+    var s = labelSheet(); Object.keys(patch || {}).forEach(function (k) { s[k] = patch[k]; });
+    try { localStorage.setItem(SHEET_KEY, JSON.stringify(s)); } catch (e) { /* ignore */ }
+    try { window.dispatchEvent(new Event("si-label-sheet")); } catch (e) { /* ignore */ }
+  }
+  function paperOf(s) { return { w: s.across * s.w + (s.across - 1) * s.gap, h: s.h }; }
+  function sheetText(s) { s = s || labelSheet(); return s.w + " \u00d7 " + s.h + " mm" + (s.across > 1 ? ", " + s.across + " across" : ""); }
+
+  /* Cut one rendered page into its labels: they sit side by side with a clear white strip between. */
+  function splitPageIntoLabels(canvas) {
+    var W = canvas.width, H = canvas.height;
+    var px = canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, W, H).data;
+    var ink = function (x, y) { var i = (y * W + x) * 4; return px[i] < 235 || px[i + 1] < 235 || px[i + 2] < 235; };
+    var colInk = new Uint32Array(W), x0 = W, x1 = -1, y0 = H, y1 = -1, x, y;
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) if (ink(x, y)) { colInk[x]++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (x1 < 0) return [];
+    var quiet = Math.max(2, Math.round((y1 - y0 + 1) * 0.012));      /* lets a thin ruled line through */
+    var minStrip = Math.max(6, Math.round((x1 - x0 + 1) * 0.025));
+    var parts = [], start = x0, run = 0;
+    for (x = x0; x <= x1 + 1; x++) {
+      var blank = x <= x1 && colInk[x] <= quiet;
+      if (blank) { run++; continue; }
+      if (run >= minStrip && x <= x1) { parts.push([start, x - run - 1]); start = x; }
+      run = 0;
+    }
+    parts.push([start, x1]);
+    /* only trust the cut when the pieces look like copies of one label (similar widths) */
+    var widths = parts.map(function (p) { return p[1] - p[0] + 1; }), widest = Math.max.apply(null, widths);
+    if (parts.length > 1 && widths.some(function (w) { return w < widest * 0.6; })) parts = [[x0, x1]];
+    var pad = 8, out = [];
+    parts.forEach(function (p) {
+      var a = p[0], b = p[1], t = H, btm = -1;
+      for (var yy = y0; yy <= y1; yy++) for (var xx = a; xx <= b; xx++) if (ink(xx, yy)) { if (yy < t) t = yy; btm = yy; break; }
+      if (btm < 0) return;
+      var sx = Math.max(0, a - pad), sy = Math.max(0, t - pad), ex = Math.min(W - 1, b + pad), ey = Math.min(H - 1, btm + pad);
+      var c = document.createElement("canvas"); c.width = ex - sx + 1; c.height = ey - sy + 1;
+      var g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(canvas, sx, sy, c.width, c.height, 0, 0, c.width, c.height);
+      out.push(c);
+    });
+    return out;
+  }
+
+  /* The print page: one row of stickers per printed page, as wide as the roll. */
+  function labelsHtml(images, sheet) {
+    var s = sheet || labelSheet(), pageW = paperOf(s).w, rows = [];
+    for (var i = 0; i < images.length; i += s.across) rows.push(images.slice(i, i + s.across));
+    var css = "@page{size:" + pageW + "mm " + s.h + "mm;margin:0}html,body{margin:0;padding:0}" +
+      ".r{width:" + pageW + "mm;height:" + s.h + "mm;display:flex;gap:" + s.gap + "mm;overflow:hidden;page-break-after:always;break-after:page;position:relative;left:" + s.dx + "mm;top:" + s.dy + "mm}" +
+      ".r:last-child{page-break-after:auto;break-after:auto}" +
+      ".l{flex:none;box-sizing:border-box;width:" + s.w + "mm;height:" + s.h + "mm;padding:" + s.pad + "mm;overflow:hidden}" +
+      ".l img{display:block;width:100%;height:100%;object-fit:contain}";
+    var body = rows.map(function (r) { return '<div class="r">' + r.map(function (src) { return '<div class="l"><img src="' + src + '"></div>'; }).join("") + "</div>"; }).join("");
+    return "<!doctype html><html><head><title>Labels " + s.w + " x " + s.h + " mm, " + s.across + " across</title><style>" + css + "</style></head><body>" + body + "</body></html>";
+  }
+
+  /* PACT's label PDF -> separate label pictures. The printed part of the page is found once (pages share
+   * the layout) and only that part is drawn sharp, so a 200-page voucher stays quick. */
+  async function readPactLabels(data) {
+    var lib = await loadPdfJs();
+    var pdf = await lib.getDocument({ data: data }).promise, images = [], box = null;
+    for (var n = 1; n <= Math.min(pdf.numPages, 3) && !box; n++) box = await inkBox(await pdf.getPage(n));
+    if (!box) return images;
+    box = { x: Math.max(0, box.x - 6), y: Math.max(0, box.y - 6), w: box.w + 12, h: box.h + 12 };
+    var scale = Math.max(2, Math.min(8, 2400 / Math.max(box.w, box.h)));
+    for (var k = 1; k <= pdf.numPages; k++) {
+      var page = await pdf.getPage(k);
+      var c = document.createElement("canvas"); c.width = Math.ceil(box.w * scale); c.height = Math.ceil(box.h * scale);
+      var g = c.getContext("2d", { willReadFrequently: true }); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: g, viewport: page.getViewport({ scale: scale }), transform: [1, 0, 0, 1, -box.x * scale, -box.y * scale] }).promise;
+      splitPageIntoLabels(c).forEach(function (part) { images.push(part.toDataURL("image/png")); });
+    }
+    return images;
+  }
+
+  /* Opens the print box for PACT's label PDF on the chosen sticker roll.
+   * Returns the number of stickers (0 = PACT made an empty PDF, -1 = PDF opened as it is). */
   async function printPdf(url) {
     var path = url;
     try { var u = new URL(url, location.origin); path = u.pathname.replace(/^.*?(\/PACTALLUSUREAPI\/)/, "$1") + u.search; } catch (e) { /* keep */ }
-    try {
-      var lib = await loadPdfJs();
-      var pdf = await lib.getDocument({ data: await (await fetch(path, { cache: "no-store" })).arrayBuffer() }).promise;
-      var box = null;
-      for (var n = 1; n <= Math.min(pdf.numPages, 3) && !box; n++) box = await inkBox(await pdf.getPage(n));
-      if (!box) return 0;
-      var scale = Math.min(6, Math.max(2, 650 / box.w)), imgs = [];
-      for (var k = 1; k <= pdf.numPages; k++) {
-        var page = await pdf.getPage(k), vp = page.getViewport({ scale: scale });
-        var c = document.createElement("canvas");
-        c.width = Math.ceil(box.w * scale); c.height = Math.ceil(box.h * scale);
-        var ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
-        await page.render({ canvasContext: ctx, viewport: vp, transform: [1, 0, 0, 1, -box.x * scale, -box.y * scale] }).promise;
-        imgs.push(c.toDataURL("image/png"));
-      }
-      printFrame('<!doctype html><html><head><title>Labels 50 x 50 mm</title><style>@page{size:50mm 50mm;margin:0}html,body{margin:0;padding:0}' +
-        '.l{width:50mm;height:50mm;display:flex;align-items:center;justify-content:center;overflow:hidden;page-break-after:always;break-after:page}' +
-        '.l:last-child{page-break-after:auto;break-after:auto}.l img{max-width:48mm;max-height:48mm}</style></head><body>' +
-        imgs.map(function (s) { return '<div class="l"><img src="' + s + '"></div>'; }).join("") + "</body></html>", null);
-      return imgs.length;
-    } catch (e) {
-      printFrame(null, path);
-      return -1;
-    }
+    var images;
+    try { images = await readPactLabels(await (await fetch(path, { cache: "no-store" })).arrayBuffer()); }
+    catch (e) { printFrame(null, path); return -1; }
+    if (!images.length) return 0;
+    printFrame(labelsHtml(images), null);
+    return images.length;
   }
   /* printed area of one page, in PDF points from the top left */
   async function inkBox(page) {
@@ -135,9 +213,57 @@
       if (d[i] < 235 || d[i + 1] < 235 || d[i + 2] < 235) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
     }
     if (x1 < 0) return null;
-    var pad = 4;
-    return { x: Math.max(0, x0 / s - pad), y: Math.max(0, y0 / s - pad), w: (x1 - x0) / s + 2 * pad, h: (y1 - y0) / s + 2 * pad };
+    return { x: x0 / s, y: y0 / s, w: (x1 - x0) / s, h: (y1 - y0) / s };
   }
 
-  window.SukhnaPactLabels = { openWindow: openWindow, runDocLabels: runDocLabels, printPdf: printPdf, login: login };
+  /* Test row: prints one row of sample stickers (outline + cross) to check size and position. */
+  function printTestRow() {
+    var s = labelSheet(), imgs = [];
+    for (var i = 0; i < s.across; i++) {
+      var c = document.createElement("canvas"); c.width = 600; c.height = Math.round(600 * s.h / s.w);
+      var g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+      g.strokeStyle = "#000"; g.lineWidth = 6; g.strokeRect(3, 3, c.width - 6, c.height - 6);
+      g.beginPath(); g.moveTo(c.width / 2, 20); g.lineTo(c.width / 2, c.height - 20); g.moveTo(20, c.height / 2); g.lineTo(c.width - 20, c.height / 2); g.lineWidth = 2; g.stroke();
+      g.fillStyle = "#000"; g.font = "bold 44px Arial"; g.textAlign = "center";
+      g.fillText("Sticker " + (i + 1), c.width / 2, c.height / 2 - 60); g.font = "34px Arial"; g.fillText(s.w + " x " + s.h + " mm", c.width / 2, c.height / 2 + 80);
+      imgs.push(c.toDataURL("image/png"));
+    }
+    printFrame(labelsHtml(imgs, s), null);
+  }
+
+  /* Sticker roll settings box (same for Stock Inward and Closing Stock; saved in this Chrome). */
+  function openSheetSettings() {
+    var old = document.getElementById("si-sheet-box"); if (old) old.remove();
+    var wrap = document.createElement("div"); wrap.id = "si-sheet-box";
+    wrap.style.cssText = "position:fixed;inset:0;background:rgba(16,24,40,.45);z-index:100000;display:flex;align-items:center;justify-content:center;font:14px/1.5 system-ui,Segoe UI,Arial,sans-serif;color:#101828";
+    var F = [["across", "Stickers across", 1, 1], ["w", "Sticker width", 10, .5], ["h", "Sticker height", 10, .5], ["gap", "Gap between columns", 0, .5], ["pad", "White border", 0, .5], ["dx", "Shift right", null, .5], ["dy", "Shift down", null, .5]];
+    wrap.innerHTML = '<div style="background:#fff;border-radius:12px;padding:20px 22px;width:min(560px,94vw);max-height:92vh;overflow:auto;box-shadow:0 20px 50px rgba(0,0,0,.3)">' +
+      '<div style="display:flex;align-items:center;margin-bottom:10px"><b style="font-size:17px">Sticker roll</b><span style="flex:1"></span><button data-a="x" style="border:0;background:none;font-size:20px;cursor:pointer">\u00d7</button></div>' +
+      '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">' +
+      '<button data-p="50x50x2" style="flex:1;text-align:left;padding:10px 12px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer"><b>50 \u00d7 50 mm, 2 across</b><br><small style="color:#667085">paper 103 \u00d7 50 mm</small></button>' +
+      '<button data-p="100x100" style="flex:1;text-align:left;padding:10px 12px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer"><b>100 \u00d7 100 mm, 1 across</b><br><small style="color:#667085">paper 100 \u00d7 100 mm</small></button></div>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">' +
+      F.map(function (f) { return '<label style="font-size:12px;color:#667085">' + f[1] + (f[0] === "across" ? "" : " (mm)") + '<input type="number" data-k="' + f[0] + '" step="' + f[3] + '"' + (f[2] != null ? ' min="' + f[2] + '"' : "") + ' style="display:block;width:100%;box-sizing:border-box;margin-top:3px;padding:7px 8px;border:1px solid #d0d5dd;border-radius:7px;font:inherit;color:#101828"></label>'; }).join("") + "</div>" +
+      '<p data-a="paper" style="margin:12px 0 4px;font-weight:600"></p>' +
+      '<ul style="margin:4px 0 12px;padding-left:18px;color:#667085;font-size:13px"><li>In the print box: the <b>label printer</b>, Margins <b>None</b>, Scale <b>100</b>, no headers and footers.</li><li>The printer\u2019s paper size must be the paper shown above, Portrait, no rotation (Label printer setup adds it).</li><li>If the print sits a little off the sticker, correct it with Shift right / Shift down.</li></ul>' +
+      '<div style="display:flex;gap:8px;justify-content:flex-end"><button data-a="test" style="padding:9px 14px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer">Print a test row</button><button data-a="ok" style="padding:9px 16px;border:0;border-radius:8px;background:#1E4221;color:#fff;font-weight:600;cursor:pointer">Done</button></div></div>';
+    document.body.appendChild(wrap);
+    var fill = function () {
+      var s = labelSheet(), p = paperOf(s);
+      wrap.querySelectorAll("input[data-k]").forEach(function (i) { if (document.activeElement !== i) i.value = s[i.dataset.k]; });
+      wrap.querySelector('[data-a="paper"]').textContent = "Paper for the printer: " + p.w + " \u00d7 " + p.h + " mm  (" + sheetText(s) + ")";
+      wrap.querySelectorAll("button[data-p]").forEach(function (b) { var q = SHEET_PRESETS[b.dataset.p]; var on = q.across === s.across && q.w === s.w && q.h === s.h; b.style.borderColor = on ? "#1E4221" : "#d0d5dd"; b.style.background = on ? "#f0f7f1" : "#fff"; });
+    };
+    fill();
+    wrap.addEventListener("input", function (e) { var k = e.target.dataset && e.target.dataset.k; if (!k || e.target.value === "") return; var o = {}; o[k] = Number(e.target.value); saveLabelSheet(o); fill(); });
+    wrap.addEventListener("click", function (e) {
+      if (e.target === wrap) { wrap.remove(); return; }
+      var b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.p) { saveLabelSheet(SHEET_PRESETS[b.dataset.p]); fill(); }
+      else if (b.dataset.a === "test") printTestRow();
+      else if (b.dataset.a === "ok" || b.dataset.a === "x") wrap.remove();
+    });
+  }
+
+  window.SukhnaPactLabels = { openWindow: openWindow, runDocLabels: runDocLabels, printPdf: printPdf, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
 })();
