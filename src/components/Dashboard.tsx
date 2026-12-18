@@ -1026,7 +1026,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const took = elapsed(t0);
     if (fin.ok && fin.posted) {
       const sure = fin.docNoConfirmed !== false && !!fin.docNo;
-      const lab = fin.labels === "printed" ? " The label print box is open (layout from PACT)." : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
+      const lab = fin.labels === "printed" ? " The label print box is open, set to 50 x 50 mm: choose the label printer and press Print." : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
       setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}).${lab}` : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
       afterPosted(sure ? fin.docNo || "" : "", fin.batches);
       return;
@@ -1305,7 +1305,7 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
     const r = await runInPact(w, { jobId: `lbl-${b.id}-${t0}`, dryRun: false, mode: "labels", docNo: doc, bill: { billNo: b.invoice, items: first ? [{ code: first.pactCode }] : [] } },
       (st) => setLblMsg(`${st} (${Math.round((Date.now() - t0) / 1000)} s)`));
     setLblBusy(false);
-    if (r.ok && r.labels === "printed") { setLblMsg(`Labels ready: print box opened (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
+    if (r.ok && r.labels === "printed") { setLblMsg(`Labels ready, 50 x 50 mm: choose the label printer and press Print (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
     else setLblMsg("Labels not printed: " + (r.error || r.labels || "PACT stopped"));
   }
   // Stickers carry the PACT batch number, so a bill must be in PACT first.
@@ -3585,7 +3585,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
     const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${s0}`, dryRun: false, mode: "labels", docNo: v.docNo, bill: { billNo: v.billNo, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } },
       (st) => setLbl((m) => ({ ...m, [v.docNo]: `${st} (${Math.round((Date.now() - s0) / 1000)} s)` })));
     setLblBusy(null);
-    setLbl((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? `Labels ready: print box opened (${Math.round((Date.now() - s0) / 1000)} s)` : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
+    setLbl((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? `Labels ready, 50 x 50 mm: choose the label printer and press Print (${Math.round((Date.now() - s0) / 1000)} s)` : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
   }
 
   const dmyNum = (d: string) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || ""); return m ? Number(m[3] + m[2] + m[1]) : 0; };
