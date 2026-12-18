@@ -81,13 +81,13 @@ if ($kiosk) {
 # ---- 4. Desktop shortcut ----
 $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $chrome) { Write-Host 'Google Chrome was not found on this PC: no shortcut made.' -ForegroundColor Red; return }
-$profile = Join-Path $env:LOCALAPPDATA 'SukhnaStockInward'
-$args = "--user-data-dir=`"$profile`" --no-first-run --no-default-browser-check --disable-popup-blocking"
-if ($kiosk) { $args += ' --kiosk-printing' }
-$args += " $site"
+$siProfile = Join-Path $env:LOCALAPPDATA 'SukhnaStockInward'
+$chromeArgs = "--user-data-dir=`"$siProfile`" --no-first-run --no-default-browser-check --disable-popup-blocking"
+if ($kiosk) { $chromeArgs += ' --kiosk-printing' }
+$chromeArgs += " $site"
 $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Sukhna Stock Inward.lnk'
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
-$s.TargetPath = $chrome; $s.Arguments = $args; $s.WorkingDirectory = Split-Path $chrome; $s.Description = 'Sukhna Stock Inward (PACT posting and 50 x 50 labels)'; $s.Save()
+$s.TargetPath = $chrome; $s.Arguments = $chromeArgs; $s.WorkingDirectory = Split-Path $chrome; $s.Description = 'Sukhna Stock Inward (PACT posting and 50 x 50 labels)'; $s.Save()
 Write-Host ''
 Write-Host 'Done. Use the "Sukhna Stock Inward" icon on the Desktop for Stock Inward.' -ForegroundColor Green
 Write-Host 'First time in that window: sign in to the dashboard, and log in to PACT once with Remember me ticked.'
