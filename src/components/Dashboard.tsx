@@ -67,6 +67,10 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [extVer, setExtVer] = useState("");
   useEffect(() => { const t = setTimeout(() => setExtVer(pactExtensionVersion()), 400); return () => clearTimeout(t); }, []);
   const [pactListOpen, setPactListOpen] = useState(false);
+  // Stock Inward pages (owner 2026-12-18): home (See all bills / Add bill) -> bills (PACT list, print) or
+  // inbox (the bills entered here, as before). The heavy inbox is only drawn when it is opened.
+  const [siPage, setSiPage] = useState<"home" | "bills" | "inbox">("home");
+  const [addChoice, setAddChoice] = useState(false);
   const [labelSetupOpen, setLabelSetupOpen] = useState(false);
   // Stock Inward robot heartbeat (si_robot_status via /api/si-inbox), refreshed every 15 s.
   const [siRobot, setSiRobot] = useState<{ host: string; age_s: number; armed: boolean } | null>(null);
@@ -353,16 +357,20 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
         <div className="topbar">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img className="brandlogo" src="/logo.png" alt="Sukhna Foods" />
-          <button className="homebtn" onClick={() => setView("home")}><Icon n="home" size={15} />Home</button>
+          <button className="homebtn" onClick={() => { if (view === "stock" && siPage !== "home") setSiPage("home"); else setView("home"); }}><Icon n="home" size={15} />{view === "stock" && siPage !== "home" ? "Back" : "Home"}</button>
           <span className="brand-div">{view === "sales" ? "Sales Order Creation" : view === "salesorder" ? "Sales Order \u2014 Scan & Inventory" : "Stock Inward & Bill Uploader"}</span>
-          {view === "stock" && (
+          {view === "stock" && siPage === "inbox" && (
             <div className="search">
               <Icon n="search" />
               <input placeholder="Search vendor or invoice number…" value={search} onChange={(e) => setSearch(e.target.value)} />
             </div>
           )}
           <div className="spacer" />
-          {view === "stock" && <>
+          {view === "stock" && siPage !== "inbox" && <>
+            <button className="pmbtn" onClick={() => setLabelSetupOpen(true)} title="One-time setup of the label printer on this PC"><Icon n="printer" size={14} />Label printer setup</button>
+            {siPage === "bills" && <button className="pmbtn add" onClick={() => setAddChoice(true)}><Icon n="plus" size={14} />Add bill</button>}
+          </>}
+          {view === "stock" && siPage === "inbox" && <>
             <button className="pmbtn guide" onClick={() => setFlowOpen(true)} title="Step-by-step: how the dashboard maps to PACT"><Icon n="file" size={14} />PACT flow guide</button>
             <button className="pmbtn" onClick={() => setPmOpen(true)}><Icon n="file" size={14} />View product master</button>
             <button className="pmbtn" onClick={() => setSmOpen(true)}><Icon n="mail" size={14} />View supplier master</button>
@@ -412,6 +420,10 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
           ? <SalesOrderScan />
           : view === "sales"
           ? <SalesPage key={"so" + priceVer} orders={salesOrders} onUpload={() => soInputRef.current?.click()} supaOk={!!supabase} exportedIds={exportedSO} onExport={markExported} />
+          : siPage === "home"
+          ? <SiHome pending={bills.filter((x) => !x.voided && !x.items.every((it) => it.uploaded)).length} onBills={() => setSiPage("bills")} onAdd={() => setAddChoice(true)} onInbox={() => setSiPage("inbox")} />
+          : siPage === "bills"
+          ? <SiBills />
           : (
         <div className="content">
           {/* KPIs */}
@@ -558,6 +570,25 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
             </div>
             <div className="pfoot" style={{ justifyContent: "flex-end" }}>
               <a className="btn btn-primary" style={{ padding: "10px 15px" }} href="/extension/sukhna-label-setup.zip" download><Icon n="download" size={14} />Download setup</a>
+            </div>
+          </div>
+        </div>
+      )}
+      {addChoice && (
+        <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) setAddChoice(false); }}>
+          <div className="pmodal" style={{ maxWidth: 560 }}>
+            <div className="phead">
+              <span className="pbadge"><Icon n="plus" size={15} /></span>
+              <div className="pttl"><h2>Add bill</h2><span className="sub">How do you want to enter it?</span></div>
+              <button className="mclose" onClick={() => setAddChoice(false)}><Icon n="x" size={16} /></button>
+            </div>
+            <div className="pbody" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, padding: 20 }}>
+              <button className="sicard" onClick={() => { setAddChoice(false); setSiPage("inbox"); setBillOpen("upload"); }}>
+                <span className="sicard-ic"><Icon n="upload" size={22} /></span><b>Photo of the bill</b><span>Upload a photo or PDF. The items are read from it.</span>
+              </button>
+              <button className="sicard" onClick={() => { setAddChoice(false); setSiPage("inbox"); setBillOpen("add"); }}>
+                <span className="sicard-ic"><Icon n="file" size={22} /></span><b>Add manually</b><span>Type the party, products, quantity and dates.</span>
+              </button>
             </div>
           </div>
         </div>
@@ -3761,4 +3792,136 @@ function StickerRollButton() {
     return () => { live = false; window.removeEventListener("si-label-sheet", read); };
   }, []);
   return <button type="button" className="mini" title="Sticker size, how many across, gap and fine shift; print a test row" onClick={(e) => { e.preventDefault(); labelsLib().then((L) => L.openSheetSettings()); }}>Roll: {txt || "\u2026"} \u2699</button>;
+}
+
+
+// ---------------------------------------------------------------- Stock Inward home (owner 2026-12-18)
+// First page: two keys. "See all bills" = the vouchers in PACT (with print). "Add bill" = photo or manual.
+function SiHome({ pending, onBills, onAdd, onInbox }: { pending: number; onBills: () => void; onAdd: () => void; onInbox: () => void }) {
+  return (
+    <div className="content" style={{ maxWidth: 980, margin: "0 auto", paddingTop: 36 }}>
+      <h1 style={{ fontSize: 26, margin: "0 0 4px", color: "#101828" }}>Purchases &amp; GRN</h1>
+      <p style={{ margin: "0 0 26px", color: "#667085" }}>Stock Inward: bills received at the factory, posted in PACT, with their labels.</p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 18 }}>
+        <button className="sicard big" onClick={onBills}>
+          <span className="sicard-ic"><Icon n="inbox" size={26} /></span><b>See all bills</b>
+          <span>Every Stock Inward in PACT for the last 15 days. Search a voucher and print its labels.</span>
+        </button>
+        <button className="sicard big" onClick={onAdd}>
+          <span className="sicard-ic"><Icon n="plus" size={26} /></span><b>Add bill</b>
+          <span>From a photo of the bill, or typed in manually. Posted in PACT from here.</span>
+        </button>
+      </div>
+      <button className="mini" style={{ marginTop: 22 }} onClick={onInbox}>Bills entered here{pending ? ` \u00b7 ${pending} waiting to post` : ""} \u2192</button>
+    </div>
+  );
+}
+
+// "See all bills": Stock Inward vouchers from PACT's "List Of Stock Inward Reports Detailed" (the synced
+// copy the Rate dashboard uses, /api/si-list), last 15 days, shown at once. Print = open PACT in this
+// Chrome, SEARCH that voucher number, check it is the one on screen, then Barcode with the chosen layout.
+type SiVoucher = { docNo: string; date: string; supplier: string; billNo: string; value: number; lines: { code: string; name: string; baseQty: number; rate: number; value: number }[] };
+const SI_BILLS_KEY = "si-bills-v1";
+function SiBills() {
+  const [data, setData] = useState<{ synced_at: string; from: string; to: string; vouchers: SiVoucher[] } | null>(() => {
+    try { const v = sessionStorage.getItem(SI_BILLS_KEY); return v ? JSON.parse(v) : null; } catch { return null; }
+  });
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [q, setQ] = useState("");
+  const [sup, setSup] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<Record<string, string>>({});
+  const load = useCallback(async () => {
+    setLoading(true); setErr("");
+    try {
+      const d = await (await fetch("/api/si-list?days=15", { cache: "no-store" })).json();
+      if (!d.ok) setErr(d.error === "no_snapshot" ? "The Stock Inward report has not been synced from PACT yet." : "Could not load the Stock Inward list (" + (d.error || "error") + ").");
+      else { setData(d); try { sessionStorage.setItem(SI_BILLS_KEY, JSON.stringify(d)); } catch { /* too big */ } }
+    } catch { setErr("Could not load the Stock Inward list. Check the internet connection."); }
+    setLoading(false);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  async function print(v: SiVoucher) {
+    if (busy) return;
+    if (!getLabelLayout()) { setNote((m) => ({ ...m, [v.docNo]: "Choose the label layout at the top first" })); return; }
+    const w = openPactWindow();
+    if (!w) { setNote((m) => ({ ...m, [v.docNo]: "Chrome blocked the PACT window: allow pop-ups for this site" })); return; }
+    setBusy(v.docNo); const t0 = Date.now();
+    const say = (st: string) => setNote((m) => ({ ...m, [v.docNo]: `${st} (${Math.round((Date.now() - t0) / 1000)} s)` }));
+    say("Opening PACT\u2026");
+    const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${t0}`, dryRun: false, mode: "labels", docNo: v.docNo, bill: { billNo: v.billNo || "", supplier: v.supplier, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } }, say);
+    setBusy(null);
+    setNote((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? "Labels ready: choose the label printer and press Print" : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
+  }
+
+  const all = data ? data.vouchers : [];
+  const suppliers = useMemo(() => [...new Set(all.map((v) => v.supplier))].sort(), [all]);
+  const list = useMemo(() => {
+    const ql = q.trim().toLowerCase();
+    return all.filter((v) => (!sup || v.supplier === sup) && (!ql || v.docNo.toLowerCase().includes(ql) || v.supplier.toLowerCase().includes(ql) || v.billNo.toLowerCase().includes(ql)
+      || v.lines.some((l) => l.code.toLowerCase().includes(ql) || l.name.toLowerCase().includes(ql))));
+  }, [all, q, sup]);
+  const inr = (n: number) => "\u20b9" + Math.round(n).toLocaleString("en-IN");
+  const dmy = (d: string) => (/^\d{4}-\d{2}-\d{2}/.test(d) ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : d);
+  const today = all.length ? all[0].date : "";
+  const kp: [string, string][] = [["Vouchers", String(list.length)], ["Suppliers", String(new Set(list.map((v) => v.supplier)).size)], ["Value", inr(list.reduce((a, v) => a + v.value, 0))], ["Latest day", String(list.filter((v) => v.date === today).length)]];
+  const th: React.CSSProperties = { textAlign: "left", padding: "10px 12px", fontSize: 12, color: "#475467", fontWeight: 600, borderBottom: "1px solid #eaecf0", background: "#f9fafb", position: "sticky", top: 0, zIndex: 1 };
+  const td: React.CSSProperties = { padding: "10px 12px", fontSize: 13, borderBottom: "1px solid #f2f4f7", verticalAlign: "top" };
+  return (
+    <div className="content">
+      <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
+        <h1 style={{ fontSize: 22, margin: 0, color: "#101828" }}>All bills \u00b7 Stock Inward in PACT</h1>
+        <span style={{ color: "#667085", fontSize: 13 }}>{data ? `${dmy(data.from)} to ${dmy(data.to)} \u00b7 PACT report synced ${new Date(data.synced_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : loading ? "Loading\u2026" : ""}</span>
+        <span style={{ flex: 1 }} />
+        <button className="mini" disabled={loading} onClick={load}>{loading ? "Loading\u2026" : "Reload"}</button>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 14 }}>
+        {kp.map(([k, v]) => <div key={k} style={{ background: "#fff", border: "1px solid #eaecf0", borderRadius: 12, padding: "12px 16px" }}><div style={{ fontSize: 12, color: "#667085" }}>{k}</div><div style={{ fontSize: 22, fontWeight: 700, color: "#101828" }}>{v}</div></div>)}
+      </div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search voucher, supplier, bill no or product\u2026" style={{ flex: "1 1 300px", padding: "9px 12px", border: "1px solid #d0d5dd", borderRadius: 8 }} />
+        <select value={sup} onChange={(e) => setSup(e.target.value)} style={{ padding: "9px 10px", border: "1px solid #d0d5dd", borderRadius: 8, maxWidth: 260 }}>
+          <option value="">All suppliers</option>{suppliers.map((x) => <option key={x} value={x}>{x}</option>)}
+        </select>
+        <LabelLayoutSelect />
+      </div>
+      {err && <div style={{ marginBottom: 10, padding: "8px 12px", borderRadius: 8, fontSize: 13, background: "#fef3f2", color: "#b42318" }}>{err}</div>}
+      <div style={{ background: "#fff", border: "1px solid #eaecf0", borderRadius: 12, overflow: "auto", maxHeight: "calc(100vh - 330px)" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse" }}>
+          <thead><tr><th style={th}>Voucher</th><th style={th}>Date</th><th style={th}>Supplier</th><th style={th}>Bill no</th><th style={{ ...th, textAlign: "right" }}>Items</th><th style={{ ...th, textAlign: "right" }}>Value</th><th style={th}>Labels</th></tr></thead>
+          <tbody>
+            {list.slice(0, 400).map((v) => {
+              const isOpen = open === v.docNo, n = note[v.docNo];
+              return (
+                <Fragment key={v.docNo}>
+                  <tr style={{ cursor: "pointer", background: isOpen ? "#f5faf5" : undefined }} onClick={() => setOpen(isOpen ? null : v.docNo)}>
+                    <td style={{ ...td, fontWeight: 600, color: "#1E4221", whiteSpace: "nowrap" }}>{isOpen ? "\u25be " : "\u25b8 "}{v.docNo}</td>
+                    <td style={{ ...td, whiteSpace: "nowrap" }}>{dmy(v.date)}</td>
+                    <td style={td}>{v.supplier}</td>
+                    <td style={td}>{v.billNo || <span style={{ color: "#98a2b3" }}>\u2014</span>}</td>
+                    <td style={{ ...td, textAlign: "right" }}>{v.lines.length}</td>
+                    <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap" }}>{inr(v.value)}</td>
+                    <td style={{ ...td, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                      <button className="btn btn-print" style={{ padding: "6px 12px", fontSize: 12 }} disabled={!!busy} onClick={() => print(v)} title="Opens PACT, searches this voucher and prints its labels (Actions > Barcode)"><Icon n="printer" size={13} />{busy === v.docNo ? "Printing\u2026" : "Print labels"}</button>
+                      {n && <div style={{ fontSize: 11, marginTop: 4, maxWidth: 240, whiteSpace: "normal", color: /^Not|blocked|Choose/.test(n) ? "#b42318" : /Labels ready/.test(n) ? "#067647" : "#475467" }}>{n}</div>}
+                    </td>
+                  </tr>
+                  {isOpen && <tr><td colSpan={7} style={{ padding: "2px 16px 14px", background: "#fcfdfc", borderBottom: "1px solid #eaecf0" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse" }}><tbody>
+                      {v.lines.map((l, i) => <tr key={i}><td style={{ ...td, fontSize: 12, width: 110 }}>{l.code}</td><td style={{ ...td, fontSize: 12 }}>{l.name}</td><td style={{ ...td, fontSize: 12, textAlign: "right" }}>{l.baseQty.toLocaleString("en-IN")} base qty</td><td style={{ ...td, fontSize: 12, textAlign: "right" }}>@ {l.rate}</td><td style={{ ...td, fontSize: 12, textAlign: "right" }}>{inr(l.value)}</td></tr>)}
+                    </tbody></table>
+                  </td></tr>}
+                </Fragment>
+              );
+            })}
+            {!list.length && <tr><td colSpan={7} style={{ ...td, textAlign: "center", color: "#667085", padding: 30 }}>{loading ? "Loading\u2026" : data ? "No voucher matches." : ""}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {list.length > 400 && <p style={{ color: "#667085", fontSize: 12 }}>Showing the first 400 of {list.length}. Search to narrow it down.</p>}
+    </div>
+  );
 }
