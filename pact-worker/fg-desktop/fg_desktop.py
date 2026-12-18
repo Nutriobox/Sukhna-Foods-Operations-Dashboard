@@ -3556,6 +3556,13 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                         res["queue_done"] = True
                     except Exception as e:
                         log("queue update right after Post failed (done again at the end): %r" % (e,))
+                # Owner 2026-12-18 (DASH-FG-465 / 474: another PACT user saved an FG receipt in the same minute, so
+                # the number was "one of two" and no sticker was made): AFTER the post, look at the receipts of the
+                # range with the exact line-1 read (item + lot + qty) and keep ours: its number goes on the challan
+                # at once and its PACT sticker is made. Reads and arrows only; nothing is typed or posted. Not found
+                # -> left "to confirm" for the watcher, as before.
+                if not os.path.exists(STICKER_OFF_FILE):
+                    res["confirm"] = confirm_and_sticker(w, rng, row, res, out_dir, log, on_number, on_sticker)
                 return res
         if really:
             res.update(ok=True, status="posted", saved=True, doc=res["post"]["doc"],
@@ -3666,6 +3673,43 @@ def ours_by_ocr(lines, want):
     return any(code in t for t in words) and any(lot in t for t in words)
 
 
+def confirm_and_sticker(w, rng, row, res, out_dir, log, on_number=None, on_sticker=None):
+    """See run_pact (owner 2026-12-18). Range [prefix, lo, hi] -> our receipt found by the exact line-1 read
+    from `lo` upward; sets res doc / note, calls on_number(doc), makes the PACT sticker. Returns what happened."""
+    lot = next((x[4:].split(" qty ")[0].strip() for x in WRITES if str(x).startswith("lot ")), "")
+    want = {"code": (res.get("line_before_post") or {}).get("Product Code"), "lot": lot, "qty": row.get("qty"),
+            "small": small_stickers_for(row.get("ref"), row.get("qty"), log), "exact": True}
+    if not want["code"] or not lot:
+        log("receipt number stays to confirm: item / lot of this run not known")
+        return {"ok": False, "why": "item / lot not known"}
+    found = {}
+
+    def right_number(d):
+        found["doc"] = d
+    guess = "%s%d" % (rng[0], rng[1])
+    st = pact_sticker(w, guess, out_dir, log, want=want, on_doc=right_number)
+    doc = found.get("doc") or (guess if st.get("ok") or st.get("own_checked") else None)
+    if not doc:
+        log("receipt number stays to confirm (%s): %s" % (range_text(rng), st.get("error")))
+        return {"ok": False, "why": st.get("error"), "sticker": st}
+    res.update(doc=doc, note="posted by the desktop robot as %s (number checked by item, lot and qty on the receipt)" % doc,
+               sticker=st)
+    res["post"]["doc"] = doc
+    log("receipt number confirmed on the receipt itself: %s (was one of %s)" % (doc, range_text(rng)))
+    if on_number:
+        try:
+            on_number(doc)
+        except Exception as e:
+            log("queue number update failed (the watcher confirms it later): %r" % (e,))
+    if on_sticker:
+        try:
+            res["writes"] = list(WRITES)
+            on_sticker(res)
+        except Exception as e:
+            log("early report upload failed (sent again at the end): %r" % (e,))
+    return {"ok": True, "doc": doc, "sticker_ok": bool(st.get("ok"))}
+
+
 def find_own_receipt(w, guess, want, log):
     """2026-12-16 DASH-FG-289 / 311 / 313: the number on the draft before Post is only PACT's next free number;
     when another person saves first, their receipt gets it and ours the next one. So: Previous to the
@@ -3722,10 +3766,10 @@ def find_own_receipt(w, guess, want, log):
     looked = []
     for _ in range(OWN_LOOK):
         band = grid_band(w) if FAST else None
-        if FAST and not ours_by_ocr(band, want):
+        if FAST and not want.get("exact") and not ours_by_ocr(band, want):
             log("quick receipt check: item/lot not both read on %s (%s): exact line-1 read"
                 % (cur, " | ".join(l["text"] for l in band or [])[:300]))
-        if FAST and ours_by_ocr(band, want):
+        if FAST and not want.get("exact") and ours_by_ocr(band, want):
             # owner 2026-12-16 "sticker also within 3 min": item + lot read on the form by one OCR (~1 s)
             # instead of the exact line-1 read (~25 s); not both read -> the exact read below, as before
             log("receipt %s is ours (item %s, lot %s read on the form)" % (cur, want.get("code"), want.get("lot")))
@@ -3787,6 +3831,7 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
         if not want or not want.get("lot") or not want.get("code"):
             raise Stop("no lot / item to check the receipt with")
         own = find_own_receipt(w, target, want, log)
+        out["own_checked"] = True   # the receipt on screen is ours (item / lot read): its number is right
         if own != target:
             doc = str(doc)[:-len(target)] + own
             log("our receipt is %s, not %s (another person saved first): number corrected" % (doc, target))

@@ -557,6 +557,16 @@ def explore_layout():
         return None
 
 
+def walk_direction(doc, target):
+    """Pure, tested. Receipt on screen vs the named one -> "next" (it is older), "prev" (newer or a draft
+    number past it) or "here"."""
+    try:
+        n, t = int(str(doc).strip()), int(str(target).strip())
+    except ValueError:
+        return "prev"
+    return "here" if n == t else "next" if n < t else "prev"
+
+
 def target_step(doc, target, badge):
     """Pure, tested. After a Previous press: "stop" (this is the receipt), "on" (keep pressing) or "past"."""
     if not target:
@@ -585,7 +595,33 @@ def barcode_look(w, D, out_dir, log):
     if not vno or not prev:
         raise RuntimeError("Doc No box / Previous arrow not found")
     R = w.rectangle()
-    for n in range(40 if target else 6):   # Previous: the latest saved receipt, or the named one
+    # 2026-12-18 (DASH-FG-474): the robot's kept FG tab may show an OLDER posted receipt than the one named
+    # (Explore had left it at 8942; 8949 was wanted): then go forward with PACT's Next arrow instead.
+    nxt = D.by_id(w, "btnNext", "Button")
+    cur0 = (vno.window_text() or "").strip()
+    if target and nxt and walk_direction(cur0, target) == "next":
+        for n in range(40):
+            r = nxt.rectangle()
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            time.sleep(3)
+            if D.dialogs(w):
+                raise RuntimeError("PACT asked something after Next; left open for a person")
+            head = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 140, R.left + 900, R.top + 240))
+            doc = (vno.window_text() or "").strip()
+            badge = badge_of(head)
+            out["steps"].append({"doc": doc, "badge": badge, "arrow": "Next"})
+            log("Next %d: doc %s, badge %r" % (n + 1, doc, badge))
+            d = walk_direction(doc, target)
+            if d == "here" and badge and badge != "Draft":
+                break
+            if d != "next":
+                raise RuntimeError("receipt %s not reached with Next (now at %s %s); Barcode not pressed" % (target, doc, badge))
+        else:
+            raise RuntimeError("receipt %s not reached with Next; Barcode not pressed" % target)
+        loop = 0
+    else:
+        loop = 40 if target else 6
+    for n in range(loop):   # Previous: the latest saved receipt, or the named one
         r = prev.rectangle()
         D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
         time.sleep(3)
@@ -610,7 +646,8 @@ def barcode_look(w, D, out_dir, log):
         if step == "past":
             raise RuntimeError("receipt %s not reached (now at %s %s); Barcode not pressed" % (target, doc, badge))
     else:
-        raise RuntimeError("receipt %s not reached with Previous; Barcode not pressed" % (target or "(saved)"))
+        if loop:
+            raise RuntimeError("receipt %s not reached with Previous; Barcode not pressed" % (target or "(saved)"))
     out["doc"], out["badge"] = doc, badge
     D.shot(os.path.join(out_dir, "3-receipt.jpg"), R)
     bc = next((b for b in w.descendants(control_type="Button")

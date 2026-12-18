@@ -729,6 +729,37 @@ class SmallStickers(unittest.TestCase):
         self.assertEqual(F.small_count(11, 10), 0)        # over the packs: ignored, FG Label only
         self.assertEqual(F.small_count("x", 10), 0)
         self.assertEqual(F.SMALL_LAYOUT, "Sticker_Small")
+class ConfirmAndSticker(unittest.TestCase):
+    """Owner 2026-12-18: after a number jump the robot checks the receipts itself (exact read), keeps its own."""
+    def test_stays_to_confirm_without_lot(self):
+        F.WRITES[:] = []
+        logs = []
+        r = F.confirm_and_sticker(None, ["26-27/", 8948, 8949], {"ref": "DASH-FG-1", "qty": 5}, {"line_before_post": {}}, ".", logs.append)
+        self.assertEqual(r["ok"], False)
+        self.assertTrue(any("stays to confirm" in m for m in logs))
+
+    def test_found_number_goes_on_the_challan(self):
+        F.WRITES[:] = ["lot FN0628/18122601 qty 5"]
+        calls = {}
+        saved = (F.pact_sticker, F.small_stickers_for)
+        try:
+            def fake_sticker(w, doc, out_dir, log, want=None, on_doc=None):
+                calls["guess"], calls["want"] = doc, want
+                on_doc("26-27/8949")                       # ours was the second number
+                return {"ok": True, "own_checked": True, "pages": 5}
+            F.pact_sticker, F.small_stickers_for = fake_sticker, (lambda ref, qty, log: 0)
+            res = {"line_before_post": {"Product Code": "FG0500"}, "post": {}}
+            got = []
+            r = F.confirm_and_sticker(None, ["26-27/", 8948, 8949], {"ref": "DASH-FG-474", "qty": 100}, res, ".", lambda m: None,
+                                      on_number=got.append)
+        finally:
+            F.pact_sticker, F.small_stickers_for = saved
+            F.WRITES[:] = []
+        self.assertEqual(calls["guess"], "26-27/8948")      # starts at the lowest number of the range
+        self.assertTrue(calls["want"]["exact"])               # item + lot + qty, no OCR shortcut
+        self.assertEqual(r, {"ok": True, "doc": "26-27/8949", "sticker_ok": True})
+        self.assertEqual(got, ["26-27/8949"])
+        self.assertEqual(res["doc"], "26-27/8949")
 
 
 if __name__ == "__main__":

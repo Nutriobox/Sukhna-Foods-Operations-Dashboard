@@ -124,6 +124,12 @@ class ExistingTab(unittest.TestCase):
         self.assertEqual(X.existing_tab(["Flows", "FG Receipt from Production"], X.TARGETS["fg"]), "FG Receipt from Production")
         self.assertIsNone(X.existing_tab(["Flows"], X.TARGETS["fg"]))
         self.assertIsNone(X.existing_tab([], X.TARGETS["fg"]))
+class WalkDirection(unittest.TestCase):
+    def test_walk(self):
+        self.assertEqual(X.walk_direction("8942", "8949"), "next")
+        self.assertEqual(X.walk_direction("8950", "8949"), "prev")
+        self.assertEqual(X.walk_direction("8949", "8949"), "here")
+        self.assertEqual(X.walk_direction("", "8949"), "prev")
 
 
 if __name__ == "__main__":
