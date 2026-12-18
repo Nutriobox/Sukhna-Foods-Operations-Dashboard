@@ -16,13 +16,13 @@ export const setLabelLayout = (v: string) => { try { localStorage.setItem(LAYOUT
 
 // PACT's label PDF -> one label per 50 x 50 mm page and Chrome's print box: done by /pact-labels.js
 // (shared with the Closing Stock batch report).
-async function labelsLib(): Promise<any> {
+export async function labelsLib(): Promise<any> {
   const W = window as any;
   if (W.SukhnaPactLabels) return W.SukhnaPactLabels;
   await new Promise((res, rej) => { const s = document.createElement("script"); s.src = "/pact-labels.js"; s.onload = res; s.onerror = () => rej(new Error("label printer code did not load")); document.head.appendChild(s); });
   return W.SukhnaPactLabels;
 }
-/** Opens Chrome's print box with PACT's labels laid out one per 50 x 50 mm page. Returns how many labels. */
+/** Opens Chrome's print box with PACT's labels laid out for the chosen sticker roll. Returns how many stickers. */
 export async function printLabelPdf(url: string): Promise<{ path: string; labels: number }> {
   let path = url;
   try { const u = new URL(url, location.origin); path = u.pathname.replace(/^.*?(\/PACTALLUSUREAPI\/)/, "$1") + u.search; } catch { /* keep */ }

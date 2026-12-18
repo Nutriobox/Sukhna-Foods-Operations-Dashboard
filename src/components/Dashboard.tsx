@@ -12,7 +12,7 @@ import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
 import { matchSupplier, ALL_SUPPLIERS } from "@/lib/suppliers";
-import { openPactWindow, runInPact, listInPact, LABEL_LAYOUTS, getLabelLayout, setLabelLayout } from "@/lib/pactInPage";
+import { openPactWindow, runInPact, listInPact, LABEL_LAYOUTS, getLabelLayout, setLabelLayout, labelsLib } from "@/lib/pactInPage";
 import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, type PactSiVoucher, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
 
 type SalesOrder = { id: string; name: string; at: number; sheets: { name: string; rows: (string | number | null)[][] }[] };
@@ -549,11 +549,10 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
             <div className="pbody" style={{ lineHeight: 1.7, fontSize: 14 }}>
               <p style={{ margin: "0 0 8px" }}>A web page cannot choose a printer or change printer settings, so this small setup file does it once on the PC:</p>
               <ol style={{ paddingLeft: 20, margin: "0 0 10px" }}>
-                <li><a href="/extension/sukhna-label-setup.zip" download><b>Download the setup</b></a>, open the zip and double-click <b>setup-label-printer.bat</b>. If Windows shows a blue warning, press More info → Run anyway.</li>
-                <li>Type the number of the <b>label printer</b> from the list it shows.</li>
-                <li>Press <b>Yes</b> when Windows asks for permission: it adds the paper size <b>Label 50x50mm</b>.</li>
-                <li>Answer <b>Y</b> to print labels at once with no print box (the label printer becomes the Windows default), or <b>N</b> to keep the print box.</li>
-                <li>Use the new <b>Sukhna Stock Inward</b> icon on the Desktop from then on. First time: sign in, and log in to PACT once with Remember me.</li>
+                <li><a href="/extension/sukhna-label-setup.zip" download><b>Download the setup</b></a> and open the zip. If Windows shows a blue warning on a file, press More info → Run anyway.</li>
+                <li>Double-click <b>add-label-paper.bat</b>. Type the number of the <b>label printer</b>, then the roll: <b>1</b> for 50 × 50 mm two across (paper 103 × 50 mm), <b>2</b> for 100 × 100 mm. Press <b>Yes</b> when Windows asks for permission.</li>
+                <li>Optional: double-click <b>setup-label-printer.bat</b> for a Desktop icon that prints labels at once with no print box.</li>
+                <li>In the web app press <b>Roll ⚙</b> (next to Label layout), pick the same roll, and <b>Print a test row</b>. Correct with Shift right / Shift down if needed.</li>
               </ol>
               <p style={{ margin: 0, color: "#667085" }}>Run it again any time to change the printer.</p>
             </div>
@@ -1053,7 +1052,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const took = elapsed(t0);
     if (fin.ok && fin.posted) {
       const sure = fin.docNoConfirmed !== false && !!fin.docNo;
-      const lab = fin.labels === "printed" ? " The label print box is open, set to 50 x 50 mm: choose the label printer and press Print." : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
+      const lab = fin.labels === "printed" ? " The label print box is open, set to your sticker roll: choose the label printer and press Print." : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
       setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}).${lab}` : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
       afterPosted(sure ? fin.docNo || "" : "", fin.batches);
       return;
@@ -1332,7 +1331,7 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
     const r = await runInPact(w, { jobId: `lbl-${b.id}-${t0}`, dryRun: false, mode: "labels", docNo: doc, bill: { billNo: b.invoice, items: first ? [{ code: first.pactCode }] : [] } },
       (st) => setLblMsg(`${st} (${Math.round((Date.now() - t0) / 1000)} s)`));
     setLblBusy(false);
-    if (r.ok && r.labels === "printed") { setLblMsg(`Labels ready, 50 x 50 mm: choose the label printer and press Print (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
+    if (r.ok && r.labels === "printed") { setLblMsg(`Labels ready for your sticker roll: choose the label printer and press Print (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
     else setLblMsg("Labels not printed: " + (r.error || r.labels || "PACT stopped"));
   }
   // Stickers carry the PACT batch number, so a bill must be in PACT first.
@@ -3612,7 +3611,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
     const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${s0}`, dryRun: false, mode: "labels", docNo: v.docNo, bill: { billNo: v.billNo, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } },
       (st) => setLbl((m) => ({ ...m, [v.docNo]: `${st} (${Math.round((Date.now() - s0) / 1000)} s)` })));
     setLblBusy(null);
-    setLbl((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? `Labels ready, 50 x 50 mm: choose the label printer and press Print (${Math.round((Date.now() - s0) / 1000)} s)` : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
+    setLbl((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? `Labels ready for your sticker roll: choose the label printer and press Print (${Math.round((Date.now() - s0) / 1000)} s)` : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
   }
 
   const dmyNum = (d: string) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || ""); return m ? Number(m[3] + m[2] + m[1]) : 0; };
@@ -3745,6 +3744,21 @@ function LabelLayoutSelect() {
         <option value="">Choose…</option>
         {LABEL_LAYOUTS.map((x) => <option key={x} value={x}>{x}</option>)}
       </select>
+      <StickerRollButton />
     </label>
   );
+}
+
+// Sticker roll (owner 2026-12-18): 50 x 50 mm two across, or 100 x 100 mm. One settings box for the whole
+// site (/pact-labels.js), saved in this Chrome.
+function StickerRollButton() {
+  const [txt, setTxt] = useState("");
+  useEffect(() => {
+    let live = true;
+    const read = () => labelsLib().then((L) => { if (live) setTxt(L.sheetText()); }).catch(() => {});
+    read();
+    window.addEventListener("si-label-sheet", read);
+    return () => { live = false; window.removeEventListener("si-label-sheet", read); };
+  }, []);
+  return <button type="button" className="mini" title="Sticker size, how many across, gap and fine shift; print a test row" onClick={(e) => { e.preventDefault(); labelsLib().then((L) => L.openSheetSettings()); }}>Roll: {txt || "\u2026"} \u2699</button>;
 }

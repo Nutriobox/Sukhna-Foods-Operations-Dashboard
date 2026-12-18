@@ -618,9 +618,10 @@ html[data-theme="dark"] .vrange b{color:#d8eee5}
       <button class="lite" id="btnHandheld">Sync handheld</button>
       <button class="lite" id="btnSnaps">Saved sheets</button>
       <label class="lite" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer" title="Show a Print labels button for FG Receipt (primary) and Secondary Packing vouchers"><input type="checkbox" id="lblOn" style="margin:0">Print labels</label>
-      <span id="lblCfg" hidden style="display:inline-flex;align-items:center;gap:6px;font-size:12px">
+      <span id="lblCfg" style="display:none;align-items:center;gap:6px;font-size:12px">
         FG layout <select id="lblFgrn" class="lite" style="padding:4px 6px"></select>
         Secondary layout <select id="lblSsp" class="lite" style="padding:4px 6px"></select>
+        <button class="lite" id="lblRoll" type="button" title="Sticker size, how many across, gap and fine shift; print a test row">Roll &#9881;</button>
       </span>
       <button class="btnm primary" id="btnSubmit" disabled>Submit</button>
     </div>
@@ -2086,8 +2087,11 @@ function wireLabels(){
     sel.innerHTML = t.layouts.map(function(x){ return '<option'+(x===LBL.layout[k]?" selected":"")+'>'+esc(x)+'</option>'; }).join("");
     sel.addEventListener("change", function(){ LBL.layout[k] = sel.value; lblSave(); });
   });
-  on.checked = LBL.on; cfg.hidden = !LBL.on;
-  on.addEventListener("change", function(){ LBL.on = on.checked; cfg.hidden = !LBL.on; lblSave(); if(!LBL.on) lblMsg(""); draw(true); });
+  var roll = el("lblRoll"), rollTxt = function(){ if(window.SukhnaPactLabels) roll.textContent = "Roll: " + window.SukhnaPactLabels.sheetText() + " \u2699"; };
+  rollTxt(); window.addEventListener("si-label-sheet", rollTxt);
+  roll.addEventListener("click", function(){ if(window.SukhnaPactLabels) window.SukhnaPactLabels.openSheetSettings(); });
+  on.checked = LBL.on; cfg.style.display = LBL.on ? "inline-flex" : "none";
+  on.addEventListener("change", function(){ LBL.on = on.checked; cfg.style.display = LBL.on ? "inline-flex" : "none"; lblSave(); if(!LBL.on) lblMsg(""); draw(true); });
   el("tb").addEventListener("click", function(e){
     var b = e.target.closest && e.target.closest(".lblbtn"); if(!b || LBL.busy) return;
     var doc = b.dataset.doc, k = lblType(doc), t = LBL_TYPES[k];
@@ -2101,7 +2105,7 @@ function wireLabels(){
     window.SukhnaPactLabels.runDocLabels(w, {jobId:"cs-"+t0, form:t.form, docNo:doc, expectCode:b.dataset.code, labelLayout:LBL.layout[k]}, say)
       .then(function(r){
         LBL.busy = "";
-        if(r.ok){ LBL.note[doc] = "Labels ready"; lblMsg(doc + ": " + (r.labels > 0 ? r.labels + " label" + (r.labels===1?"":"s") + " at 50 x 50 mm" : "PACT's labels") + " \u2014 the print box is open: choose the label printer and press Print."); }
+        if(r.ok){ LBL.note[doc] = "Labels ready"; lblMsg(doc + ": " + (r.labels > 0 ? r.labels + " label" + (r.labels===1?"":"s") + " for " + window.SukhnaPactLabels.sheetText() + " stickers" : "PACT's labels") + " \u2014 the print box is open: choose the label printer and press Print."); }
         else { LBL.note[doc] = "Not printed: " + r.error; lblMsg(doc + ": not printed \u2014 " + r.error, true); }
         renderBody(true);
       });
