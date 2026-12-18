@@ -3810,6 +3810,29 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
         out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"), file="fg-label.pdf", layout=PX.DEFAULT_LAYOUT)
         log("sticker: PACT FG Label PDF made, %s page(s)" % res.get("pages"))
         small = int((want or {}).get("small") or 0)
+        # Step 4 (owner 2026-12-18): when C:\pact-fg\screen-printers.json is set up, PACT also prints this
+        # challan's sticker to the driver printer of its size (Big / Small chosen on the FG page). The exact
+        # printer bytes go to the screen through the server watcher. Never stops the PDF or the post.
+        conf = PX.load_screen_printers()
+        kind = "small" if small else "big"
+        if conf.get(kind):
+            c = conf[kind]
+            out["driver"] = {"kind": kind, "printer": c["printer"], "layout": c["layout"]}
+            try:
+                nap(2.0)
+                log("sticker: Barcode on posted receipt %s (%s -> %s)" % (doc, c["layout"], c["printer"]))
+                r = bc.rectangle()
+                D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+                rd = _sticker_window_print(w, c["layout"], None, out_dir, log, printer=c["printer"], out_file=c["file"])
+                out["driver"].update(ok=True, bytes=rd.get("bytes"), prints=rd.get("prints"), file=c["file"])
+            except Exception as e:
+                out["driver"].update(ok=False, error=str(e)[:300])
+                log("driver-printer sticker NOT made (PDF and post are fine): %s" % out["driver"]["error"])
+                try:
+                    for x in list(D.dialogs(w))[::-1]:
+                        PX._close_window(x, D, log)
+                except Exception:
+                    pass
         if small:
             # Owner 2026-12-17: big + small. The FG Label is made first (it never waits on the small one); a problem
             # with the small sticker is reported on its own and the big one still prints.
@@ -3838,8 +3861,9 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
     return out
 
 
-def _sticker_window_print(w, layout, name, out_dir, log):
-    """After Barcode: wait for PACT's Print window, set `layout`, print it to PDF as `name`. Raises Stop."""
+def _sticker_window_print(w, layout, name, out_dir, log, printer=None, out_file=None):
+    """After Barcode: wait for PACT's Print window, set `layout`, then print it to PDF as `name`, or (step 4) to the
+    driver printer `printer` whose port file is `out_file`. Raises Stop."""
     import pact_explore as PX
     def print_window():
         # 2026-12-16 DASH-FG-351: PACT was busy after Barcode and its window could not be looked up for a
@@ -3854,17 +3878,18 @@ def _sticker_window_print(w, layout, name, out_dir, log):
         raise Stop("PACT's Print window (%s) did not open" % layout)
     try:
         import win32print
-        printer = win32print.GetDefaultPrinter()
+        default_printer = win32print.GetDefaultPrinter()
     except Exception:
-        printer = PX.PDF_PRINTER   # the Windows Print window is checked again before OK
-    if printer != PX.PDF_PRINTER:
+        default_printer = PX.PDF_PRINTER   # the Windows Print window is checked again before OK
+    if default_printer != PX.PDF_PRINTER:
         PX._close_window(lay, D, log)
-        raise Stop("default printer is %r, not %s: no sticker made" % (printer, PX.PDF_PRINTER))
+        raise Stop("default printer is %r, not %s: no sticker made" % (default_printer, PX.PDF_PRINTER))
     why = PX.choose_layout(lay, layout, D, log)
     if why:
         PX._close_window(lay, D, log)
         raise Stop(why)
-    res = PX.print_to_pdf(w, lay, D, out_dir, log, name=name)
+    res = (PX.print_to_driver(w, lay, D, out_dir, log, printer, out_file) if printer
+           else PX.print_to_pdf(w, lay, D, out_dir, log, name=name))
     if res.get("error"):
         raise Stop(res["error"])
     return res

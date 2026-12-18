@@ -1,0 +1,14 @@
+{
+  "screen": "lenovo-laptop",
+  "area": "test (stands in for a wall screen)",
+  "printers": {
+    "FG": "Printer A"
+  },
+  "printer_names": {
+    "Printer A": "TSC TE244"
+  },
+  "note": "FG test only. Secondary, WIP slip and Stock Inward are added when the wall screens are set up.",
+  "ip": "192.168.1.171",
+  "windows_user": "lenovo",
+  "folder": "C:\\pact-screen-print\\fg-test"
+}

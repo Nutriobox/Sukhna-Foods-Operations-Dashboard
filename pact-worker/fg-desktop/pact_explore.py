@@ -400,6 +400,117 @@ def print_to_pdf(w, lay, D, out_dir, log, name="fg-label.pdf"):
     return res
 
 
+# ---- Step 4 of the screen sticker plan (owner 2026-12-18 "yes build step 4 first"): PACT prints the sticker to a
+# DRIVER printer whose port is a file (TE244-FG-BIG / TE244-FG-SMALL on the box), so the file holds the exact
+# bytes PACT would send to a TSC TE244. The server's screen_out_watch.py sends that file to the screen.
+SCREEN_PRINTERS = r"C:\pact-fg\screen-printers.json"   # missing = step 4 off (nothing changes)
+
+
+def screen_printers_conf(d):
+    """Pure, tested. screen-printers.json -> {"big": {printer, layout, file}, "small": {...}} with only complete,
+    known entries, or {} . A layout must be one of PACT's; the file must be a .prn path."""
+    out = {}
+    for kind in ("big", "small"):
+        e = (d or {}).get(kind) if isinstance(d, dict) else None
+        if not isinstance(e, dict):
+            continue
+        p, l, f = str(e.get("printer") or "").strip(), str(e.get("layout") or "").strip(), str(e.get("file") or "").strip()
+        if p and l in LAYOUTS and f.lower().endswith(".prn"):
+            out[kind] = {"printer": p, "layout": l, "file": f}
+    return out
+
+
+def load_screen_printers(path=SCREEN_PRINTERS):
+    try:
+        return screen_printers_conf(json.load(open(path, encoding="utf-8")))
+    except Exception:
+        return {}
+
+
+def printer_shown(text, printer):
+    """Pure, tested. The Windows Print window's printer box text shows exactly this printer (case ignored)."""
+    return str(text or "").strip().lower() == str(printer or "").strip().lower()
+
+
+def tspl_prints(data):
+    """Pure, tested. Number of TSPL PRINT commands (one per sticker PACT printed) in a driver file."""
+    return len(re.findall(rb"(?:^|\n)PRINT\s+\d", data or b""))
+
+
+def file_sig(path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
+    """PACT Print window -> OK -> Windows Print window: pick `printer` (checked: the box must then show it, else
+    Cancel and nothing printed) -> OK -> wait until the printer's port file `out_file` has been written again.
+    The default printer (Microsoft Print to PDF) is not changed."""
+    res = {"printer": printer}
+    btns, names = _buttons(lay)
+    i = ok_choice(names)
+    if i is None:
+        res["error"] = "OK button not found in the Print window"
+        return res
+    before_win = set(_top_windows())
+    before = file_sig(out_file)
+    _press(btns[i], D)
+
+    def print_dialog():
+        for x in list(D.dialogs(w)) + [x for h, x in _top_windows().items() if h not in before_win]:
+            try:
+                if any(c.element_info.automation_id == "1139" for c in x.descendants(control_type="ComboBox")):
+                    return x
+            except Exception:
+                pass
+        return None
+    pd = D.wait_until(print_dialog, 60, 1.0)
+    if pd is None:
+        res["error"] = "the Windows Print window (printer choice) did not open"
+        return res
+    try:
+        combo = pd.child_window(auto_id="1139", control_type="ComboBox")
+        if not printer_shown(combo.selected_text(), printer):
+            combo.select(printer)
+            time.sleep(1.0)
+        shown = combo.selected_text()
+    except Exception as e:
+        shown = "not read (%s)" % type(e).__name__
+    if not printer_shown(shown, printer):
+        res["error"] = "Windows Print window shows printer %r, not %s: closed with Cancel, nothing printed" % (shown, printer)
+        _close_window(pd, D, log)
+        return res
+    pb, pn = _buttons(pd)
+    j = next((k for k, (n, h) in enumerate(pn) if n.strip().lower() == "ok"), None)
+    if j is None:
+        res["error"] = "OK not found in the Windows Print window"
+        _close_window(pd, D, log)
+        return res
+    log("Windows Print window: printer %s chosen and checked; OK pressed" % printer)
+    _press(pb[j], D)
+
+    def written():
+        s = file_sig(out_file)
+        return s if s and s != before and s[1] > 0 else None
+    s1 = D.wait_until(written, timeout, 1.0)
+    if not s1:
+        res["error"] = "%s was not written within %d s (printer port not this file?)" % (out_file, timeout)
+        return res
+    for _ in range(30):   # the spooler may still be writing: wait until size and time stop changing
+        time.sleep(2)
+        s2 = file_sig(out_file)
+        if s2 == s1:
+            break
+        s1 = s2
+    data = open(out_file, "rb").read()
+    res.update({"file": out_file, "bytes": len(data), "prints": tspl_prints(data)})
+    log("PACT sticker printed to %s: %d bytes, %d sticker print(s)" % (printer, len(data), res["prints"]))
+    return res
+
+
 def explore_target():
     """Owner 2026-12-11 "give one Apni Mandi": the receipt to look at can be named in the private bucket,
     _robot/fg/explore-target.json {"doc": "8582"}; none = the latest saved receipt."""
@@ -410,6 +521,20 @@ def explore_target():
         d = json.loads(urllib.request.urlopen(req, timeout=20).read())
         doc = str(d.get("doc") or "").strip()
         return doc if re.fullmatch(r"\d{1,7}", doc) else None
+    except Exception:
+        return None
+
+
+def explore_driver():
+    """Step 4 test without posting: explore-target.json may name a driver printer and its port file,
+    {"doc": "8895", "layout": "Sticker_Small", "printer": "TE244-FG-SMALL", "file": "C:\\...\\fg-sticker.prn"}."""
+    try:
+        import jobs_sync as js
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/explore-target.json" % (js.SB_URL, BUCKET),
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+        d = json.loads(urllib.request.urlopen(req, timeout=20).read())
+        p, f = str(d.get("printer") or "").strip(), str(d.get("file") or "").strip()
+        return (p, f) if p and f.lower().endswith(".prn") else None
     except Exception:
         return None
 
@@ -514,7 +639,10 @@ def barcode_look(w, D, out_dir, log):
         if why:
             out["layout_error"] = why
             lay = None          # nothing printed; the windows are closed below
-    if lay is not None and out.get("default_printer") == PDF_PRINTER:
+    drv = explore_driver() if lay is not None else None
+    if drv and out.get("default_printer") == PDF_PRINTER:
+        out["driver"] = print_to_driver(w, lay, D, out_dir, log, drv[0], drv[1])
+    elif lay is not None and out.get("default_printer") == PDF_PRINTER:
         out["pdf"] = print_to_pdf(w, lay, D, out_dir, log)
     elif lay is not None:
         log("default printer is %r, not %r: OK not pressed" % (out.get("default_printer"), PDF_PRINTER))

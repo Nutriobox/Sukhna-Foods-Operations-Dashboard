@@ -99,6 +99,26 @@ class StickerLayout(unittest.TestCase):
         self.assertIn("not Sticker_Small", why)
         self.assertEqual(len(st["keys"]), 2)
         self.assertIn("unknown", X.choose_layout(lay, "Big Label", D, lambda m: None))
+class DriverPrint(unittest.TestCase):
+    """Step 4 (owner 2026-12-18): PACT prints the sticker to a driver printer whose port is a file."""
+    def test_conf(self):
+        good = {"big": {"printer": "TE244-FG-BIG", "layout": "FG Label", "file": r"C:\pact-screen-print\out\TE244-FG-BIG\fg-sticker.prn"},
+                "small": {"printer": "TE244-FG-SMALL", "layout": "Sticker_Small", "file": r"C:\x\fg-sticker.prn"}}
+        self.assertEqual(set(X.screen_printers_conf(good)), {"big", "small"})
+        self.assertEqual(X.screen_printers_conf({"big": dict(good["big"], layout="Big Label")}), {})     # not a PACT layout
+        self.assertEqual(X.screen_printers_conf({"big": dict(good["big"], file="C:\\x.pdf")}), {})
+        self.assertEqual(X.screen_printers_conf({"big": dict(good["big"], printer="")}), {})
+        self.assertEqual(X.screen_printers_conf(None), {})
+        self.assertEqual(X.screen_printers_conf([1, 2]), {})
+        self.assertEqual(X.load_screen_printers(r"C:\no\such\file.json"), {})                      # missing = off
+
+    def test_printer_shown_and_prints(self):
+        self.assertTrue(X.printer_shown(" te244-fg-big ", "TE244-FG-BIG"))
+        self.assertFalse(X.printer_shown("TE244-FG", "TE244-FG-BIG"))
+        self.assertFalse(X.printer_shown("Microsoft Print to PDF", "TE244-FG-BIG"))
+        self.assertEqual(X.tspl_prints(b"SIZE 1\r\nCLS\r\nPRINT 1,1\r\nCLS\r\nPRINT 1,1\r\n"), 2)
+        self.assertEqual(X.tspl_prints(b"PRINT 1,3\r\n"), 1)
+        self.assertEqual(X.tspl_prints(b"no print here"), 0)
 
 
 if __name__ == "__main__":
