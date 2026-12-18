@@ -119,6 +119,11 @@ class DriverPrint(unittest.TestCase):
         self.assertEqual(X.tspl_prints(b"SIZE 1\r\nCLS\r\nPRINT 1,1\r\nCLS\r\nPRINT 1,1\r\n"), 2)
         self.assertEqual(X.tspl_prints(b"PRINT 1,3\r\n"), 1)
         self.assertEqual(X.tspl_prints(b"no print here"), 0)
+class ExistingTab(unittest.TestCase):
+    def test_existing_tab(self):
+        self.assertEqual(X.existing_tab(["Flows", "FG Receipt from Production"], X.TARGETS["fg"]), "FG Receipt from Production")
+        self.assertIsNone(X.existing_tab(["Flows"], X.TARGETS["fg"]))
+        self.assertIsNone(X.existing_tab([], X.TARGETS["fg"]))
 
 
 if __name__ == "__main__":

@@ -143,6 +143,11 @@ def badge_of(ocr_text):
 BUCKET = "fg-robot"
 
 
+def existing_tab(open_titles, patterns):
+    """Pure, tested. The already-open screen tab matching the target, else None."""
+    return pick_target([t for t in open_titles if t], patterns)
+
+
 def pick_target(names, patterns):
     """Pure, tested. Menu item names -> the first name matching the first pattern that matches any."""
     for p in patterns:
@@ -728,21 +733,38 @@ def main():
         if D.dialogs(w):
             raise RuntimeError("a PACT pop-up is already open; nothing explored")
         report["open_tabs_before"] = [tt for _, tt, _ in D.screen_tabs(w)]
-        rmap = ribbon_map(w, D, log, time.time() + 300)
+        # 2026-12-18 (DASH-FG-465 sticker): the FG robot keeps its FG Receipt tab open for the next challan; opening
+        # the screen again from the ribbon then makes no new tab ("did not open"). Use the open tab, skip the ribbon
+        # walk, and leave the tab open as found.
+        open_tab = existing_tab(report["open_tabs_before"], TARGETS[a.module]) if a.module == "fg" else None
+        if open_tab:
+            t_item = next(t for t, tt, _ in D.screen_tabs(w) if tt == open_tab)
+            try:
+                t_item.select()
+            except Exception:
+                t_item.click_input()
+            time.sleep(2)
+            log("%r is already open (the robot keeps it): using it, no ribbon walk" % open_tab)
+            report.update(target=open_tab, opened_from="already open", form_title=open_tab)
+            tab = open_tab
+        else:
+            tab = None
+        rmap = ribbon_map(w, D, log, time.time() + 300) if not tab else []
         report["ribbon"] = rmap
-        names = [i for e in rmap for items in (e.get("menus") or {}).values() for i in items] + \
-                [b["label"] for e in rmap for b in e.get("buttons") or []]
-        target = pick_target(names, TARGETS[a.module])
-        report["target"] = target
-        if not target:
-            raise RuntimeError("no menu item matches %s; see the ribbon map" % TARGETS[a.module])
-        where = open_from_ribbon(w, D, rmap, target, log)
-        report["opened_from"] = where
-        before = set(report["open_tabs_before"])
-        tab = D.wait_until(lambda: next((tt for _, tt, sel in D.screen_tabs(w) if sel and tt not in before), None), 30)
         if not tab:
-            raise RuntimeError("the %r screen did not open" % target)
-        report["form_title"] = tab
+            names = [i for e in rmap for items in (e.get("menus") or {}).values() for i in items] + \
+                    [b["label"] for e in rmap for b in e.get("buttons") or []]
+            target = pick_target(names, TARGETS[a.module])
+            report["target"] = target
+            if not target:
+                raise RuntimeError("no menu item matches %s; see the ribbon map" % TARGETS[a.module])
+            where = open_from_ribbon(w, D, rmap, target, log)
+            report["opened_from"] = where
+            before = set(report["open_tabs_before"])
+            tab = D.wait_until(lambda: next((tt for _, tt, sel in D.screen_tabs(w) if sel and tt not in before), None), 30)
+            if not tab:
+                raise RuntimeError("the %r screen did not open" % target)
+            report["form_title"] = tab
         time.sleep(3)
         R = w.rectangle()
         D.shot(os.path.join(out_dir, "1-form.jpg"), R)
@@ -760,7 +782,7 @@ def main():
             except Exception as e:
                 report["barcode"] = {"error": "%s: %s" % (type(e).__name__, e)}
                 log("barcode look stopped: %s" % report["barcode"]["error"])
-        why = close_tab(w, D, tab, out_dir, log)
+        why = None if open_tab else close_tab(w, D, tab, out_dir, log)   # the robot's own tab stays open
         D.shot(os.path.join(out_dir, "2-end.jpg"), w.rectangle())
         if why:
             report["error"] = why
