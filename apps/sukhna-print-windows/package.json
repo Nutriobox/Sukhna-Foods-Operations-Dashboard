@@ -1,7 +1,7 @@
 {
   "name": "sukhna-print",
   "productName": "Sukhna Print",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Sukhna screen app for Windows: opens the FG page and prints this device's PACT stickers on its own printer (owner 2026-12-18, phase 1).",
   "main": "main.js",
   "private": true,

@@ -52,12 +52,22 @@ function windowsPrinters() {
   return new Promise((resolve) => execFile('powershell.exe', ['-NoProfile', '-Command', ps], { timeout: 30000, windowsHide: true },
     (err, out) => resolve(err ? [] : L.parsePrinters(out))));
 }
+// The RAW print script travels inside the app and is written to the app's own folder at start (1.0.1: inside the
+// one-file exe the separate raw-print.ps1 was not found on the Lenovo, 2026-12-18).
+const RAW_PRINT_PS1 = "# Sends a file to a Windows printer as RAW data (TSPL for the TSC label printer). Prints \"OK <bytes>\".\nparam([Parameter(Mandatory)][string]$Printer, [Parameter(Mandatory)][string]$File)\n$ErrorActionPreference = 'Stop'\nAdd-Type -TypeDefinition @\"\nusing System; using System.Runtime.InteropServices;\npublic static class RawPrint {\n  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public class DOCINFO { public string pDocName; public string pOutputFile; public string pDataType; }\n  [DllImport(\"winspool.drv\", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool OpenPrinter(string n, out IntPtr h, IntPtr d);\n  [DllImport(\"winspool.drv\", SetLastError=true)] public static extern bool ClosePrinter(IntPtr h);\n  [DllImport(\"winspool.drv\", CharSet=CharSet.Unicode, SetLastError=true)] public static extern int StartDocPrinter(IntPtr h, int l, DOCINFO di);\n  [DllImport(\"winspool.drv\", SetLastError=true)] public static extern bool EndDocPrinter(IntPtr h);\n  [DllImport(\"winspool.drv\", SetLastError=true)] public static extern bool StartPagePrinter(IntPtr h);\n  [DllImport(\"winspool.drv\", SetLastError=true)] public static extern bool EndPagePrinter(IntPtr h);\n  [DllImport(\"winspool.drv\", SetLastError=true)] public static extern bool WritePrinter(IntPtr h, byte[] b, int n, out int w);\n  public static int Send(string printer, byte[] data) {\n    IntPtr h; if (!OpenPrinter(printer, out h, IntPtr.Zero)) throw new Exception(\"printer not found: \" + printer);\n    try {\n      var di = new DOCINFO { pDocName = \"FG print\", pDataType = \"RAW\" };\n      int job = StartDocPrinter(h, 1, di);\n      if (job == 0) throw new Exception(\"StartDocPrinter failed \" + Marshal.GetLastWin32Error());\n      StartPagePrinter(h); int w; bool ok = WritePrinter(h, data, data.Length, out w); EndPagePrinter(h); EndDocPrinter(h);\n      if (!ok || w != data.Length) throw new Exception(\"WritePrinter failed \" + Marshal.GetLastWin32Error());\n      return job;\n    } finally { ClosePrinter(h); }\n  }\n}\n\"@\n$bytes = [System.IO.File]::ReadAllBytes($File)\n$job = [RawPrint]::Send($Printer, $bytes)\n# 2026-12-11: the TSC dropped off USB (\"Unknown USB Device\") and Windows only queued the labels, yet\n# they were reported printed. A label counts as printed only when the printer takes the job from the\n# queue; otherwise the job is removed (so it cannot print twice later) and the reason is given.\n$end = (Get-Date).AddSeconds(25)\nwhile ((Get-Date) -lt $end) {\n  $j = Get-PrintJob -PrinterName $Printer -ID $job -ErrorAction SilentlyContinue\n  if (-not $j) { \"OK $($bytes.Length)\"; exit 0 }\n  if ([string]$j.JobStatus -match 'Error|Offline|PaperOut|UserIntervention') { break }\n  Start-Sleep -Milliseconds 700\n}\n$st = [string]$j.JobStatus\nRemove-PrintJob -PrinterName $Printer -ID $job -ErrorAction SilentlyContinue\n$usb = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'Unknown USB Device' -and $_.Status -ne 'OK' }\nif ($usb) { \"ERR the printer is not connected (Windows shows 'Unknown USB Device'): switch it off, re-plug the USB cable, switch it on\"; exit 1 }\n\"ERR the printer did not take the job in 25 s (status '$st'): is it switched on, connected and loaded with labels or paper?\"; exit 1\n";
+function ps1Path() {
+  const f = path.join(app.getPath('userData'), 'raw-print.ps1');
+  try { if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== RAW_PRINT_PS1) fs.writeFileSync(f, RAW_PRINT_PS1); } catch (e) { log('raw-print.ps1 not written: ' + e.message); }
+  return f;
+}
 function rawPrint(printer, file) {
-  const ps1 = app.isPackaged ? path.join(process.resourcesPath, 'raw-print.ps1') : path.join(__dirname, 'raw-print.ps1');
-  return new Promise((resolve) => execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-Printer', printer, '-File', file],
+  const ps1 = ps1Path();
+  return new Promise((resolve) => execFile('powershell.exe', ['-NoProfile', '-NoLogo', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-Printer', printer, '-File', file],
     { timeout: 90000, windowsHide: true }, (err, out, errOut) => {
       const msg = String(out || '').trim();
-      resolve(/^OK/.test(msg) ? { ok: true } : { ok: false, error: msg.replace(/^ERR /, '') || String(errOut || (err && err.message) || 'print failed').trim().split('\n')[0] });
+      if (/^OK/.test(msg)) return resolve({ ok: true });
+      const why = (msg.replace(/^ERR /, '') + ' ' + String(errOut || '')).replace(/\s+/g, ' ').trim() || (err && err.message) || 'print failed';
+      resolve({ ok: false, error: why.slice(0, 280) });
     }));
 }
 
