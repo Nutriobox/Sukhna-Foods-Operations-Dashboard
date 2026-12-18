@@ -50,6 +50,9 @@ export async function GET(req: Request) {
       // a job handed out but never reported for 3 minutes failed (never printed twice by itself)
       await sb(`${TABLE}?status=eq.processing&job->>kind=eq.raw&started_at=lt.${encodeURIComponent(new Date(Date.now() - 180000).toISOString())}`, {
         method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", note: "the print program did not report back: check the printer, then print again", finished_at: now, updated_at: now }) });
+      // labels nobody picked up for 10 minutes are dropped: an old request must never print by itself later
+      await sb(`${TABLE}?status=eq.pending&job->>kind=eq.raw&created_at=lt.${encodeURIComponent(new Date(Date.now() - 600000).toISOString())}`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "failed", note: "not printed: the print program was not running; print again", finished_at: now, updated_at: now }) });
       const r = await sb(`${TABLE}?select=id&status=eq.pending&job->>kind=eq.raw&order=id.asc&limit=5`);
       if (!r.ok) return json({ ok: false, error: "unavailable" });
       const jobs = [];
