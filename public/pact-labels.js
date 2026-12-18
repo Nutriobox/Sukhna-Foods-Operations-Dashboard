@@ -107,8 +107,10 @@
   };
   var SHEET_DEFAULTS = SHEET_PRESETS["50x50x2"];
   function labelSheet() {
-    var saved = {};
-    try { saved = JSON.parse(localStorage.getItem(SHEET_KEY) || "{}") || {}; } catch (e) { /* defaults */ }
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem(SHEET_KEY) || "null"); } catch (e) { /* defaults */ }
+    if (!saved && SERVER.si && SERVER.si.sheet) saved = SERVER.si.sheet;     /* the roll saved for every screen */
+    saved = saved || {};
     var s = {};
     Object.keys(SHEET_DEFAULTS).forEach(function (k) { var v = Number(saved[k]); s[k] = saved[k] != null && saved[k] !== "" && isFinite(v) ? v : SHEET_DEFAULTS[k]; });
     s.across = Math.min(4, Math.max(1, Math.round(s.across)));
@@ -197,10 +199,43 @@
    * /api/si-print, and the office print program passes them to the bridge. Per device (localStorage):
    *   si-print-via = { mode: "box" | "bridge", ip }      box = this device's own print box (PCs) */
   var VIA_KEY = "si-print-via", DOTS = 8;
+  /* Owner 2026-12-18 "same as the FG print label setting": the Android screens run the Sukhna Print app, like for
+   * FG stickers. A page opened inside that app knows its screen (localStorage "sukhna_device_v1", set by the app);
+   * other browsers use the screen saved for everyone in Roll settings (server: _print/si-settings.json).
+   * Modes: device = that screen's app prints it (default when a screen is known), box = this computer's print box,
+   * bridge = through the office print program. A choice made on one browser wins on that browser. */
+  var SERVER = { loaded: false, si: { device_id: "", sheet: null }, devices: [], ip: "" };
+  function loadServer() {
+    if (SERVER.loading) return SERVER.loading;
+    SERVER.loading = fetch("/api/si-print?settings=1", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.ok) { SERVER.si = d.si || SERVER.si; SERVER.devices = d.devices || []; SERVER.ip = d.ip || ""; }
+      SERVER.loaded = true;
+      try { window.dispatchEvent(new Event("si-label-sheet")); } catch (e) { /* ignore */ }
+      return SERVER;
+    }).catch(function () { SERVER.loaded = true; return SERVER; });
+    return SERVER.loading;
+  }
+  function appDevice() { try { var d = JSON.parse(localStorage.getItem("sukhna_device_v1") || "null"); return d && d.id ? d : null; } catch (e) { return null; } }
   function printVia() {
     var v = {}; try { v = JSON.parse(localStorage.getItem(VIA_KEY) || "{}") || {}; } catch (e) { /* default */ }
-    return { mode: v.mode === "bridge" ? "bridge" : "box", ip: typeof v.ip === "string" ? v.ip : "" };
+    var app = appDevice();
+    var dev = (typeof v.device === "string" && v.device) || (app && app.id) || SERVER.si.device_id || "";
+    var mode = v.mode === "bridge" || v.mode === "box" || v.mode === "device" ? v.mode : (dev ? "device" : "box");
+    return { mode: mode, ip: typeof v.ip === "string" && v.ip ? v.ip : SERVER.ip, device: dev, inApp: !!app };
   }
+  function deviceName(id) { var d = SERVER.devices.filter(function (x) { return x.id === id; })[0]; return d ? d.name : (appDevice() && appDevice().id === id ? appDevice().name || "this screen" : "screen"); }
+  function authHeader() {
+    try { for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (/^sb-.+-auth-token$/.test(k)) { var j = JSON.parse(localStorage.getItem(k) || "null"); var t = j && (j.access_token || (j.currentSession && j.currentSession.access_token)); if (t) return { authorization: "Bearer " + t }; } } } catch (e) { /* none */ }
+    return {};
+  }
+  function saveServer(patch) {
+    var si = { device_id: SERVER.si.device_id, sheet: SERVER.si.sheet };
+    Object.keys(patch).forEach(function (k) { si[k] = patch[k]; });
+    SERVER.si = si;
+    return fetch("/api/si-print", { method: "POST", headers: Object.assign({ "content-type": "application/json" }, authHeader()), body: JSON.stringify({ action: "si-settings", si: si }) })
+      .then(function (r) { return r.json(); }).catch(function () { return { ok: false, error: "not reachable" }; });
+  }
+  loadServer();
   function savePrintVia(patch) {
     var v = printVia(); Object.keys(patch || {}).forEach(function (k) { v[k] = patch[k]; });
     try { localStorage.setItem(VIA_KEY, JSON.stringify(v)); } catch (e) { /* ignore */ }
@@ -229,6 +264,48 @@
     return out;
   }
   function b64(bytes) { var t = "", n = 0x8000; for (var i = 0; i < bytes.length; i += n) t += String.fromCharCode.apply(null, bytes.subarray(i, i + n)); return btoa(t); }
+  /* Builds the printer bytes for all rows (one job, at most ~2.6 MB; more rows = several jobs). */
+  async function rowsToJobs(images, onStep) {
+    var s = labelSheet(), rows = [], jobs = [];
+    for (var i = 0; i < images.length; i += s.across) rows.push(images.slice(i, i + s.across));
+    var per = Math.max(1, Math.floor(2600000 / (Math.ceil(paperOf(s).w) * Math.round(s.h * DOTS) + 200)));
+    for (var a = 0; a < rows.length; a += per) {
+      var part = rows.slice(a, a + per), chunks = [], total = 0;
+      for (var r = 0; r < part.length; r++) { var t = await rowTspl(part[r], s); chunks.push(t); total += t.length; }
+      var all = new Uint8Array(total), o = 0; chunks.forEach(function (ch) { all.set(ch, o); o += ch.length; });
+      jobs.push({ rows: part.length, first: a + 1, last: Math.min(rows.length, a + per), total: rows.length, bytes: all });
+    }
+    return jobs;
+  }
+  /* Sends label pictures to a screen's Sukhna Print app (like FG stickers). Resolves { ok, error }. */
+  async function printOnDevice(images, ref, onStep) {
+    await loadServer();
+    var via = printVia(), s = labelSheet();
+    if (!via.device) return { ok: false, error: "no screen chosen for labels (Roll settings)" };
+    var name = deviceName(via.device), ids = [];
+    var jobs = await rowsToJobs(images, onStep);
+    for (var j = 0; j < jobs.length; j++) {
+      if (onStep) onStep("Sending rows " + jobs[j].first + " to " + jobs[j].last + " of " + jobs[j].total + " to " + name + "\u2026");
+      var d;
+      try { d = await (await fetch("/api/si-print", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "device", device_id: via.device, ref: ref || "labels", rows: jobs[j].rows, size: s.w > 60 ? "big" : "small", b64: b64(jobs[j].bytes) }) })).json(); }
+      catch (e) { return { ok: false, error: "the labels did not reach the dashboard (internet?)" }; }
+      if (!d || !d.ok) return { ok: false, error: d && d.error === "screen_not_paired" ? "the screen chosen for labels is no longer paired (Roll settings)" : "the dashboard did not take the labels (" + ((d && d.error) || "error") + ")" };
+      ids.push(d.id);
+    }
+    var t0 = Date.now(), left = ids.slice();
+    while (left.length && Date.now() - t0 < 120000) {
+      await sleep(2000);
+      if (onStep) onStep("Printing on " + name + "\u2026");
+      for (var q = left.length - 1; q >= 0; q--) {
+        var st = null; try { st = await (await fetch("/api/si-print?req=" + left[q], { cache: "no-store" })).json(); } catch (e) { continue; }
+        if (st && st.status === "printed") left.splice(q, 1);
+        else if (st && st.status === "failed") return { ok: false, error: name + ": " + (st.note || "did not print") };
+      }
+    }
+    if (left.length) return { ok: false, error: name + " did not print within 2 minutes (is its Sukhna Print app open and online?)" };
+    return { ok: true, device: name };
+  }
+
   /* Sends label pictures to the bridge through the office print program. Resolves { ok, error }. */
   async function printOnBridge(images, ref, onStep) {
     var s = labelSheet(), via = printVia();
@@ -267,7 +344,8 @@
   async function printPdfEx(url, ref, onStep) {
     var path = url;
     try { var u = new URL(url, location.origin); path = u.pathname.replace(/^.*?(\/PACTALLUSUREAPI\/)/, "$1") + u.search; } catch (e) { /* keep */ }
-    var bridge = printVia().mode === "bridge", images;
+    await loadServer();
+    var viaMode = printVia().mode, bridge = viaMode === "bridge" || viaMode === "device", images;
     try { images = await readPactLabels(await (await fetch(path, { cache: "no-store" })).arrayBuffer()); }
     catch (e) {
       if (bridge) return { labels: -1, via: "bridge", error: "PACT's label file could not be read on this device" };
@@ -275,8 +353,8 @@
     }
     if (!images.length) return { labels: 0, via: bridge ? "bridge" : "box" };
     if (bridge) {
-      var r = await printOnBridge(images, ref, onStep);
-      return { labels: images.length, via: "bridge", error: r.ok ? "" : r.error };
+      var r = viaMode === "device" ? await printOnDevice(images, ref, onStep) : await printOnBridge(images, ref, onStep);
+      return { labels: images.length, via: "bridge", device: r.device || "", error: r.ok ? "" : r.error };
     }
     printFrame(labelsHtml(images), null);
     return { labels: images.length, via: "box" };
@@ -309,6 +387,7 @@
       g.fillText("Sticker " + (i + 1), c.width / 2, c.height / 2 - 60); g.font = "34px Arial"; g.fillText(s.w + " x " + s.h + " mm", c.width / 2, c.height / 2 + 80);
       imgs.push(c.toDataURL("image/png"));
     }
+    if (printVia().mode === "device") return printOnDevice(imgs, "TEST ROW");
     if (printVia().mode === "bridge") return printOnBridge(imgs, "TEST ROW");
     printFrame(labelsHtml(imgs, s), null);
     return Promise.resolve({ ok: true });
@@ -328,12 +407,13 @@
       '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">' +
       F.map(function (f) { return '<label style="font-size:12px;color:#667085">' + f[1] + (f[0] === "across" ? "" : " (mm)") + '<input type="number" data-k="' + f[0] + '" step="' + f[3] + '"' + (f[2] != null ? ' min="' + f[2] + '"' : "") + ' style="display:block;width:100%;box-sizing:border-box;margin-top:3px;padding:7px 8px;border:1px solid #d0d5dd;border-radius:7px;font:inherit;color:#101828"></label>'; }).join("") + "</div>" +
       '<p data-a="paper" style="margin:12px 0 4px;font-weight:600"></p>' +
-      '<div style="border:1px solid #eaecf0;border-radius:8px;padding:10px 12px;margin:8px 0"><b>Print through</b>' +
-      '<label style="display:block;margin-top:6px"><input type="radio" name="si-via" value="box"> This device\u2019s print box (PC with the label printer)</label>' +
-      '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="bridge"> USB print bridge (Android screens): address <input data-a="ip" placeholder="192.168.1.119" style="width:140px;padding:5px 7px;border:1px solid #d0d5dd;border-radius:7px;font:inherit"></label>' +
+      '<div style="border:1px solid #eaecf0;border-radius:8px;padding:10px 12px;margin:8px 0"><b>Print on</b>' +
+      '<label style="display:block;margin-top:6px"><input type="radio" name="si-via" value="device"> Screen with the Sukhna Print app (like FG stickers): <select data-a="dev" style="padding:5px 7px;border:1px solid #d0d5dd;border-radius:7px;font:inherit;max-width:230px"></select></label>' +
+      '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="box"> This computer\u2019s print box</label>' +
+      '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="bridge"> Office print program to bridge address <input data-a="ip" placeholder="192.168.1.179" style="width:130px;padding:5px 7px;border:1px solid #d0d5dd;border-radius:7px;font:inherit"></label>' +
       '<small data-a="vianote" style="color:#667085;display:block;margin-top:4px"></small></div>' +
       '<ul style="margin:4px 0 12px;padding-left:18px;color:#667085;font-size:13px"><li>In the print box: the <b>label printer</b>, Margins <b>None</b>, Scale <b>100</b>, no headers and footers.</li><li>The printer\u2019s paper size must be the paper shown above, Portrait, no rotation (Label printer setup adds it).</li><li>If the print sits a little off the sticker, correct it with Shift right / Shift down.</li></ul>' +
-      '<div style="display:flex;gap:8px;justify-content:flex-end"><button data-a="test" style="padding:9px 14px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer">Print a test row</button><button data-a="ok" style="padding:9px 16px;border:0;border-radius:8px;background:#1E4221;color:#fff;font-weight:600;cursor:pointer">Done</button></div></div>';
+      '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button data-a="saveall" style="padding:9px 14px;border:1px solid #1E4221;color:#1E4221;border-radius:8px;background:#fff;cursor:pointer" title="Roll and screen become the default on every computer and screen">Save for all screens</button><button data-a="test" style="padding:9px 14px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer">Print a test row</button><button data-a="ok" style="padding:9px 16px;border:0;border-radius:8px;background:#1E4221;color:#fff;font-weight:600;cursor:pointer">Done</button></div></div>';
     document.body.appendChild(wrap);
     var fill = function () {
       var s = labelSheet(), p = paperOf(s);
@@ -342,21 +422,36 @@
       wrap.querySelectorAll("button[data-p]").forEach(function (b) { var q = SHEET_PRESETS[b.dataset.p]; var on = q.across === s.across && q.w === s.w && q.h === s.h; b.style.borderColor = on ? "#1E4221" : "#d0d5dd"; b.style.background = on ? "#f0f7f1" : "#fff"; });
     };
     fill();
-    var via = printVia(), ipBox = wrap.querySelector('[data-a="ip"]'), vnote = wrap.querySelector('[data-a="vianote"]');
-    wrap.querySelectorAll('input[name="si-via"]').forEach(function (r) { r.checked = r.value === via.mode; r.addEventListener("change", function () { if (r.checked) savePrintVia({ mode: r.value }); }); });
-    ipBox.value = via.ip;
+    var ipBox = wrap.querySelector('[data-a="ip"]'), vnote = wrap.querySelector('[data-a="vianote"]'), devSel = wrap.querySelector('[data-a="dev"]');
+    var fillVia = function () {
+      var via = printVia();
+      wrap.querySelectorAll('input[name="si-via"]').forEach(function (r) { r.checked = r.value === via.mode; });
+      if (document.activeElement !== ipBox) ipBox.value = via.ip;
+      devSel.innerHTML = '<option value="">Choose a screen\u2026</option>' + SERVER.devices.map(function (d) {
+        var pr = (d.printers || []).filter(function (p) { return /TSC/i.test(p.name); });
+        return '<option value="' + d.id + '"' + (d.id === via.device ? " selected" : "") + '>' + d.name + (d.online ? "" : " (offline)") + (pr.length ? (pr.some(function (p) { return p.connected; }) ? " \u00b7 TSC ok" : " \u00b7 TSC not connected") : "") + '</option>';
+      }).join("");
+      vnote.textContent = via.inApp ? "This page is open in the Sukhna Print app on " + (appDevice().name || "this screen") + "." : (via.mode === "device" ? "Labels print on the chosen screen through its Sukhna Print app, the same way as FG stickers." : "");
+    };
+    loadServer().then(fillVia); fillVia();
+    wrap.querySelectorAll('input[name="si-via"]').forEach(function (r) { r.addEventListener("change", function () { if (r.checked) { savePrintVia({ mode: r.value }); fillVia(); } }); });
+    devSel.addEventListener("change", function () { savePrintVia({ mode: "device", device: devSel.value }); fillVia(); });
     ipBox.addEventListener("input", function (e) { e.stopPropagation(); savePrintVia({ ip: ipBox.value.trim() }); });
-    if (!via.ip) fetch("/api/si-print?settings=1").then(function (r) { return r.json(); }).then(function (d) { if (d && d.ip && !ipBox.value) { ipBox.value = d.ip; savePrintVia({ ip: d.ip }); } }).catch(function () {});
-    vnote.textContent = "The bridge prints through the office print program; no print box opens. The address is the one in WIP Print settings.";
     wrap.addEventListener("input", function (e) { var k = e.target.dataset && e.target.dataset.k; if (!k || e.target.value === "") return; var o = {}; o[k] = Number(e.target.value); saveLabelSheet(o); fill(); });
     wrap.addEventListener("click", function (e) {
       if (e.target === wrap) { wrap.remove(); return; }
       var b = e.target.closest("button"); if (!b) return;
       if (b.dataset.p) { saveLabelSheet(SHEET_PRESETS[b.dataset.p]); fill(); }
-      else if (b.dataset.a === "test") { b.disabled = true; var tx = b.textContent; b.textContent = "Printing\u2026"; Promise.resolve(printTestRow()).then(function (r) { b.disabled = false; b.textContent = tx; if (r && r.ok === false) vnote.textContent = "Test row not printed: " + r.error; else if (printVia().mode === "bridge") vnote.textContent = "Test row sent to the printer."; }); }
+      else if (b.dataset.a === "saveall") {
+        var via = printVia(); b.disabled = true;
+        saveServer({ device_id: via.mode === "device" ? via.device : SERVER.si.device_id, sheet: labelSheet() }).then(function (r) {
+          b.disabled = false; vnote.textContent = r && r.ok ? "Saved for every screen: " + sheetText() + (via.mode === "device" && via.device ? ", printed on " + deviceName(via.device) : "") + "." : "Not saved for all: " + ((r && r.error) || "error") + " (sign in to the dashboard first).";
+        });
+      }
+      else if (b.dataset.a === "test") { b.disabled = true; var tx = b.textContent; b.textContent = "Printing\u2026"; Promise.resolve(printTestRow()).then(function (r) { b.disabled = false; b.textContent = tx; if (r && r.ok === false) vnote.textContent = "Test row not printed: " + r.error; else if (r && r.device) vnote.textContent = "Test row printed on " + r.device + "."; else if (printVia().mode === "bridge") vnote.textContent = "Test row sent to the printer."; }); }
       else if (b.dataset.a === "ok" || b.dataset.a === "x") wrap.remove();
     });
   }
 
-  window.SukhnaPactLabels = { openWindow: openWindow, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
+  window.SukhnaPactLabels = { openWindow: openWindow, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
 })();

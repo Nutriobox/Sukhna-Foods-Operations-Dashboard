@@ -14,7 +14,17 @@
  *   POST { action:"result", id, ok, error }  (agent key)   -> { ok }
  * Queue: table si_label_queue (sql/si_label_queue.sql; job.kind = "raw"). Files: private bucket fg-robot,
  * _si-print/<id>.prn.
+ *
+ * Screens with the Sukhna Print app (owner 2026-12-18 "same as the FG print label setting"): the labels go to the
+ * screen's own app, exactly like FG stickers (table print_requests, files _print/jobs/<device_id>/...). The app
+ * prints them on the TSC printer of that screen.
+ *   GET  ?settings=1  also returns { si: { device_id, sheet }, devices: [{ id, name, kind, online, printers }] }
+ *   POST { action:"si-settings", si:{ device_id, sheet } }   (dashboard sign-in) -> saved for every screen
+ *                                                            (_print/si-settings.json, next to the FG settings)
+ *   POST { action:"device", device_id, ref, rows, size, b64 } -> { ok, id }     a label job for that screen
+ *   GET  ?req=N                                               -> { ok, status, note }   queued | sending | printed | failed
  */
+import { requireAdmin } from "@/lib/dashboard-auth";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +37,24 @@ const agentOk = (req: Request) => {
   const k = (process.env.FG_PRINT_AGENT_KEY || "").trim();
   return k.length >= 16 && (req.headers.get("x-print-agent-key") || "").trim() === k;
 };
+const SI_SETTINGS = "_print/si-settings.json";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type SiSettings = { device_id: string; sheet: Record<string, number> | null };
+function cleanSi(raw: unknown): SiSettings {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const id = typeof r.device_id === "string" && UUID_RE.test(r.device_id.trim()) ? r.device_id.trim().toLowerCase() : "";
+  let sheet: Record<string, number> | null = null;
+  if (r.sheet && typeof r.sheet === "object") {
+    const lim: Record<string, [number, number]> = { across: [1, 4], w: [10, 120], h: [10, 150], gap: [0, 20], pad: [0, 10], dx: [-20, 20], dy: [-20, 20] };
+    sheet = {};
+    for (const [k, [lo, hi]] of Object.entries(lim)) { const v = Number((r.sheet as Record<string, unknown>)[k]); if (Number.isFinite(v) && v >= lo && v <= hi) sheet[k] = v; }
+    if (Object.keys(sheet).length < 3) sheet = null;
+  }
+  return { device_id: id, sheet };
+}
+async function storageJson(path: string): Promise<unknown> {
+  try { const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}?t=${Date.now()}`, { headers: sh(), cache: "no-store" }); return r.ok ? await r.json() : null; } catch { return null; }
+}
 type Row = { id: number; pact_doc: string; status: string; note: string | null; job: { kind?: string; file?: string; ip?: string; rows?: number; bytes?: number } };
 
 export async function GET(req: Request) {
@@ -36,7 +64,19 @@ export async function GET(req: Request) {
     if (sp.get("settings")) {
       const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/_print/wip-settings.json?t=${Date.now()}`, { headers: sh(), cache: "no-store" });
       const s = r.ok ? ((await r.json()) as { printer_ip?: string }) : null;
-      return json({ ok: true, ip: s && ipOk(s.printer_ip) ? String(s.printer_ip).trim() : "" });
+      const si = cleanSi(await storageJson(SI_SETTINGS));
+      const dr = await sb(`print_devices?select=id,name,kind,active,last_seen,printers&active=eq.true&order=name.asc`);
+      const devices = dr.ok ? ((await dr.json()) as { id: string; name: string; kind: string; last_seen: string | null; printers: { name: string; connected: boolean; maker?: string }[] | null }[]).map((d) => ({
+        id: d.id, name: d.name, kind: d.kind, online: !!d.last_seen && Date.now() - Date.parse(d.last_seen) < 120000,
+        printers: (d.printers || []).filter((p) => /TSC|TVS|label|bridge/i.test((p.maker || "") + " " + p.name)).map((p) => ({ name: p.name, connected: !!p.connected })),
+      })) : [];
+      return json({ ok: true, ip: s && ipOk(s.printer_ip) ? String(s.printer_ip).trim() : "", si, devices });
+    }
+    const reqId = parseInt(sp.get("req") || "", 10);
+    if (reqId > 0) {
+      const r = await sb(`print_requests?select=status,note&id=eq.${reqId}`);
+      const row = r.ok ? ((await r.json()) as { status: string; note: string | null }[])[0] : null;
+      return json(row ? { ok: true, status: row.status, note: row.note } : { ok: false, error: "unknown" });
     }
     const id = parseInt(sp.get("id") || "", 10);
     if (id > 0) {
@@ -90,6 +130,33 @@ export async function POST(req: Request) {
       if (!up.ok) return json({ ok: false, error: "not_stored" });
       const ins = await sb(TABLE, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({
         bill_id: 0, pact_doc: ref, status: "pending", job: { kind: "raw", file, ip: String(body.ip).trim(), rows: Number(body.rows) || 0, bytes: bytes.length } }) });
+      if (!ins.ok) return json({ ok: false, error: "no_queue" });
+      return json({ ok: true, id: ((await ins.json()) as { id: number }[])[0].id });
+    }
+    if (body.action === "si-settings") {
+      const g = await requireAdmin(req);
+      if (g.ok === false) return json({ ok: false, error: g.error }, g.status);
+      const si = cleanSi(body.si);
+      const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${SI_SETTINGS}`, { method: "POST", headers: sh({ "content-type": "application/json", "x-upsert": "true" }), body: JSON.stringify(si) });
+      return json({ ok: r.ok, si });
+    }
+    if (body.action === "device") {
+      const dev = typeof body.device_id === "string" && UUID_RE.test(body.device_id.trim()) ? body.device_id.trim().toLowerCase() : "";
+      if (!dev) return json({ ok: false, error: "no_screen" }, 400);
+      const dr = await sb(`print_devices?select=id&id=eq.${dev}&active=eq.true`);
+      if (!dr.ok || !((await dr.json()) as unknown[]).length) return json({ ok: false, error: "screen_not_paired" }, 400);
+      const b64 = typeof body.b64 === "string" ? body.b64 : "";
+      if (!b64 || b64.length > 4_200_000 || !/^[A-Za-z0-9+/=]+$/.test(b64)) return json({ ok: false, error: "bad_file" }, 400);
+      const bytes = Buffer.from(b64, "base64");
+      if (!bytes.subarray(0, 5).equals(Buffer.from("SIZE "))) return json({ ok: false, error: "bad_file" }, 400);
+      const ref = "SI " + (String(body.ref || "labels").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 50) || "labels");
+      const path = `_print/jobs/${dev}/si-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.prn`;
+      const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, { method: "POST", headers: sh({ "content-type": "application/octet-stream" }), body: bytes });
+      if (!up.ok) return json({ ok: false, error: "not_stored" });
+      // kind "fg": the screens' app already prints these (same TSC printer, raw TSPL); "SI ..." in ref keeps them
+      // apart from FG challans (the FG page only looks at DASH-FG-... refs).
+      const ins = await sb("print_requests", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({
+        device_id: dev, kind: "fg", ref, size: body.size === "big" ? "big" : "small", file_path: path, bytes: bytes.length }) });
       if (!ins.ok) return json({ ok: false, error: "no_queue" });
       return json({ ok: true, id: ((await ins.json()) as { id: number }[])[0].id });
     }
