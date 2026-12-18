@@ -67,6 +67,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [extVer, setExtVer] = useState("");
   useEffect(() => { const t = setTimeout(() => setExtVer(pactExtensionVersion()), 400); return () => clearTimeout(t); }, []);
   const [pactListOpen, setPactListOpen] = useState(false);
+  const [labelSetupOpen, setLabelSetupOpen] = useState(false);
   // Stock Inward robot heartbeat (si_robot_status via /api/si-inbox), refreshed every 15 s.
   const [siRobot, setSiRobot] = useState<{ host: string; age_s: number; armed: boolean } | null>(null);
   useEffect(() => {
@@ -390,6 +391,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
               } catch (e) { ping("Sync failed: " + ((e as Error).message || "unknown")); }
             }}><Icon n="refresh" size={14} />Sync product master from PACT</button>
             <button className="pmbtn" onClick={() => setPactListOpen(true)} title="Every Stock Inward voucher in PACT, with its lines, batches and a label reprint"><Icon n="inbox" size={14} />PACT Stock Inward</button>
+            <button className="pmbtn" onClick={() => setLabelSetupOpen(true)} title="One-time setup of the 50 x 50 mm label printer on this PC"><Icon n="printer" size={14} />Label printer setup</button>
             <button className="pmbtn add" onClick={() => setBillOpen("add")} title="Type a bill in: party, products, quantity, unit level. No photo needed."><Icon n="plus" size={14} />Add Bill</button>
             <button className="pmbtn add" onClick={() => setBillOpen("upload")} title="Upload a photo or PDF of the bill"><Icon n="upload" size={14} />Bill Upload</button>
           </>}
@@ -536,6 +538,31 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
 
       {/* Manual bill entry */}
       <OnScreenKeyboard />
+      {labelSetupOpen && (
+        <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) setLabelSetupOpen(false); }}>
+          <div className="pmodal" style={{ maxWidth: 620 }}>
+            <div className="phead">
+              <span className="pbadge"><Icon n="printer" size={15} /></span>
+              <div className="pttl"><h2>Label printer setup</h2><span className="sub">Once per PC. It does the printer settings for you.</span></div>
+              <button className="mclose" onClick={() => setLabelSetupOpen(false)}><Icon n="x" size={16} /></button>
+            </div>
+            <div className="pbody" style={{ lineHeight: 1.7, fontSize: 14 }}>
+              <p style={{ margin: "0 0 8px" }}>A web page cannot choose a printer or change printer settings, so this small setup file does it once on the PC:</p>
+              <ol style={{ paddingLeft: 20, margin: "0 0 10px" }}>
+                <li><a href="/extension/sukhna-label-setup.zip" download><b>Download the setup</b></a>, open the zip and double-click <b>setup-label-printer.bat</b>. If Windows shows a blue warning, press More info → Run anyway.</li>
+                <li>Type the number of the <b>label printer</b> from the list it shows.</li>
+                <li>Press <b>Yes</b> when Windows asks for permission: it adds the paper size <b>Label 50x50mm</b>.</li>
+                <li>Answer <b>Y</b> to print labels at once with no print box (the label printer becomes the Windows default), or <b>N</b> to keep the print box.</li>
+                <li>Use the new <b>Sukhna Stock Inward</b> icon on the Desktop from then on. First time: sign in, and log in to PACT once with Remember me.</li>
+              </ol>
+              <p style={{ margin: 0, color: "#667085" }}>Run it again any time to change the printer.</p>
+            </div>
+            <div className="pfoot" style={{ justifyContent: "flex-end" }}>
+              <a className="btn btn-primary" style={{ padding: "10px 15px" }} href="/extension/sukhna-label-setup.zip" download><Icon n="download" size={14} />Download setup</a>
+            </div>
+          </div>
+        </div>
+      )}
       {pactListOpen && <PactSiListView bills={bills} onClose={() => setPactListOpen(false)} />}
       {billOpen && <BillEntry startMode={billOpen === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
