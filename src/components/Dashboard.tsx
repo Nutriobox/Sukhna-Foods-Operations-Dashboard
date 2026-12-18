@@ -12,7 +12,7 @@ import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
 import { matchSupplier, ALL_SUPPLIERS } from "@/lib/suppliers";
-import { openPactWindow, runInPact, listInPact } from "@/lib/pactInPage";
+import { openPactWindow, runInPact, listInPact, LABEL_LAYOUTS, getLabelLayout, setLabelLayout } from "@/lib/pactInPage";
 import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, type PactSiVoucher, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
 
 type SalesOrder = { id: string; name: string; at: number; sheets: { name: string; rows: (string | number | null)[][] }[] };
@@ -1013,6 +1013,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     setPushErr(""); setPushDone(""); setPushSteps([]);
     const job = buildJob(false);
     if (typeof job === "string") { setPushErr(job); return; }
+    if (!getLabelLayout()) { setPushErr("Choose the label layout first (the \"Label layout\" box)."); return; }
     setPushing(true);
     const t0 = Date.now(); setPushStart(t0);
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
@@ -1025,7 +1026,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const took = elapsed(t0);
     if (fin.ok && fin.posted) {
       const sure = fin.docNoConfirmed !== false && !!fin.docNo;
-      const lab = fin.labels === "printed" ? " Labels printed by PACT." : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
+      const lab = fin.labels === "printed" ? " The label print box is open (layout from PACT)." : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
       setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}).${lab}` : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
       afterPosted(sure ? fin.docNo || "" : "", fin.batches);
       return;
@@ -1219,9 +1220,10 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
           )}
           {pushDone && <span className="pstatus ok" style={{ maxWidth: 420 }}><Icon n="checkCircle" size={16} />{pushDone}</span>}
           {pushErr && <span className="pstatus bad" style={{ maxWidth: 420 }}><Icon n="alert" size={16} />{pushErr}</span>}
+          <LabelLayoutSelect />
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>{pushing ? "Close" : "Cancel"}</button>
           <button className="btn btn-primary" style={{ padding: "10px 15px" }} disabled={!canConfirm || pushing}
-            title={canConfirm ? "Sends this bill to the Stock Inward robot PC, which posts it in PACT in its own Chrome window" : "Every item must have a purchase unit and a manufactured date"}
+            title={canConfirm ? "Opens PACT in this Chrome, saves the bill (Ctrl+S) and opens its labels (Actions > Barcode) for printing" : "Every item must have a purchase unit and a manufactured date"}
             onClick={() => doPush()}>
             <Icon n="upload" size={14} />{pushing ? "Posting in PACT\u2026" : "Confirm & Post in PACT"}
           </button>
@@ -1294,6 +1296,7 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
   async function askPactLabels() {
     const doc = billVoucher(b.items);
     if (!doc) { setLblMsg("No PACT voucher number on this bill."); return; }
+    if (!getLabelLayout()) { setLblMsg("Choose the label layout first (the \"Label layout\" box)."); return; }
     const w = openPactWindow();
     if (!w) { setLblMsg("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     setLblBusy(true); setLblMsg("Opening PACT in this Chrome\u2026");
@@ -1302,7 +1305,7 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
     const r = await runInPact(w, { jobId: `lbl-${b.id}-${t0}`, dryRun: false, mode: "labels", docNo: doc, bill: { billNo: b.invoice, items: first ? [{ code: first.pactCode }] : [] } },
       (st) => setLblMsg(`${st} (${Math.round((Date.now() - t0) / 1000)} s)`));
     setLblBusy(false);
-    if (r.ok && r.labels === "printed") { setLblMsg(`Labels printed by PACT (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
+    if (r.ok && r.labels === "printed") { setLblMsg(`Labels ready: print box opened (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
     else setLblMsg("Labels not printed: " + (r.error || r.labels || "PACT stopped"));
   }
   // Stickers carry the PACT batch number, so a bill must be in PACT first.
@@ -1350,6 +1353,7 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
           </table>
         </div>
         <div className="pfoot">
+          <LabelLayoutSelect />
           {lblMsg && <span className="pstatus" style={{ maxWidth: 360 }}><Icon n="printer" size={16} />{lblMsg}</span>}
           <span className={"pstatus " + (anyReview || notInPact ? "bad" : "ok")}>{!anyReview && notInPact ? <><Icon n="alert" size={16} />{b.items.every((it) => it.uploaded) ? "This bill is in PACT, but its PACT batch number was not recorded here, so labels cannot be printed from this page." : "Not in PACT yet: post this bill in PACT first. The labels carry the PACT batch number."}</> : anyReview ? <><Icon n="alert" size={16} />A product's purchase unit is in review — fix it in Upload to PACT before printing</> : printed ? <><Icon n="check" size={16} />Already printed · {totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</> : <><Icon n="printer" size={16} />{totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</>}</span>
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button>
@@ -3573,6 +3577,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
 
   async function reprint(v: PactSiVoucher) {
     if (lblBusy) return;
+    if (!getLabelLayout()) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: choose the label layout at the top first" })); return; }
     const w = openPactWindow();
     if (!w) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: Chrome blocked the PACT window (allow pop-ups for this site)" })); return; }
     setLblBusy(v.docNo); const s0 = Date.now();
@@ -3580,7 +3585,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
     const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${s0}`, dryRun: false, mode: "labels", docNo: v.docNo, bill: { billNo: v.billNo, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } },
       (st) => setLbl((m) => ({ ...m, [v.docNo]: `${st} (${Math.round((Date.now() - s0) / 1000)} s)` })));
     setLblBusy(null);
-    setLbl((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? `Labels printed by PACT (${Math.round((Date.now() - s0) / 1000)} s)` : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
+    setLbl((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? `Labels ready: print box opened (${Math.round((Date.now() - s0) / 1000)} s)` : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
   }
 
   const dmyNum = (d: string) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || ""); return m ? Number(m[3] + m[2] + m[1]) : 0; };
@@ -3633,6 +3638,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
           <select value={sup} onChange={(e) => { setSup(e.target.value); setPage(0); }} style={{ padding: "8px 10px", border: "1px solid #d0d5dd", borderRadius: 8, maxWidth: 260 }}>
             <option value="">All suppliers</option>{suppliers.map((x) => <option key={x} value={x}>{x}</option>)}
           </select>
+          <LabelLayoutSelect />
           <label style={{ fontSize: 13, color: "#475467" }}>From <input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(0); }} style={{ padding: 6, border: "1px solid #d0d5dd", borderRadius: 8 }} /></label>
           <label style={{ fontSize: 13, color: "#475467" }}>To <input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(0); }} style={{ padding: 6, border: "1px solid #d0d5dd", borderRadius: 8 }} /></label>
           {(q || sup || from || to) && <button className="mini" onClick={() => { setQ(""); setSup(""); setFrom(""); setTo(""); setPage(0); }}>Clear</button>}
@@ -3663,7 +3669,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
                       <td style={{ ...td, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
                         <button className="btn btn-print" style={{ padding: "6px 10px", fontSize: 12 }} disabled={!!lblBusy} onClick={() => reprint(v)} title="PACT opens this voucher and presses Save & Barcode: the labels print on this PC's label printer">
                           <Icon n="printer" size={13} />{lblBusy === v.docNo ? "Printing\u2026" : "Reprint labels"}</button>
-                        {lbl[v.docNo] && <div style={{ fontSize: 11, marginTop: 4, maxWidth: 220, whiteSpace: "normal", color: /^Not|not running/.test(lbl[v.docNo]) ? "#b42318" : /printed by/.test(lbl[v.docNo]) ? "#067647" : "#475467" }}>{lbl[v.docNo]}</div>}
+                        {lbl[v.docNo] && <div style={{ fontSize: 11, marginTop: 4, maxWidth: 220, whiteSpace: "normal", color: /^Not|not running/.test(lbl[v.docNo]) ? "#b42318" : /Labels ready/.test(lbl[v.docNo]) ? "#067647" : "#475467" }}>{lbl[v.docNo]}</div>}
                       </td>
                     </tr>
                     {isOpen && <tr><td colSpan={10} style={{ padding: "4px 14px 14px", background: "#fcfdfc", borderBottom: "1px solid #eaecf0" }}>
@@ -3696,5 +3702,22 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
         </div>
       </div>
     </div>
+  );
+}
+
+
+// Label layout (owner 2026-12-18): same choices as PACT's Actions > Barcode > Print Layout. The one
+// picked here is picked in PACT before OK. Remembered in this Chrome.
+function LabelLayoutSelect() {
+  const [v, setV] = useState("");
+  useEffect(() => { setV(getLabelLayout()); }, []);
+  return (
+    <label style={{ fontSize: 13, color: "#475467", display: "inline-flex", alignItems: "center", gap: 6 }} title="PACT > Actions > Barcode > Print Layout">
+      Label layout
+      <select value={v} onChange={(e) => { setV(e.target.value); setLabelLayout(e.target.value); }} style={{ padding: "7px 8px", border: "1px solid " + (v ? "#d0d5dd" : "#f04438"), borderRadius: 8 }}>
+        <option value="">Choose…</option>
+        {LABEL_LAYOUTS.map((x) => <option key={x} value={x}>{x}</option>)}
+      </select>
+    </label>
   );
 }

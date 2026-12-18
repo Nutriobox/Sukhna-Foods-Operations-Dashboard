@@ -6,6 +6,27 @@
 import type { LocalResult, PactSiList, PactSiVoucher } from "@/lib/pactExtension";
 
 const PACT_PAGE = "/PACTALLUSUREWEB/index.html";
+
+// Label layout (owner 2026-12-18): the same list as PACT's Actions > Barcode > Print Layout. What is
+// picked in the web app is picked in PACT. Remembered per Chrome.
+export const LABEL_LAYOUTS = ["Big Label", "Internal Label", "QCode", "RM Label", "Small Label"];
+const LAYOUT_KEY = "si-label-layout";
+export const getLabelLayout = () => { try { const v = localStorage.getItem(LAYOUT_KEY) || ""; return LABEL_LAYOUTS.includes(v) ? v : ""; } catch { return ""; } };
+export const setLabelLayout = (v: string) => { try { localStorage.setItem(LAYOUT_KEY, v); } catch { /* ignore */ } };
+
+/** Opens PACT's label PDF for printing: Chrome's print box comes up on this page. */
+export function printLabelPdf(url: string) {
+  let path = url;
+  try { const u = new URL(url, location.origin); path = u.pathname.replace(/^.*?(\/PACTALLUSUREAPI\/)/, "$1") + u.search; } catch { /* keep */ }
+  document.querySelectorAll("iframe[data-si-labels]").forEach((f) => f.remove());
+  const f = document.createElement("iframe");
+  f.setAttribute("data-si-labels", "1");
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0";
+  f.onload = () => setTimeout(() => { try { f.contentWindow!.focus(); f.contentWindow!.print(); } catch { window.open(path, "_blank"); } }, 800);
+  f.src = path;
+  document.body.appendChild(f);
+  return path;
+}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -57,10 +78,11 @@ export async function runInPact(w: Window, job: object, onStep: (s: string) => v
     const fill = (w as any).sukhnaFillStockInward;
     if (typeof fill !== "function") throw new Error("could not start the PACT filler in that window");
     const res: LocalResult = await Promise.race([
-      fill(job) as Promise<LocalResult>,
+      fill({ ...(job as object), labelLayout: getLabelLayout() }) as Promise<LocalResult>,
       sleep(4 * 60000).then(() => ({ ok: false, error: "PACT took more than 4 minutes; check PACT for this bill before trying again" })),
       (async () => { while (!w.closed) await sleep(1000); return { ok: false, error: "the PACT window was closed before it finished: check PACT for this bill before trying again" }; })(),
     ]);
+    if (res && res.labelUrl) res.labelUrl = printLabelPdf(res.labelUrl);
     return res;
   } catch (e) {
     return { ok: false, error: String((e as Error).message || e) + " (nothing posted)" };

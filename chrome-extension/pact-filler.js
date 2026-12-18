@@ -102,11 +102,14 @@ async function sukhnaFillStockInward(job) {
   const editorIn = (x) => x.querySelector('input, select');
   const titleText = () => { const h = [...document.querySelectorAll('h1,h2,.page-title,.pageTitle')].find((e) => vis(e) && /Stock Inward/i.test(e.innerText)); return h ? h.innerText.replace(/\s+/g, ' ').trim() : ''; };
 
-  // PACT labels (owner 2026-12-16): PACT prints the barcode labels itself (straight to the label printer)
-  // when "Save & Barcode" is pressed on a SAVED voucher. So: load the voucher by its number in the
-  // Stock Inward form (Doc No box + Enter), check it is the right one, press Save & Barcode, and wait
-  // for PACT to finish (the form goes back to a new entry). Pressing it on a new entry only saves.
+  // PACT labels (owner 2026-12-18): on the SAVED voucher go to Actions > Barcode, choose the Print Layout
+  // (the one picked in the web app: job.labelLayout, e.g. "Internal Label") and press OK. PACT then makes
+  // the label PDF and opens it in a window (SessionManager.printTab -> window.open). That window.open is
+  // caught here and the PDF address is handed back (labelUrl): the web app opens it for printing.
+  let labelUrl = '';
   const printLabelsFor = async (digits, expect) => {
+    const layout = String(job.labelLayout || '').trim();
+    if (!layout) fail('no label layout chosen in the web app');
     const no = await until(() => q('#TxtVoucherNo'), { timeout: 15000, what: 'the Doc No box' });
     step(`Labels: opening voucher ${digits}`);
     no.focus(); setVal(no, String(digits)); no.dispatchEvent(new Event('change', { bubbles: true })); key(no, 'Enter');
@@ -114,18 +117,34 @@ async function sukhnaFillStockInward(job) {
     if (expect.supplierCode) await until(() => (q('#dcAlpha13') || {}).value === String(expect.supplierCode), { timeout: 8000, what: 'the supplier of that voucher' });
     if (expect.firstCode) await until(() => String(cellText(0, 2)).toUpperCase() === String(expect.firstCode).toUpperCase(), { timeout: 10000, what: 'the products of that voucher' });
     await sleep(800);
-    const sb = [...document.querySelectorAll('button')].find((b) => vis(b) && /^\s*Save\s*&\s*Barcode\s*$/i.test(b.innerText || ''));
-    if (!sb) fail('Save & Barcode button not found on the voucher');
-    step('Labels: pressing Save & Barcode (PACT prints the labels)');
-    sb.click();
-    await until(() => {
-      const err = errorBox(); if (err) fail('PACT stopped the label print: ' + (err.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200));
-      const ask = modals().find((m) => /\?/.test(m.innerText || '') && [...m.querySelectorAll('button')].some((x) => /^(yes|ok)$/i.test(x.innerText.trim())));
-      if (ask && !ask.__answered) { ask.__answered = true; [...ask.querySelectorAll('button')].find((x) => /^(yes|ok)$/i.test(x.innerText.trim())).click(); return false; }
-      const bn = q('#BillNo'); const n = (q('#TxtVoucherNo') || {}).value;
-      return bn && !bn.value.trim() && n && n !== String(digits);   // back to a new entry = saved
-    }, { timeout: 45000, every: 400, what: 'PACT to finish Save & Barcode' });
-    step(`Labels: printed by PACT for voucher ${digits}`);
+    const barcodeBtn = () => [...document.querySelectorAll('span.rightbtnDoc')].find((e) => vis(e) && /^\s*Barcode\s*$/i.test(e.textContent || ''));
+    if (!barcodeBtn()) {
+      const a = [...document.querySelectorAll('a.nav-link span')].find((e) => vis(e) && /^\s*Actions\s*$/i.test(e.textContent || ''));
+      if (!a) fail('the Actions panel was not found on the voucher');
+      a.click();
+    }
+    const bb = await until(barcodeBtn, { timeout: 8000, what: 'Barcode in the Actions panel' });
+    step('Labels: Actions > Barcode');
+    const opened = [];
+    const realOpen = window.open;
+    window.open = function (u) { opened.push(String(u || '')); return null; };
+    try {
+      bb.click();
+      const box = await until(() => { checkError(); return [...document.querySelectorAll('.master-screen')].find((x) => vis(x) && /Print Layout/i.test(x.innerText || '') && x.querySelector('select')); }, { timeout: 10000, what: 'the Print Layout box' })
+        .catch((e) => { if (opened.length) return null; throw e; });   // only one layout defined: PACT prints at once, no box
+      if (box) {
+        const sel = box.querySelector('select');
+        const opt = [...sel.options].find((o) => norm(o.text) === norm(layout));
+        if (!opt) { const c = [...box.querySelectorAll('button')].find((x) => /cancel/i.test(x.innerText)); if (c) c.click(); fail(`PACT has no print layout "${layout}" (it has: ${[...sel.options].map((o) => o.text.trim()).join(', ')})`); }
+        sel.value = opt.value; sel.dispatchEvent(new Event('change', { bubbles: true }));
+        await sleep(400);
+        step(`Labels: layout ${opt.text.trim()}, OK`);
+        [...box.querySelectorAll('button')].find((x) => /^\s*OK\s*$/i.test(x.innerText)).click();
+      }
+      await until(() => { const err = errorBox(); if (err) fail('PACT stopped the label print: ' + (err.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200)); return opened.some((u) => /Attachments\//i.test(u)); }, { timeout: 45000, every: 400, what: 'PACT to make the labels' });
+    } finally { window.open = realOpen; }
+    labelUrl = opened.find((u) => /Attachments\//i.test(u));
+    step(`Labels: ready for voucher ${digits}`);
     return 'printed';
   };
 
@@ -175,7 +194,7 @@ async function sukhnaFillStockInward(job) {
       if (!/^\d+$/.test(digits)) fail('no PACT voucher number for the labels');
       const labels = await printLabelsFor(digits, { billNo: bill.billNo, supplierCode: bill.supplierCode, firstCode: (bill.items && bill.items[0] && bill.items[0].code) || '' });
       try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
-      return { ok: true, labelsOnly: true, labels, docNo: job.docNo, log };
+      return { ok: true, labelsOnly: true, labels, labelUrl, docNo: job.docNo, log };
     }
 
     // ---------- 2. header ----------
@@ -307,7 +326,7 @@ async function sukhnaFillStockInward(job) {
     // STI-26-27/2860 was saved this way). Post only if that button is not on the screen.
     const postBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
     if (!postBtn) fail('Post button not found');
-    step('Pressing Post');
+    step('Saving (Ctrl+S)');
     // PACT confirms with a short banner "Saved as STI-26-27/2851 [Posted]" and then clears the
     // form for the next entry. The banner is gone in a few seconds, so watch for it from before the click.
     // The number shown on the open form is only PACT's NEXT number: if someone else posts first, this
@@ -324,13 +343,24 @@ async function sukhnaFillStockInward(job) {
     const mo = new MutationObserver((muts) => { for (const mu of muts) { const t = mu.target; seen(t && t.nodeType === 3 ? t.nodeValue : ''); mu.addedNodes && mu.addedNodes.forEach((n) => seen(n.textContent)); } });
     mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
     const xhrSend = XMLHttpRequest.prototype.send;
+    const xhrOpen = XMLHttpRequest.prototype.open;
+    let saveStarted = false;
+    XMLHttpRequest.prototype.open = function (m, u, ...rest) { try { this.__siUrl = String(u || ''); } catch (e) { /* ignore */ } return xhrOpen.call(this, m, u, ...rest); };
     XMLHttpRequest.prototype.send = function (...args) {
+      if (/\/Set\w*Document/i.test(this.__siUrl || '')) saveStarted = true;
       try { this.addEventListener('load', () => { try { if (!savedNo && typeof this.responseText === 'string' && this.responseText.length < 200000) { const m = this.responseText.match(NO_RE); if (m) savedNo = m[0]; } } catch (e) { /* not text */ } }); } catch (e) { /* ignore */ }
       return xhrSend.apply(this, args);
     };
-    const unhook = () => { window.__sukhnaUnhook = null; mo.disconnect(); if (XMLHttpRequest.prototype.send !== xhrSend) XMLHttpRequest.prototype.send = xhrSend; };
+    const unhook = () => { window.__sukhnaUnhook = null; mo.disconnect(); if (XMLHttpRequest.prototype.send !== xhrSend) XMLHttpRequest.prototype.send = xhrSend; XMLHttpRequest.prototype.open = xhrOpen; };
     window.__sukhnaUnhook = unhook;
-    postBtn.click();
+    // Owner 2026-12-18: Ctrl+S is PACT's shortcut to save the document. Press it first; if PACT has not
+    // started saving within 3 s (the shortcut did not take), press the Post button instead. Never both.
+    {
+      const tgt = document.activeElement && document.activeElement !== document.body ? document.activeElement : document.body;
+      for (const t of ['keydown', 'keyup']) tgt.dispatchEvent(new KeyboardEvent(t, { key: 's', code: 'KeyS', keyCode: 83, which: 83, ctrlKey: true, bubbles: true, cancelable: true }));
+      for (let i = 0; i < 15 && !saveStarted && !banner && !modals().length; i++) await sleep(200);
+      if (!saveStarted && !banner && !modals().length) { step('Ctrl+S did not save: pressing Post'); postBtn.click(); } else step('Saved with Ctrl+S');
+    }
     const result = await until(async () => {
       if (!banner) { const live = [...document.querySelectorAll('body *')].find((e) => e.children.length === 0 && /Saved as/i.test(e.textContent || '')); if (live) seen(live.textContent); }
       if (banner) return { posted: true, title: banner };
@@ -367,7 +397,7 @@ async function sukhnaFillStockInward(job) {
     // close the posted voucher's tab so the next entry starts on a fresh form
     await sleep(1500);
     try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
-    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, expectedNo, title: result.title, toast: result.toast || '', summary, batches, labels, log };
+    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, expectedNo, title: result.title, toast: result.toast || '', summary, batches, labels, labelUrl, log };
   } catch (e) {
     try { if (typeof window.__sukhnaUnhook === 'function') window.__sukhnaUnhook(); } catch (x) { /* ignore */ }
     const msg = e && e.message ? e.message : String(e);
