@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sukhna Print - printer settings</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+  body{font-family:Segoe UI,Arial,sans-serif;margin:0;padding:22px;color:#111827;font-size:14px}
+  h2{margin:0 0 4px;color:#0b7a3b} p{color:#4b5563;font-size:13px}
+  label{display:block;margin:12px 0 4px;font-weight:600} select{width:100%;padding:7px;font-size:14px}
+  button{margin-top:18px;font-size:14px;padding:9px 18px;border:0;border-radius:8px;background:#0b7a3b;color:#fff;cursor:pointer}
+  #msg{margin-top:10px;color:#15803d}
+</style></head>
+<body>
+  <h2>Printer settings</h2>
+  <p>Which printer on this computer prints each kind. "Automatic" = the only TSC printer that is connected.</p>
+  <label for="big">Big stickers (100 x 100 mm roll)</label><select id="big"></select>
+  <label for="small">Small stickers (small roll, 2 across)</label><select id="small"></select>
+  <label for="slip">Slips (later)</label><select id="slip"></select>
+  <button id="save">Save</button><div id="msg"></div>
+<script>
+  (async () => {
+    const d = await window.sukhna.printers();
+    for (const k of ['big', 'small', 'slip']) {
+      const s = document.getElementById(k);
+      s.add(new Option('Automatic', ''));
+      for (const p of d.printers) s.add(new Option(p.name + (p.connected ? '' : '  (not connected)'), p.name));
+      s.value = d.printer_for[k] || '';
+    }
+    document.getElementById('save').onclick = async () => {
+      await window.sukhna.savePrinters({ big: big.value, small: small.value, slip: slip.value });
+      document.getElementById('msg').textContent = 'Saved.';
+    };
+  })();
+</script>
+</body></html>

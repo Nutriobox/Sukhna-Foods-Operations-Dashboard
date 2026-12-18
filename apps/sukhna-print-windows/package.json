@@ -1,0 +1,45 @@
+{
+  "name": "sukhna-print",
+  "productName": "Sukhna Print",
+  "version": "1.0.0",
+  "description": "Sukhna screen app for Windows: opens the FG page and prints this device's PACT stickers on its own printer (owner 2026-12-18, phase 1).",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test_lib.js",
+    "dist": "electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.sukhnafoods.print",
+    "productName": "Sukhna Print",
+    "files": [
+      "main.js",
+      "lib.js",
+      "preload.js",
+      "pair.html",
+      "settings.html",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "raw-print.ps1",
+        "to": "raw-print.ps1"
+      }
+    ],
+    "win": {
+      "target": "portable",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "SukhnaPrint-${version}.exe"
+    },
+    "directories": {
+      "output": "build-out"
+    }
+  },
+  "devDependencies": {
+    "electron": "33.4.11",
+    "electron-builder": "25.1.8"
+  }
+}
