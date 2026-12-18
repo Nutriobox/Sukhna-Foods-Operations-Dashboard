@@ -1,0 +1,151 @@
+/**
+ * Print devices: our own app on every screen / laptop (owner 2026-12-18, phase 1). See src/lib/print-devices.ts.
+ * Tables: sql/print_devices.sql. Files: private Storage bucket fg-robot, under _print/jobs/<device_id>/.
+ * Nothing here touches PACT or posts anything.
+ *
+ * Admin (dashboard sign-in):
+ *   POST { action:"code", name }            -> { ok, code, expires_at }   one-time 6-digit pairing code, 15 min
+ *   POST { action:"remove", device_id }     -> { ok }                      device can no longer get jobs
+ * The app (no key; the code is the proof):
+ *   POST { action:"pair", code, kind, app_version } -> { ok, device_id, name, token }  (the token is shown only here)
+ * The app (header x-device-token):
+ *   GET  ?me=1                               -> { ok, device: { id, name, kind } }
+ *   POST { action:"heartbeat", printers, app_version } -> { ok }
+ *   GET  ?jobs=1                             -> { ok, jobs: [{ id, kind, ref, size, copies, bytes, url }] }  (own jobs only)
+ *   POST { action:"result", id, ok, error }  -> { ok }                      printed | failed
+ * Anyone with the page:
+ *   GET  ?devices=1                          -> { ok, devices: [{ id, name, kind, online, last_seen, printers }] }
+ */
+import { requireAdmin } from "@/lib/dashboard-auth";
+import {
+  CODE_MINUTES, CODES, DEVICES, ONLINE_S, REQUESTS, cleanPrinters, codeUsable, deviceIdOf, deviceNameOf, hashToken,
+  jobsToSend, newCode, newToken,
+} from "@/lib/print-devices";
+import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
+
+export const dynamic = "force-dynamic";
+const BUCKET = "fg-robot";
+
+type Device = { id: string; name: string; kind: string; active: boolean; last_seen: string | null; printers: unknown; app_version: string | null };
+type Job = { id: number; device_id: string; kind: string; ref: string | null; size: string; file_path: string; bytes: number | null; copies: number; status: string; updated_at: string; attempts: number };
+
+async function rows<T>(path: string): Promise<T[] | null> {
+  const r = await sb(path);
+  if (!r.ok) return null;
+  return (await r.json()) as T[];
+}
+async function deviceOf(req: Request): Promise<Device | null> {
+  const t = (req.headers.get("x-device-token") || "").trim();
+  if (t.length < 32) return null;
+  const [d] = (await rows<Device>(`${DEVICES}?select=id,name,kind,active,last_seen,printers,app_version&token_hash=eq.${hashToken(t)}`)) || [];
+  return d && d.active ? d : null;
+}
+async function signedUrl(path: string): Promise<string | null> {
+  const r = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/${BUCKET}/${path}`, {
+    method: "POST", headers: { apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ expiresIn: 600 }), cache: "no-store",
+  });
+  if (!r.ok) return null;
+  const j = (await r.json()) as { signedURL?: string };
+  return j.signedURL ? `${SUPABASE_URL}/storage/v1${j.signedURL}` : null;
+}
+
+export async function GET(req: Request) {
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  const sp = new URL(req.url).searchParams;
+  try {
+    if (sp.get("devices")) {
+      const list = await rows<Device>(`${DEVICES}?select=id,name,kind,active,last_seen,printers,app_version&active=eq.true&order=name.asc`);
+      if (!list) return json({ ok: true, enabled: false, devices: [], why: "run sql/print_devices.sql" });
+      const now = Date.now();
+      return json({ ok: true, enabled: true, devices: list.map((d) => ({
+        id: d.id, name: d.name, kind: d.kind, last_seen: d.last_seen, app_version: d.app_version, printers: d.printers,
+        online: !!d.last_seen && now - Date.parse(d.last_seen) < ONLINE_S * 1000,
+      })) });
+    }
+    const dev = await deviceOf(req);
+    if (!dev) return json({ ok: false, error: "not_paired" }, 401);
+    if (sp.get("me")) return json({ ok: true, device: { id: dev.id, name: dev.name, kind: dev.kind } });
+    if (sp.get("jobs")) {
+      const mine = (await rows<Job>(`${REQUESTS}?select=*&device_id=eq.${dev.id}&status=in.(queued,sending)&order=id.asc&limit=20`)) || [];
+      const out = [];
+      const now = new Date().toISOString();
+      for (const j of jobsToSend(mine, Date.now())) {
+        const url = await signedUrl(j.file_path);
+        if (!url) continue;
+        await sb(`${REQUESTS}?id=eq.${j.id}&device_id=eq.${dev.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({ status: "sending", attempts: j.attempts + 1, updated_at: now }) });
+        out.push({ id: j.id, kind: j.kind, ref: j.ref, size: j.size, copies: j.copies, bytes: j.bytes, url });
+      }
+      return json({ ok: true, jobs: out });
+    }
+    return json({ ok: false, error: "bad_input" }, 400);
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
+
+export async function POST(req: Request) {
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  let body: Record<string, unknown>;
+  try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
+  const now = new Date().toISOString();
+  try {
+    if (body.action === "code") {
+      const g = await requireAdmin(req);
+      if (g.ok === false) return json({ ok: false, error: g.error }, g.status);
+      const name = deviceNameOf(body.name);
+      if (!name) return json({ ok: false, error: "bad_name" }, 400);
+      const code = newCode(), expires_at = new Date(Date.now() + CODE_MINUTES * 60000).toISOString();
+      const r = await sb(CODES, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ code, name, expires_at }) });
+      return r.ok ? json({ ok: true, code, name, expires_at }) : json({ ok: false, error: "no_table" });
+    }
+    if (body.action === "remove") {
+      const g = await requireAdmin(req);
+      if (g.ok === false) return json({ ok: false, error: g.error }, g.status);
+      const id = deviceIdOf(body.device_id);
+      if (!id || id === "bad") return json({ ok: false, error: "bad_input" }, 400);
+      const r = await sb(`${DEVICES}?id=eq.${id}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ active: false }) });
+      return json({ ok: r.ok });
+    }
+    if (body.action === "pair") {
+      const code = String(body.code || "").trim();
+      if (!/^\d{6}$/.test(code)) return json({ ok: false, error: "bad_code" }, 400);
+      const [c] = (await rows<{ code: string; name: string; expires_at: string; used_at: string | null }>(`${CODES}?select=*&code=eq.${code}`)) || [];
+      if (!codeUsable(c, Date.now())) return json({ ok: false, error: "code_not_valid" }, 400);
+      // the code is used up first (only if still unused), so two apps can never pair with one code
+      const u = await sb(`${CODES}?code=eq.${code}&used_at=is.null`, { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ used_at: now }) });
+      if (!u.ok || !((await u.json()) as unknown[]).length) return json({ ok: false, error: "code_not_valid" }, 400);
+      const token = newToken();
+      const kind = body.kind === "android" ? "android" : "windows";
+      const ins = await sb(DEVICES, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({
+        name: c.name, kind, token_hash: hashToken(token), app_version: String(body.app_version || "").slice(0, 40) || null, last_seen: now,
+      }) });
+      if (!ins.ok) return json({ ok: false, error: "unavailable" });
+      const [d] = (await ins.json()) as { id: string; name: string }[];
+      return json({ ok: true, device_id: d.id, name: d.name, token });
+    }
+    const dev = await deviceOf(req);
+    if (!dev) return json({ ok: false, error: "not_paired" }, 401);
+    if (body.action === "heartbeat") {
+      const r = await sb(`${DEVICES}?id=eq.${dev.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
+        printers: cleanPrinters(body.printers), app_version: String(body.app_version || "").slice(0, 40) || dev.app_version, last_seen: now,
+      }) });
+      return json({ ok: r.ok, name: dev.name });
+    }
+    if (body.action === "result") {
+      const id = Number(body.id);
+      if (!Number.isInteger(id) || id < 1) return json({ ok: false, error: "bad_input" }, 400);
+      const ok = body.ok === true;
+      const r = await sb(`${REQUESTS}?id=eq.${id}&device_id=eq.${dev.id}&status=in.(queued,sending)`, {
+        method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify(ok ? { status: "printed", note: null, printed_at: now, updated_at: now }
+          : { status: "failed", note: String(body.error || "print failed").slice(0, 300), updated_at: now }),
+      });
+      return json({ ok: r.ok });
+    }
+    return json({ ok: false, error: "bad_input" }, 400);
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}

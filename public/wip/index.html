@@ -1105,6 +1105,8 @@
         : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
       + (WK === 'wip' && !wipIsSample ? '<br><span class="rsw" id="wipRobotSw"></span>' : '')
       + (WK === 'fg' ? ' <button type="button" class="qbtn" onclick="fgPrintSettings()" title="Printer names / IPs, sticker position, net weights, QR text">Print settings</button>' : '')
+      + (WK === 'fg' && !wipIsSample ? ' <button type="button" class="qbtn" onclick="fgDevices()" title="Screens / laptops running our Sukhna Print app: pair a new one, see their printers">Devices</button>' : '')
+      + (WK === 'fg' && fgDevice() ? ' <span class="tag" title="This page is open in our app on this device: FG stickers you submit here print on this device">Prints on: ' + String(fgDevice().name || 'this device').replace(/[&<>"]/g, '') + '</span>' : '')
       + (WK === 'wip' && !wipIsSample ? ' <button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '');
     wipRobotPaint(); wipRobotLoad();
     wipJobMode = true;
@@ -1425,7 +1427,9 @@
                    pact_qty: (x.pact === null || x.pact === undefined) ? null : Number(x.pact),
                    stickers: (x.stickers === null || x.stickers === undefined) ? null : Number(x.stickers),
                    // FG only (owner 2026-12-17): how many get the small sticker; WIP / SP send nothing new
-                   small_stickers: kind === 'fg' && x.small ? Number(x.small) : undefined };
+                   small_stickers: kind === 'fg' && x.small ? Number(x.small) : undefined,
+                   // FG only (owner 2026-12-18): the device whose app page submitted it gets the print
+                   device_id: kind === 'fg' && fgDevice() ? fgDevice().id : undefined };
         }) }) })
         .then(function(r){ return r.json().catch(function(){ return null; }); })
         .catch(function(){ return null; })
@@ -1620,6 +1624,17 @@
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){ if (d && d.ok) fgPrintAll[date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); });
   }
+  /* Our app on a screen / laptop (owner 2026-12-18, phase 1): the app opens this page with ?device=<id>&device_name=..
+     once paired; the page keeps it and sends it with each FG challan so the print goes to THIS device. A normal
+     browser never has it (nothing changes there). */
+  var FG_DEVICE_LS = 'sukhna_device_v1';
+  (function(){
+    try {
+      var q = new URLSearchParams(location.search), id = q.get('device');
+      if (id && /^[0-9a-f-]{36}$/i.test(id)) localStorage.setItem(FG_DEVICE_LS, JSON.stringify({ id: id.toLowerCase(), name: (q.get('device_name') || '').slice(0, 40) }));
+    } catch(e){}
+  })();
+  function fgDevice(){ try { var d = JSON.parse(localStorage.getItem(FG_DEVICE_LS) || 'null'); return d && d.id ? d : null; } catch(e){ return null; } }
   /* FG big / small sticker (owner 2026-12-17): Big or Small for the whole challan. Small = every pack gets PACT's
      Sticker_Small, saved as small_stickers = the challan qty; Big = nothing extra sent (as before). */
   function fgIsSmall(i){ var el = document.getElementById('jsmall-' + i); return !!(el && el.value === 'small'); }
@@ -1692,6 +1707,46 @@
           + '<div class="hint" id="ps-msg"></div>'
           + '<div class="acts"><button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Close</button><button type="button" class="btn prim" onclick="fgPrintSettingsSave()">Save</button></div></div>';
         document.body.appendChild(el);
+      });
+  }
+  /* Devices (owner 2026-12-18, phase 1): screens / laptops running our Sukhna Print app. Lists them (online,
+     printers) and makes a one-time 6-digit pairing code (admin sign-in). Nothing here prints or posts. */
+  function fgDevices(){
+    var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    var tm = function(iso){ var x = iso ? new Date(iso) : null; return x && !isNaN(x) ? x.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never'; };
+    fetch('/api/print-devices?devices=1', { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        var list = (d && d.devices) || [];
+        var el = document.getElementById('fgPrSet'); if (el) el.remove();
+        el = document.createElement('div'); el.id = 'fgPrSet';
+        el.innerHTML = '<div class="box"><h3 style="margin:0 0 4px">Devices (Sukhna Print app)</h3>'
+          + '<div class="hint">Each screen or laptop that runs our app. FG stickers submitted from a device&rsquo;s app print on that device&rsquo;s own printer.</div>'
+          + (d && d.enabled === false ? '<p style="color:#b91c1c">Not set up yet: run sql/print_devices.sql in Supabase.</p>' : '')
+          + (list.length ? '<table style="width:100%;margin:10px 0;border-collapse:collapse;font-size:12.5px">' + list.map(function(x){
+              var pr = (x.printers || []).filter(function(p){ return /TSC|TVS/i.test(p.maker || p.name); });
+              return '<tr style="border-top:1px solid #eee"><td style="padding:6px 4px"><b>' + esc(x.name) + '</b><br><span style="color:#6b7280">' + esc(x.kind) + ' &middot; ' + esc(x.app_version || '') + '</span></td>'
+                + '<td style="padding:6px 4px;color:' + (x.online ? '#15803d' : '#b91c1c') + '">' + (x.online ? 'Online' : 'Offline') + '<br><span style="color:#6b7280">seen ' + esc(tm(x.last_seen)) + '</span></td>'
+                + '<td style="padding:6px 4px">' + (pr.length ? pr.map(function(p){ return esc(p.name) + ' <b style="color:' + (p.connected ? '#15803d' : '#b91c1c') + '">' + (p.connected ? 'connected' : 'not connected') + '</b>'; }).join('<br>') : '<span style="color:#6b7280">no label printer</span>') + '</td></tr>';
+            }).join('') + '</table>' : '<p style="color:#6b7280">No device paired yet.</p>')
+          + '<label for="dv-name">Pair a new device: its name</label><input id="dv-name" placeholder="e.g. Lenovo laptop, Packing screen">'
+          + '<div style="margin-top:10px"><button type="button" class="btn prim" onclick="fgDeviceCode()">Make pairing code</button> '
+          + '<button type="button" class="btn" onclick="var e=document.getElementById(\'fgPrSet\'); if (e) e.remove();">Close</button></div>'
+          + '<div id="dv-msg" style="margin-top:10px;font-size:14px"></div></div>';
+        document.body.appendChild(el);
+      });
+  }
+  function fgDeviceCode(){
+    var n = (document.getElementById('dv-name') || {}).value || '', msg = document.getElementById('dv-msg');
+    if (n.trim().length < 2){ if (msg) msg.textContent = 'Type a name for the device first.'; return; }
+    if (msg) msg.textContent = 'Making a code…';
+    fetch('/api/print-devices', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'code', name: n.trim() }) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (!msg) return;
+        msg.innerHTML = d && d.ok
+          ? 'Type this code in the Sukhna Print app on <b>' + String(d.name).replace(/[&<>"]/g, '') + '</b> (works once, for 15 minutes):<div style="font-size:30px;letter-spacing:8px;font-weight:700;margin-top:6px">' + d.code + '</div>'
+          : 'No code: ' + ((d && d.error) || 'server not reachable') + (d && d.error === 'no_table' ? ' (run sql/print_devices.sql first)' : '');
       });
   }
   function fgPrintSettingsSave(){
