@@ -1667,7 +1667,7 @@
     // Owner 2026-12-16 ("change it to printing soon"): right after the post the robot still needs ~2 min for
     // its PACT read-back + sticker; until then the only "problem" is that wait, so it is not shown as blocked.
     // (After 10 min without them the print program marks it Print failed.)
-    var waiting = p.problems && p.problems.length && p.problems.every(function(t){ return /report\.json\) is missing|waiting for the robot to post/.test(String(t)); });
+    var waiting = p.problems && p.problems.length && p.problems.every(function(t){ return /report\.json\) is missing|waiting for the robot to post|confirming its receipt number/.test(String(t)); });
     if (waiting) return '<span class="pst"><span class="qs qp" title="The robot is reading the receipt back from PACT and making its sticker (about 2 minutes after posting); then the stickers and slip print by themselves">Printing soon' + n + '</span>' + prev + '<span class="why" style="color:#555">waiting for the robot\'s PACT sticker (about 2 min after posting)</span></span>';
     return '<span class="pst"><span class="qs ' + (why ? 'qf' : 'qp') + '" title="' + esc(p.note) + '">' + (why ? 'Print: blocked' : 'Print pending') + n + '</span>' + prev + why + '</span>';
   }

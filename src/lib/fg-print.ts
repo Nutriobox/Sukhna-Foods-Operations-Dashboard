@@ -187,7 +187,11 @@ const qty3 = (q: unknown) => { const n = Number(String(q ?? "").replace(/,/g, ""
 export function buildPrintData(q: QueueRow, slip: RobotSlip, stickers: number | null, s: PrintSettings): PrintData {
   const problems: string[] = [];
   const posted = q.status === "done" && !!q.pact_doc && !/entered by hand|skipped/i.test(q.note || "");
-  if (!posted) problems.push(q.status === "done" ? "not posted by the robot (entered by hand / skipped): print it from PACT" : "waiting for the robot to post the receipt in PACT");
+  // Owner 2026-12-18 (DASH-FG-474): a receipt the robot SAVED whose number it is still confirming (another PACT user
+  // saved one in the same minute) is not "entered by hand"; it prints as soon as its number is known.
+  const confirming = q.status === "done" && !q.pact_doc && /receipt number to confirm/i.test(q.note || "");
+  if (!posted) problems.push(confirming ? "saved in PACT by the robot; confirming its receipt number (another receipt was saved in the same minute): prints when it is known"
+    : q.status === "done" ? "not posted by the robot (entered by hand / skipped): print it from PACT" : "waiting for the robot to post the receipt in PACT");
   const product = String(slip?.product || "").trim();
   const batchNo = String(slip?.batch_no || "").trim();
   const uom = String(slip?.uom || "").trim();
