@@ -16,7 +16,8 @@
  * { ok: true, source: "error" | "empty" } -> the page falls back to the shared jobs list.
  */
 import { groupsFrom } from "@/lib/sp-data";
-import { configured, json, serve } from "@/lib/sp-store";
+import { bsLines, insideFgLot } from "@/lib/sp-fg-lot";
+import { configured, fgLotInputs, json, serve } from "@/lib/sp-store";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -24,11 +25,19 @@ export const maxDuration = 30;
 export async function GET() {
   if (!configured()) return json({ ok: true, source: "error", error: "not_connected" });
   try {
-    const { snaps, codes, report_synced_at, note } = await serve();
+    const [{ snaps, codes, report_synced_at, note }, lotIn] = await Promise.all([serve(), fgLotInputs()]);
     if (!snaps.length) return json({ ok: true, source: "empty", last_synced: report_synced_at });
     // last_synced = when PACT's report was last saved (the last PACT read), like the shared list.
     const newestSnap = snaps.map((s) => String(s.synced_at || "")).sort().pop() || null;
-    return json({ ok: true, source: "pact", report: "sp_packing_snapshots", last_synced: report_synced_at || newestSnap, jobs: groupsFrom(snaps, codes), ...(note ? { note } : {}) });
+    // FG lot column (owner 2026-12-18): the inside FG lot(s) of each carton job + PACT stock, never guessed
+    const stock = lotIn ? bsLines(lotIn.stock) : [];
+    const fgLotOf = lotIn ? (job: string, batch: number) => insideFgLot(job, batch, lotIn.fg, stock) : undefined;
+    return json({
+      ok: true, source: "pact", report: "sp_packing_snapshots", last_synced: report_synced_at || newestSnap,
+      jobs: groupsFrom(snaps, codes, fgLotOf),
+      fg_lot_stock: lotIn ? { synced_at: lotIn.stock_synced_at, lines: stock.length } : { error: "stock not read" },
+      ...(note ? { note } : {}),
+    });
   } catch (e) {
     const msg = String((e as Error).message || e);
     return json({ ok: true, source: "error", error: msg === "no_table" ? "no_table" : "unavailable" });

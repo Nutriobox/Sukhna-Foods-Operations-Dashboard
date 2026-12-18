@@ -38,7 +38,15 @@
   .nav.on{background:var(--brand-tint);color:var(--brand-d);font-weight:800}
   .nav .ic{width:22px;height:22px;flex:0 0 22px;display:flex;align-items:center;justify-content:center;color:#6b746d}
   .nav.on .ic{color:var(--brand)}
-  .nav .lbl{flex:1;overflow:hidden;line-height:1.25}  /* long names (Stock Secondary Packing) wrap, not clip */
+  .nav .lbl{flex:1;overflow:hidden;line-height:1.25}
+  /* Secondary Packing only: FG lot column (owner 2026-12-18) */
+  .lcell{min-width:200px;max-width:280px;font-size:12px;line-height:1.35;text-align:left}
+  .lcell .lhead{color:#5b6b63;font-size:11px;margin-bottom:2px}
+  .lcell .llot{font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+  .lcell .lqty{color:#0b6b3a;font-weight:600}
+  .lcell .lnote,.lcell .lmuted{color:#7a867f;font-size:11px}
+  .lcell .lrow+.lrow{margin-top:4px;padding-top:4px;border-top:1px dashed #d6ddd9}
+  .lcell .lwarn{margin-top:4px;color:#b54708;font-weight:600;font-size:11px}  /* long names (Stock Secondary Packing) wrap, not clip */
   .nav .cnt{font-size:12px;font-weight:800;color:#8a928b;background:#f0f2f0;border-radius:999px;padding:1px 9px;min-width:24px;text-align:center}
   .nav.on .cnt{color:#fff;background:var(--brand)}
   .side .spacer{flex:1}
@@ -1059,6 +1067,7 @@
         body += '<tr class="brow b-' + state[0] + '">'
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
           + '<span class="bst ' + state[0] + '">' + state[1] + '</span>' + fgPmTag(b) + '</div></div></td>'
+          + (WK === 'sp' ? '<td class="lcell">' + spFgLotCell(b) + '</td>' : '')
           + (WK === 'fg' ? '<td class="num wcell" id="jwip-' + idx + '">' + dash + '</td>' : '')
           + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + '</td>'
           + '<td class="pcell" id="jpunch-' + idx + '">' + dash + '</td>'
@@ -1087,6 +1096,7 @@
         + '<div class="jprog"><div class="jbar"><i id="jbar-' + jIdx + '"></i></div><span id="jpct-' + jIdx + '"></span></div>'
         // FG (owner 2026-12-05): Batch | Punched WIP | Ideal FG | Punched FG | Pending FG | Challan FG
         + '<div class="jscroll"><table class="wtab itab"><thead><tr><th>Batch</th>'
+        + (WK === 'sp' ? '<th class="lcell" title="The FG lot (Batch No) of the packs inside this carton, from the FG receipt of that product, with what PACT has in stock (same data as Closing Stock, Batch-wise Stock)">FG lot &middot; in stock</th>' : '')
         + (WK === 'fg' ? '<th class="num wcell" title="WIP punched in PACT for this batch, converted to the FG unit with the BOM ratio (Ideal FG / Ideal WIP)">Punched WIP</th>' : '')
         + '<th class="num">Ideal ' + wkL() + '</th><th class="pcell">Punched ' + wkL() + '</th><th class="num">Pending' + (WK !== 'wip' ? ' ' + wkL() : '') + '</th><th class="ccell">Challan ' + wkL() + '</th></tr></thead>'
         + '<tbody>' + body + '</tbody></table></div></section>';
@@ -1170,6 +1180,21 @@
      Ideal = that BOM output, a batch opens once its FG is issued to the carton job (Issue To
      Production), and challans stay on the dashboard (owner: "Dashboard only for now"). */
   function wkL(){ return WK === 'fg' ? 'FG' : WK === 'sp' ? 'Packing' : 'WIP'; }
+  /* Secondary Packing only (owner 2026-12-18): the FG lot of the packs inside the carton + PACT stock, served by
+     /api/sp-jobs (src/lib/sp-fg-lot.ts, same rule as the Secondary robot). Several lots: all shown, none picked. */
+  function spFgLotCell(b){
+    var L = b && b.sp_fg_lot, esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); };
+    if (!L) return '<span class="lmuted">&mdash;</span>';
+    if (!L.lots || !L.lots.length) return '<span class="lmuted" title="' + esc(L.note) + '">No FG lot' + (L.fg_code ? ' &middot; ' + esc(L.fg_code) : '') + '</span><div class="lnote">' + esc(L.note) + '</div>';
+    var q = function(n){ return Number(n || 0).toLocaleString('en-IN', {maximumFractionDigits: 3}); };
+    var rows = L.lots.map(function(x){
+      var wh = (x.warehouses || []).map(function(w){ return esc(w.name) + ' ' + q(w.qty); }).join(' &middot; ');
+      return '<div class="lrow"><b class="llot">' + esc(x.batch) + '</b> <span class="lqty">' + q(x.qty) + ' ' + esc(x.units) + '</span>'
+        + '<div class="lnote">' + wh + (x.exp ? ' &middot; Exp ' + esc(x.exp.split('-').reverse().join('/')) : '') + '</div></div>';
+    }).join('');
+    return '<div class="lhead">' + esc(L.fg_code) + ' ' + esc(L.fg_name || '') + '</div>' + rows
+      + (L.status === 'many' ? '<div class="lwarn">' + esc(L.note) + '</div>' : '');
+  }
   function wkTitle(){ return WK === 'fg' ? 'FG receipts' : WK === 'sp' ? 'Stock Secondary Packing' : 'WIP receipts'; }
   function wkLs(k){ return k === 'fg' ? 'sukhna_fg_jobs_v1' : k === 'sp' ? 'sukhna_sp_jobs_v1' : 'sukhna_wip_jobs_v2'; }
   function wkSecondary(j){ return /carton\s*-?\s*sec/i.test(String(j && j.name || '')); }
