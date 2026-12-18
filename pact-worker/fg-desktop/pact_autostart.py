@@ -62,6 +62,11 @@ def pick_login_fields(elements):
     "button": i or None} (indexes), or None when it is not a login screen: exactly one visible password box and
     a visible text box above it. The user box is the nearest text box above the password box."""
     vis = [i for i, e in enumerate(elements) if e.get("visible", True)]
+    # PACT 29.0.8 Sign In (seen on the box 2026-12-18): txtLoginUsername / txtLoginPassword, Login = icon button
+    # with no readable name (Enter in the password box is used instead)
+    ids = {elements[i].get("id"): i for i in vis if elements[i].get("type") == "Edit"}
+    if "txtLoginUsername" in ids and "txtLoginPassword" in ids and elements[ids["txtLoginPassword"]].get("password"):
+        return {"user": ids["txtLoginUsername"], "password": ids["txtLoginPassword"], "button": None}
     pw = [i for i in vis if elements[i].get("type") == "Edit" and elements[i].get("password")]
     if len(pw) != 1:
         return None

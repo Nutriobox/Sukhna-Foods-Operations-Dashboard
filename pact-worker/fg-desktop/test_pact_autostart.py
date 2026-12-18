@@ -23,6 +23,12 @@ class Fields(unittest.TestCase):
         self.assertIsNone(A.pick_login_fields([el("Edit", 10), el("Edit", 40, pw=True), el("Edit", 80, pw=True)]))
         self.assertIsNone(A.pick_login_fields([el("Edit", 10, vis=False), el("Edit", 40, pw=True)]))
 
+    def test_pact_ids(self):
+        # PACT 29.0.8 Sign In as recorded on the box 2026-12-18 (user 18, password 23)
+        rows = [el("Text", 0)] * 18 + [dict(el("Edit", 455, "carahul"), id="txtLoginUsername")] + [el("Text", 470)] * 4 \
+            + [dict(el("Edit", 523, pw=True), id="txtLoginPassword"), dict(el("Edit", 670), id="PART_EditableTextBox")]
+        self.assertEqual(A.pick_login_fields(rows), {"user": 18, "password": 23, "button": None})
+
     def test_no_button_means_enter(self):
         self.assertIsNone(A.pick_login_fields([el("Edit", 10), el("Edit", 40, pw=True), el("Button", 80, "Exit")])["button"])
 
