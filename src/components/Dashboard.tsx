@@ -72,15 +72,6 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [siPage, setSiPage] = useState<"home" | "bills" | "inbox">("home");
   const [addChoice, setAddChoice] = useState(false);
   const [labelSetupOpen, setLabelSetupOpen] = useState(false);
-  // Stock Inward robot heartbeat (si_robot_status via /api/si-inbox), refreshed every 15 s.
-  const [siRobot, setSiRobot] = useState<{ host: string; age_s: number; armed: boolean } | null>(null);
-  useEffect(() => {
-    let live = true;
-    const load = () => fetch("/api/si-inbox?ids=", { cache: "no-store" }).then((r) => r.json()).then((d) => { if (live && d) setSiRobot(d.robot || null); }).catch(() => {});
-    load();
-    const t = setInterval(load, 15000);
-    return () => { live = false; clearInterval(t); };
-  }, []);
   const [flowOpen, setFlowOpen] = useState(false);
   const [soCreateOpen, setSoCreateOpen] = useState(false);
   const [priceOpen, setPriceOpen] = useState(false);
@@ -300,17 +291,21 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   // PACT robot queue status per bill (/api/si-inbox), for bills not yet uploaded. Refreshed every 15 s.
   const [siQ, setSiQ] = useState<Record<string, { status: string; pact_doc: string | null; note: string | null; created_at?: string }>>({});
   const siIds = useMemo(() => bills.filter((x) => !x.items.every((it) => it.uploaded)).map((x) => x.id).join(","), [bills]);
+  const inboxOpen = view === "stock" && siPage === "inbox";
+  // runs the stamp check when the list of shown bills really changes, not on every redraw
+  const visibleKey = visible.map((b) => b.id + ":" + ((b as unknown as { scanUrl?: string }).scanUrl || "")).join(",");
   useEffect(() => {
-    if (!siIds) return;
+    if (!siIds || !inboxOpen) return;
     let live = true;
     const load = () => fetch(`/api/si-inbox?ids=${siIds}`, { cache: "no-store" }).then((r) => r.json()).then((d) => { if (live && d && d.ok) setSiQ(d.items || {}); }).catch(() => {});
     load();
     const t = setInterval(load, 15000);
     return () => { live = false; clearInterval(t); };
-  }, [siIds]);
+  }, [siIds, inboxOpen]);
 
   // 5-check gate: run the stamp vision check only on bills that already pass the 3 offline checks.
   useEffect(() => {
+    if (!inboxOpen) return;
     visible.forEach((b) => {
       const scan = (b as unknown as { scanUrl?: string }).scanUrl;
       if (!scan || b.voided) return;
@@ -320,7 +315,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       fetchStamp(scan).then((res) => setStampVer((m) => ({ ...m, [scan]: { ...res, status: "done" } })));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible]);
+  }, [inboxOpen, visibleKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Overall status across all 5 checks (3 offline + Gate + Store Checked stamps).
   function fiveStatus(b: Bill): "OK" | "REVIEW" | "CHECKING" | "VOID" {
@@ -826,7 +821,19 @@ const fmtQty = (n: number) => Number(n.toFixed(3)).toLocaleString("en-IN");
 
 // Session cache so re-opening the same bill does not re-run the (paid) vision call.
 type StampResult = { gateNo: boolean; storeChecked: boolean; verified: boolean };
-const STAMP_CACHE: Record<string, StampResult> = {};
+// Stamp check results are kept in this browser (owner 2026-12-18: the dashboard was slow because every
+// open re-sent every bill photo to the AI check). A photo is checked once; its result is reused.
+const STAMP_KEY = "si-stamp-cache-v1";
+const STAMP_CACHE: Record<string, StampResult> = (() => {
+  try { return typeof window === "undefined" ? {} : JSON.parse(window.localStorage.getItem(STAMP_KEY) || "{}") || {}; } catch { return {}; }
+})();
+const saveStampCache = () => {
+  try {
+    const keys = Object.keys(STAMP_CACHE);
+    if (keys.length > 600) keys.slice(0, keys.length - 600).forEach((k) => delete STAMP_CACHE[k]);
+    window.localStorage.setItem(STAMP_KEY, JSON.stringify(STAMP_CACHE));
+  } catch { /* full: keep in memory */ }
+};
 type StampCheck = { ok: boolean; verified: boolean; gateNo: boolean; storeChecked: boolean; reason?: string };
 const STAMP_INFLIGHT: Record<string, Promise<StampCheck>> = {};
 // Shared stamp verifier — dedups in-flight calls and caches successful results
@@ -841,6 +848,7 @@ async function fetchStamp(scan: string): Promise<StampCheck> {
       const d = await r.json();
       if (d?.ok) {
         STAMP_CACHE[scan] = { gateNo: !!d.gateNo, storeChecked: !!d.storeChecked, verified: !!d.verified };
+        saveStampCache();
         return { ok: true, verified: !!d.verified, gateNo: !!d.gateNo, storeChecked: !!d.storeChecked };
       }
       return { ok: false, verified: false, gateNo: false, storeChecked: false, reason: d?.reason };
