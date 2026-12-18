@@ -141,6 +141,29 @@ async function api(method, query, body) {
 const PC = (envVal('WIP_PRINT_PC') || os.hostname() || 'unnamed PC').trim();
 let lastState;
 
+// Stock Inward / Closing Stock labels (owner 2026-12-18): the page makes the printer bytes (PACT's own labels,
+// one row of stickers each) and names the print bridge address; this program only sends them there, port 9100.
+// A job is claimed on the dashboard before it is handed out, so it is never printed by two PCs.
+let siState;
+async function siTick() {
+  const base = (envVal('DASHBOARD_URL') || 'https://opsdashboard.sukhnafoods.com').replace(/\/$/, '');
+  const hdr = { 'content-type': 'application/json', 'x-print-agent-key': envVal('FG_PRINT_AGENT_KEY') };
+  let d;
+  try { d = await (await fetch(base + '/api/si-print?agent=jobs', { headers: hdr })).json(); } catch (e) { d = null; }
+  if (!d || !d.ok) { const e = 'label jobs not read: ' + ((d && d.error) || 'no answer'); if (e !== siState) log(e); siState = e; return; }
+  siState = '';
+  for (const job of d.jobs || []) {
+    let r;
+    try {
+      const f = await fetch(job.url);
+      if (!f.ok) r = { ok: false, error: 'label file not downloaded (HTTP ' + f.status + ')' };
+      else r = await sendIp(job.ip, Buffer.from(await f.arrayBuffer()));
+    } catch (e) { r = { ok: false, error: String(e.message || e) }; }
+    log('labels ' + job.ref + ' (' + job.rows + ' rows) -> ' + job.ip + ': ' + (r.ok ? 'sent' : 'FAILED ' + r.error));
+    try { await fetch(base + '/api/si-print', { method: 'POST', headers: hdr, body: JSON.stringify({ action: 'result', id: job.id, ok: r.ok, error: r.error || null }) }); } catch (e) { log('labels result not reported: ' + e.message); }
+  }
+}
+
 async function tick() {
   const d = await api('GET', '?agent=jobs&pc=' + encodeURIComponent(PC));
   if (!d || !d.ok) { const e = 'jobs not read: ' + ((d && d.error) || 'no answer'); if (e !== lastState) log(e); lastState = e; return; }
@@ -216,6 +239,7 @@ async function main() {
   log('WIP print program started on ' + PC);
   for (;;) {
     try { await tick(); } catch (e) { const m = 'error: ' + e.message; if (m !== lastState) log(m); lastState = m; }
+    try { await siTick(); } catch (e) { log('labels: ' + e.message); }
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
 }

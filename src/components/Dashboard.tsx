@@ -1083,7 +1083,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const took = elapsed(t0);
     if (fin.ok && fin.posted) {
       const sure = fin.docNoConfirmed !== false && !!fin.docNo;
-      const lab = fin.labels === "printed" ? " The label print box is open, set to your sticker roll: choose the label printer and press Print." : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
+      const lab = fin.labels === "printed" ? (fin.labelVia === "bridge" ? " Labels sent to the printer." : " The label print box is open, set to your sticker roll: choose the label printer and press Print.") : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
       setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}).${lab}` : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
       afterPosted(sure ? fin.docNo || "" : "", fin.batches);
       return;
@@ -3833,6 +3833,7 @@ function SiBills() {
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<Record<string, string>>({});
+  const [lay, setLay] = useState<Record<string, string>>({});   // label layout chosen on a voucher (else the one at the top)
   const load = useCallback(async () => {
     setLoading(true); setErr("");
     try {
@@ -3846,15 +3847,16 @@ function SiBills() {
 
   async function print(v: SiVoucher) {
     if (busy) return;
-    if (!getLabelLayout()) { setNote((m) => ({ ...m, [v.docNo]: "Choose the label layout at the top first" })); return; }
+    const layout = lay[v.docNo] || getLabelLayout();
+    if (!layout) { setNote((m) => ({ ...m, [v.docNo]: "Choose the label layout on this voucher first" })); return; }
     const w = openPactWindow();
     if (!w) { setNote((m) => ({ ...m, [v.docNo]: "Chrome blocked the PACT window: allow pop-ups for this site" })); return; }
     setBusy(v.docNo); const t0 = Date.now();
     const say = (st: string) => setNote((m) => ({ ...m, [v.docNo]: `${st} (${Math.round((Date.now() - t0) / 1000)} s)` }));
     say("Opening PACT\u2026");
-    const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${t0}`, dryRun: false, mode: "labels", docNo: v.docNo, bill: { billNo: v.billNo || "", supplier: v.supplier, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } }, say);
+    const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${t0}`, dryRun: false, mode: "labels", labelLayout: layout, docNo: v.docNo, bill: { billNo: v.billNo || "", supplier: v.supplier, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } }, say);
     setBusy(null);
-    setNote((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? "Labels ready: choose the label printer and press Print" : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
+    setNote((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? (r.labelVia === "bridge" ? "Labels sent to the printer" : "Labels ready: choose the label printer and press Print") : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
   }
 
   const all = data ? data.vouchers : [];
@@ -3905,8 +3907,12 @@ function SiBills() {
                     <td style={{ ...td, textAlign: "right" }}>{v.lines.length}</td>
                     <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap" }}>{inr(v.value)}</td>
                     <td style={{ ...td, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                      <select value={lay[v.docNo] || ""} onChange={(e) => setLay((m) => ({ ...m, [v.docNo]: e.target.value }))} title="Label layout for this voucher" style={{ padding: "5px 6px", border: "1px solid #d0d5dd", borderRadius: 8, fontSize: 12, marginRight: 6 }}>
+                        <option value="">{getLabelLayout() || "Layout\u2026"}</option>
+                        {LABEL_LAYOUTS.map((x) => <option key={x} value={x}>{x}</option>)}
+                      </select>
                       <button className="btn btn-print" style={{ padding: "6px 12px", fontSize: 12 }} disabled={!!busy} onClick={() => print(v)} title="Opens PACT, searches this voucher and prints its labels (Actions > Barcode)"><Icon n="printer" size={13} />{busy === v.docNo ? "Printing\u2026" : "Print labels"}</button>
-                      {n && <div style={{ fontSize: 11, marginTop: 4, maxWidth: 240, whiteSpace: "normal", color: /^Not|blocked|Choose/.test(n) ? "#b42318" : /Labels ready/.test(n) ? "#067647" : "#475467" }}>{n}</div>}
+                      {n && <div style={{ fontSize: 11, marginTop: 4, maxWidth: 240, whiteSpace: "normal", color: /^Not|blocked|Choose/.test(n) ? "#b42318" : /Labels (ready|sent)/.test(n) ? "#067647" : "#475467" }}>{n}</div>}
                     </td>
                   </tr>
                   {isOpen && <tr><td colSpan={7} style={{ padding: "2px 16px 14px", background: "#fcfdfc", borderBottom: "1px solid #eaecf0" }}>

@@ -2105,7 +2105,7 @@ function wireLabels(){
     window.SukhnaPactLabels.runDocLabels(w, {jobId:"cs-"+t0, form:t.form, docNo:doc, expectCode:b.dataset.code, labelLayout:LBL.layout[k]}, say)
       .then(function(r){
         LBL.busy = "";
-        if(r.ok){ LBL.note[doc] = "Labels ready"; lblMsg(doc + ": " + (r.labels > 0 ? r.labels + " label" + (r.labels===1?"":"s") + " for " + window.SukhnaPactLabels.sheetText() + " stickers" : "PACT's labels") + " \u2014 the print box is open: choose the label printer and press Print."); }
+        if(r.ok){ LBL.note[doc] = "Labels ready"; lblMsg(doc + ": " + (r.labels > 0 ? r.labels + " label" + (r.labels===1?"":"s") + " for " + window.SukhnaPactLabels.sheetText() + " stickers" : "PACT's labels") + (r.via === "bridge" ? " \u2014 sent to the printer." : " \u2014 the print box is open: choose the label printer and press Print.")); }
         else { LBL.note[doc] = "Not printed: " + r.error; lblMsg(doc + ": not printed \u2014 " + r.error, true); }
         renderBody(true);
       });
