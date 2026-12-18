@@ -1613,7 +1613,8 @@ def set_warehouse(w, FD, D, row, out_dir, log):
         D.keys("{ESC}"); FD.nap(0.5)
         log("Warehouse list: %r has no single '%s' line: Esc, left as PACT has it" % (seen, WAREHOUSE))
         return {"ok": False, "why": "not in the list", "list": seen}
-    D.click(box[0] + hit["x"] + 20, box[1] + hit["y"] + hit["h"] / 2); FD.nap(0.6)
+    D.click(hit["x"] + 20, hit["y"] + hit["h"] / 2); FD.nap(0.6)   # OCR gives screen positions (18 Dec: the box corner
+                                                                  # was added on top, the click fell below the grid)
     D.keys("{TAB}"); FD.nap(0.6)
     strip = " ".join(l["text"] for l in D.ocr(x - 70, y - 12, x + 70, y + 12, scale=3))
     if not warehouse_shows(strip, "Ante cold room"):
