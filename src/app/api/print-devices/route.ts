@@ -15,6 +15,8 @@
  *   POST { action:"result", id, ok, error }  -> { ok }                      printed | failed
  * Anyone with the page:
  *   GET  ?devices=1                          -> { ok, devices: [{ id, name, kind, online, last_seen, printers }] }
+ *   GET  ?app=windows                        -> { ok, version, file, size, sha256, urls }  the app in parts (storage
+ *                                               takes at most 50 MB a file); the Devices window joins and checks them
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import {
@@ -54,6 +56,20 @@ export async function GET(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
   const sp = new URL(req.url).searchParams;
   try {
+    if (sp.get("app") === "windows") {
+      const m = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/_apps/windows.json?t=${Date.now()}`, {
+        headers: { apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}` }, cache: "no-store" });
+      if (!m.ok) return json({ ok: false, error: "no_app" }, 404);
+      const meta = (await m.json()) as { version: string; file: string; size: number; sha256: string; parts: string[] };
+      const urls = [];
+      for (const p of meta.parts || []) {
+        if (!/^_apps\/[\w.-]+$/.test(p)) return json({ ok: false, error: "no_app" }, 404);
+        const u = await signedUrl(p);
+        if (!u) return json({ ok: false, error: "no_app" }, 404);
+        urls.push(u);
+      }
+      return json({ ok: true, version: meta.version, file: meta.file, size: meta.size, sha256: meta.sha256, urls });
+    }
     if (sp.get("devices")) {
       const list = await rows<Device>(`${DEVICES}?select=id,name,kind,active,last_seen,printers,app_version&active=eq.true&order=name.asc`);
       if (!list) return json({ ok: true, enabled: false, devices: [], why: "run sql/print_devices.sql" });

@@ -1731,10 +1731,36 @@
             }).join('') + '</table>' : '<p style="color:#6b7280">No device paired yet.</p>')
           + '<label for="dv-name">Pair a new device: its name</label><input id="dv-name" placeholder="e.g. Lenovo laptop, Packing screen">'
           + '<div style="margin-top:10px"><button type="button" class="btn prim" onclick="fgDeviceCode()">Make pairing code</button> '
+          + '<button type="button" class="btn" onclick="fgAppDownload()" title="Sukhna Print for Windows: run it on the laptop that has the label printer">Download Windows app</button> '
           + '<button type="button" class="btn" onclick="var e=document.getElementById(\'fgPrSet\'); if (e) e.remove();">Close</button></div>'
           + '<div id="dv-msg" style="margin-top:10px;font-size:14px"></div></div>';
         document.body.appendChild(el);
       });
+  }
+  /* The app is stored in parts (storage takes at most 50 MB a file): fetch them, join, check size + SHA-256, save. */
+  function fgAppDownload(){
+    var msg = document.getElementById('dv-msg'), say = function(t){ if (msg) msg.textContent = t; };
+    say('Getting the app…');
+    fetch('/api/print-devices?app=windows', { cache: 'no-store' })
+      .then(function(r){ return r.json(); })
+      .then(function(m){
+        if (!m || !m.ok) throw new Error((m && m.error) || 'not available');
+        var got = 0;
+        return Promise.all(m.urls.map(function(u){ return fetch(u).then(function(r){ if (!r.ok) throw new Error('part HTTP ' + r.status); return r.arrayBuffer(); })
+            .then(function(b){ got++; say('Downloading… part ' + got + ' of ' + m.urls.length); return b; }); }))
+          .then(function(parts){
+            var blob = new Blob(parts, { type: 'application/octet-stream' });
+            if (blob.size !== m.size) throw new Error('size ' + blob.size + ', expected ' + m.size);
+            return blob.arrayBuffer().then(function(all){ return crypto.subtle.digest('SHA-256', all); }).then(function(h){
+              var hex = Array.prototype.map.call(new Uint8Array(h), function(x){ return ('0' + x.toString(16)).slice(-2); }).join('');
+              if (hex !== m.sha256) throw new Error('the file did not check out (damaged download)');
+              var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = m.file; document.body.appendChild(a); a.click();
+              setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+              say('Saved ' + m.file + ' (checked). Run it on this laptop; Windows may ask "Run anyway" the first time.');
+            });
+          });
+      })
+      .catch(function(e){ say('Download failed: ' + e.message); });
   }
   function fgDeviceCode(){
     var n = (document.getElementById('dv-name') || {}).value || '', msg = document.getElementById('dv-msg');
