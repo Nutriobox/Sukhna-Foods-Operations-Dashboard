@@ -206,9 +206,9 @@ def job_test(ref):
     batch, qty = int(m.group(3)), int(m.group(4))
     if not (1 <= batch <= 99 and 1 <= qty <= 9999):
         raise Stop("job test ref %r: bad batch or quantity; nothing done" % ref)
-    if m.group(1) in "45" and not (m.group(2) == "003770" and qty <= 2):
-        raise Stop("job test step 4 (one watched Save & Add) is allowed only on job A003770 with at most 2 cartons "
-                   "(owner 2026-12-16); nothing done")
+    if m.group(1) in "45" and not (m.group(2) in WATCHED_JOBS and qty <= 2):
+        raise Stop("job test step 4/5 (watched save) is allowed only on job %s with at most 2 cartons "
+                   "(owner 2026-12-16 / 12-18); nothing done" % " or ".join("A" + j for j in sorted(WATCHED_JOBS)))
     return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) in "23456",
             "fill": m.group(1) in "3456", "save_add": m.group(1) == "4", "watched_post": m.group(1) == "5",
             "redo_check": m.group(1) == "6"}
@@ -554,8 +554,12 @@ def sp_fill_plan(line, row):
 DATE_IN_NAME = re.compile(r"(\d{2})-(\d{2})-(\d{4})")
 
 
-def _words(t):
-    return [w for w in re.split(r"[^A-Z]+", str(t or "").upper()) if w]
+WATCHED_JOBS = {"003770", "003969"}   # owner 2026-12-18 "Yes, run it with Aloo Sabji, I'll watch": A003969 (no PMC window)
+
+
+def _words(t):   # "Created by AI - TOMATO ..." (FG jobs the dashboard made) -> the job's own words
+    t = re.sub(r"^\s*created\s+by\s+ai\s*-\s*", "", str(t or ""), flags=re.I)
+    return [w for w in re.split(r"[^A-Z]+", t.upper()) if w]
 
 
 def inside_lot(carton_job, batch, fg_rows):

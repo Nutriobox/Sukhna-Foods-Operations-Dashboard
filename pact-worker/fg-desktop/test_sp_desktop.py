@@ -464,6 +464,8 @@ class JobTest(unittest.TestCase):
     def test_ref(self):
         self.assertEqual(S.job_test(JOB_REF), {"job_code": "A003770", "batch": 1, "qty": 1, "line": True, "fill": False, "save_add": False, "watched_post": False, "redo_check": False})
         self.assertEqual(S.job_test("DASH-SP-93003770010001")["fill"], True)      # step 3: draft filled, no save
+        self.assertTrue(S.job_test("DASH-SP-95003969010002")["watched_post"])       # Aloo Sabji, owner 2026-12-18
+        self.assertEqual(S._words("Created by AI - TOMATO CONCASSE 07-12-2026")[:2], ["TOMATO", "CONCASSE"])
         self.assertTrue(S.job_test("DASH-SP-93003770010001")["line"])
         self.assertEqual(S.job_test_ref("A003770", 1, 2, fill=True), "DASH-SP-93003770010002")
         self.assertFalse(S.job_test("DASH-SP-91003770010001")["line"])            # step 1: the walk only
