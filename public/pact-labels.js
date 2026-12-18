@@ -73,9 +73,10 @@
       try { w.close(); } catch (e) { /* closed */ }
       if (!res || !res.ok) return { ok: false, error: (res && res.error) || "PACT stopped" };
       onStep("Laying out the labels for " + sheetText() + " stickers\u2026");
-      var n = await printPdf(res.labelUrl);
-      if (n === 0) return { ok: false, error: 'PACT made an empty label for layout "' + job.labelLayout + '" (try another layout)' };
-      return { ok: true, labels: n };
+      var pr = await printPdfEx(res.labelUrl, job.docNo, onStep);
+      if (pr.labels === 0) return { ok: false, error: 'PACT made an empty label for layout "' + job.labelLayout + '" (try another layout)' };
+      if (pr.error) return { ok: false, error: pr.error };
+      return { ok: true, labels: pr.labels, via: pr.via };
     } catch (e) {
       try { w.close(); } catch (x) { /* closed */ }
       return { ok: false, error: String((e && e.message) || e) };
@@ -189,18 +190,98 @@
     return images;
   }
 
+  /* ---------------------------------------------------------------- USB print bridge (owner 2026-12-18)
+   * Android screens: Chrome's print box cannot reach the label printer there. The printer hangs on the
+   * "USB Print Bridge" (an address on the Wi-Fi, port 9100), the same one WIP slips use. So the rows of
+   * stickers are turned into printer commands here (TSPL, 203 dpi, one picture per row), sent to
+   * /api/si-print, and the office print program passes them to the bridge. Per device (localStorage):
+   *   si-print-via = { mode: "box" | "bridge", ip }      box = this device's own print box (PCs) */
+  var VIA_KEY = "si-print-via", DOTS = 8;
+  function printVia() {
+    var v = {}; try { v = JSON.parse(localStorage.getItem(VIA_KEY) || "{}") || {}; } catch (e) { /* default */ }
+    return { mode: v.mode === "bridge" ? "bridge" : "box", ip: typeof v.ip === "string" ? v.ip : "" };
+  }
+  function savePrintVia(patch) {
+    var v = printVia(); Object.keys(patch || {}).forEach(function (k) { v[k] = patch[k]; });
+    try { localStorage.setItem(VIA_KEY, JSON.stringify(v)); } catch (e) { /* ignore */ }
+    try { window.dispatchEvent(new Event("si-label-sheet")); } catch (e) { /* ignore */ }
+  }
+  function loadImg(src) { return new Promise(function (res, rej) { var i = new Image(); i.onload = function () { res(i); }; i.onerror = function () { rej(new Error("label picture not read")); }; i.src = src; }); }
+  /* One row of stickers -> TSPL: black and white picture of the whole row, as wide as the roll. */
+  async function rowTspl(srcs, s) {
+    var pageW = paperOf(s).w, W = Math.ceil(pageW * DOTS / 8) * 8, H = Math.round(s.h * DOTS), wb = W / 8;
+    var c = document.createElement("canvas"); c.width = W; c.height = H;
+    var g = c.getContext("2d", { willReadFrequently: true }); g.fillStyle = "#fff"; g.fillRect(0, 0, W, H);
+    for (var i = 0; i < srcs.length; i++) {
+      var img = await loadImg(srcs[i]);
+      var bx = (i * (s.w + s.gap) + s.pad + s.dx) * DOTS, by = (s.pad + s.dy) * DOTS, bw = (s.w - 2 * s.pad) * DOTS, bh = (s.h - 2 * s.pad) * DOTS;
+      var k = Math.min(bw / img.width, bh / img.height), dw = img.width * k, dh = img.height * k;
+      g.drawImage(img, Math.round(bx + (bw - dw) / 2), Math.round(by + (bh - dh) / 2), Math.round(dw), Math.round(dh));
+    }
+    var px = g.getImageData(0, 0, W, H).data, bits = new Uint8Array(wb * H);   /* TSPL: bit 1 = white, 0 = black dot */
+    for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) {
+      var p = (y * W + x) * 4, lum = px[p] * 0.299 + px[p + 1] * 0.587 + px[p + 2] * 0.114;
+      if (lum >= 150) bits[y * wb + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+    var enc = function (t) { var a = new Uint8Array(t.length); for (var j = 0; j < t.length; j++) a[j] = t.charCodeAt(j) & 255; return a; };
+    var head = enc("SIZE " + pageW + " mm," + s.h + " mm\r\nGAP 3 mm,0 mm\r\nDIRECTION 1\r\nREFERENCE 0,0\r\nCLS\r\nBITMAP 0,0," + wb + "," + H + ",0,"), tail = enc("\r\nPRINT 1,1\r\n");
+    var out = new Uint8Array(head.length + bits.length + tail.length); out.set(head, 0); out.set(bits, head.length); out.set(tail, head.length + bits.length);
+    return out;
+  }
+  function b64(bytes) { var t = "", n = 0x8000; for (var i = 0; i < bytes.length; i += n) t += String.fromCharCode.apply(null, bytes.subarray(i, i + n)); return btoa(t); }
+  /* Sends label pictures to the bridge through the office print program. Resolves { ok, error }. */
+  async function printOnBridge(images, ref, onStep) {
+    var s = labelSheet(), via = printVia();
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(via.ip)) return { ok: false, error: "the print bridge address is not set (Roll settings)" };
+    var rows = [];
+    for (var i = 0; i < images.length; i += s.across) rows.push(images.slice(i, i + s.across));
+    var per = Math.max(1, Math.floor(2600000 / (Math.ceil(paperOf(s).w) * Math.round(s.h * DOTS) + 200)));   /* ~2.6 MB of printer bytes a job */
+    var ids = [];
+    for (var a = 0; a < rows.length; a += per) {
+      var part = rows.slice(a, a + per), chunks = [], total = 0;
+      for (var r = 0; r < part.length; r++) { var t = await rowTspl(part[r], s); chunks.push(t); total += t.length; }
+      var all = new Uint8Array(total), o = 0; chunks.forEach(function (ch) { all.set(ch, o); o += ch.length; });
+      if (onStep) onStep("Sending rows " + (a + 1) + " to " + Math.min(rows.length, a + per) + " of " + rows.length + " to the printer\u2026");
+      var d;
+      try { d = await (await fetch("/api/si-print", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "print", ref: ref || "labels", ip: via.ip, rows: part.length, b64: b64(all) }) })).json(); }
+      catch (e) { return { ok: false, error: "the labels did not reach the dashboard (internet?)" }; }
+      if (!d || !d.ok) return { ok: false, error: "the dashboard did not take the labels (" + ((d && d.error) || "error") + ")" };
+      ids.push(d.id);
+    }
+    var t0 = Date.now(), left = ids.slice();
+    while (left.length && Date.now() - t0 < 120000) {
+      await sleep(2000);
+      if (onStep) onStep("Waiting for the printer\u2026");
+      for (var q = left.length - 1; q >= 0; q--) {
+        var st = null; try { st = await (await fetch("/api/si-print?id=" + left[q], { cache: "no-store" })).json(); } catch (e) { continue; }
+        if (st && st.status === "done") left.splice(q, 1);
+        else if (st && st.status === "failed") return { ok: false, error: st.note || "the printer did not print" };
+      }
+    }
+    if (left.length) return { ok: false, error: "the office print program did not pick the labels up within 2 minutes (is it running, and updated?)" };
+    return { ok: true };
+  }
+
   /* Opens the print box for PACT's label PDF on the chosen sticker roll.
    * Returns the number of stickers (0 = PACT made an empty PDF, -1 = PDF opened as it is). */
-  async function printPdf(url) {
+  async function printPdfEx(url, ref, onStep) {
     var path = url;
     try { var u = new URL(url, location.origin); path = u.pathname.replace(/^.*?(\/PACTALLUSUREAPI\/)/, "$1") + u.search; } catch (e) { /* keep */ }
-    var images;
+    var bridge = printVia().mode === "bridge", images;
     try { images = await readPactLabels(await (await fetch(path, { cache: "no-store" })).arrayBuffer()); }
-    catch (e) { printFrame(null, path); return -1; }
-    if (!images.length) return 0;
+    catch (e) {
+      if (bridge) return { labels: -1, via: "bridge", error: "PACT's label file could not be read on this device" };
+      printFrame(null, path); return { labels: -1, via: "box" };
+    }
+    if (!images.length) return { labels: 0, via: bridge ? "bridge" : "box" };
+    if (bridge) {
+      var r = await printOnBridge(images, ref, onStep);
+      return { labels: images.length, via: "bridge", error: r.ok ? "" : r.error };
+    }
     printFrame(labelsHtml(images), null);
-    return images.length;
+    return { labels: images.length, via: "box" };
   }
+  async function printPdf(url) { return (await printPdfEx(url)).labels; }
   /* printed area of one page, in PDF points from the top left */
   async function inkBox(page) {
     var s = 2, vp = page.getViewport({ scale: s });
@@ -228,7 +309,9 @@
       g.fillText("Sticker " + (i + 1), c.width / 2, c.height / 2 - 60); g.font = "34px Arial"; g.fillText(s.w + " x " + s.h + " mm", c.width / 2, c.height / 2 + 80);
       imgs.push(c.toDataURL("image/png"));
     }
+    if (printVia().mode === "bridge") return printOnBridge(imgs, "TEST ROW");
     printFrame(labelsHtml(imgs, s), null);
+    return Promise.resolve({ ok: true });
   }
 
   /* Sticker roll settings box (same for Stock Inward and Closing Stock; saved in this Chrome). */
@@ -245,6 +328,10 @@
       '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">' +
       F.map(function (f) { return '<label style="font-size:12px;color:#667085">' + f[1] + (f[0] === "across" ? "" : " (mm)") + '<input type="number" data-k="' + f[0] + '" step="' + f[3] + '"' + (f[2] != null ? ' min="' + f[2] + '"' : "") + ' style="display:block;width:100%;box-sizing:border-box;margin-top:3px;padding:7px 8px;border:1px solid #d0d5dd;border-radius:7px;font:inherit;color:#101828"></label>'; }).join("") + "</div>" +
       '<p data-a="paper" style="margin:12px 0 4px;font-weight:600"></p>' +
+      '<div style="border:1px solid #eaecf0;border-radius:8px;padding:10px 12px;margin:8px 0"><b>Print through</b>' +
+      '<label style="display:block;margin-top:6px"><input type="radio" name="si-via" value="box"> This device\u2019s print box (PC with the label printer)</label>' +
+      '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="bridge"> USB print bridge (Android screens): address <input data-a="ip" placeholder="192.168.1.119" style="width:140px;padding:5px 7px;border:1px solid #d0d5dd;border-radius:7px;font:inherit"></label>' +
+      '<small data-a="vianote" style="color:#667085;display:block;margin-top:4px"></small></div>' +
       '<ul style="margin:4px 0 12px;padding-left:18px;color:#667085;font-size:13px"><li>In the print box: the <b>label printer</b>, Margins <b>None</b>, Scale <b>100</b>, no headers and footers.</li><li>The printer\u2019s paper size must be the paper shown above, Portrait, no rotation (Label printer setup adds it).</li><li>If the print sits a little off the sticker, correct it with Shift right / Shift down.</li></ul>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end"><button data-a="test" style="padding:9px 14px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer">Print a test row</button><button data-a="ok" style="padding:9px 16px;border:0;border-radius:8px;background:#1E4221;color:#fff;font-weight:600;cursor:pointer">Done</button></div></div>';
     document.body.appendChild(wrap);
@@ -255,15 +342,21 @@
       wrap.querySelectorAll("button[data-p]").forEach(function (b) { var q = SHEET_PRESETS[b.dataset.p]; var on = q.across === s.across && q.w === s.w && q.h === s.h; b.style.borderColor = on ? "#1E4221" : "#d0d5dd"; b.style.background = on ? "#f0f7f1" : "#fff"; });
     };
     fill();
+    var via = printVia(), ipBox = wrap.querySelector('[data-a="ip"]'), vnote = wrap.querySelector('[data-a="vianote"]');
+    wrap.querySelectorAll('input[name="si-via"]').forEach(function (r) { r.checked = r.value === via.mode; r.addEventListener("change", function () { if (r.checked) savePrintVia({ mode: r.value }); }); });
+    ipBox.value = via.ip;
+    ipBox.addEventListener("input", function (e) { e.stopPropagation(); savePrintVia({ ip: ipBox.value.trim() }); });
+    if (!via.ip) fetch("/api/si-print?settings=1").then(function (r) { return r.json(); }).then(function (d) { if (d && d.ip && !ipBox.value) { ipBox.value = d.ip; savePrintVia({ ip: d.ip }); } }).catch(function () {});
+    vnote.textContent = "The bridge prints through the office print program; no print box opens. The address is the one in WIP Print settings.";
     wrap.addEventListener("input", function (e) { var k = e.target.dataset && e.target.dataset.k; if (!k || e.target.value === "") return; var o = {}; o[k] = Number(e.target.value); saveLabelSheet(o); fill(); });
     wrap.addEventListener("click", function (e) {
       if (e.target === wrap) { wrap.remove(); return; }
       var b = e.target.closest("button"); if (!b) return;
       if (b.dataset.p) { saveLabelSheet(SHEET_PRESETS[b.dataset.p]); fill(); }
-      else if (b.dataset.a === "test") printTestRow();
+      else if (b.dataset.a === "test") { b.disabled = true; var tx = b.textContent; b.textContent = "Printing\u2026"; Promise.resolve(printTestRow()).then(function (r) { b.disabled = false; b.textContent = tx; if (r && r.ok === false) vnote.textContent = "Test row not printed: " + r.error; else if (printVia().mode === "bridge") vnote.textContent = "Test row sent to the printer."; }); }
       else if (b.dataset.a === "ok" || b.dataset.a === "x") wrap.remove();
     });
   }
 
-  window.SukhnaPactLabels = { openWindow: openWindow, runDocLabels: runDocLabels, printPdf: printPdf, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
+  window.SukhnaPactLabels = { openWindow: openWindow, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
 })();

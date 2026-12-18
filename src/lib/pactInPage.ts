@@ -23,10 +23,11 @@ export async function labelsLib(): Promise<any> {
   return W.SukhnaPactLabels;
 }
 /** Opens Chrome's print box with PACT's labels laid out for the chosen sticker roll. Returns how many stickers. */
-export async function printLabelPdf(url: string): Promise<{ path: string; labels: number }> {
+export async function printLabelPdf(url: string, ref = "", onStep?: (s: string) => void): Promise<{ path: string; labels: number; via: string; error?: string }> {
   let path = url;
   try { const u = new URL(url, location.origin); path = u.pathname.replace(/^.*?(\/PACTALLUSUREAPI\/)/, "$1") + u.search; } catch { /* keep */ }
-  try { return { path, labels: await (await labelsLib()).printPdf(path) }; } catch { window.open(path, "_blank"); return { path, labels: -1 }; }
+  try { const r = await (await labelsLib()).printPdfEx(path, ref, onStep); return { path, labels: r.labels, via: r.via, error: r.error || undefined }; }
+  catch { window.open(path, "_blank"); return { path, labels: -1, via: "box" }; }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -80,14 +81,17 @@ export async function runInPact(w: Window, job: object, onStep: (s: string) => v
     const fill = (w as any).sukhnaFillStockInward;
     if (typeof fill !== "function") throw new Error("could not start the PACT filler in that window");
     const res: LocalResult = await Promise.race([
-      fill({ ...(job as object), labelLayout: getLabelLayout() }) as Promise<LocalResult>,
+      fill({ ...(job as object), labelLayout: (job as { labelLayout?: string }).labelLayout || getLabelLayout() }) as Promise<LocalResult>,
       sleep(4 * 60000).then(() => ({ ok: false, error: "PACT took more than 4 minutes; check PACT for this bill before trying again" })),
       (async () => { while (!w.closed) await sleep(1000); return { ok: false, error: "the PACT window was closed before it finished: check PACT for this bill before trying again" }; })(),
     ]);
     if (res && res.labelUrl) {
-      const pr = await printLabelPdf(res.labelUrl);
+      const lay = (job as { labelLayout?: string }).labelLayout || getLabelLayout();
+      const pr = await printLabelPdf(res.labelUrl, String((job as { docNo?: string }).docNo || res.docNo || ""), onStep);
       res.labelUrl = pr.path;
-      if (pr.labels === 0) res.labels = `not printed: PACT made an empty label for layout "${getLabelLayout()}" on this voucher (try another layout)`;
+      res.labelVia = pr.via;
+      if (pr.labels === 0) res.labels = `not printed: PACT made an empty label for layout "${lay}" on this voucher (try another layout)`;
+      else if (pr.error) res.labels = "not printed: " + pr.error;
     }
     return res;
   } catch (e) {
