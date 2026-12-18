@@ -113,9 +113,21 @@ async function sukhnaFillStockInward(job) {
     const no = await until(() => q('#TxtVoucherNo'), { timeout: 15000, what: 'the Doc No box' });
     step(`Labels: opening voucher ${digits}`);
     no.focus(); setVal(no, String(digits)); no.dispatchEvent(new Event('change', { bubbles: true })); key(no, 'Enter');
-    await until(() => { checkError(); const bn = q('#BillNo'); return bn && norm(bn.value) === norm(expect.billNo) && (q('#TxtVoucherNo') || {}).value === String(digits); }, { timeout: 20000, what: `voucher ${digits} to load` });
+    // The voucher must really be on screen before Barcode is pressed (owner 2026-12-18: a print must never
+    // come from whatever was open before): the Doc No box shows this number, the grid has this voucher's
+    // product, and the bill number / supplier match when the web app knows them.
+    const gridCodes = () => [...document.querySelectorAll('.slick-cell')].filter(vis).map((c) => (c.textContent || '').trim().toUpperCase());
+    await until(() => {
+      checkError();
+      if ((q('#TxtVoucherNo') || {}).value !== String(digits)) return false;
+      const bn = q('#BillNo'), sup = q('input[id="100"]');
+      if (!sup || !sup.value.trim()) return false;                       // a new, empty form has no supplier
+      if (expect.billNo && !(bn && norm(bn.value) === norm(expect.billNo))) return false;
+      if (expect.supplier && norm(sup.value) !== norm(expect.supplier)) return false;
+      if (expect.firstCode && !gridCodes().includes(String(expect.firstCode).toUpperCase())) return false;
+      return true;
+    }, { timeout: 25000, what: `voucher ${digits} to load${expect.supplier ? ' for ' + expect.supplier : ''}` });
     if (expect.supplierCode) await until(() => (q('#dcAlpha13') || {}).value === String(expect.supplierCode), { timeout: 8000, what: 'the supplier of that voucher' });
-    if (expect.firstCode) await until(() => String(cellText(0, 2)).toUpperCase() === String(expect.firstCode).toUpperCase(), { timeout: 10000, what: 'the products of that voucher' });
     await sleep(800);
     const barcodeBtn = () => [...document.querySelectorAll('span.rightbtnDoc')].find((e) => vis(e) && /^\s*Barcode\s*$/i.test(e.textContent || ''));
     if (!barcodeBtn()) {
@@ -192,7 +204,7 @@ async function sukhnaFillStockInward(job) {
       // reprint request: only load the saved voucher and press Save & Barcode
       const digits = String(job.docNo || '').replace(/^.*\//, '');
       if (!/^\d+$/.test(digits)) fail('no PACT voucher number for the labels');
-      const labels = await printLabelsFor(digits, { billNo: bill.billNo, supplierCode: bill.supplierCode, firstCode: (bill.items && bill.items[0] && bill.items[0].code) || '' });
+      const labels = await printLabelsFor(digits, { billNo: bill.billNo, supplier: bill.supplier, supplierCode: bill.supplierCode, firstCode: (bill.items && bill.items[0] && bill.items[0].code) || '' });
       try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
       return { ok: true, labelsOnly: true, labels, labelUrl, docNo: job.docNo, log };
     }
