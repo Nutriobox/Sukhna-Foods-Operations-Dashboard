@@ -5,10 +5,11 @@
  * scripts/sync-costing-si.js). Nothing is asked from PACT here, so the page opens at once.
  *
  *   GET /api/si-list?days=15   (1..120, default 15, counted back from today, India time)
- *     -> { ok, from, to, synced_at, vouchers: [{ docNo, date, supplier, billNo, value, lines: [{ code, name, baseQty, rate, value }] }] }
+ *     -> { ok, from, to, synced_at, vouchers: [{ docNo, date, supplier, billNo, value, lines: [{ code, name, uom, qty, baseQty, rate, value, batch, labels }] }] }
  *
- * billNo (the supplier's bill number) is not in the synced report: it is filled for vouchers that were
- * entered through this dashboard (table `bills`, matched on the PACT Doc No), else "".
+ * billNo = PACT's Bill No (in the sync since 2026-12-18); for an older snapshot it falls back to the bill entered
+ * through this dashboard (table `bills`, matched on the PACT Doc No). Lines carry name, UOM (purchase units),
+ * qty (approved), batch and PACT's No Of Labels.
  */
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 import catalog from "@/lib/pact-catalog.json";
@@ -19,7 +20,7 @@ const NAME_BY_CODE = new Map<string, string>();
 for (const p of catalog as { code?: string; name?: string }[]) if (p.code && p.name) NAME_BY_CODE.set(p.code, p.name);
 
 type Snap = { data: unknown[][]; synced_at: string };
-type Line = { code: string; name: string; baseQty: number; rate: number; value: number };
+type Line = { code: string; name: string; uom: string; qty: number; baseQty: number; rate: number; value: number; batch: string; labels: number | null };
 type Voucher = { docNo: string; date: string; supplier: string; billNo: string; billId: number | null; value: number; lines: Line[] };
 let cache: { at: number; snap: Snap } | null = null;
 const TTL_MS = 60 * 1000;
@@ -41,6 +42,9 @@ export async function GET(req: Request) {
     const head = (snap.data[0] as unknown[]).map((h) => String(h).trim().toLowerCase());
     const col = (n: string) => head.indexOf(n);
     const iDoc = col("doc no"), iDate = col("doc date"), iAcc = col("account name"), iCode = col("product code"), iQty = col("base qty"), iRate = col("purchaserate"), iVal = col("value");
+    // added to the sync 2026-12-18; older snapshots do not have them (-1)
+    const iBill = col("bill no"), iName = col("product name"), iUom = col("purchase units"), iAq = col("approve qty"), iBatch = col("batch no"), iLab = col("no of labels");
+    const txt = (row: unknown[], i: number) => (i >= 0 ? String(row[i] ?? "").trim() : "");
     if (iDoc < 0 || iDate < 0 || iCode < 0) return json({ ok: false, error: "unexpected_report_shape", vouchers: [] });
     const num = (v: unknown) => Number(String(v ?? "").replace(/,/g, "")) || 0;
     const byDoc = new Map<string, Voucher>();
@@ -49,11 +53,16 @@ export async function GET(req: Request) {
       const docNo = String(row[iDoc] ?? "").trim();
       if (!docNo || date < from || date > to) continue;
       let v = byDoc.get(docNo);
-      if (!v) { v = { docNo, date, supplier: iAcc >= 0 ? String(row[iAcc] ?? "").trim() : "", billNo: "", billId: null, value: 0, lines: [] }; byDoc.set(docNo, v); }
+      if (!v) { v = { docNo, date, supplier: iAcc >= 0 ? String(row[iAcc] ?? "").trim() : "", billNo: txt(row, iBill), billId: null, value: 0, lines: [] }; byDoc.set(docNo, v); }
+      if (!v.billNo) v.billNo = txt(row, iBill);
       const code = String(row[iCode] ?? "").trim();
       const value = iVal >= 0 ? num(row[iVal]) : 0;
       v.value += value;
-      v.lines.push({ code, name: NAME_BY_CODE.get(code) || code, baseQty: iQty >= 0 ? num(row[iQty]) : 0, rate: iRate >= 0 ? num(row[iRate]) : 0, value });
+      v.lines.push({
+        code, name: txt(row, iName) || NAME_BY_CODE.get(code) || code, uom: txt(row, iUom), qty: iAq >= 0 ? num(row[iAq]) : 0,
+        baseQty: iQty >= 0 ? num(row[iQty]) : 0, rate: iRate >= 0 ? num(row[iRate]) : 0, value, batch: txt(row, iBatch),
+        labels: iLab >= 0 && String(row[iLab] ?? "") !== "" ? num(row[iLab]) : null,
+      });
     }
     // supplier bill numbers for vouchers entered through this dashboard
     try {
@@ -61,7 +70,7 @@ export async function GET(req: Request) {
       if (b.ok) for (const bill of (await b.json()) as { id: number; invoice: string | null; items: { pactDocNo?: string }[] | null }[]) {
         for (const it of bill.items || []) {
           const v = it && it.pactDocNo ? byDoc.get(String(it.pactDocNo).trim()) : undefined;
-          if (v) { v.billNo = String(bill.invoice || "").trim(); v.billId = bill.id; }
+          if (v) { if (!v.billNo) v.billNo = String(bill.invoice || "").trim(); v.billId = bill.id; }
         }
       }
     } catch { /* bill numbers are optional */ }

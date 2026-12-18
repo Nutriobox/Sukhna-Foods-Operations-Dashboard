@@ -3713,7 +3713,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
                 const d = inDash.get(v.docNo);
                 return (
                   <Fragment key={v.docNo}>
-                    <tr style={{ cursor: "pointer", background: isOpen ? "#f5faf5" : undefined }} onClick={() => setOpen(isOpen ? null : v.docNo)}>
+                    <tr style={{ cursor: "pointer", background: isOpen ? "#f5faf5" : undefined, userSelect: "none" }} title="Double-click to see the items" onDoubleClick={() => setOpen(isOpen ? null : v.docNo)}>
                       <td style={{ ...td, fontWeight: 600, color: "#1E4221", whiteSpace: "nowrap" }}>{isOpen ? "\u25be " : "\u25b8 "}{v.docNo}</td>
                       <td style={{ ...td, whiteSpace: "nowrap" }}>{v.docDate}</td>
                       <td style={td}>{v.supplier}</td>
@@ -3820,7 +3820,7 @@ function SiHome({ pending, onBills, onAdd, onInbox }: { pending: number; onBills
 // "See all bills": Stock Inward vouchers from PACT's "List Of Stock Inward Reports Detailed" (the synced
 // copy the Rate dashboard uses, /api/si-list), last 15 days, shown at once. Print = open PACT in this
 // Chrome, SEARCH that voucher number, check it is the one on screen, then Barcode with the chosen layout.
-type SiVoucher = { docNo: string; date: string; supplier: string; billNo: string; value: number; lines: { code: string; name: string; baseQty: number; rate: number; value: number }[] };
+type SiVoucher = { docNo: string; date: string; supplier: string; billNo: string; value: number; lines: { code: string; name: string; uom?: string; qty?: number; baseQty: number; rate: number; value: number; batch?: string; labels?: number | null }[] };
 const SI_BILLS_KEY = "si-bills-v1";
 function SiBills() {
   const [data, setData] = useState<{ synced_at: string; from: string; to: string; vouchers: SiVoucher[] } | null>(() => {
@@ -3876,7 +3876,7 @@ function SiBills() {
     <div className="content">
       <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
         <h1 style={{ fontSize: 22, margin: 0, color: "#101828" }}>All bills \u00b7 Stock Inward in PACT</h1>
-        <span style={{ color: "#667085", fontSize: 13 }}>{data ? `${dmy(data.from)} to ${dmy(data.to)} \u00b7 PACT report synced ${new Date(data.synced_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : loading ? "Loading\u2026" : ""}</span>
+        <span style={{ color: "#667085", fontSize: 13 }}>{data ? `Double-click a bill for its items \u00b7 ${dmy(data.from)} to ${dmy(data.to)} \u00b7 PACT report synced ${new Date(data.synced_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : loading ? "Loading\u2026" : ""}</span>
         <span style={{ flex: 1 }} />
         <button className="mini" disabled={loading} onClick={load}>{loading ? "Loading\u2026" : "Reload"}</button>
       </div>
@@ -3893,18 +3893,19 @@ function SiBills() {
       {err && <div style={{ marginBottom: 10, padding: "8px 12px", borderRadius: 8, fontSize: 13, background: "#fef3f2", color: "#b42318" }}>{err}</div>}
       <div style={{ background: "#fff", border: "1px solid #eaecf0", borderRadius: 12, overflow: "auto", maxHeight: "calc(100vh - 330px)" }}>
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
-          <thead><tr><th style={th}>Voucher</th><th style={th}>Date</th><th style={th}>Supplier</th><th style={th}>Bill no</th><th style={{ ...th, textAlign: "right" }}>Items</th><th style={{ ...th, textAlign: "right" }}>Value</th><th style={th}>Labels</th></tr></thead>
+          <thead><tr><th style={th}>Voucher</th><th style={th}>Date</th><th style={th}>Supplier</th><th style={th}>Bill no</th><th style={{ ...th, textAlign: "right" }}>Items</th><th style={{ ...th, textAlign: "right" }}>Labels</th><th style={{ ...th, textAlign: "right" }}>Value</th><th style={th}>Print</th></tr></thead>
           <tbody>
             {list.slice(0, 400).map((v) => {
               const isOpen = open === v.docNo, n = note[v.docNo];
               return (
                 <Fragment key={v.docNo}>
-                  <tr style={{ cursor: "pointer", background: isOpen ? "#f5faf5" : undefined }} onClick={() => setOpen(isOpen ? null : v.docNo)}>
+                  <tr style={{ cursor: "pointer", background: isOpen ? "#f5faf5" : undefined, userSelect: "none" }} title="Double-click to see the items" onDoubleClick={() => setOpen(isOpen ? null : v.docNo)}>
                     <td style={{ ...td, fontWeight: 600, color: "#1E4221", whiteSpace: "nowrap" }}>{isOpen ? "\u25be " : "\u25b8 "}{v.docNo}</td>
                     <td style={{ ...td, whiteSpace: "nowrap" }}>{dmy(v.date)}</td>
                     <td style={td}>{v.supplier}</td>
                     <td style={td}>{v.billNo || <span style={{ color: "#98a2b3" }}>\u2014</span>}</td>
                     <td style={{ ...td, textAlign: "right" }}>{v.lines.length}</td>
+                    <td style={{ ...td, textAlign: "right" }}>{v.lines.some((l) => l.labels != null) ? v.lines.reduce((a, l) => a + (l.labels || 0), 0) : <span style={{ color: "#98a2b3" }}>\u2014</span>}</td>
                     <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap" }}>{inr(v.value)}</td>
                     <td style={{ ...td, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
                       <select value={lay[v.docNo] || ""} onChange={(e) => setLay((m) => ({ ...m, [v.docNo]: e.target.value }))} title="Label layout for this voucher" style={{ padding: "5px 6px", border: "1px solid #d0d5dd", borderRadius: 8, fontSize: 12, marginRight: 6 }}>
@@ -3915,15 +3916,24 @@ function SiBills() {
                       {n && <div style={{ fontSize: 11, marginTop: 4, maxWidth: 240, whiteSpace: "normal", color: /^Not|blocked|Choose/.test(n) ? "#b42318" : /Labels (ready|sent)/.test(n) ? "#067647" : "#475467" }}>{n}</div>}
                     </td>
                   </tr>
-                  {isOpen && <tr><td colSpan={7} style={{ padding: "2px 16px 14px", background: "#fcfdfc", borderBottom: "1px solid #eaecf0" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse" }}><tbody>
-                      {v.lines.map((l, i) => <tr key={i}><td style={{ ...td, fontSize: 12, width: 110 }}>{l.code}</td><td style={{ ...td, fontSize: 12 }}>{l.name}</td><td style={{ ...td, fontSize: 12, textAlign: "right" }}>{l.baseQty.toLocaleString("en-IN")} base qty</td><td style={{ ...td, fontSize: 12, textAlign: "right" }}>@ {l.rate}</td><td style={{ ...td, fontSize: 12, textAlign: "right" }}>{inr(l.value)}</td></tr>)}
+                  {isOpen && <tr><td colSpan={8} style={{ padding: "2px 16px 14px", background: "#fcfdfc", borderBottom: "1px solid #eaecf0" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                      <thead><tr>{["Item", "UOM", "Qty", "Batch", "Labels to print"].map((h, k) => <th key={h} style={{ ...th, position: "static", background: "transparent", fontSize: 11, textAlign: k === 2 || k === 4 ? "right" : "left" }}>{h}</th>)}</tr></thead>
+                      <tbody>
+                      {v.lines.map((l, i) => <tr key={i}>
+                        <td style={{ ...td, fontSize: 13 }}><b style={{ fontWeight: 600, color: "#101828" }}>{l.name}</b><div style={{ fontSize: 11, color: "#98a2b3" }}>{l.code}</div></td>
+                        <td style={{ ...td, fontSize: 13 }}>{l.uom || <span style={{ color: "#98a2b3" }}>\u2014</span>}</td>
+                        <td style={{ ...td, fontSize: 13, textAlign: "right", whiteSpace: "nowrap" }}>{l.qty != null && l.uom ? l.qty.toLocaleString("en-IN") : `${l.baseQty.toLocaleString("en-IN")} base`}</td>
+                        <td style={{ ...td, fontSize: 12, color: "#475467" }}>{l.batch || "\u2014"}</td>
+                        <td style={{ ...td, fontSize: 13, textAlign: "right", fontWeight: 600 }}>{l.labels != null ? l.labels.toLocaleString("en-IN") : <span style={{ color: "#98a2b3", fontWeight: 400 }}>\u2014</span>}</td>
+                      </tr>)}
+                      {v.lines.some((l) => l.labels != null) && <tr><td colSpan={4} style={{ ...td, fontSize: 12, color: "#475467", textAlign: "right" }}>Total labels</td><td style={{ ...td, fontSize: 13, textAlign: "right", fontWeight: 700 }}>{v.lines.reduce((a, l) => a + (l.labels || 0), 0).toLocaleString("en-IN")}</td></tr>}
                     </tbody></table>
                   </td></tr>}
                 </Fragment>
               );
             })}
-            {!list.length && <tr><td colSpan={7} style={{ ...td, textAlign: "center", color: "#667085", padding: 30 }}>{loading ? "Loading\u2026" : data ? "No voucher matches." : ""}</td></tr>}
+            {!list.length && <tr><td colSpan={8} style={{ ...td, textAlign: "center", color: "#667085", padding: 30 }}>{loading ? "Loading\u2026" : data ? "No voucher matches." : ""}</td></tr>}
           </tbody>
         </table>
       </div>
