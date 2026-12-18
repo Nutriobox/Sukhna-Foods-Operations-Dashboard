@@ -59,7 +59,8 @@ const NAV = {
 // 2026-10-24 (Satvik): Process Flow Report widened to a 10-day rolling window.
 // Stock Inward also 10 days — matches the window Satvik wants in his PACT view
 // and lets a late-posted GRN still land in the dashboard for a week after.
-const DATE_DAYS = { si: 10, pf: 10 };
+// 2026-12-18 (owner): Stock Inward 15 days, for the "See all bills" page.
+const DATE_DAYS = { si: 15, pf: 10 };
 // Days AHEAD the range ends (default 0 = today). 2026-12-05: PMRs are raised for production
 // dates a day or two out, and the Stock Issue app lists them by production date, so the Process
 // Flow pull runs a week ahead -- with the range ending today, a 7 Dec PMR never reached the app.
