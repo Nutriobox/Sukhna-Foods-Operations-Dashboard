@@ -141,7 +141,7 @@ async function sukhnaFillStockInward(job) {
         step(`Labels: layout ${opt.text.trim()}, OK`);
         [...box.querySelectorAll('button')].find((x) => /^\s*OK\s*$/i.test(x.innerText)).click();
       }
-      await until(() => { const err = errorBox(); if (err) fail('PACT stopped the label print: ' + (err.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200)); return opened.some((u) => /Attachments\//i.test(u)); }, { timeout: 45000, every: 400, what: 'PACT to make the labels' });
+      await until(() => { const err = errorBox(); if (err) fail('PACT stopped the label print: ' + (err.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200)); return opened.some((u) => /Attachments\//i.test(u)); }, { timeout: 180000, every: 400, what: 'PACT to make the labels' });
     } finally { window.open = realOpen; }
     labelUrl = opened.find((u) => /Attachments\//i.test(u));
     step(`Labels: ready for voucher ${digits}`);
@@ -403,5 +403,94 @@ async function sukhnaFillStockInward(job) {
     const msg = e && e.message ? e.message : String(e);
     step('Stopped: ' + msg, { done: true, error: msg });
     return { ok: false, posted: false, error: msg, log };
+  }
+}
+
+// ---------------------------------------------------------------- labels for any saved voucher
+// Owner 2026-12-18 (Closing Stock > Batch-wise): print PACT's labels for the voucher a batch came from:
+// FG Receipt from Production (FGRN, primary FG) or Stock Secondary Packing (SSP, secondary).
+// Opens that form from Flows, searches the voucher by its number, checks the product is on it, then
+// Barcode (toolbar button, or Actions > Barcode) > Print Layout (the one chosen in the web app) > OK.
+// PACT makes the label PDF and opens it with window.open; that address is caught and returned.
+// Nothing is saved or posted.
+async function sukhnaDocLabels(job) {
+  const t0 = Date.now(), log = [];
+  const step = (text) => { log.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${text}`); try { window.postMessage({ sukhnaPactStep: { jobId: job.jobId, text } }, '*'); } catch (e) { /* ignore */ } };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vis = (e) => !!e && e.getBoundingClientRect().width > 0;
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const until = async (f, ms, what) => { const t = Date.now(); for (;;) { const v = await f(); if (v) return v; if (Date.now() - t > ms) throw new Error('PACT: ' + what); await sleep(300); } };
+  const errBox = () => [...document.querySelectorAll('.toast-error, .alert-danger, .errormsg, .error-message')].find(vis);
+  const realOpen = window.open;
+  try {
+    const m = /^(.*?)(\d+)\s*$/.exec(String(job.docNo || '').trim());
+    if (!m) throw new Error(`bad voucher number "${job.docNo}"`);
+    const digits = m[2], year = (/(\d{2}-\d{2})/.exec(m[1]) || [])[1] || '';
+    const layout = String(job.labelLayout || '').trim();
+    if (!layout) throw new Error('no label layout chosen in the web app');
+    if (/#\/login/i.test(location.hash)) throw new Error('LOGIN_REQUIRED');
+    // close other open forms so the voucher opens in a clean tab
+    for (const t of [...document.querySelectorAll('.PACTTabItemTitle')].filter((x) => vis(x) && norm(x.innerText) !== 'flows')) {
+      const x = t.closest('li') && t.closest('li').querySelector('.tabclose'); if (x) { x.click(); await sleep(900); }
+    }
+    const flows = [...document.querySelectorAll('.PACTTabItemTitle')].find((x) => norm(x.innerText) === 'flows'); if (flows) flows.click();
+    step(`Opening Flows > ${job.form}`);
+    const link = await until(() => [...document.querySelectorAll('.dashfavbtn a')].find((e) => norm(e.textContent) === norm(job.form)), 20000, `"${job.form}" in Flows for this user`);
+    link.click();
+    const no = await until(() => [...document.querySelectorAll('#TxtVoucherNo')].find(vis), 20000, `the ${job.form} form did not open`);
+    await sleep(800);
+    if (year) {   // a voucher of another financial year: pick that year's series next to the Doc No box
+      let box = no.parentElement; let sel = null;
+      for (let i = 0; i < 4 && box && !sel; i++) { sel = box.querySelector('select'); box = box.parentElement; }
+      if (sel && !norm(sel.options[sel.selectedIndex] && sel.options[sel.selectedIndex].text).includes(year)) {
+        const o = [...sel.options].find((x) => x.text.includes(year));
+        if (o) { sel.value = o.value; sel.dispatchEvent(new Event('change', { bubbles: true })); await sleep(600); }
+      }
+    }
+    step(`Searching voucher ${job.docNo}`);
+    no.focus(); no.value = digits; no.dispatchEvent(new Event('input', { bubbles: true })); no.dispatchEvent(new Event('change', { bubbles: true }));
+    for (const t of ['keydown', 'keypress', 'keyup']) no.dispatchEvent(new KeyboardEvent(t, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    const code = String(job.expectCode || '').toUpperCase();
+    await until(() => {
+      const e = errBox(); if (e) throw new Error('PACT: ' + norm(e.innerText).slice(0, 160));
+      const cells = [...document.querySelectorAll('.slick-cell')].filter(vis).map((c) => c.textContent.trim().toUpperCase());
+      return no.value === digits && cells.length && (!code || cells.includes(code));
+    }, 20000, `voucher ${job.docNo} did not load${code ? ` with product ${code}` : ''}`);
+    await sleep(700);
+    let btn = [...document.querySelectorAll('button')].find((x) => vis(x) && /^\s*Barcode\s*$/i.test(x.innerText || ''));
+    if (!btn) {
+      const act = () => [...document.querySelectorAll('span.rightbtnDoc')].find((e) => vis(e) && /^\s*Barcode\s*$/i.test(e.textContent || ''));
+      if (!act()) { const a = [...document.querySelectorAll('a.nav-link span')].find((e) => vis(e) && /^\s*Actions\s*$/i.test(e.textContent || '')); if (a) a.click(); }
+      btn = await until(act, 8000, 'no Barcode button or Actions > Barcode on this voucher');
+      step('Actions > Barcode');
+    } else step('Barcode');
+    const opened = [];
+    window.open = function (u) { opened.push(String(u || '')); return null; };
+    btn.click();
+    const box = await until(() => {
+      if (opened.length) return 'none';
+      return [...document.querySelectorAll('.master-screen')].find((x) => vis(x) && /Print Layout/i.test(x.innerText || '') && x.querySelector('select'));
+    }, 12000, 'the Print Layout box did not open');
+    if (box !== 'none') {
+      const sel = box.querySelector('select');
+      const opt = [...sel.options].find((o) => norm(o.text) === norm(layout));
+      if (!opt) {
+        const c = [...box.querySelectorAll('button')].find((x) => /cancel/i.test(x.innerText)); if (c) c.click();
+        throw new Error(`${job.form} has no print layout "${layout}" (it has: ${[...sel.options].map((o) => o.text.trim()).join(', ')})`);
+      }
+      sel.value = opt.value; sel.dispatchEvent(new Event('change', { bubbles: true }));
+      await sleep(400);
+      step(`Layout ${opt.text.trim()}, OK`);
+      [...box.querySelectorAll('button')].find((x) => /^\s*OK\s*$/i.test(x.innerText)).click();
+    }
+    await until(() => { const e = errBox(); if (e) throw new Error('PACT stopped the label print: ' + norm(e.innerText).slice(0, 160)); return opened.some((u) => /Attachments\//i.test(u)); }, 180000, 'PACT did not make the labels within 3 minutes');
+    const labelUrl = opened.find((u) => /Attachments\//i.test(u));
+    step(`Labels ready for ${job.docNo}`);
+    return { ok: true, labels: 'printed', labelUrl, docNo: job.docNo, log };
+  } catch (e) {
+    step('Stopped: ' + (e.message || e));
+    return { ok: false, error: String(e.message || e), log };
+  } finally {
+    window.open = realOpen;
   }
 }

@@ -14,67 +14,19 @@ const LAYOUT_KEY = "si-label-layout";
 export const getLabelLayout = () => { try { const v = localStorage.getItem(LAYOUT_KEY) || ""; return LABEL_LAYOUTS.includes(v) ? v : ""; } catch { return ""; } };
 export const setLabelLayout = (v: string) => { try { localStorage.setItem(LAYOUT_KEY, v); } catch { /* ignore */ } };
 
-// PACT's label PDF is a full Letter page with the label in one corner. For the 50 x 50 mm label roll
-// (owner 2026-12-18) each PDF page is drawn here, cut down to the printed part, and put on its own
-// 50 mm x 50 mm print page (@page size), so Chrome's print box opens already set to 50 x 50 with no
-// margins. The printer itself is picked in Chrome's print box; Chrome remembers the last one used.
-const PDFJS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
-function loadPdfJs(): Promise<any> {
+// PACT's label PDF -> one label per 50 x 50 mm page and Chrome's print box: done by /pact-labels.js
+// (shared with the Closing Stock batch report).
+async function labelsLib(): Promise<any> {
   const W = window as any;
-  if (W.pdfjsLib) return Promise.resolve(W.pdfjsLib);
-  return new Promise((res, rej) => {
-    const s = document.createElement("script");
-    s.src = PDFJS + "pdf.min.js";
-    s.onload = () => { W.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.js"; res(W.pdfjsLib); };
-    s.onerror = () => rej(new Error("pdf reader did not load"));
-    document.head.appendChild(s);
-  });
+  if (W.SukhnaPactLabels) return W.SukhnaPactLabels;
+  await new Promise((res, rej) => { const s = document.createElement("script"); s.src = "/pact-labels.js"; s.onload = res; s.onerror = () => rej(new Error("label printer code did not load")); document.head.appendChild(s); });
+  return W.SukhnaPactLabels;
 }
-
-function printFrame(html: string | null, src: string | null) {
-  document.querySelectorAll("iframe[data-si-labels]").forEach((f) => f.remove());
-  const f = document.createElement("iframe");
-  f.setAttribute("data-si-labels", "1");
-  f.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0";
-  f.onload = () => setTimeout(() => { try { f.contentWindow!.focus(); f.contentWindow!.print(); } catch { if (src) window.open(src, "_blank"); } }, 600);
-  if (html != null) f.srcdoc = html; else if (src) f.src = src;
-  document.body.appendChild(f);
-}
-
 /** Opens Chrome's print box with PACT's labels laid out one per 50 x 50 mm page. Returns how many labels. */
 export async function printLabelPdf(url: string): Promise<{ path: string; labels: number }> {
   let path = url;
   try { const u = new URL(url, location.origin); path = u.pathname.replace(/^.*?(\/PACTALLUSUREAPI\/)/, "$1") + u.search; } catch { /* keep */ }
-  let imgs: string[] = [];
-  try {
-    const lib = await loadPdfJs();
-    const pdf = await lib.getDocument({ data: await (await fetch(path, { cache: "no-store" })).arrayBuffer() }).promise;
-    for (let n = 1; n <= pdf.numPages; n++) {
-      const page = await pdf.getPage(n);
-      const vp = page.getViewport({ scale: 4 });
-      const c = document.createElement("canvas"); c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
-      const ctx = c.getContext("2d", { willReadFrequently: true })!;
-      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
-      const d = ctx.getImageData(0, 0, c.width, c.height).data;
-      let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
-      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
-        const i = (y * c.width + x) * 4;
-        if (d[i] < 235 || d[i + 1] < 235 || d[i + 2] < 235) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-      }
-      if (x1 < 0) continue;   // blank page
-      const pad = 8; x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(c.width - 1, x1 + pad); y1 = Math.min(c.height - 1, y1 + pad);
-      const o = document.createElement("canvas"); o.width = x1 - x0 + 1; o.height = y1 - y0 + 1;
-      o.getContext("2d")!.drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height);
-      imgs.push(o.toDataURL("image/png"));
-    }
-  } catch {
-    printFrame(null, path);   // could not redraw it: print PACT's PDF as it is
-    return { path, labels: -1 };
-  }
-  if (!imgs.length) return { path, labels: 0 };
-  printFrame(`<!doctype html><html><head><title>Labels 50 x 50 mm</title><style>@page{size:50mm 50mm;margin:0}html,body{margin:0;padding:0}.l{width:50mm;height:50mm;display:flex;align-items:center;justify-content:center;overflow:hidden;page-break-after:always;break-after:page}.l:last-child{page-break-after:auto;break-after:auto}.l img{max-width:47mm;max-height:47mm}</style></head><body>${imgs.map((u) => `<div class="l"><img src="${u}"></div>`).join("")}</body></html>`, null);
-  return { path, labels: imgs.length };
+  try { return { path, labels: await (await labelsLib()).printPdf(path) }; } catch { window.open(path, "_blank"); return { path, labels: -1 }; }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
