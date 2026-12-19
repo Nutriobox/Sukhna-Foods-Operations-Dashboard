@@ -680,10 +680,13 @@ class YieldReceived(unittest.TestCase):
         self.assertIsNone(F.yield_header_x(L[:0], 470))
         self.assertIsNone(F.yield_header_x([L[1]], 470))
 
-    def test_never_in_a_save(self):
-        F.LOOK_EXTRA = False
-        with self.assertRaises(F.Stop):
-            F.yield_received_look([], 0, None, 0, 0, 0, 1, "", print)
+    def test_taken(self):
+        b = "FG0640 | Soya Keema Matar - Apni Mandi | 346 | 376 | Kg"
+        self.assertTrue(F.yield_taken(b, "FG0640 | Soya Keema Matar - Apni Mandi | 346 | 376 | 10", 10))
+        self.assertTrue(F.yield_taken(b, "FG0640 | Soya Keema Matar | 346 | 376 | 0 | 346.0000 | Kg", 346))   # qty = the Qty cell
+        self.assertFalse(F.yield_taken(b, b, 10))                                    # nothing changed
+        self.assertFalse(F.yield_taken(b, "FG0640 | Soya | 346 | 376 | 1 | Kg", 10))  # another number
+        self.assertFalse(F.yield_taken(b, "", 10))
 
 
 class FastFlow(unittest.TestCase):
