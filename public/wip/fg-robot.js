@@ -17,10 +17,10 @@
       + '#fgRobotBar .line{flex-basis:100%;font-size:11.5px}'
       // WIP / FG (owner 2026-12-19 "this section shift at right"): on a wide screen the section sits on the empty
       // right side of the page header; on a narrow one it stays on top, full width
-      + '#fgRobotBar.side{gap:6px 9px}#fgRobotBar.side .btns{display:contents}#fgRobotBar.side .br{flex-basis:100%;height:0}'
-      + '@media (min-width:1250px){#fgRobotBar.side{float:right;width:calc(100% - 680px);max-width:800px;box-sizing:border-box;margin:0 0 12px 20px}}'
+      + '#fgRobotBar.rbside{gap:6px 9px}#fgRobotBar.rbside .btns{display:contents}#fgRobotBar.rbside button{flex:0 0 auto;overflow:visible}#fgRobotBar.rbside .br{flex-basis:100%;height:0}'
+      + '@media (min-width:1250px){#fgRobotBar.rbside{float:right;width:calc(100% - 680px);max-width:880px;box-sizing:border-box;margin:0 0 12px 20px}}'
       // hidden: no row of its own, it sits at the right of the page's first line
-      + '#fgRobotBar.slim{float:right;padding:0;margin:-3px 0 4px 12px;border:0;background:none;font-size:11.5px;gap:6px 10px}'
+      + '#fgRobotBar.rbslim{float:right;padding:0;margin:-3px 0 4px 12px;border:0;background:none;font-size:11.5px;gap:6px 10px}'
       + '@media print{#fgRobotBar{display:none!important}}';
     document.head.appendChild(s);
   }
@@ -96,7 +96,7 @@
     var d = last && last.module === mod() ? last : null;
     // WIP: the office PC robot posts until the AWS one is installed; no bar before its first heartbeat
     if (mod() === 'wip' && !(d && d.ok && d.status)){ el.style.display = 'none'; return; }
-    el.className = isHidden() ? 'slim' : canHide() ? 'side' : '';
+    el.className = isHidden() ? 'rbslim' : canHide() ? 'rbside' : '';
     if (isHidden()){ el.innerHTML = slim(d); return; }
     if (!d){ el.innerHTML = '<span class="mut">' + NAMES[mod()] + ': checking…</span>'; return; }
     if (!d.ok){ el.innerHTML = '<span class="mut">' + NAMES[mod()] + ' status not available (' + esc(d.error || 'error') + ').</span>'; return; }

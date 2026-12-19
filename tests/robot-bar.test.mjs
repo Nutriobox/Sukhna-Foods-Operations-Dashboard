@@ -35,11 +35,11 @@ test("shown unless hidden; Hide leaves one thin line; Show brings the same secti
     const full = p.bar().innerHTML;
     assert.match(full, />Restart robot</); assert.match(full, />Update robot</); assert.match(full, />Roll back</); assert.match(full, />Hide</);
     p.window.fgRobotHide(true);
-    assert.equal(p.bar().className, "slim");
+    assert.equal(p.bar().className, "rbslim");
     assert.doesNotMatch(p.bar().innerHTML, /Update robot|last seen/);
     assert.match(p.bar().innerHTML, />Show</);
     p.window.fgRobotHide(false);
-    assert.equal(p.bar().className, "side");
+    assert.equal(p.bar().className, "rbside");
     assert.equal(p.bar().innerHTML, full);
   }
 });
@@ -49,12 +49,12 @@ test("remembered per page: hiding WIP does not hide FG, and it stays after a rel
   const p = await page("", OK, store);
   p.window.fgRobotHide(true);
   await p.go("#fg");
-  assert.equal(p.bar().className, "side");
+  assert.equal(p.bar().className, "rbside");
   assert.match(p.bar().innerHTML, />Restart robot</);
   await p.go("");
-  assert.equal(p.bar().className, "slim");
-  assert.equal((await page("", OK, store)).bar().className, "slim");
-  assert.equal((await page("#fg", OK, store)).bar().className, "side");
+  assert.equal(p.bar().className, "rbslim");
+  assert.equal((await page("", OK, store)).bar().className, "rbslim");
+  assert.equal((await page("#fg", OK, store)).bar().className, "rbside");
 });
 
 test("hidden: the status is still read, and what stops posting shows in red", async () => {
