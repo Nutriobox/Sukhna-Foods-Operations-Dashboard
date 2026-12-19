@@ -138,6 +138,11 @@ class BlankPage(unittest.TestCase):
         self.assertFalse(X.pdf_blank(b"/Resources << /Font << /F1 3 0 R >> >>"))
         self.assertFalse(X.pdf_blank(b"/XObject << /Im1 9 0 R >>"))
 
+    def test_positions_window(self):
+        self.assertTrue(X.is_positions_window("Print Barcode Positions | Row | II | Column | 1 | 0K Cancel"))
+        self.assertFalse(X.is_positions_window("Print | Print Layout | FG Label | 0K Cancel"))
+        self.assertFalse(X.is_positions_window("Print | Printer | Microsoft Print to PDF | Number of copies"))
+
     def test_reason(self):
         self.assertIn("Box_LabelQty", X.blank_reason("Sticker_Small"))
         self.assertIn("Box_LabelQty", X.blank_reason("Small Label"))

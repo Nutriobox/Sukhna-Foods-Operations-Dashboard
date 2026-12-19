@@ -123,6 +123,12 @@ def choose_layout(lay, layout, D, log):
     return "PACT's Print Layout box shows %r, not %s: no sticker printed" % (now, layout)
 
 
+def is_positions_window(ocr_text):
+    """Pure, tested. PACT's small 'Print Barcode Positions' question (Row / Column) that some layouts ask."""
+    t = ocr_text or ""
+    return bool(re.search(r"Barcode\s+Positions", t, re.I) and re.search(r"\bRow\b", t, re.I) and re.search(r"\bColumn\b", t, re.I))
+
+
 def ok_choice(buttons):
     """Pure, tested. [(name, help)] -> index of the button that is exactly OK (also OCR's 0K), else None."""
     for i, (name, help_) in enumerate(buttons):
@@ -367,7 +373,29 @@ def print_to_pdf(w, lay, D, out_dir, log, name="fg-label.pdf"):
             except Exception:
                 pass
         return None
-    pd = D.wait_until(lambda: print_dialog() or save_window(), 60, 1.0)
+    asked = []
+    def positions_ok():
+        # 2026-12-19 sample of "AllSure Label": PACT first asks "Print Barcode Positions" (Row 1, Column 1 = where
+        # on the label sheet to start). Its OK is pressed once with PACT's own values; nothing is typed.
+        for x in list(D.dialogs(w)) + [x for h, x in _top_windows().items() if h not in before]:
+            try:
+                if not is_positions_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle()))):
+                    continue
+                xb, xn = _buttons(x)
+                k = ok_choice(xn)
+                if k is not None:
+                    log("PACT asks 'Print Barcode Positions': OK pressed with PACT's own Row / Column")
+                    _press(xb[k], D)
+                    return True
+            except Exception:
+                pass
+        return False
+    def next_window():
+        got = print_dialog() or save_window()
+        if not got and not asked and positions_ok():
+            asked.append(1)
+        return got
+    pd = D.wait_until(next_window, 60, 1.0)
     if pd is not None and not isinstance(pd, tuple):
         res["print_window"] = _record_window(pd, D, out_dir, "6-print-window", log)
         printer = next((c.window_text() for c in pd.descendants(control_type="ComboBox")
