@@ -998,7 +998,7 @@
       if (Date.now() - spPunData[date].at > 120000) spPunLoad(date, null);
     }
     if (WK === 'fg' && !wipIsSample && fgPm[date] === undefined){
-      fgPmLoad(date, function(){ if (WK === 'fg' && wipCurrentDate === date) wipRenderJobBatches(date); });
+      fgPmLoad(date, function(){ if (WK === 'fg' && wipCurrentDate === date) wipRenderJobBatches(date); }, 'job');
       return;
     }
     var g = wipGroups.filter(function(x){ return x.date === date; })[0];
@@ -1331,17 +1331,23 @@
   // issue on any batch of the job -> locked. Unknown (file not read) never locks. The FG robot no
   // longer checks Var Qty in PACT's packing window; this check replaces it.
   var fgPm = {}, fgPmBusy = {};   // date -> { jobs, at } (or { error, at }); a read on its way
-  function fgPmLoad(date, cb){
+  // Two askers for one date (the jobs list, then the job page opened before the answer came) share one read; each
+  // draws when it arrives. Before 2026-12-19 the second one was dropped: the job page stayed on "Loading…".
+  var fgPmWait = {};              // date -> { list: cb, job: cb }
+  function fgPmLoad(date, cb, who){
+    if (cb) (fgPmWait[date] = fgPmWait[date] || {})[who] = cb;
     if (fgPmBusy[date]) return;
     fgPmBusy[date] = true;
     fetch('/api/fg-pm?date=' + encodeURIComponent(date), { headers: { accept: 'application/json' } })
-      .then(function(r){ return r.ok ? r.json() : null; }, function(){ return null; })
+      .then(function(r){ return r.ok ? r.json() : null; }).catch(function(){ return null; })
       .then(function(d){
         fgPmBusy[date] = false;
         // a failed read keeps the last good one; with none, nothing is locked by PM
         if (d && d.ok && d.jobs){ d.at = Date.now(); fgPm[date] = d; }
         else if (!fgPm[date] || fgPm[date].error) fgPm[date] = { error: true, at: Date.now() };
-        if (cb) cb();
+        var w = fgPmWait[date] || {}; delete fgPmWait[date];
+        if (w.list) w.list();
+        if (w.job) w.job();
       });
   }
   // Marks each job of the date with pm_issued / pm_note (the jobs list is re-read now and then)
@@ -2660,7 +2666,7 @@
 
       if (expanded){
         if (WK === 'fg' && !wipIsSample){   // owner 2026-12-15: PM issued (FG only), read once per date
-          if (fgPm[g.date] === undefined) fgPmLoad(g.date, function(){ if (WK === 'fg') wipRenderList(); });
+          if (fgPm[g.date] === undefined) fgPmLoad(g.date, function(){ if (WK === 'fg') wipRenderList(); }, 'list');
           fgPmMark(g.date, g);
         }
         // One row per job + status (owner, 2026-12-03): batches of the same job with the same
