@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { isToolsProtectedPath, readToolsCookie, verifyToolsSession } from '@/lib/tools-session';
 
 // Marketing-only product viewer host. On this subdomain we serve ONLY the
 // self-contained product viewer page and block every dashboard route / API,
@@ -7,11 +8,26 @@ import type { NextRequest } from 'next/server';
 const VIEWER_HOST = 'productviewer.sukhnafoods.com';
 const VIEWER_FILE = '/product-viewer/index.html';
 
-export function middleware(req: NextRequest) {
+export async function middleware(req: NextRequest) {
   const host = (req.headers.get('host') || '').toLowerCase().split(':')[0];
 
-  // Any other host (the main opsdashboard) is completely unaffected.
-  if (host !== VIEWER_HOST) return NextResponse.next();
+  // Any other host (the main opsdashboard) gets the tools sign-in gate below.
+  if (host !== VIEWER_HOST) {
+    const path = req.nextUrl.pathname;
+    if (!isToolsProtectedPath(path)) return NextResponse.next();
+
+    // Factory Costing and Salary Structure need a signed-in session.
+    const session = await verifyToolsSession(readToolsCookie(req.headers.get('cookie')));
+    if (session) return NextResponse.next();
+
+    if (path.startsWith('/api/')) {
+      return NextResponse.json({ ok: false, error: 'Sign in to use this tool.' }, { status: 401 });
+    }
+    const login = req.nextUrl.clone();
+    login.pathname = '/tools-login';
+    login.search = `?next=${encodeURIComponent(path + req.nextUrl.search)}`;
+    return NextResponse.redirect(login);
+  }
 
   const path = req.nextUrl.pathname;
 
