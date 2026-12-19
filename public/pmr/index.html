@@ -583,6 +583,9 @@ function renderSubmitted() {
 // Jobs first, then each job's PMRs batch by batch. Every voucher number is saved as soon as PACT gives it, so the
 // Submitted list fills in job by job, and a stopped run resumes where it stopped (done vouchers are skipped).
 function openPactForPmr() {
+  // In-page PACT panel (hidden, timer card, "Show PACT"), not a pop-up: a pop-up that ended up behind the dashboard
+  // stopped drawing (Chrome pauses covered windows), so PACT never finished loading (2026-12-19 test).
+  try { const w = window.SukhnaPactPanel.begin('Posting PMRs in PACT'); if (w) return w; } catch (e) { /* below */ }
   try { const w = window.SukhnaPactLabels.openWindow('Posting PMRs in PACT'); if (w) return w; } catch (e) { /* below */ }
   alert('Chrome blocked the PACT window. Allow pop-ups for this site and press "Post in Chrome" on the Submitted tab.');
   return null;
