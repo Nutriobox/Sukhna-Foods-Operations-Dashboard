@@ -189,7 +189,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     if (!supabase) return;
     try {
       const { error } = await supabase.from("bills").upsert(billToRow(nb));
-      if (error) ping("Saved on this device only \u2014 database rejected it: " + error.message);
+      if (error) ping("Saved on this device only — database rejected it: " + error.message);
     } catch { ping("Added on this device (couldn't reach Supabase)."); }
   }
 
@@ -353,7 +353,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img className="brandlogo" src="/logo.png" alt="Sukhna Foods" />
           <button className="homebtn" onClick={() => { if (view === "stock" && siPage !== "home") setSiPage("home"); else setView("home"); }}><Icon n="home" size={15} />{view === "stock" && siPage !== "home" ? "Back" : "Home"}</button>
-          <span className="brand-div">{view === "sales" ? "Sales Order Creation" : view === "salesorder" ? "Sales Order \u2014 Scan & Inventory" : "Stock Inward & Bill Uploader"}</span>
+          <span className="brand-div">{view === "sales" ? "Sales Order Creation" : view === "salesorder" ? "Sales Order — Scan & Inventory" : "Stock Inward & Bill Uploader"}</span>
           {view === "stock" && siPage === "inbox" && (
             <div className="search">
               <Icon n="search" />
@@ -1279,8 +1279,8 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
           )}
           {(pushing || pushSteps.length > 0) && (
             <span className="pstatus" style={{ maxWidth: 460, flexDirection: "column", alignItems: "flex-start", gap: 2, fontSize: 12 }} title={pushSteps.join("\n")}>
-              <b>PACT{pushing && pushStart ? ` \u00b7 ${elapsed(pushStart)}` : ""}</b>
-              <span>{pushSteps[pushSteps.length - 1] || "Sending\u2026"}</span>
+              <b>PACT{pushing && pushStart ? ` · ${elapsed(pushStart)}` : ""}</b>
+              <span>{pushSteps[pushSteps.length - 1] || "Sending…"}</span>
             </span>
           )}
           {pushDone && <span className="pstatus ok" style={{ maxWidth: 420 }}><Icon n="checkCircle" size={16} />{pushDone}</span>}
@@ -1290,7 +1290,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
           <button className="btn btn-primary" style={{ padding: "10px 15px" }} disabled={!canConfirm || pushing}
             title={canConfirm ? "Opens PACT in this Chrome, saves the bill (Ctrl+S) and opens its labels (Actions > Barcode) for printing" : "Every item must have a purchase unit and a manufactured date"}
             onClick={() => doPush()}>
-            <Icon n="upload" size={14} />{pushing ? "Posting in PACT\u2026" : "Confirm & Post in PACT"}
+            <Icon n="upload" size={14} />{pushing ? "Posting in PACT…" : "Confirm & Post in PACT"}
           </button>
         </div>
       </div>
@@ -1364,7 +1364,7 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
     if (!getLabelLayout()) { setLblMsg("Choose the label layout first (the \"Label layout\" box)."); return; }
     const w = openPactWindow();
     if (!w) { setLblMsg("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
-    setLblBusy(true); setLblMsg("Opening PACT in this Chrome\u2026");
+    setLblBusy(true); setLblMsg("Opening PACT in this Chrome…");
     const t0 = Date.now();
     const first = b.items.find((it) => it.pactCode);
     const r = await runInPact(w, { jobId: `lbl-${b.id}-${t0}`, dryRun: false, mode: "labels", docNo: doc, bill: { billNo: b.invoice, items: first ? [{ code: first.pactCode }] : [] } },
@@ -1423,8 +1423,8 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
           <span className={"pstatus " + (anyReview || notInPact ? "bad" : "ok")}>{!anyReview && notInPact ? <><Icon n="alert" size={16} />{b.items.every((it) => it.uploaded) ? "This bill is in PACT, but its PACT batch number was not recorded here, so labels cannot be printed from this page." : "Not in PACT yet: post this bill in PACT first. The labels carry the PACT batch number."}</> : anyReview ? <><Icon n="alert" size={16} />A product's purchase unit is in review — fix it in Upload to PACT before printing</> : printed ? <><Icon n="check" size={16} />Already printed · {totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</> : <><Icon n="printer" size={16} />{totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</>}</span>
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button>
           {printed
-            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title="Already printed: PACT prints them again" onClick={() => { if (!lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing\u2026" : "Printed \u00b7 Print again"}</button>
-            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title={notInPact ? "Post this bill in PACT first" : "PACT prints the labels on its label printer (Save & Barcode on this voucher)"} onClick={() => { if (!notInPact && !lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing\u2026" : "Print labels"}</button>}
+            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title="Already printed: PACT prints them again" onClick={() => { if (!lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing…" : "Printed · Print again"}</button>
+            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title={notInPact ? "Post this bill in PACT first" : "PACT prints the labels on its label printer (Save & Barcode on this voucher)"} onClick={() => { if (!notInPact && !lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing…" : "Print labels"}</button>}
         </div>
       </div>
     </div>
@@ -1795,7 +1795,7 @@ function SalesOrderScan({ onClose }: { onClose?: () => void }) {
                       ? <select className="so-batchsel" value={l.batchNumber} onChange={(e) => setBatch(l, e.target.value)}>
                           {(() => { const ideal = idealWarehouse(l.productCode, l.productName);
                             return batches.map((bt, j) => { const ok = !ideal || (bt.warehouse || "").trim().toLowerCase() === ideal.toLowerCase();
-                              return <option key={bt.batchNumber + j} value={bt.batchNumber}>{(ok ? "" : "\u26A0 ") + bt.batchNumber} · {bt.warehouse} · {nf(bt.available)} · exp {bt.exp}</option>; }); })()}
+                              return <option key={bt.batchNumber + j} value={bt.batchNumber}>{(ok ? "" : "⚠ ") + bt.batchNumber} · {bt.warehouse} · {nf(bt.available)} · exp {bt.exp}</option>; }); })()}
                         </select>
                       : <span className="so-mono">{l.batchNumber || <span className="so-nostock">No stock in report</span>}</span>}
                   </td>
@@ -3506,7 +3506,7 @@ function OnScreenKeyboard() {
   };
   const press = (k: string) => {
     const v = target.value || "";
-    if (k === "\u232b") put(v.slice(0, -1));
+    if (k === "⌫") put(v.slice(0, -1));
     else if (k === "Clear") put("");
     else if (k === "Done") { target.blur(); setTarget(null); }
     else if (k === "Shift") setShift((x) => !x);
@@ -3516,9 +3516,9 @@ function OnScreenKeyboard() {
     target.focus();
   };
   const rows = numeric
-    ? [["7", "8", "9"], ["4", "5", "6"], ["1", "2", "3"], [".", "0", "\u232b"], ["Move", "Clear", "Done"]]
+    ? [["7", "8", "9"], ["4", "5", "6"], ["1", "2", "3"], [".", "0", "⌫"], ["Move", "Clear", "Done"]]
     : [["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"], ["a", "s", "d", "f", "g", "h", "j", "k", "l", "/"],
-       ["Shift", "z", "x", "c", "v", "b", "n", "m", "-", "\u232b"], ["Move", "Clear", "Space", ".", "Done"]];
+       ["Shift", "z", "x", "c", "v", "b", "n", "m", "-", "⌫"], ["Move", "Clear", "Space", ".", "Done"]];
   return createPortal(
     <div data-osk="1" ref={boxRef} onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()}
       style={{ position: "fixed", left: 0, right: 0, ...(dock === "bottom" ? { bottom: 0 } : { top: 0 }), zIndex: 100000, background: "#1f2937", padding: "8px 8px 12px", boxShadow: "0 -6px 24px rgba(0,0,0,.25)", touchAction: "manipulation" }}>
@@ -3529,7 +3529,7 @@ function OnScreenKeyboard() {
               <button key={k} type="button" onClick={() => press(k)}
                 style={{ flex: k === "Space" ? 4 : k === "Done" || k === "Clear" || k === "Shift" || k === "Move" ? 1.6 : 1, height: 48, borderRadius: 8, border: 0, fontSize: 20, fontWeight: 600,
                          background: k === "Done" ? "#1E8E5A" : k === "Shift" && shift ? "#3b82f6" : "#374151", color: "#fff" }}>
-                {k === "Space" ? "space" : k === "Move" ? (dock === "bottom" ? "\u2191 Move up" : "\u2193 Move down") : k.length === 1 && shift ? k.toUpperCase() : k}
+                {k === "Space" ? "space" : k === "Move" ? (dock === "bottom" ? "↑ Move up" : "↓ Move down") : k.length === 1 && shift ? k.toUpperCase() : k}
               </button>
             ))}
           </div>
@@ -3575,7 +3575,7 @@ function printSiStickers(b: Bill, counts: number[], after?: () => void) {
       (batch ? code128Svg(batch, 14) + `<div class="sis-b">${esc(batch)}</div>` : `<div class="sis-b">batch: not posted yet</div>`) +
       `<div class="sis-r"><span>Mfg ${esc(it.pactMfg || "")}</span><span>Exp ${esc(it.pactExp || "")}</span></div>` +
       `<div class="sis-r"><span>${esc(pack)}</span><span>${esc(it.pactDocNo || "")}</span></div>` +
-      `<div class="sis-p">${esc(b.vendor)} \u00b7 ${esc(b.invoice)}</div>` +
+      `<div class="sis-p">${esc(b.vendor)} · ${esc(b.invoice)}</div>` +
       `</div>`);
   });
   if (!pages.length) { if (after) after(); return; }
@@ -3631,7 +3631,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
   async function refresh() {
     const w = openPactWindow();
     if (!w) { setErr("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
-    setErr(""); setBusy(true); t0.current = Date.now(); setStep("Opening PACT in this Chrome\u2026");
+    setErr(""); setBusy(true); t0.current = Date.now(); setStep("Opening PACT in this Chrome…");
     const r = await listInPact(w, setStep);
     setBusy(false);
     if (!r.ok || !r.vouchers) { setErr("Could not read PACT: " + (r.error || "no answer")); return; }
@@ -3646,7 +3646,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
     const w = openPactWindow();
     if (!w) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: Chrome blocked the PACT window (allow pop-ups for this site)" })); return; }
     setLblBusy(v.docNo); const s0 = Date.now();
-    setLbl((m) => ({ ...m, [v.docNo]: "Opening PACT in this Chrome\u2026" }));
+    setLbl((m) => ({ ...m, [v.docNo]: "Opening PACT in this Chrome…" }));
     const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${s0}`, dryRun: false, mode: "labels", docNo: v.docNo, bill: { billNo: v.billNo, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } },
       (st) => setLbl((m) => ({ ...m, [v.docNo]: `${st} (${Math.round((Date.now() - s0) / 1000)} s)` })));
     setLblBusy(null);
@@ -3677,7 +3677,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
   const PER = 50;
   const pages = Math.max(1, Math.ceil(list.length / PER));
   const shown = list.slice(page * PER, page * PER + PER);
-  const inr = (n: number) => "\u20b9" + Math.round(n).toLocaleString("en-IN");
+  const inr = (n: number) => "₹" + Math.round(n).toLocaleString("en-IN");
   const ago = data ? Math.round((Date.now() - data.at) / 60000) : 0;
   const th: React.CSSProperties = { textAlign: "left", padding: "9px 10px", fontSize: 12, color: "#475467", fontWeight: 600, borderBottom: "1px solid #eaecf0", background: "#f9fafb", position: "sticky", top: 0, zIndex: 1 };
   const td: React.CSSProperties = { padding: "9px 10px", fontSize: 13, borderBottom: "1px solid #f2f4f7", verticalAlign: "top" };
@@ -3688,8 +3688,8 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
         <div className="phead">
           <span className="pbadge"><Icon n="inbox" size={15} /></span>
           <div className="pttl"><h2>Stock Inward in PACT</h2>
-            <span className="sub">{data ? `${all.length.toLocaleString("en-IN")} vouchers \u00b7 ${data.range} \u00b7 read from PACT ${ago < 1 ? "just now" : ago < 60 ? `${ago} min ago` : new Date(data.at).toLocaleString("en-IN")}` : "Reading PACT\u2026"}</span></div>
-          <button className="pmbtn" style={{ marginLeft: "auto", marginRight: 8 }} disabled={busy} onClick={refresh}><Icon n="refresh" size={14} />{busy ? `Reading PACT\u2026 ${Math.round((Date.now() - t0.current) / 1000)} s` : "Refresh from PACT"}</button>
+            <span className="sub">{data ? `${all.length.toLocaleString("en-IN")} vouchers · ${data.range} · read from PACT ${ago < 1 ? "just now" : ago < 60 ? `${ago} min ago` : new Date(data.at).toLocaleString("en-IN")}` : "Reading PACT…"}</span></div>
+          <button className="pmbtn" style={{ marginLeft: "auto", marginRight: 8 }} disabled={busy} onClick={refresh}><Icon n="refresh" size={14} />{busy ? `Reading PACT… ${Math.round((Date.now() - t0.current) / 1000)} s` : "Refresh from PACT"}</button>
           <button className="mclose" onClick={onClose}><Icon n="x" size={16} /></button>
         </div>
         <div style={{ padding: "12px 20px 0", display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12 }}>
@@ -3699,7 +3699,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
             </div>))}
         </div>
         <div style={{ padding: "12px 20px", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <input value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} placeholder="Search voucher, bill no, supplier, product, batch\u2026" style={{ flex: "1 1 280px", padding: "8px 10px", border: "1px solid #d0d5dd", borderRadius: 8 }} />
+          <input value={q} onChange={(e) => { setQ(e.target.value); setPage(0); }} placeholder="Search voucher, bill no, supplier, product, batch…" style={{ flex: "1 1 280px", padding: "8px 10px", border: "1px solid #d0d5dd", borderRadius: 8 }} />
           <select value={sup} onChange={(e) => { setSup(e.target.value); setPage(0); }} style={{ padding: "8px 10px", border: "1px solid #d0d5dd", borderRadius: 8, maxWidth: 260 }}>
             <option value="">All suppliers</option>{suppliers.map((x) => <option key={x} value={x}>{x}</option>)}
           </select>
@@ -3722,18 +3722,18 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
                 return (
                   <Fragment key={v.docNo}>
                     <tr style={{ cursor: "pointer", background: isOpen ? "#f5faf5" : undefined, userSelect: "none" }} title="Double-click to see the items" onDoubleClick={() => setOpen(isOpen ? null : v.docNo)}>
-                      <td style={{ ...td, fontWeight: 600, color: "#1E4221", whiteSpace: "nowrap" }}>{isOpen ? "\u25be " : "\u25b8 "}{v.docNo}</td>
+                      <td style={{ ...td, fontWeight: 600, color: "#1E4221", whiteSpace: "nowrap" }}>{isOpen ? "▾ " : "▸ "}{v.docNo}</td>
                       <td style={{ ...td, whiteSpace: "nowrap" }}>{v.docDate}</td>
                       <td style={td}>{v.supplier}</td>
                       <td style={td}>{v.billNo}</td>
                       <td style={{ ...td, whiteSpace: "nowrap" }}>{v.billDate}</td>
                       <td style={{ ...td, textAlign: "right" }}>{v.lines.length}</td>
                       <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap" }}>{inr(v.value)}</td>
-                      <td style={{ ...td, textAlign: "right" }}>{v.labels || "\u2014"}</td>
-                      <td style={td}>{d ? <span style={{ color: "#067647", fontSize: 12 }}>\u2713 bill {d.invoice}</span> : <span style={{ color: "#98a2b3", fontSize: 12 }}>PACT only</span>}</td>
+                      <td style={{ ...td, textAlign: "right" }}>{v.labels || "—"}</td>
+                      <td style={td}>{d ? <span style={{ color: "#067647", fontSize: 12 }}>✓ bill {d.invoice}</span> : <span style={{ color: "#98a2b3", fontSize: 12 }}>PACT only</span>}</td>
                       <td style={{ ...td, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
                         <button className="btn btn-print" style={{ padding: "6px 10px", fontSize: 12 }} disabled={!!lblBusy} onClick={() => reprint(v)} title="PACT opens this voucher and presses Save & Barcode: the labels print on this PC's label printer">
-                          <Icon n="printer" size={13} />{lblBusy === v.docNo ? "Printing\u2026" : "Reprint labels"}</button>
+                          <Icon n="printer" size={13} />{lblBusy === v.docNo ? "Printing…" : "Reprint labels"}</button>
                         {lbl[v.docNo] && <div style={{ fontSize: 11, marginTop: 4, maxWidth: 220, whiteSpace: "normal", color: /^Not|not running/.test(lbl[v.docNo]) ? "#b42318" : /Labels ready/.test(lbl[v.docNo]) ? "#067647" : "#475467" }}>{lbl[v.docNo]}</div>}
                       </td>
                     </tr>
@@ -3745,8 +3745,8 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
                             <td style={{ ...td, fontSize: 12 }}>{l.code}</td><td style={{ ...td, fontSize: 12 }}>{l.name}</td>
                             <td style={{ ...td, fontSize: 12, whiteSpace: "nowrap" }}>{l.qty} {l.unit} <span style={{ color: "#98a2b3" }}>{l.level}</span></td>
                             <td style={{ ...td, fontSize: 12, whiteSpace: "nowrap" }}>{l.baseQty} {l.baseUnit}</td>
-                            <td style={{ ...td, fontSize: 12 }}>{l.batch || "\u2014"}</td><td style={{ ...td, fontSize: 12 }}>{l.mfg}</td><td style={{ ...td, fontSize: 12 }}>{l.exp}</td>
-                            <td style={{ ...td, fontSize: 12 }}>{l.labels || "\u2014"}{l.packUnit && l.packUnit !== "-" ? ` \u00d7 ${l.packUnit}` : ""}</td>
+                            <td style={{ ...td, fontSize: 12 }}>{l.batch || "—"}</td><td style={{ ...td, fontSize: 12 }}>{l.mfg}</td><td style={{ ...td, fontSize: 12 }}>{l.exp}</td>
+                            <td style={{ ...td, fontSize: 12 }}>{l.labels || "—"}{l.packUnit && l.packUnit !== "-" ? ` × ${l.packUnit}` : ""}</td>
                             <td style={{ ...td, fontSize: 12, whiteSpace: "nowrap" }}>{inr(l.value)}</td>
                           </tr>))}</tbody>
                       </table>
@@ -3754,15 +3754,15 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
                   </Fragment>
                 );
               })}
-              {!shown.length && <tr><td colSpan={10} style={{ ...td, textAlign: "center", color: "#667085", padding: 30 }}>{busy ? "Reading PACT\u2026" : data ? "No voucher matches." : "Press Refresh from PACT."}</td></tr>}
+              {!shown.length && <tr><td colSpan={10} style={{ ...td, textAlign: "center", color: "#667085", padding: 30 }}>{busy ? "Reading PACT…" : data ? "No voucher matches." : "Press Refresh from PACT."}</td></tr>}
             </tbody>
           </table>
         </div>
         <div className="pfoot" style={{ justifyContent: "space-between" }}>
-          <span style={{ fontSize: 13, color: "#667085" }}>{list.length ? `${page * PER + 1}\u2013${Math.min(list.length, page * PER + PER)} of ${list.length.toLocaleString("en-IN")}` : ""}</span>
+          <span style={{ fontSize: 13, color: "#667085" }}>{list.length ? `${page * PER + 1}–${Math.min(list.length, page * PER + PER)} of ${list.length.toLocaleString("en-IN")}` : ""}</span>
           <span style={{ display: "flex", gap: 8 }}>
-            <button className="mini" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>\u2190 Previous</button>
-            <button className="mini" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next \u2192</button>
+            <button className="mini" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>← Previous</button>
+            <button className="mini" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>Next →</button>
           </span>
         </div>
       </div>
@@ -3799,7 +3799,7 @@ function StickerRollButton() {
     window.addEventListener("si-label-sheet", read);
     return () => { live = false; window.removeEventListener("si-label-sheet", read); };
   }, []);
-  return <button type="button" className="mini" title="Sticker size, how many across, gap and fine shift; print a test row" onClick={(e) => { e.preventDefault(); labelsLib().then((L) => L.openSheetSettings()); }}>Roll: {txt || "\u2026"} \u2699</button>;
+  return <button type="button" className="mini" title="Sticker size, how many across, gap and fine shift; print a test row" onClick={(e) => { e.preventDefault(); labelsLib().then((L) => L.openSheetSettings()); }}>Roll: {txt || "…"} ⚙</button>;
 }
 
 
@@ -3820,7 +3820,7 @@ function SiHome({ pending, onBills, onAdd, onInbox }: { pending: number; onBills
           <span>From a photo of the bill, or typed in manually. Posted in PACT from here.</span>
         </button>
       </div>
-      <button className="mini" style={{ marginTop: 22 }} onClick={onInbox}>Bills entered here{pending ? ` \u00b7 ${pending} waiting to post` : ""} \u2192</button>
+      <button className="mini" style={{ marginTop: 22 }} onClick={onInbox}>Bills entered here{pending ? ` · ${pending} waiting to post` : ""} →</button>
     </div>
   );
 }
@@ -3861,7 +3861,7 @@ function SiBills() {
     if (!w) { setNote((m) => ({ ...m, [v.docNo]: "Chrome blocked the PACT window: allow pop-ups for this site" })); return; }
     setBusy(v.docNo); const t0 = Date.now();
     const say = (st: string) => setNote((m) => ({ ...m, [v.docNo]: `${st} (${Math.round((Date.now() - t0) / 1000)} s)` }));
-    say("Opening PACT\u2026");
+    say("Opening PACT…");
     const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${t0}`, dryRun: false, mode: "labels", labelLayout: layout, docNo: v.docNo, bill: { billNo: v.billNo || "", supplier: v.supplier, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } }, say);
     setBusy(null);
     setNote((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? (r.labelVia === "bridge" ? "Labels sent to the printer" : "Labels ready: choose the label printer and press Print") : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
@@ -3874,7 +3874,7 @@ function SiBills() {
     return all.filter((v) => (!sup || v.supplier === sup) && (!ql || v.docNo.toLowerCase().includes(ql) || v.supplier.toLowerCase().includes(ql) || v.billNo.toLowerCase().includes(ql)
       || v.lines.some((l) => l.code.toLowerCase().includes(ql) || l.name.toLowerCase().includes(ql))));
   }, [all, q, sup]);
-  const inr = (n: number) => "\u20b9" + Math.round(n).toLocaleString("en-IN");
+  const inr = (n: number) => "₹" + Math.round(n).toLocaleString("en-IN");
   const dmy = (d: string) => (/^\d{4}-\d{2}-\d{2}/.test(d) ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : d);
   const today = all.length ? all[0].date : "";
   const kp: [string, string][] = [["Vouchers", String(list.length)], ["Suppliers", String(new Set(list.map((v) => v.supplier)).size)], ["Value", inr(list.reduce((a, v) => a + v.value, 0))], ["Latest day", String(list.filter((v) => v.date === today).length)]];
@@ -3883,16 +3883,16 @@ function SiBills() {
   return (
     <div className="content">
       <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
-        <h1 style={{ fontSize: 22, margin: 0, color: "#101828" }}>All bills \u00b7 Stock Inward in PACT</h1>
-        <span style={{ color: "#667085", fontSize: 13 }}>{data ? `Double-click a bill for its items \u00b7 ${dmy(data.from)} to ${dmy(data.to)} \u00b7 PACT report synced ${new Date(data.synced_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : loading ? "Loading\u2026" : ""}</span>
+        <h1 style={{ fontSize: 22, margin: 0, color: "#101828" }}>All bills · Stock Inward in PACT</h1>
+        <span style={{ color: "#667085", fontSize: 13 }}>{data ? `Double-click a bill for its items · ${dmy(data.from)} to ${dmy(data.to)} · PACT report synced ${new Date(data.synced_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : loading ? "Loading…" : ""}</span>
         <span style={{ flex: 1 }} />
-        <button className="mini" disabled={loading} onClick={load}>{loading ? "Loading\u2026" : "Reload"}</button>
+        <button className="mini" disabled={loading} onClick={load}>{loading ? "Loading…" : "Reload"}</button>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 14 }}>
         {kp.map(([k, v]) => <div key={k} style={{ background: "#fff", border: "1px solid #eaecf0", borderRadius: 12, padding: "12px 16px" }}><div style={{ fontSize: 12, color: "#667085" }}>{k}</div><div style={{ fontSize: 22, fontWeight: 700, color: "#101828" }}>{v}</div></div>)}
       </div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search voucher, supplier, bill no or product\u2026" style={{ flex: "1 1 300px", padding: "9px 12px", border: "1px solid #d0d5dd", borderRadius: 8 }} />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search voucher, supplier, bill no or product…" style={{ flex: "1 1 300px", padding: "9px 12px", border: "1px solid #d0d5dd", borderRadius: 8 }} />
         <select value={sup} onChange={(e) => setSup(e.target.value)} style={{ padding: "9px 10px", border: "1px solid #d0d5dd", borderRadius: 8, maxWidth: 260 }}>
           <option value="">All suppliers</option>{suppliers.map((x) => <option key={x} value={x}>{x}</option>)}
         </select>
@@ -3908,19 +3908,19 @@ function SiBills() {
               return (
                 <Fragment key={v.docNo}>
                   <tr style={{ cursor: "pointer", background: isOpen ? "#f5faf5" : undefined, userSelect: "none" }} title="Double-click to see the items" onDoubleClick={() => setOpen(isOpen ? null : v.docNo)}>
-                    <td style={{ ...td, fontWeight: 600, color: "#1E4221", whiteSpace: "nowrap" }}>{isOpen ? "\u25be " : "\u25b8 "}{v.docNo}</td>
+                    <td style={{ ...td, fontWeight: 600, color: "#1E4221", whiteSpace: "nowrap" }}>{isOpen ? "▾ " : "▸ "}{v.docNo}</td>
                     <td style={{ ...td, whiteSpace: "nowrap" }}>{dmy(v.date)}</td>
                     <td style={td}>{v.supplier}</td>
-                    <td style={td}>{v.billNo || <span style={{ color: "#98a2b3" }}>\u2014</span>}</td>
+                    <td style={td}>{v.billNo || <span style={{ color: "#98a2b3" }}>—</span>}</td>
                     <td style={{ ...td, textAlign: "right" }}>{v.lines.length}</td>
-                    <td style={{ ...td, textAlign: "right" }}>{v.lines.some((l) => l.labels != null) ? v.lines.reduce((a, l) => a + (l.labels || 0), 0) : <span style={{ color: "#98a2b3" }}>\u2014</span>}</td>
+                    <td style={{ ...td, textAlign: "right" }}>{v.lines.some((l) => l.labels != null) ? v.lines.reduce((a, l) => a + (l.labels || 0), 0) : <span style={{ color: "#98a2b3" }}>—</span>}</td>
                     <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap" }}>{inr(v.value)}</td>
                     <td style={{ ...td, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
                       <select value={lay[v.docNo] || ""} onChange={(e) => setLay((m) => ({ ...m, [v.docNo]: e.target.value }))} title="Label layout for this voucher" style={{ padding: "5px 6px", border: "1px solid #d0d5dd", borderRadius: 8, fontSize: 12, marginRight: 6 }}>
-                        <option value="">{getLabelLayout() || "Layout\u2026"}</option>
+                        <option value="">{getLabelLayout() || "Layout…"}</option>
                         {LABEL_LAYOUTS.map((x) => <option key={x} value={x}>{x}</option>)}
                       </select>
-                      <button className="btn btn-print" style={{ padding: "6px 12px", fontSize: 12 }} disabled={!!busy} onClick={() => print(v)} title="Opens PACT, searches this voucher and prints its labels (Actions > Barcode)"><Icon n="printer" size={13} />{busy === v.docNo ? "Printing\u2026" : "Print labels"}</button>
+                      <button className="btn btn-print" style={{ padding: "6px 12px", fontSize: 12 }} disabled={!!busy} onClick={() => print(v)} title="Opens PACT, searches this voucher and prints its labels (Actions > Barcode)"><Icon n="printer" size={13} />{busy === v.docNo ? "Printing…" : "Print labels"}</button>
                       {n && <div style={{ fontSize: 11, marginTop: 4, maxWidth: 240, whiteSpace: "normal", color: /^Not|blocked|Choose/.test(n) ? "#b42318" : /Labels (ready|sent)/.test(n) ? "#067647" : "#475467" }}>{n}</div>}
                     </td>
                   </tr>
@@ -3930,10 +3930,10 @@ function SiBills() {
                       <tbody>
                       {v.lines.map((l, i) => <tr key={i}>
                         <td style={{ ...td, fontSize: 13 }}><b style={{ fontWeight: 600, color: "#101828" }}>{l.name}</b><div style={{ fontSize: 11, color: "#98a2b3" }}>{l.code}</div></td>
-                        <td style={{ ...td, fontSize: 13 }}>{l.uom || <span style={{ color: "#98a2b3" }}>\u2014</span>}</td>
+                        <td style={{ ...td, fontSize: 13 }}>{l.uom || <span style={{ color: "#98a2b3" }}>—</span>}</td>
                         <td style={{ ...td, fontSize: 13, textAlign: "right", whiteSpace: "nowrap" }}>{l.qty != null && l.uom ? l.qty.toLocaleString("en-IN") : `${l.baseQty.toLocaleString("en-IN")} base`}</td>
-                        <td style={{ ...td, fontSize: 12, color: "#475467" }}>{l.batch || "\u2014"}</td>
-                        <td style={{ ...td, fontSize: 13, textAlign: "right", fontWeight: 600 }}>{l.labels != null ? l.labels.toLocaleString("en-IN") : <span style={{ color: "#98a2b3", fontWeight: 400 }}>\u2014</span>}</td>
+                        <td style={{ ...td, fontSize: 12, color: "#475467" }}>{l.batch || "—"}</td>
+                        <td style={{ ...td, fontSize: 13, textAlign: "right", fontWeight: 600 }}>{l.labels != null ? l.labels.toLocaleString("en-IN") : <span style={{ color: "#98a2b3", fontWeight: 400 }}>—</span>}</td>
                       </tr>)}
                       {v.lines.some((l) => l.labels != null) && <tr><td colSpan={4} style={{ ...td, fontSize: 12, color: "#475467", textAlign: "right" }}>Total labels</td><td style={{ ...td, fontSize: 13, textAlign: "right", fontWeight: 700 }}>{v.lines.reduce((a, l) => a + (l.labels || 0), 0).toLocaleString("en-IN")}</td></tr>}
                     </tbody></table>
@@ -3941,7 +3941,7 @@ function SiBills() {
                 </Fragment>
               );
             })}
-            {!list.length && <tr><td colSpan={8} style={{ ...td, textAlign: "center", color: "#667085", padding: 30 }}>{loading ? "Loading\u2026" : data ? "No voucher matches." : ""}</td></tr>}
+            {!list.length && <tr><td colSpan={8} style={{ ...td, textAlign: "center", color: "#667085", padding: 30 }}>{loading ? "Loading…" : data ? "No voucher matches." : ""}</td></tr>}
           </tbody>
         </table>
       </div>
