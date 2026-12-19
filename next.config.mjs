@@ -5,6 +5,8 @@ const nextConfig = {
   // Keep deploys resilient: a stray lint/type nit never blocks a build.
   eslint: { ignoreDuringBuilds: true },
   typescript: { ignoreBuildErrors: true },
+  // MuPDF (WebAssembly) makes Stock Inward stickers on the server (src/lib/siLabelTspl.ts): load it from node_modules.
+  experimental: { serverComponentsExternalPackages: ['mupdf'] },
 
   // Host-based rewrites for the outlet-on-hand portal (added 2026-10-24).
   // Visitors to any <slug>.outlet-on-hand.nutriobox.com land directly on the

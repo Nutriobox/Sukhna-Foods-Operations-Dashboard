@@ -26,8 +26,10 @@
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
+import { pdfToTspl, type Sheet } from "@/lib/siLabelTspl";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 const BUCKET = "fg-robot";
 const TABLE = "si_label_queue";
 const IP_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -159,6 +161,38 @@ export async function POST(req: Request) {
         device_id: dev, kind: "fg", ref, size: body.size === "big" ? "big" : "small", file_path: path, bytes: bytes.length }) });
       if (!ins.ok) return json({ ok: false, error: "no_queue" });
       return json({ ok: true, id: ((await ins.json()) as { id: number }[])[0].id });
+    }
+    // Owner 2026-12-19 ("FG makes the PDF and sends it to the other system, then prints"): the screen only hands
+    // over the address of PACT's label PDF; the stickers are made here (src/lib/siLabelTspl.ts, ~1 s for 56)
+    // and queued for the screen's Sukhna Print app. Only PACT's own Attachments/ files are fetched.
+    if (body.action === "pdf") {
+      const dev = typeof body.device_id === "string" && UUID_RE.test(body.device_id.trim()) ? body.device_id.trim().toLowerCase() : "";
+      if (!dev) return json({ ok: false, error: "no_screen" }, 400);
+      const file = String(body.path || "");
+      if (!/^\/PACTALLUSUREAPI\/Attachments\/[\w\-. %()]+\.pdf$/i.test(file)) return json({ ok: false, error: "bad_file" }, 400);
+      const n = (v: unknown, d: number, lo: number, hi: number) => { const x = Number(v); return Number.isFinite(x) && x >= lo && x <= hi ? x : d; };
+      const sh0 = (body.sheet || {}) as Record<string, unknown>;
+      const sheet: Sheet = { w: n(sh0.w, 50, 10, 120), h: n(sh0.h, 50, 10, 150), across: Math.round(n(sh0.across, 2, 1, 4)), gap: n(sh0.gap, 3, 0, 20), pad: n(sh0.pad, 1, 0, 10), dx: n(sh0.dx, 0, -20, 20), dy: n(sh0.dy, 0, -20, 20) };
+      const [dr, pr] = await Promise.all([
+        sb(`print_devices?select=id&id=eq.${dev}&active=eq.true`),
+        fetch(`${(process.env.PACT_ORIGIN || "http://140.245.255.130:8443").replace(/\/$/, "")}${file}`, { cache: "no-store" }),
+      ]);
+      if (!dr.ok || !((await dr.json()) as unknown[]).length) return json({ ok: false, error: "screen_not_paired" }, 400);
+      if (!pr.ok) return json({ ok: false, error: "pact_file_not_found" });
+      const made = await pdfToTspl(new Uint8Array(await pr.arrayBuffer()), sheet);
+      if (!made.labels) return json({ ok: true, labels: 0, ids: [] });
+      const ref = "SI " + (String(body.ref || "labels").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 50) || "labels");
+      const ids: number[] = [];
+      for (const job of made.jobs) {
+        const path = `_print/jobs/${dev}/si-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.prn`;
+        const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, { method: "POST", headers: sh({ "content-type": "application/octet-stream" }), body: Buffer.from(job.bytes) });
+        if (!up.ok) return json({ ok: false, error: "not_stored" });
+        const ins = await sb("print_requests", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({
+          device_id: dev, kind: "fg", ref, size: sheet.w > 60 ? "big" : "small", file_path: path, bytes: job.bytes.length }) });
+        if (!ins.ok) return json({ ok: false, error: "no_queue" });
+        ids.push(((await ins.json()) as { id: number }[])[0].id);
+      }
+      return json({ ok: true, labels: made.labels, rows: made.rows, ids });
     }
     if (body.action === "result") {
       if (!agentOk(req)) return json({ ok: false, error: "forbidden" }, 403);

@@ -414,6 +414,32 @@
     return { ok: true };
   }
 
+  /* PACT's label PDF -> stickers made on the dashboard server -> the screen's Sukhna Print app. null = not done there. */
+  async function serverPrint(path, ref, onStep) {
+    if (!/^\/PACTALLUSUREAPI\/Attachments\//i.test(path)) return null;
+    var via = printVia(), s = labelSheet();
+    if (!via.device) return null;
+    var name = deviceName(via.device), d;
+    if (onStep) onStep("Sending the labels to " + name + "\u2026");
+    try { d = await (await fetch("/api/si-print", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "pdf", device_id: via.device, ref: ref || "labels", path: path.split("?")[0], sheet: s }) })).json(); }
+    catch (e) { return null; }
+    if (!d || !d.ok) return d && d.error === "screen_not_paired" ? { labels: -1, via: "bridge", error: "the screen chosen for labels is no longer paired (Roll settings)" } : null;
+    if (!d.labels) return { labels: 0, via: "bridge" };
+    var t0 = Date.now(), left = (d.ids || []).slice(), all = left.length;
+    while (left.length && Date.now() - t0 < 120000) {
+      await sleep(1000);
+      if (onStep) onStep("Printing " + d.labels + " stickers on " + name + "\u2026");
+      for (var q = left.length - 1; q >= 0; q--) {
+        var st = null; try { st = await (await fetch("/api/si-print?req=" + left[q], { cache: "no-store" })).json(); } catch (e) { continue; }
+        if (st && st.status === "printed") left.splice(q, 1);
+        else if (st && st.status === "failed") return { labels: d.labels, via: "bridge", device: name, error: name + ": " + (st.note || "did not print") };
+      }
+    }
+    if (left.length) return { labels: d.labels, via: "bridge", device: name, error: name + " did not print within 2 minutes (is its Sukhna Print app open and online?)" };
+    return { labels: d.labels, via: "bridge", device: name, error: "" };
+  }
+
   /* Opens the print box for PACT's label PDF on the chosen sticker roll.
    * Returns the number of stickers (0 = PACT made an empty PDF, -1 = PDF opened as it is). */
   async function printPdfEx(url, ref, onStep) {
@@ -422,6 +448,10 @@
     await loadServer();
     var viaMode = printVia().mode, bridge = viaMode === "bridge" || viaMode === "device", images;
     if (viaMode === "device") {
+      // Owner 2026-12-19 ("just print", like FG): the dashboard server makes the stickers from PACT's PDF and
+      // queues them for the screen's app; this device draws nothing. Falls back to drawing here if that fails.
+      var sv = await serverPrint(path, ref, onStep);
+      if (sv) return sv;
       var data;
       try { data = await (await fetch(path, { cache: "no-store" })).arrayBuffer(); }
       catch (e) { return { labels: -1, via: "bridge", error: "PACT's label file could not be read on this device" }; }
