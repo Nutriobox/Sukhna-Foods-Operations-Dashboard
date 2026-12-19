@@ -63,7 +63,9 @@ const KEYBOARD = `<script>(function(){try{
 // but nothing pressed Log in, so every print waited for a person (2026-12-19). Here PACT itself presses Log in once
 // the saved user is filled and Remember me is ticked (at most twice, then again after 5 minutes). It never types anything.
 const AUTOLOGIN = `<script>(function(){try{
-  if (!/Android|; wv\\)/i.test(window.__sukhnaRealUA || "") || window.top === window) return;
+  // Only inside the dashboards' PACT panel (an iframe): the screens' label prints and, since 2026-12-19, PMR posting
+  // from any PC. A PACT opened on its own is left for the person to log in.
+  if (window.top === window) return;
   var tries = 0, last = 0, log = function(s){ try { window.__sukhnaLog && window.__sukhnaLog(s); } catch (e) {} };
   var vis = function(e){ return e && e.getBoundingClientRect().width > 0; };
   // PACT's first login after the screen's app was closed while logged in answers 500 at InitLoginSession and leaves
