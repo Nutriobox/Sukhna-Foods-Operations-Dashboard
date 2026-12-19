@@ -1489,5 +1489,31 @@ class Step3Verdict(unittest.TestCase):
         self.assertTrue(S.step3_ok({"cells": cells, "lot_as_rule": True}))
 
 
+
+class DecantingStock(unittest.TestCase):
+    STOCK = [{"code": "FGO618", "batch": "FNO618/15122601", "qty": 289000, "warehouse": "Ante cold room warehouse"},
+             {"code": "FGO618", "batch": "FNO618/14072601", "qty": 91000, "warehouse": "De-Canting Area"},
+             {"code": "FGO623", "batch": "FNO618/15122601", "qty": 5, "warehouse": "De-Canting Area"}]
+
+    def test_none_in_decanting_gives_the_reason(self):
+        d = S.decanting_stock(self.STOCK, "fgo618", "FNO618/15122601")
+        self.assertEqual(d["qty"], 0)
+        self.assertEqual(d["elsewhere"], {"Ante cold room warehouse": 289000.0})
+        why = S.decanting_reason(d, "Aloo Sabji (1 Kg)", "FNO618/15122601", "2026-12-19T07:14:52+00:00")
+        self.assertIn("not transferred to De-Canting Area", why)
+        self.assertIn("Ante cold room warehouse (289000)", why)
+
+    def test_stock_in_decanting_is_fine(self):
+        st = self.STOCK + [{"code": "FGO618", "batch": "FNO618/15122601", "qty": "16,000", "warehouse": "de-canting area"}]
+        d = S.decanting_stock(st, "FGO618", "FNO618/15122601")
+        self.assertEqual(d["qty"], 16000.0)
+        self.assertIsNone(S.decanting_reason(d, "x", "y", "z"))
+
+    def test_no_stock_anywhere_and_sync_age(self):
+        self.assertIn("no stock found", S.decanting_reason(S.decanting_stock([], "A", "B"), None, "B", None))
+        self.assertAlmostEqual(S.sync_age_s("2026-12-19T07:00:00+00:00", 1797663600 + 600), S.sync_age_s("2026-12-19T07:00:00+00:00", 1797663600) + 600)
+        self.assertIsNone(S.sync_age_s("not a date", 0))
+
+
 if __name__ == "__main__":
     unittest.main()

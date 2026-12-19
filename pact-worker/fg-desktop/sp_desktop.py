@@ -634,6 +634,45 @@ def add_stock_lots(fg_rows, stock):
     return fg_rows
 
 
+PM_WAREHOUSE = "De-Canting Area"   # PACT's Packing Material Consumptions window after Post takes the inside packs from here
+DECANT_FRESH_S = 30 * 60           # a stock sync this recent may stop a run before PACT is touched
+
+
+def decanting_stock(stock, code, lot):
+    """Pure, tested. BatchWise stock lines -> {"qty": inside packs of this product + lot in De-Canting Area,
+    "elsewhere": {warehouse: qty}} (owner 2026-12-19: staff move the inside packs to De-Canting Area before
+    Secondary; without that PACT says 'Batch Number not defined at row 1' and does not post)."""
+    code, lot = str(code or "").strip().upper(), str(lot or "").strip().upper()
+    out = {"qty": 0.0, "elsewhere": {}}
+    for x in stock or ():
+        if str(x.get("code") or "").strip().upper() != code or str(x.get("batch") or "").strip().upper() != lot:
+            continue
+        q, wh = _num(x.get("qty")) or 0.0, str(x.get("warehouse") or "").strip()
+        if wh.lower() == PM_WAREHOUSE.lower():
+            out["qty"] += q
+        else:
+            out["elsewhere"][wh] = out["elsewhere"].get(wh, 0.0) + q
+    return out
+
+
+def decanting_reason(d, name, lot, synced_at):
+    """Pure, tested. The line shown to staff when the inside packs are not in De-Canting Area, else None."""
+    if not d or d.get("qty", 0) > 0:
+        return None
+    where = ", ".join("%s (%s)" % (w, ("%f" % q).rstrip("0").rstrip(".")) for w, q in sorted(d.get("elsewhere", {}).items())) or "no stock found"
+    return ("inside packs not transferred to %s yet: %s lot %s has no stock there in PACT (stock read %s; it is in: %s). "
+            "Transfer them in PACT first" % (PM_WAREHOUSE, name or "the inside product", lot, str(synced_at)[:16], where))
+
+
+def sync_age_s(synced_at, now_ts):
+    """Pure, tested. Seconds since a snapshot's synced_at (ISO), or None when it cannot be read."""
+    import datetime as _dt
+    try:
+        return now_ts - _dt.datetime.fromisoformat(str(synced_at).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def _num(s):
     try:
         return float(str(s).replace(",", "").strip())
@@ -2473,6 +2512,13 @@ def prepare_lot(js, row, res, log):
                          "fg_code": hit.get("product_code"), "fg_docs": [e.get("doc") for e in hit.get("entries") or ()],
                          "pact_stock": hit.get("stock")}
     log("inside FG lot: %s (%s)" % (row["inside_lot"], json.dumps(res["inside_lot"])))
+    d = decanting_stock(snap[0].get("data") or [], hit.get("product_code"), row["inside_lot"])
+    why = decanting_reason(d, hit.get("product_name"), row["inside_lot"], snap[0].get("synced_at"))
+    res["decanting"] = dict(d, reason=why)
+    log("inside packs in %s: %s%s" % (PM_WAREHOUSE, d["qty"], "" if not why else " -> " + why))
+    age = sync_age_s(snap[0].get("synced_at"), time.time())
+    if why and row.get("really") and age is not None and age <= DECANT_FRESH_S:
+        raise Stop("%s; nothing done in PACT, nothing saved" % why)
 
 
 def claim_row(js, row):
@@ -2541,10 +2587,16 @@ def test_main(ref):
         res.update(getattr(e, "res", {}) or {})
         res["error"] = str(e)
         res["note"] = str(e)
+        hint = (res.get("decanting") or {}).get("reason")
+        if hint and hint not in res["note"]:   # the likely cause when PACT stopped after Post (old stock read: not stopped before)
+            res["note"] = "%s | likely cause: %s" % (res["note"], hint)
         log("stopped: %s" % e)
     except Exception:
         res["error"] = traceback.format_exc().strip().splitlines()[-1]
         log(traceback.format_exc())
+    hint = (res.get("decanting") or {}).get("reason")
+    if hint and not res.get("error") and res.get("note") and hint not in res["note"]:
+        res["note"] = "%s | BEFORE A REAL POST: %s" % (res["note"], hint)   # a no-save test says it too
     if res.get("left_open"):   # a job test that could not close what it opened says so first
         res["ok"] = False
         res["note"] = "NOT CLEAN: %s. %s" % (res["left_open"], res.get("note") or res.get("error") or "")
