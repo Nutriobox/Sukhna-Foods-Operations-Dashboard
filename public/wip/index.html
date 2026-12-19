@@ -135,6 +135,17 @@
   .jfull{margin:10px 18px 0;padding:8px 12px;border:1px solid #f1b4b4;background:#fdeeee;color:#9b1c1c;border-radius:8px;font-size:12.5px}
   .jhead:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--brand)}
   .jtitle{flex:1 1 260px;min-width:0}
+  /* one job card open at a time (WIP / FG, owner 2026-12-19) */
+  .jcard.acc .jhead{cursor:pointer}
+  .jcard.acc.shut{margin-bottom:8px}
+  .jcard.acc.shut .jhead{padding:10px 18px;border-bottom:0}
+  .jcard.acc.shut .jscroll,.jcard.acc.shut .jprog,.jcard.acc.shut .jsub{display:none}
+  .jtog{flex:0 0 28px;width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;border:1px solid #cfe5d7;background:#fff;color:var(--brand-d);border-radius:8px;cursor:pointer;padding:0}
+  .jtog svg{width:13px;height:13px;transition:transform .12s;transform:rotate(90deg)}
+  .jcard.shut .jtog svg{transform:none}
+  .jstat{display:inline-flex;gap:6px;flex-wrap:wrap}
+  .jmeta .tag.bad{color:#b91c1c;border-color:#f1b4b4;background:#fdeeee}.jmeta .tag.wait{color:#92400e;border-color:#fcd34d;background:#fffbeb}.jmeta .tag.typ{color:#1d4ed8;border-color:#bfdbfe;background:#eff6ff}
+  @media print{.jcard.acc.shut .jscroll{display:block!important}.jcard.acc.shut .jprog{display:flex!important}.jtog,.jstat{display:none!important}}
   .jname{font-family:"Plus Jakarta Sans",Inter,sans-serif;font-weight:800;font-size:16.5px;line-height:1.3;color:var(--ink)}
   .jmeta{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
   .jmeta .tag{font-size:11.5px;font-weight:600;color:var(--brand-d);background:#fff;border:1px solid #cfe5d7;border-radius:999px;padding:2px 9px}
@@ -325,6 +336,8 @@
   .jtab .issue-no{font-weight:700;color:#a3262b}
   .jtab .editpost{font-size:11.5px;font-weight:800;color:#fff;background:#14653a;border:0;border-radius:6px;padding:3px 9px;cursor:pointer}
   .jtab .editpost:hover{background:#0f5030}
+  .jtab .alljobs{font:inherit;font-size:11.5px;font-weight:700;color:var(--mut);background:#fff;border:1px solid var(--line);border-radius:6px;padding:2px 9px;cursor:pointer}
+  .jtab .alljobs:hover{color:var(--brand-d);border-color:#cfe5d7}
   .jtab .batchno{color:#4a524c;font-weight:600}
   .jtab .nores:hover{background:none}
   .refreshnote{font-size:12px;color:var(--brand-d);font-weight:700}
@@ -888,7 +901,7 @@
     if (foot) foot.innerHTML = (kind === 'sample')
       ? 'Click a date row to open its WIP sheet &mdash; <b>today</b> editable, past dates read-only. All codes and names here are made-up samples.'
       : (kind === 'pact')
-        ? 'Click a date row to open its WIP sheet. The entry sheet is not connected to PACT yet.'
+        ? (WK === 'sp' ? 'Click a date row to open its WIP sheet. The entry sheet is not connected to PACT yet.' : 'Click a date to see its jobs; click a green job to open it.')
         : '';
   }
 
@@ -967,6 +980,39 @@
      from the Process Flow list as a table. Ideal / Challan / Punched / Pending stay "—"
      (no made-up numbers). If opened from one job's row, only that job is shown. */
   var wipCurrentJob = null;
+  /* Job cards of a date (owner 2026-12-19: "show job cards closed with only one open at a time"), WIP and FG: closed =
+     the header only; a click on the header opens the batches and closes the card that was open. One job on the page
+     (opened from its row) is always open. The open card stays open when the page refreshes itself. A closed card
+     keeps what was typed in it, and its header says what must not be missed: typed but not submitted, in progress,
+     needs attention. Secondary Packing is not changed. */
+  var wipOpenCard = null, wipCardNames = [];
+  function wipCardKey(j){ return WK + '|' + wipCurrentDate + '|' + wipCardNames[j]; }
+  function wipCardToggle(j){
+    var card = document.querySelector('#wipItems .jcard.jr-' + j), main = document.querySelector('.main'); if (!card) return;
+    var top = card.getBoundingClientRect().top;
+    wipOpenCard = wipOpenCard === wipCardKey(j) ? null : wipCardKey(j);
+    wipCardPaint();
+    main.scrollTop += card.getBoundingClientRect().top - top;   // the clicked header stays where it is on the screen
+  }
+  function wipCardHead(ev, j){
+    if (ev.target.closest('button,a,input,select,.jsaved') || String(window.getSelection() || '')) return;
+    wipCardToggle(j);
+  }
+  function wipCardPaint(){
+    document.querySelectorAll('#wipItems .jcard.acc').forEach(function(card, j){
+      var open = wipOpenCard === wipCardKey(j), b = document.getElementById('jtog-' + j), st = document.getElementById('jstat-' + j);
+      card.classList.toggle('shut', !open);
+      if (b){ b.setAttribute('aria-expanded', open ? 'true' : 'false'); b.title = open ? 'Close' : 'Show the batches'; }
+      if (!st) return;
+      var typed = wipJobRows.some(function(r, i){ return r.j === j && r.dirty && wipJobVal(i) !== null; });
+      var bad = 0, wait = 0;
+      card.querySelectorAll('.jscroll .qs').forEach(function(q){
+        if (q.classList.contains('qf') || q.textContent === 'Not sent') bad++; else if (q.classList.contains('qp') || q.classList.contains('qr')) wait++;
+      });
+      st.innerHTML = open ? '' : (typed ? '<span class="tag typ">Typed, not submitted</span>' : '') + (bad ? '<span class="tag bad">' + bad + ' need' + (bad === 1 ? 's' : '') + ' attention</span>' : '')
+        + (wait ? '<span class="tag wait">' + wait + ' in progress</span>' : '');
+    });
+  }
   function wipRenderJobBatches(date){
     if (!wipGroups.length){
       // Opened directly by URL: load the jobs list first, then render.
@@ -1021,7 +1067,8 @@
         wipRenderJobBatches(date);
       });
     }
-    wipJobRows = [];
+    wipJobRows = []; wipCardNames = order.slice();
+    var acc = WK !== 'sp' && order.length > 1;
     // One card per job (owner 2026-12-03: "more attractive"): header with the job's totals and
     // progress + Submit & Print, then a batch table:
     //   Batch | Ideal WIP | Punched WIP (bar + PACT RFPs + challans) | Pending | Challan WIP (input)
@@ -1082,11 +1129,12 @@
           + '</tr>';
       });
       var nB = job.batches.length;
-      cards += '<section class="jcard jr-' + jIdx + '">'
-        + '<div class="jhead"><div class="jtitle">'
+      cards += '<section class="jcard jr-' + jIdx + (acc ? ' acc shut' : '') + '">'
+        + (acc ? '<div class="jhead" onclick="wipCardHead(event,' + jIdx + ')"><button type="button" class="jtog" id="jtog-' + jIdx + '" aria-expanded="false" aria-label="Batches of this job" onclick="wipCardToggle(' + jIdx + ')">' + TRI + '</button><div class="jtitle">'
+          : '<div class="jhead"><div class="jtitle">')
         +   '<div class="jname">' + job.name + '</div>'
         +   '<div class="jmeta">' + (job.code ? '<span class="tag">' + job.code + '</span>' : '')
-        +     '<span class="tag">' + fmtDate(date) + '</span><span class="tag">' + nB + ' batch' + (nB === 1 ? '' : 'es') + '</span></div>'
+        +     '<span class="tag">' + fmtDate(date) + '</span><span class="tag">' + nB + ' batch' + (nB === 1 ? '' : 'es') + '</span>' + (acc ? '<span class="jstat" id="jstat-' + jIdx + '"></span>' : '') + '</div>'
         + '</div><div class="jkpis">'
         +   '<div class="kpi"><span>Ideal</span><b id="jkI-' + jIdx + '">&mdash;</b></div>'
         +   '<div class="kpi"><span>Punched</span><b id="jkP-' + jIdx + '">&mdash;</b></div>'
@@ -1108,6 +1156,7 @@
         + '<tbody>' + body + '</tbody></table></div></section>';
     });
     document.getElementById('wipItems').innerHTML = cards;
+    wipCardPaint();
     var gs = document.getElementById('wipGroupSummary'); if (gs) gs.innerHTML = '';
     document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
       + 'Batches are from PACT Process Flow (read-only). '
@@ -2316,6 +2365,7 @@
   function wipJobPending(){
     setTimeout(wipJobPrintButtons, 0);   // Print follows the saved / PACT state
     setTimeout(wipJobFullNote, 0);
+    setTimeout(wipCardPaint, 0);   // closed cards: labels follow the typed / PACT / print state
     var tot = {};   // per job: ideal, punched, unit
     wipJobRows.forEach(function(r, i){
       var pc = document.getElementById('jpunch-' + i), cell = document.getElementById('jpend-' + i);
@@ -2499,6 +2549,7 @@
   }
 
   function wipSelectDate(date){
+    wipDayCheck();
     wipCurrentDate = date;
     wipJobMode = false; wipJobRows = [];
     document.getElementById('wipSaved').textContent = '';
@@ -2571,6 +2622,7 @@
   function wipShowList(){
     document.getElementById('wipEntry').style.display = 'none';
     document.getElementById('wipList').style.display = '';
+    wipOpenCard = null;   // the next date opens with its cards closed
     wipRenderList();     // render current data immediately (no blank flash)
     wipLoadJobs();       // then refresh from the read-only cache API
     document.querySelector('.main').scrollTop = 0;
@@ -2607,12 +2659,28 @@
   var ICO_FOLDER = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
   var ICO_FILE = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>';
 
+  // A page left open overnight kept yesterday as "today": the new day's group was not listed at all until a reload
+  // (2026-12-19, owner "open today's date group by default"). Checked on every draw and once a minute on the list.
+  function wipDayCheck(){
+    var now = isoDaysAgo(0); if (now === TODAY) return false;
+    TODAY = now; wipExpanded = {}; wipExpanded[TODAY] = true;
+    return true;
+  }
+  setInterval(function(){
+    var list = document.getElementById('wipList'), view = document.getElementById('view-wip');
+    if (!document.hidden && list && view && view.classList.contains('on') && list.style.display !== 'none' && isoDaysAgo(0) !== TODAY) wipLoadJobs();
+  }, 60000);
   function wipToggle(date){
     var cur = (wipExpanded[date] === undefined) ? (date === TODAY) : wipExpanded[date];
+    // WIP / FG (owner 2026-12-19): one date open at a time; the clicked date stays where it is on the screen
+    var main = document.querySelector('.main'), at = function(){ var r = document.getElementById('wipd-' + date); return r ? r.getBoundingClientRect().top : null; }, top = at();
+    if (WK !== 'sp' && !cur) wipGroups.forEach(function(g){ wipExpanded[g.date] = false; });
     wipExpanded[date] = !cur; wipRenderList();
+    if (WK !== 'sp' && top !== null && at() !== null) main.scrollTop += at() - top;
   }
 
   function wipRenderList(){
+    wipDayCheck();
     var tbl = document.getElementById('wipTable');
     var un  = document.getElementById('wipUnavailable');
     var foot = document.getElementById('wipListFoot');
@@ -2654,15 +2722,19 @@
       var sel = false;
       var ro = g.date !== TODAY;
 
-      var tr = document.createElement('tr'); tr.className = 'drow' + (sel ? ' sel' : '');
+      var tr = document.createElement('tr'); tr.className = 'drow' + (sel ? ' sel' : ''); tr.id = 'wipd-' + g.date;
       tr.innerHTML =
         '<td><span class="codecell"><span class="tri'+(expanded?' open':'')+'">'+TRI+'</span><span class="fic">'+ICO_FOLDER+'</span><span class="jcode">'+(g.code || ddmmyyyy(g.date))+'</span></span></td>'
         + '<td>'+dstr+(wipIsSample?' <span class="smpl">(sample)</span>':'')+'</td>'
-        + '<td></td><td></td>'
+        + '<td></td><td>' + (WK === 'sp' ? '' : '<button type="button" class="alljobs" title="All jobs of this date on one page, the locked ones too">All jobs</button>') + '</td>'
         + '<td>'+fmtDate(g.date)+(ro?'':'<span class="todaytag">today</span>')+'</td>';
       body.appendChild(tr);
       tr.querySelector('.tri').addEventListener('click', function(ev){ ev.stopPropagation(); wipToggle(g.date); });
-      tr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date); });
+      // WIP / FG (owner 2026-12-19 "all time aisa khule"): a click on a date opens its jobs here in the list, never the
+      // page with all its jobs; that page has its own small button (locked jobs can be read only there).
+      var openPage = function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date); }, all = tr.querySelector('.alljobs');
+      if (all) all.addEventListener('click', function(ev){ ev.stopPropagation(); openPage(); });
+      tr.addEventListener('click', WK === 'sp' ? openPage : function(){ wipToggle(g.date); });
 
       if (expanded){
         if (WK === 'fg' && !wipIsSample){   // owner 2026-12-15: PM issued (FG only), read once per date
