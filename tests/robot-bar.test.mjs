@@ -39,7 +39,7 @@ test("shown unless hidden; Hide leaves one thin line; Show brings the same secti
     assert.doesNotMatch(p.bar().innerHTML, /Update robot|last seen/);
     assert.match(p.bar().innerHTML, />Show</);
     p.window.fgRobotHide(false);
-    assert.equal(p.bar().className, "");
+    assert.equal(p.bar().className, "side");
     assert.equal(p.bar().innerHTML, full);
   }
 });
@@ -49,12 +49,12 @@ test("remembered per page: hiding WIP does not hide FG, and it stays after a rel
   const p = await page("", OK, store);
   p.window.fgRobotHide(true);
   await p.go("#fg");
-  assert.equal(p.bar().className, "");
+  assert.equal(p.bar().className, "side");
   assert.match(p.bar().innerHTML, />Restart robot</);
   await p.go("");
   assert.equal(p.bar().className, "slim");
   assert.equal((await page("", OK, store)).bar().className, "slim");
-  assert.equal((await page("#fg", OK, store)).bar().className, "");
+  assert.equal((await page("#fg", OK, store)).bar().className, "side");
 });
 
 test("hidden: the status is still read, and what stops posting shows in red", async () => {
@@ -87,6 +87,9 @@ test("Hide / Show sends nothing to the robot; the buttons still send the same co
     [{ cmd: "restart", module: "wip" }, { cmd: "handover", module: "wip", to: "aws" }]);
 });
 
-test("Secondary Packing and Material Return have no Hide button", async () => {
-  for (const h of ["#sp", "#mr"]) assert.doesNotMatch((await page(h, OK)).bar().innerHTML, />Hide</);
+test("Secondary Packing and Material Return: full-width section as before, no Hide button", async () => {
+  for (const h of ["#sp", "#mr"]) {
+    const b = (await page(h, OK)).bar();
+    assert.equal(b.className, ""); assert.doesNotMatch(b.innerHTML, />Hide<|class="br"/); assert.match(b.innerHTML, /last seen .* ago \(/);
+  }
 });

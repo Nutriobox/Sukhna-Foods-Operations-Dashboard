@@ -15,7 +15,11 @@
       + '#fgRobotBar button{font:inherit;font-size:11.5px;font-weight:800;border:1px solid #cfd8d1;background:#fff;color:#075c2c;border-radius:7px;padding:3px 10px;cursor:pointer}'
       + '#fgRobotBar button.main{background:#075c2c;border-color:#075c2c;color:#fff}#fgRobotBar button:disabled{opacity:.5;cursor:default}'
       + '#fgRobotBar .line{flex-basis:100%;font-size:11.5px}'
-      // hidden: no row of its own, it sits on the empty right side of the page's first line
+      // WIP / FG (owner 2026-12-19 "this section shift at right"): on a wide screen the section sits on the empty
+      // right side of the page header; on a narrow one it stays on top, full width
+      + '#fgRobotBar.side{gap:6px 9px}#fgRobotBar.side .btns{display:contents}#fgRobotBar.side .br{flex-basis:100%;height:0}'
+      + '@media (min-width:1250px){#fgRobotBar.side{float:right;width:calc(100% - 680px);max-width:800px;box-sizing:border-box;margin:0 0 12px 20px}}'
+      // hidden: no row of its own, it sits at the right of the page's first line
       + '#fgRobotBar.slim{float:right;padding:0;margin:-3px 0 4px 12px;border:0;background:none;font-size:11.5px;gap:6px 10px}'
       + '@media print{#fgRobotBar{display:none!important}}';
     document.head.appendChild(s);
@@ -92,18 +96,23 @@
     var d = last && last.module === mod() ? last : null;
     // WIP: the office PC robot posts until the AWS one is installed; no bar before its first heartbeat
     if (mod() === 'wip' && !(d && d.ok && d.status)){ el.style.display = 'none'; return; }
-    el.className = isHidden() ? 'slim' : '';
+    el.className = isHidden() ? 'slim' : canHide() ? 'side' : '';
     if (isHidden()){ el.innerHTML = slim(d); return; }
     if (!d){ el.innerHTML = '<span class="mut">' + NAMES[mod()] + ': checking…</span>'; return; }
     if (!d.ok){ el.innerHTML = '<span class="mut">' + NAMES[mod()] + ' status not available (' + esc(d.error || 'error') + ').</span>'; return; }
     var st = d.status || {}, v = st.version || {}, lt = st.latest || {}, lc = st.last_command || null, cmd = d.command || null;
     var online = !!d.online;
+    // WIP / FG: dates are tooltips (hover), so the section fits on the right side
+    var side = canHide(), tip = function(t){ return t ? ' title="' + esc(t) + '"' : ''; };
     var parts = [];
     parts.push('<span><span class="dot" style="background:' + (online ? '#16a34a' : '#dc2626') + '"></span><b>' + NAMES[mod()] + ' (AWS Lightsail): ' + (online ? 'Online' : 'Offline') + '</b></span>');
-    parts.push('<span class="mut">last seen ' + (st.last_seen ? esc(ago(st.last_seen)) + ' (' + esc(when(st.last_seen)) + ')' : 'never') + '</span>');
+    if (side) parts.push('<span class="mut"' + tip(when(st.last_seen)) + '>last seen ' + (st.last_seen ? esc(ago(st.last_seen)) : 'never') + '</span>');
+    else parts.push('<span class="mut">last seen ' + (st.last_seen ? esc(ago(st.last_seen)) + ' (' + esc(when(st.last_seen)) + ')' : 'never') + '</span>');
     var ver = v.sha ? short(v.sha) : 'not installed by Update yet';
-    parts.push('<span>version <b>' + esc(ver) + '</b>' + (v.installed_at ? ' <span class="mut">installed ' + esc(when(v.installed_at)) + '</span>' : '') + '</span>');
-    if (lt.sha && v.sha !== lt.sha) parts.push('<span class="warn">update available: ' + esc(short(lt.sha)) + (lt.date ? ' (' + esc(when(lt.date)) + ')' : '') + '</span>');
+    if (side) parts.push('<span' + tip(v.installed_at ? 'installed ' + when(v.installed_at) : '') + '>version <b>' + esc(ver) + '</b></span>');
+    else parts.push('<span>version <b>' + esc(ver) + '</b>' + (v.installed_at ? ' <span class="mut">installed ' + esc(when(v.installed_at)) + '</span>' : '') + '</span>');
+    if (side && lt.sha && v.sha !== lt.sha) parts.push('<span class="warn"' + tip(when(lt.date)) + '>update available: ' + esc(short(lt.sha)) + '</span>');
+    else if (lt.sha && v.sha !== lt.sha) parts.push('<span class="warn">update available: ' + esc(short(lt.sha)) + (lt.date ? ' (' + esc(when(lt.date)) + ')' : '') + '</span>');
     else if (lt.sha) parts.push('<span class="good">up to date</span>');
     if (online){
       parts.push(st.armed ? '<span class="good">posting ON</span>' : '<span class="warn">posting paused (arm file off)</span>');
@@ -119,10 +128,12 @@
       parts.push(po === 'aws' ? '<span class="good">WIP posted by: <b>AWS robot</b></span>'
         : po === 'office' ? '<span class="warn">WIP posted by: <b>office PC robot</b> (AWS robot does not post)</span>'
         : '<span class="bad">WIP switch not readable: nobody posts</span>');
+      parts.push('<i class="br"></i>');
       if (po === 'aws' || po === 'office')
         parts.push('<span class="btns"><button type="button"' + dis + ' onclick="wipHandover(\'' + (po === 'aws' ? 'office' : 'aws') + '\')" title="Choose which robot posts WIP challans. Only that robot takes challans; one being posted is finished first.">'
           + (po === 'aws' ? 'Hand WIP to office PC robot' : 'Hand WIP to AWS robot') + '</button></span>');
     }
+    if (mod() === 'fg') parts.push('<i class="br"></i>');
     parts.push('<span class="btns">'
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'restart\')" title="Stop and start the robot\'s watcher on the box (between challans)">Restart robot</button>'
       + '<button type="button" class="main"' + dis + ' onclick="fgRobotCmd(\'update\')" title="Robot downloads the latest robot code from GitHub, checks it with its tests, installs it and restarts. If any check fails it keeps the old code.">Update robot</button>'
