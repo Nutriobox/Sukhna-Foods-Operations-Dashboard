@@ -80,8 +80,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     var t0 = Date.now();
     var fmt = function () { var s = Math.floor((Date.now() - t0) / 1000); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); };
     var tick = setInterval(function () { var t = fmt(); q("time").textContent = t; barTime.textContent = t; }, 1000);
-    var show = function (why?: string) { box.style.opacity = "1"; box.style.pointerEvents = "auto"; card.style.display = "none"; barText.textContent = why || "PACT"; };
-    var hide = function () { box.style.opacity = "0"; box.style.pointerEvents = "none"; card.style.display = "block"; };
+    var show = function (why?: string) { try { (f.contentWindow as any).__sukhnaSetKbd(true); } catch (e) { /* not loaded */ } box.style.opacity = "1"; box.style.pointerEvents = "auto"; card.style.display = "none"; barText.textContent = why || "PACT"; };
+    var hide = function () { try { (f.contentWindow as any).__sukhnaSetKbd(false); } catch (e) { /* not loaded */ } box.style.opacity = "0"; box.style.pointerEvents = "none"; card.style.display = "block"; };
     var gone = false;
     var close = function () { gone = true; clearInterval(tick); try { wrap.remove(); } catch (e) { /* gone */ } };
     q("show").onclick = function () { show(); };
@@ -114,6 +114,10 @@ export function openPactWindow(title?: string): Window | null {
 
 const vis = (e: Element | null | undefined) => !!e && (e as HTMLElement).getBoundingClientRect().width > 0;
 
+// PACT keeps the saved password itself (Remember me); the box can look empty. Saved user + Remember me ticked
+// is enough to press Log in (2026-12-19). If the press does not log in, the person is asked as before.
+function rememberOn(d: Document): boolean { return [...d.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].some((c) => c.checked && /remember/i.test(((c.closest("label") || c.parentElement)?.textContent) || "")); }
+
 async function login(w: Window, onStep: (s: string) => void) {
   const t0 = Date.now();
   let pressed = 0, asked = false, lastPress = 0;
@@ -125,7 +129,7 @@ async function login(w: Window, onStep: (s: string) => void) {
       const d = w.document;
       const u = [...d.querySelectorAll<HTMLInputElement>("#txtUserName")].find(vis);
       const p = [...d.querySelectorAll<HTMLInputElement>("#txtPassword")].find(vis);
-      st = { ready: [...d.querySelectorAll(".PACTTabItemTitle")].some(vis), login: !!u || /#\/login/i.test(w.location.hash), filled: !!(u && u.value.trim() && p && p.value) };
+      st = { ready: [...d.querySelectorAll(".PACTTabItemTitle")].some(vis), login: !!u || /#\/login/i.test(w.location.hash), filled: !!(u && u.value.trim() && p && (p.value || rememberOn(d))) };
     } catch { /* the window is still loading */ }
     const since = Date.now() - t0;
     if (st && st.ready && !st.login) { if (asked && (w as any).__isPanel) (w as any).__panelHide(); await sleep(1200); return; }
