@@ -143,6 +143,12 @@ class BlankPage(unittest.TestCase):
         self.assertFalse(X.is_positions_window("Print | Print Layout | FG Label | 0K Cancel"))
         self.assertFalse(X.is_positions_window("Print | Printer | Microsoft Print to PDF | Number of copies"))
 
+    def test_line_one_point(self):
+        w = lambda t, x: {"text": t, "x": x, "y": 435, "w": 50, "h": 12}
+        L = [{"words": [w("Stages", 300), w("Product", 448), w("Name", 500), w("Units", 650)]}]
+        self.assertEqual(X.line_one_point(L), (498, 463))
+        self.assertIsNone(X.line_one_point([{"words": [w("Product", 100), w("Code", 150)]}]))
+
     def test_reason(self):
         self.assertIn("Box_LabelQty", X.blank_reason("Sticker_Small"))
         self.assertIn("Box_LabelQty", X.blank_reason("Small Label"))

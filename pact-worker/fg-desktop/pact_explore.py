@@ -599,6 +599,30 @@ def explore_layout():
         return None
 
 
+def explore_shortcut():
+    """Owner 2026-12-19 "ctrl+shift+l then enter the qty then ok": explore-target.json {"doc": "9009", "shortcut": true}
+    = on that posted receipt press Ctrl+Shift+L on line 1 instead of the Barcode button, record what opens and close
+    it with Cancel / Esc (look only: nothing typed, OK never pressed)."""
+    try:
+        import jobs_sync as js
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/explore-target.json" % (js.SB_URL, BUCKET),
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+        return json.loads(urllib.request.urlopen(req, timeout=20).read()).get("shortcut") is True
+    except Exception:
+        return False
+
+
+def line_one_point(lines):
+    """Pure, tested. OCR lines of the form -> a point inside line 1's Product Name cell (just under that column
+    header), or None."""
+    for l in lines or []:
+        ws = l.get("words") or []
+        for i, wd in enumerate(ws[:-1]):
+            if wd["text"] == "Product" and ws[i + 1]["text"] == "Name":
+                return (wd["x"] + wd["w"], wd["y"] + wd["h"] + 16)
+    return None
+
+
 def walk_direction(doc, target):
     """Pure, tested. Receipt on screen vs the named one -> "next" (it is older), "prev" (newer or a draft
     number past it) or "here"."""
@@ -702,9 +726,18 @@ def barcode_look(w, D, out_dir, log):
     if not bc:
         raise RuntimeError("Barcode button not found")
     before = set(_top_windows())
-    r = bc.rectangle()
-    log("pressing Barcode on %s (%s)" % (doc, badge))
-    D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    shortcut = explore_shortcut()
+    if shortcut:
+        pt = line_one_point(D.ocr(R.left, R.top + 200, R.right, R.top + int((R.bottom - R.top) * 0.7)))
+        if not pt:
+            raise RuntimeError("line 1 not found on the form; Ctrl+Shift+L not pressed")
+        log("line 1 clicked at %d,%d, then Ctrl+Shift+L on %s (%s); look only" % (pt[0], pt[1], doc, badge))
+        D.click(*pt); time.sleep(1.0)
+        D.keys("^+l")
+    else:
+        r = bc.rectangle()
+        log("pressing Barcode on %s (%s)" % (doc, badge))
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
     time.sleep(5)
     D.shot(os.path.join(out_dir, "4-after-barcode.jpg"))   # whole screen
     wins = []
@@ -720,6 +753,9 @@ def barcode_look(w, D, out_dir, log):
         out["windows"].append(rec)
     if not wins:
         log("Barcode opened no window (it may print straight away, or need a line selected)")
+    if shortcut:
+        out["shortcut"] = True
+        wins_keep, wins = wins, []   # look only: nothing is chosen or printed; the windows are closed below
     lay = next((x for k, x in wins if k == "pact" and is_print_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle())))), None)
     want_layout = explore_layout()
     if lay is not None and want_layout:
