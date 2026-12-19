@@ -613,7 +613,7 @@ def explore_shortcut():
                                      headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
         v = json.loads(urllib.request.urlopen(req, timeout=20).read()).get("shortcut")
         # true / "line" = line 1 clicked first; "title" = the form's title clicked first; "none" = no click
-        return "line" if v is True else v if v in ("line", "title", "none", "qty") else False
+        return "line" if v is True else v if v in ("line", "title", "none", "qty", "qty_close") else False
     except Exception:
         return False
 
@@ -754,7 +754,7 @@ def barcode_look(w, D, out_dir, log):
             pt = line_one_point(D.ocr(R.left, R.top + 200, R.right, R.top + int((R.bottom - R.top) * 0.7)))
             if not pt:
                 raise RuntimeError("line 1 not found on the form; Ctrl+Shift+L not pressed")
-        elif shortcut == "qty":
+        elif shortcut in ("qty", "qty_close"):
             # owner 2026-12-19: "when you click Qty then use the shortcut it will work"
             pt = qty_cell_point(D.ocr(R.left, R.top + 200, R.right, R.top + int((R.bottom - R.top) * 0.7)))
             if not pt:
@@ -770,6 +770,23 @@ def barcode_look(w, D, out_dir, log):
             D.click(*pt); time.sleep(1.0)
         log("%s, then Ctrl+Shift+L on %s (%s); look only" % ("clicked at %d,%d (%s)" % (pt[0], pt[1], shortcut) if pt else "no click", doc, badge))
         D.keys("^+l")
+        if shortcut == "qty_close":
+            # owner 2026-12-19: "you need to close Generate Batch No then you see qty"
+            time.sleep(4)
+            shut = False
+            for x in D.dialogs(w):
+                l2 = D.ocr_rect(x.rectangle())
+                if re.search(r"Generate\s+Batch", " ".join(l["text"] for l in l2), re.I):
+                    cb = D.find_text(l2, r"Close")
+                    if cb:
+                        log("Generate Batch Numbers opened: closed with its Close button (nothing saved)")
+                        D.click(cb["x"] + cb["w"] / 2, cb["y"] - 20)
+                        time.sleep(3)
+                        shut = True
+                    break
+            if shut and not D.dialogs(w) and not [h for h in _top_windows() if h not in before]:
+                log("nothing open after closing it: Ctrl+Shift+L pressed again")
+                D.keys("^+l")
     else:
         r = bc.rectangle()
         log("pressing Barcode on %s (%s)" % (doc, badge))
