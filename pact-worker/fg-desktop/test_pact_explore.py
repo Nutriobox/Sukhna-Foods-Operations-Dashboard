@@ -132,5 +132,17 @@ class WalkDirection(unittest.TestCase):
         self.assertEqual(X.walk_direction("", "8949"), "prev")
 
 
+class BlankPage(unittest.TestCase):
+    def test_blank(self):
+        self.assertTrue(X.pdf_blank(b"%PDF-1.7 5 0 obj <<\n>>\nendobj /Resources 5 0 R"))
+        self.assertFalse(X.pdf_blank(b"/Resources << /Font << /F1 3 0 R >> >>"))
+        self.assertFalse(X.pdf_blank(b"/XObject << /Im1 9 0 R >>"))
+
+    def test_reason(self):
+        self.assertIn("Box_LabelQty", X.blank_reason("Sticker_Small"))
+        self.assertIn("Box_LabelQty", X.blank_reason("Small Label"))
+        self.assertNotIn("Box_LabelQty", X.blank_reason("Manufacture For"))
+
+
 if __name__ == "__main__":
     unittest.main()

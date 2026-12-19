@@ -3675,7 +3675,7 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
             if res["doc"] and not os.path.exists(STICKER_OFF_FILE):
                 lot = next((x[4:].split(" qty ")[0].strip() for x in WRITES if str(x).startswith("lot ")), "")
                 want = {"code": (res.get("line_before_post") or {}).get("Product Code"), "lot": lot, "qty": row.get("qty"),
-                        "small": small_stickers_for(row.get("ref"), row.get("qty"), log)}
+                        "small": small_stickers_for(row.get("ref"), row.get("qty"), log), "layout": sticker_layout_for(row.get("ref"), log)}
 
                 def right_number(d):
                     res.update(doc=d, note="posted by the desktop robot as %s" % d)
@@ -3776,7 +3776,7 @@ def confirm_and_sticker(w, rng, row, res, out_dir, log, on_number=None, on_stick
     from `lo` upward; sets res doc / note, calls on_number(doc), makes the PACT sticker. Returns what happened."""
     lot = next((x[4:].split(" qty ")[0].strip() for x in WRITES if str(x).startswith("lot ")), "")
     want = {"code": (res.get("line_before_post") or {}).get("Product Code"), "lot": lot, "qty": row.get("qty"),
-            "small": small_stickers_for(row.get("ref"), row.get("qty"), log), "exact": True}
+            "small": small_stickers_for(row.get("ref"), row.get("qty"), log), "layout": sticker_layout_for(row.get("ref"), log), "exact": True}
     if not want["code"] or not lot:
         log("receipt number stays to confirm: item / lot of this run not known")
         return {"ok": False, "why": "item / lot not known"}
@@ -3916,8 +3916,28 @@ def small_stickers_for(ref, qty, log):
         log("small sticker count not read (%s): only the FG Label" % str(e)[:120])
         return 0
     if n:
-        log("small stickers for %s: %d of %s (PACT %s, made after the FG Label)" % (ref, n, qty, SMALL_LAYOUT))
+        log("sticker size for %s: %d of %s on the 50 x 50 mm roll" % (ref, n, qty))
     return n
+
+
+def sticker_layout_for(ref, log):
+    """Owner 2026-12-19 "you need to select sticker type in pact": PACT's Print Layout chosen on the FG page for this
+    challan (fg_print_jobs.sticker_layout). None chosen / unreadable / not one of PACT's = FG Label, as before. The
+    size (100 x 100 or 50 x 50 mm) is only the roll and is handled by the print program, not here."""
+    import pact_explore as PX
+    if not ref:
+        return PX.DEFAULT_LAYOUT
+    try:
+        import jobs_sync as js
+        rows = js.sb("GET", "fg_print_jobs?select=sticker_layout&ref=eq.%s" % ref) or []
+        lay = (rows[0] or {}).get("sticker_layout") if rows else None
+    except Exception as e:
+        log("sticker type not read (%s): %s" % (str(e)[:120], PX.DEFAULT_LAYOUT))
+        return PX.DEFAULT_LAYOUT
+    if lay in PX.LAYOUTS:
+        log("sticker type for %s: PACT %s" % (ref, lay))
+        return lay
+    return PX.DEFAULT_LAYOUT
 
 
 def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
@@ -3953,9 +3973,13 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
             D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
             return _sticker_window_print(w, layout, name, out_dir, log)
 
-        res = one_print(PX.DEFAULT_LAYOUT, "fg-label.pdf")
-        out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"), file="fg-label.pdf", layout=PX.DEFAULT_LAYOUT)
-        log("sticker: PACT FG Label PDF made, %s page(s)" % res.get("pages"))
+        layout = (want or {}).get("layout") or PX.DEFAULT_LAYOUT
+        out["layout"] = layout
+        res = one_print(layout, "fg-label.pdf")
+        if res.get("blank"):
+            raise Stop(PX.blank_reason(layout))
+        out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"), file="fg-label.pdf")
+        log("sticker: PACT %s PDF made, %s page(s)" % (layout, res.get("pages")))
         small = int((want or {}).get("small") or 0)
         # Step 4 (owner 2026-12-18): when C:\pact-fg\screen-printers.json is set up, PACT also prints this
         # challan's sticker to the driver printer of its size (Big / Small chosen on the FG page). The exact
@@ -3975,23 +3999,6 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
             except Exception as e:
                 out["driver"].update(ok=False, error=str(e)[:300])
                 log("driver-printer sticker NOT made (PDF and post are fine): %s" % out["driver"]["error"])
-                try:
-                    for x in list(D.dialogs(w))[::-1]:
-                        PX._close_window(x, D, log)
-                except Exception:
-                    pass
-        if small:
-            # Owner 2026-12-17: big + small. The FG Label is made first (it never waits on the small one); a problem
-            # with the small sticker is reported on its own and the big one still prints.
-            out["small"] = {"count": small, "layout": SMALL_LAYOUT}
-            try:
-                nap(2.0)
-                rs = one_print(SMALL_LAYOUT, "fg-label-small.pdf")
-                out["small"].update(ok=True, pages=rs.get("pages"), bytes=rs.get("bytes"), file="fg-label-small.pdf")
-                log("sticker: PACT %s PDF made, %s page(s)" % (SMALL_LAYOUT, rs.get("pages")))
-            except Exception as e:
-                out["small"].update(ok=False, error=str(e)[:300])
-                log("small sticker NOT made (the FG Label is made): %s" % out["small"]["error"])
                 try:
                     for x in list(D.dialogs(w))[::-1]:
                         PX._close_window(x, D, log)
@@ -4105,7 +4112,7 @@ def confirm_main(a):
             if m:
                 taken.add(int(m.group(1)))
         want = {"code": code, "lot": lot, "qty": row.get("qty"), "exact": True, "skip": sorted(taken), "max_no": hi,
-                "small": small_stickers_for(a.ref, row.get("qty"), log)}
+                "small": small_stickers_for(a.ref, row.get("qty"), log), "layout": sticker_layout_for(a.ref, log)}
         log("self-check %s: receipts %s%d-%d, item %s lot %s qty %s (nothing typed or posted)" % (a.ref, prefix, lo, hi, code, lot, row.get("qty")))
         FAST = True
         w = D.pact_window(); w.set_focus(); nap(0.5)

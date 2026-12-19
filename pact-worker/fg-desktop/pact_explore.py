@@ -131,6 +131,20 @@ def ok_choice(buttons):
     return None
 
 
+def pdf_blank(data):
+    """Pure, tested. A 'Microsoft Print to PDF' file with no font and no picture on it = PACT printed nothing
+    (DASH-FG-519 / 522: 780 bytes for Sticker_Small)."""
+    return b"/Font" not in (data or b"") and b"/XObject" not in (data or b"")
+
+
+def blank_reason(layout):
+    """Pure, tested. Why PACT's page is empty, in words staff can act on."""
+    if re.search(r"small", layout or "", re.I):
+        return ("PACT made a blank page for sticker type %s: it prints the number in Box_LabelQty on the receipt line, "
+                "and that is empty. Choose FG Label, or fill Box_LabelQty in PACT" % layout)
+    return "PACT made a blank page for sticker type %s: choose another type" % layout
+
+
 def pdf_pages(data):
     """Pure, tested. Page count of a PDF (the /Type /Page objects)."""
     return len(re.findall(rb"/Type\s*/Page(?![s\w])", data or b""))
@@ -398,7 +412,7 @@ def print_to_pdf(w, lay, D, out_dir, log, name="fg-label.pdf"):
         res["error"] = "%s was not written within 90 s" % name
         return res
     data = open(pdf, "rb").read()
-    res.update({"file": name, "bytes": len(data), "pages": pdf_pages(data)})
+    res.update({"file": name, "bytes": len(data), "pages": pdf_pages(data), "blank": pdf_blank(data)})
     log("PACT FG Label saved: %d bytes, %d page(s)" % (len(data), res["pages"]))
     time.sleep(2)
     D.shot(os.path.join(out_dir, "7-after-pdf.jpg"))
