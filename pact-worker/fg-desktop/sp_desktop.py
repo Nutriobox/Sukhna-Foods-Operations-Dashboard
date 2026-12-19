@@ -1985,6 +1985,19 @@ def post_step(w, FD, D, row, out_dir, log, tick):
     return out
 
 
+def step3_ok(fill):
+    """Pure, tested. Verdict of the no-save fill test. Staff way (no lot window, 2026-12-17): every typed cell
+    read back and nothing that would stop a post. Lot-window way: the lot window showed the FG receipt's lot.
+    (2026-12-19: the staff way never sets lot_as_rule, so the test always said 'not OK'.)"""
+    fill = fill or {}
+    cells = fill.get("cells") or {}
+    if not cells or not all((v or {}).get("ok") for v in cells.values()):
+        return False
+    if fill.get("staff_way"):
+        return not fill.get("pre_post_problem")
+    return bool(fill.get("lot_as_rule"))
+
+
 def pre_post_problem_sp(out, plan):
     """Pure, tested. A filled draft -> the reason it must NOT be posted, else None. Every part the
     owner set must be read back as wanted (owner 2026-12-16: stop and show the reason)."""
@@ -2289,7 +2302,7 @@ def run_pact(row, out_dir, log, line=False):
                     res["writes"] = list(WRITES_SP)
                 if row.get("really"):
                     return res
-                res.update(ok=all(v.get("ok") for v in res["fill"]["cells"].values()) and bool(res["fill"].get("lot_as_rule")),
+                res.update(ok=step3_ok(res["fill"]),
                            status="checked",
                            note="job test step 3 (no save): job found, Link Info %s item %s, %s; line brought into a "
                                 "draft and filled by FG's rules: %s; draft closed without saving, nothing saved"

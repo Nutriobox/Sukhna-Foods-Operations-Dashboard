@@ -1473,5 +1473,21 @@ class FillRules(unittest.TestCase):
         self.assertIn("Warehouse NOT set", n)
 
 
+
+class Step3Verdict(unittest.TestCase):
+    def test_staff_way_needs_cells_and_no_stop_reason(self):
+        cells = {"ManualBatch": {"ok": True}, "Qty": {"ok": True}}
+        self.assertTrue(S.step3_ok({"cells": cells, "staff_way": True, "pre_post_problem": None}))
+        self.assertFalse(S.step3_ok({"cells": cells, "staff_way": True, "pre_post_problem": "Warehouse not set"}))
+        self.assertFalse(S.step3_ok({"cells": dict(cells, Qty={"ok": False}), "staff_way": True}))
+        self.assertFalse(S.step3_ok({"cells": {}, "staff_way": True}))
+        self.assertFalse(S.step3_ok(None))
+
+    def test_lot_window_way_still_needs_the_lot(self):
+        cells = {"ManualBatch": {"ok": True}, "Qty": {"ok": True}}
+        self.assertFalse(S.step3_ok({"cells": cells}))
+        self.assertTrue(S.step3_ok({"cells": cells, "lot_as_rule": True}))
+
+
 if __name__ == "__main__":
     unittest.main()
