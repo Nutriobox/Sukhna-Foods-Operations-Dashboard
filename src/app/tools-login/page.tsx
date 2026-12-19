@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 /**
  * Sign-in for Factory Costing and Salary Structure.
- * Step 1: username + password. Step 2: 6-digit code emailed to the user.
+ * Step 1: email address (must be on the allow-list). Step 2: 6-digit code emailed to it.
  * After a good code the cookie is set and the user goes back to the page they asked for.
  */
 
@@ -34,11 +34,9 @@ function safeNext(raw: string | null): string {
 
 export default function ToolsLoginPage() {
   const [next, setNext] = useState("/");
-  const [step, setStep] = useState<"password" | "code">("password");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
+  const [step, setStep] = useState<"email" | "code">("email");
+  const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
-  const [emailHint, setEmailHint] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -52,53 +50,48 @@ export default function ToolsLoginPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    const j = await r.json().catch(() => ({ ok: false, error: "Unexpected response from the server." }));
-    return { status: r.status, j };
+    return r.json().catch(() => ({ ok: false, error: "Unexpected response from the server." }));
   }
 
-  async function sendPassword(e: React.FormEvent) {
+  async function sendEmail(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true); setError("");
-    const { j } = await postJson("/api/tools-auth/login", { username, password });
+    const j = await postJson("/api/tools-auth/login", { email });
     setBusy(false);
-    if (!j.ok) { setError(j.error || "Sign-in failed."); return; }
-    setEmailHint(j.email_hint || "your email");
-    setPassword("");
+    if (!j.ok) { setError(j.error || "Could not send the code."); return; }
     setStep("code");
   }
 
   async function sendCode(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true); setError("");
-    const { j } = await postJson("/api/tools-auth/verify", { username, code });
+    const j = await postJson("/api/tools-auth/verify", { email, code });
     setBusy(false);
     if (!j.ok) { setError(j.error || "Could not verify the code."); return; }
     window.location.replace(next);
   }
 
   function startOver() {
-    setStep("password"); setCode(""); setError("");
+    setStep("email"); setCode(""); setError("");
   }
 
   return (
     <main style={box}>
       <div style={card}>
         <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: 1, color: "#e8731f", textTransform: "uppercase" }}>Sukhna Foods</div>
-        <h1 style={{ fontSize: 20, margin: "6px 0 4px", color: "#111113" }}>Sign in to continue</h1>
-        <p style={{ fontSize: 13, color: "#666", margin: 0 }}>Factory Costing and Salary Structure need a sign-in.</p>
+        <h1 style={{ fontSize: 20, margin: "6px 0 4px", color: "#111113" }}>Verify to continue</h1>
+        <p style={{ fontSize: 13, color: "#666", margin: 0 }}>Factory Costing and Salary Structure need an email code.</p>
 
-        {step === "password" ? (
-          <form onSubmit={sendPassword}>
-            <label style={label} htmlFor="u">Username</label>
-            <input id="u" style={input} autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required autoFocus />
-            <label style={label} htmlFor="p">Password</label>
-            <input id="p" style={input} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-            <button style={{ ...btn, opacity: busy ? 0.7 : 1 }} disabled={busy} type="submit">{busy ? "Checking…" : "Continue"}</button>
+        {step === "email" ? (
+          <form onSubmit={sendEmail}>
+            <label style={label} htmlFor="e">Email</label>
+            <input id="e" style={input} type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />
+            <button style={{ ...btn, opacity: busy ? 0.7 : 1 }} disabled={busy} type="submit">{busy ? "Sending…" : "Send code"}</button>
           </form>
         ) : (
           <form onSubmit={sendCode}>
             <p style={{ fontSize: 14, color: "#333", margin: "16px 0 0" }}>
-              We emailed a 6-digit code to <b>{emailHint}</b>. It expires in 10 minutes.
+              We emailed a 6-digit code to <b>{email}</b>. It expires in 10 minutes.
             </p>
             <label style={label} htmlFor="c">Code</label>
             <input
@@ -106,8 +99,8 @@ export default function ToolsLoginPage() {
               inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code"
               value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} required autoFocus
             />
-            <button style={{ ...btn, opacity: busy ? 0.7 : 1 }} disabled={busy || code.length !== 6} type="submit">{busy ? "Verifying…" : "Sign in"}</button>
-            <button type="button" style={link} onClick={startOver}>Start again</button>
+            <button style={{ ...btn, opacity: busy ? 0.7 : 1 }} disabled={busy || code.length !== 6} type="submit">{busy ? "Verifying…" : "Open"}</button>
+            <button type="button" style={link} onClick={startOver}>Use a different email or resend</button>
           </form>
         )}
 
