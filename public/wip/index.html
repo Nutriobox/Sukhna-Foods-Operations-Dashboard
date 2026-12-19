@@ -344,8 +344,8 @@
   /* WIP and FG only (owner 2026-12-19): the robot section (fg-robot.js) sits on the empty right side of the header
      ("this section shift at right not search box and other"); the tables and job cards start below it. Texts that
      said the same thing twice are hidden ("remove unwanted thing"); warnings (PACT data unavailable, sample data,
-     auto refresh waiting) still show. Secondary Packing keeps its header. */
-  .tidy #wipTable,.tidy #wipUnavailable,.tidy #wipWarnings,.tidy #wipItems{clear:both}
+     auto refresh waiting) still show. Secondary Packing the same (owner 2026-12-19). */
+  #wipTable,#wipUnavailable,#wipWarnings,#wipItems{clear:both}   /* Secondary Packing too: it has the same Robot button */
   .tidy #wipSourceChip.g,.tidy #wipSource .rep,.tidy #wipList .wipAutoNote.idle,.tidy #wipList .refreshnote:empty{display:none}
   @media (max-width:680px){.field{grid-template-columns:1fr;gap:5px}.cards3{grid-template-columns:1fr}}
 </style>
@@ -1425,7 +1425,7 @@
   function wkHash(rest){ return '#' + (WK !== 'wip' ? WK + (rest ? '&' : '') : '') + (rest || ''); }
   function wipSetKind(k){
     WK = (k === 'fg' || k === 'sp') ? k : 'wip';
-    document.getElementById('view-wip').classList.toggle('tidy', WK !== 'sp');
+    document.getElementById('view-wip').classList.add('tidy');
     if (WK !== 'sp') spLeave();   // only does something right after Secondary Packing showed its own list
     wipServer = wipServerAll[WK];
     LS_JOBS = wkLs(WK);

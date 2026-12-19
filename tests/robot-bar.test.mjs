@@ -30,7 +30,7 @@ export async function page(hash, answer, store = {}, src = SRC) {
 const OK = { ok: true, online: true, status: ST, poster: "office" };
 
 test("hidden for everyone: only the Robot button; click shows the whole section, Hide closes it", async () => {
-  for (const hash of ["", "#fg", "#date=2026-12-19", "#fg&date=2026-12-17"]) {
+  for (const hash of ["", "#fg", "#date=2026-12-19", "#fg&date=2026-12-17", "#sp", "#sp&date=2026-12-18"]) {
     const p = await page(hash, OK), small = p.bar().innerHTML;
     assert.equal(p.bar().className, "rbslim");
     assert.equal(small.match(/<button/g).length, 1); assert.match(small, /<\/span>Robot<\/button>$/);
@@ -80,9 +80,18 @@ test("Hide / Show sends nothing to the robot; the buttons still send the same co
     [{ cmd: "restart", module: "wip" }, { cmd: "handover", module: "wip", to: "aws" }]);
 });
 
-test("Secondary Packing and Material Return: full-width section as before, no Hide button", async () => {
-  for (const h of ["#sp", "#mr"]) {
-    const b = (await page(h, OK)).bar();
-    assert.equal(b.className, ""); assert.doesNotMatch(b.innerHTML, />Hide<|class="br"/); assert.match(b.innerHTML, /last seen .* ago \(/);
-  }
+test("Secondary Packing: posting paused on purpose is a calm label; a real problem is red", async () => {
+  const off = { ...OK, status: { ...ST, armed: false } };
+  const p = await page("#sp", off);
+  assert.match(p.bar().innerHTML, /class="off".*Robot: posting paused</); assert.doesNotMatch(p.bar().innerHTML, /class="stop"/);
+  for (const [a, why] of [[{ ...off, online: false }, /class="stop".*Offline/], [{ ...OK, status: { ...ST, armed: false, pact_open: false } }, /class="stop"/],
+    [{ ...OK, status: { ...ST, pact_open: false } }, /class="stop".*PACT is not open/]]) { p.cur.answer = a; await p.poll(); assert.match(p.bar().innerHTML, why); }
+  p.window.fgRobotHide(false); p.cur.answer = off; await p.poll();
+  for (const b of ["Restart robot", "Update robot", "Test run (no save)", "Explore PACT (read-only)", "Roll back", "Hide"]) assert.ok(p.bar().innerHTML.includes(">" + b + "<"), b);
+  assert.match((await page("#fg", off)).bar().innerHTML, /class="stop".*posting paused/);   // WIP / FG: still an alarm
+});
+
+test("Material Return: full-width section as before, no Robot or Hide button", async () => {
+  const b = (await page("#mr", OK)).bar();
+  assert.equal(b.className, ""); assert.doesNotMatch(b.innerHTML, />Hide<|class="br"|fgRobotToggle/); assert.match(b.innerHTML, /last seen .* ago \(/);
 });
