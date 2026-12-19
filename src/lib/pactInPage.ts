@@ -35,79 +35,14 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Opens the PACT window. Call it straight from the click (before any await) or Chrome blocks it. */
 // PACT in a panel inside the page on the screens / Android (owner 2026-12-19): see /pact-labels.js. Same code here.
-// Same panel as /pact-labels.js (owner 2026-12-19): PACT hidden, screen paused with a timer, "Show PACT" to see it.
-/* eslint-disable no-var */
-  function pactInPanel(): boolean {
-    var ua = navigator.userAgent || "";
-    var app = false; try { app = !!localStorage.getItem("sukhna_device_v1"); } catch (e) { /* no storage */ }
-    return app || /Android|; wv\)|Mobile/i.test(ua);
-  }
-  function openPactPanel(url: string, title?: string): Window {
-    var FONT = "system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif";
-    var wrap = document.createElement("div");
-    wrap.setAttribute("data-pact-panel", "1");
-    wrap.style.cssText = "position:fixed;inset:0;z-index:2147483000;background:rgba(10,25,14,.62);touch-action:none";
-    var box = document.createElement("div");
-    box.style.cssText = "position:absolute;inset:3vh 3vw;background:#fff;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden;opacity:0;pointer-events:none";
-    var bar = document.createElement("div");
-    bar.style.cssText = "display:flex;align-items:center;gap:10px;padding:8px 12px;background:#1E4221;color:#fff;font:600 14px " + FONT;
-    var barText = document.createElement("span"); barText.style.cssText = "flex:1"; barText.textContent = "PACT";
-    var barTime = document.createElement("span"); barTime.style.cssText = "font-variant-numeric:tabular-nums;opacity:.85";
-    var hideBtn = document.createElement("button");
-    hideBtn.textContent = "Hide PACT"; hideBtn.style.cssText = "border:0;border-radius:7px;padding:6px 12px;font:600 13px " + FONT + ";cursor:pointer";
-    bar.appendChild(barText); bar.appendChild(barTime); bar.appendChild(hideBtn);
-    var f = document.createElement("iframe");
-    f.style.cssText = "flex:1;border:0;width:100%;background:#fff";
-    f.src = url;
-    box.appendChild(bar); box.appendChild(f);
-    var card = document.createElement("div");
-    card.style.cssText = "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(440px,90vw);background:#fff;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.4);padding:26px 24px 20px;text-align:center;font:14px " + FONT + ";color:#1f2937";
-    card.innerHTML =
-      '<style>@keyframes sk-spin{to{transform:rotate(360deg)}}</style>' +
-      '<div style="width:46px;height:46px;margin:0 auto 14px;border-radius:50%;border:4px solid #d9e8dc;border-top-color:#1E4221;animation:sk-spin 1s linear infinite"></div>' +
-      '<div data-k="title" style="font-weight:700;font-size:17px;color:#1E4221"></div>' +
-      '<div data-k="time" style="font:700 40px ' + FONT + ';font-variant-numeric:tabular-nums;margin:10px 0 4px;color:#111">0:00</div>' +
-      '<div data-k="step" style="min-height:38px;color:#4b5563;line-height:1.4"></div>' +
-      '<div style="font-size:12px;color:#9ca3af;margin:6px 0 16px">Please wait. The screen is paused until this finishes.</div>' +
-      '<div style="display:flex;gap:10px;justify-content:center">' +
-      '<button data-k="show" style="border:1px solid #1E4221;background:#fff;color:#1E4221;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Show PACT</button>' +
-      '<button data-k="cancel" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Cancel</button></div>';
-    var q = function (k: string) { return card.querySelector('[data-k="' + k + '"]') as HTMLElement; };
-    q("title").textContent = title || "Working in PACT";
-    q("step").textContent = "Opening PACT\u2026";
-    wrap.appendChild(box); wrap.appendChild(card);
-    document.body.appendChild(wrap);
-    var t0 = Date.now();
-    var fmt = function () { var s = Math.floor((Date.now() - t0) / 1000); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); };
-    var tick = setInterval(function () { var t = fmt(); q("time").textContent = t; barTime.textContent = t; }, 1000);
-    var show = function (why?: string) { try { (f.contentWindow as any).__sukhnaSetKbd(true); } catch (e) { /* not loaded */ } box.style.opacity = "1"; box.style.pointerEvents = "auto"; card.style.display = "none"; barText.textContent = why || "PACT"; };
-    var hide = function () { try { (f.contentWindow as any).__sukhnaSetKbd(false); } catch (e) { /* not loaded */ } box.style.opacity = "0"; box.style.pointerEvents = "none"; card.style.display = "block"; };
-    var gone = false;
-    var close = function () { gone = true; clearInterval(tick); try { wrap.remove(); } catch (e) { /* gone */ } };
-    q("show").onclick = function () { show(); };
-    hideBtn.onclick = hide;
-    q("cancel").onclick = close;
-    var api: Record<string, unknown> = {
-      __isPanel: true, __panelShow: show, __panelHide: hide,
-      __panelStep: function (t: string) { if (t) q("step").textContent = String(t); },
-      __panelTitle: function (t: string) { if (t) q("title").textContent = String(t); },
-    };
-    return new Proxy({}, {
-      get: function (_t: object, k: string | symbol) {
-        if (k === "closed") return gone || !wrap.isConnected;
-        if (k === "close") return close;
-        if (Object.prototype.hasOwnProperty.call(api, k)) return api[k as string];
-        var w = f.contentWindow as unknown as Record<string | symbol, unknown> | null;
-        if (!w) return undefined;
-        var v = w[k];
-        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(w) : v;
-      },
-      set: function (_t: object, k: string | symbol, v: unknown) { const w = f.contentWindow as unknown as Record<string | symbol, unknown> | null; if (w) w[k] = v; return true; },
-    }) as unknown as Window;
-  }
+// PACT in a panel on the screens / Android: one kept, logged-in PACT (public/pact-panel.js, loaded by the layout).
+function panel(): any { return (window as any).SukhnaPactPanel; }
+function pactInPanel(): boolean { return !!(panel() && panel().inPanel()); }
+/** Starts the kept PACT in the background on the screens, so the first print does not wait for PACT to load. */
+export function warmPact() { try { panel()?.warm(); } catch { /* not on a screen */ } }
 
 export function openPactWindow(title?: string): Window | null {
-  if (pactInPanel()) return openPactPanel(PACT_PAGE, title || "Working in PACT");
+  if (pactInPanel()) return panel().begin(title || "Working in PACT");
   const n = Math.floor(Math.random() * 6);
   return window.open(PACT_PAGE, `pact-si-${Date.now()}`, `popup=yes,width=1480,height=1000,left=${20 + n * 40},top=${10 + n * 30}`);
 }
@@ -154,12 +89,14 @@ async function login(w: Window, onStep: (s: string) => void) {
 /** Posts a Stock Inward (or job.mode "labels": Save & Barcode on a saved voucher) in the PACT window. */
 export async function runInPact(w: Window, job: object, step0: (s: string) => void): Promise<LocalResult> {
   const onStep = (t: string) => { try { if ((w as any).__isPanel) (w as any).__panelStep(t); } catch { /* closed */ } step0(t); };
+  let onMsg: ((e: MessageEvent) => void) | null = null;
   try {
     onStep("Opening PACT in this Chrome…");
     await login(w, onStep);
     const code = await (await fetch("/extension/pact-filler.js", { cache: "no-store" })).text();
     const s = w.document.createElement("script"); s.textContent = code; w.document.head.appendChild(s);
-    w.addEventListener("message", (e: MessageEvent) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) onStep(e.data.sukhnaPactStep.text); });
+    onMsg = (e: MessageEvent) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) onStep(e.data.sukhnaPactStep.text); };
+    w.addEventListener("message", onMsg);
     const fill = (w as any).sukhnaFillStockInward;
     if (typeof fill !== "function") throw new Error("could not start the PACT filler in that window");
     const res: LocalResult = await Promise.race([
@@ -175,10 +112,13 @@ export async function runInPact(w: Window, job: object, step0: (s: string) => vo
       if (pr.labels === 0) res.labels = `not printed: PACT made an empty label for layout "${lay}" on this voucher (try another layout)`;
       else if (pr.error) res.labels = "not printed: " + pr.error;
     }
+    // Keep the screens' PACT only after a label print; a posted voucher stays open in PACT, so start clean then.
+    try { if ((w as any).__isPanel) (w as any).__keep(!!(res && res.ok) && (job as { mode?: string }).mode === "labels"); } catch { /* closed */ }
     return res;
   } catch (e) {
     return { ok: false, error: String((e as Error).message || e) + " (nothing posted)" };
   } finally {
+    try { if (onMsg) w.removeEventListener("message", onMsg); } catch { /* closed */ }
     try { w.close(); } catch { /* already closed */ }
   }
 }

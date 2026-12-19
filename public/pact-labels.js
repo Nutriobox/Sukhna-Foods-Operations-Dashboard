@@ -23,81 +23,9 @@
   }
 
 
-  /* PACT in a panel inside this page (owner 2026-12-19): the Sukhna Print app on the screens (an Android WebView)
-   * cannot open a second window, and Android Chrome stalls a page whose PACT tab is in front. PACT is served
-   * under this site (/PACTALLUSUREWEB/), so it runs in a frame here and is filled the same way. Desktop Chrome
-   * keeps its own PACT window.
-   * Owner 2026-12-19: PACT stays hidden; the screen is paused behind a card with the step and a running timer,
-   * and PACT shows only when "Show PACT" is pressed (or by itself when a login has to be typed). The frame keeps
-   * its full size under the card (only made transparent), because PACT and the filler need real layout. */
-  function pactInPanel() {
-    var ua = navigator.userAgent || "";
-    var app = false; try { app = !!localStorage.getItem("sukhna_device_v1"); } catch (e) { /* no storage */ }
-    return app || /Android|; wv\)|Mobile/i.test(ua);
-  }
-  function openPactPanel(url, title) {
-    var FONT = "system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif";
-    var wrap = document.createElement("div");
-    wrap.setAttribute("data-pact-panel", "1");
-    wrap.style.cssText = "position:fixed;inset:0;z-index:2147483000;background:rgba(10,25,14,.62);touch-action:none";
-    var box = document.createElement("div");
-    box.style.cssText = "position:absolute;inset:3vh 3vw;background:#fff;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden;opacity:0;pointer-events:none";
-    var bar = document.createElement("div");
-    bar.style.cssText = "display:flex;align-items:center;gap:10px;padding:8px 12px;background:#1E4221;color:#fff;font:600 14px " + FONT;
-    var barText = document.createElement("span"); barText.style.cssText = "flex:1"; barText.textContent = "PACT";
-    var barTime = document.createElement("span"); barTime.style.cssText = "font-variant-numeric:tabular-nums;opacity:.85";
-    var hideBtn = document.createElement("button");
-    hideBtn.textContent = "Hide PACT"; hideBtn.style.cssText = "border:0;border-radius:7px;padding:6px 12px;font:600 13px " + FONT + ";cursor:pointer";
-    bar.appendChild(barText); bar.appendChild(barTime); bar.appendChild(hideBtn);
-    var f = document.createElement("iframe");
-    f.style.cssText = "flex:1;border:0;width:100%;background:#fff";
-    f.src = url;
-    box.appendChild(bar); box.appendChild(f);
-    var card = document.createElement("div");
-    card.style.cssText = "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(440px,90vw);background:#fff;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.4);padding:26px 24px 20px;text-align:center;font:14px " + FONT + ";color:#1f2937";
-    card.innerHTML =
-      '<style>@keyframes sk-spin{to{transform:rotate(360deg)}}</style>' +
-      '<div style="width:46px;height:46px;margin:0 auto 14px;border-radius:50%;border:4px solid #d9e8dc;border-top-color:#1E4221;animation:sk-spin 1s linear infinite"></div>' +
-      '<div data-k="title" style="font-weight:700;font-size:17px;color:#1E4221"></div>' +
-      '<div data-k="time" style="font:700 40px ' + FONT + ';font-variant-numeric:tabular-nums;margin:10px 0 4px;color:#111">0:00</div>' +
-      '<div data-k="step" style="min-height:38px;color:#4b5563;line-height:1.4"></div>' +
-      '<div style="font-size:12px;color:#9ca3af;margin:6px 0 16px">Please wait. The screen is paused until this finishes.</div>' +
-      '<div style="display:flex;gap:10px;justify-content:center">' +
-      '<button data-k="show" style="border:1px solid #1E4221;background:#fff;color:#1E4221;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Show PACT</button>' +
-      '<button data-k="cancel" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Cancel</button></div>';
-    var q = function (k) { return card.querySelector('[data-k="' + k + '"]'); };
-    q("title").textContent = title || "Working in PACT";
-    q("step").textContent = "Opening PACT\u2026";
-    wrap.appendChild(box); wrap.appendChild(card);
-    document.body.appendChild(wrap);
-    var t0 = Date.now();
-    var fmt = function () { var s = Math.floor((Date.now() - t0) / 1000); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); };
-    var tick = setInterval(function () { var t = fmt(); q("time").textContent = t; barTime.textContent = t; }, 1000);
-    var show = function (why) { try { f.contentWindow.__sukhnaSetKbd(true); } catch (e) { /* not loaded */ } box.style.opacity = "1"; box.style.pointerEvents = "auto"; card.style.display = "none"; barText.textContent = why || "PACT"; };
-    var hide = function () { try { f.contentWindow.__sukhnaSetKbd(false); } catch (e) { /* not loaded */ } box.style.opacity = "0"; box.style.pointerEvents = "none"; card.style.display = "block"; };
-    var gone = false;
-    var close = function () { gone = true; clearInterval(tick); try { wrap.remove(); } catch (e) { /* gone */ } };
-    q("show").onclick = function () { show(); };
-    hideBtn.onclick = hide;
-    q("cancel").onclick = close;
-    var api = {
-      __isPanel: true, __panelShow: show, __panelHide: hide,
-      __panelStep: function (t) { if (t) q("step").textContent = String(t); },
-      __panelTitle: function (t) { if (t) q("title").textContent = String(t); },
-    };
-    return new Proxy({}, {
-      get: function (_t, k) {
-        if (k === "closed") return gone || !wrap.isConnected;
-        if (k === "close") return close;
-        if (Object.prototype.hasOwnProperty.call(api, k)) return api[k];
-        var w = f.contentWindow;
-        if (!w) return undefined;
-        var v = w[k];
-        return typeof v === "function" ? v.bind(w) : v;
-      },
-      set: function (_t, k, v) { if (f.contentWindow) f.contentWindow[k] = v; return true; },
-    });
-  }
+  /* PACT in a panel on the screens / Android: one kept, logged-in PACT, see /pact-panel.js. */
+  function pactInPanel() { return !!(window.SukhnaPactPanel && window.SukhnaPactPanel.inPanel()); }
+  function openPactPanel(url, title) { return window.SukhnaPactPanel.begin(title); }
 
   /* Call straight from the click (before any await), or Chrome blocks the window. */
   function openWindow(title) {
@@ -144,14 +72,15 @@
 
   /* job: { form, docNo, expectCode, labelLayout }. Resolves { ok, error, labels }. Closes the window. */
   async function runDocLabels(w, job, onStep) {
-    var step0 = onStep || function () {};
+    var step0 = onStep || function () {}, onMsg = null;
     onStep = function (t) { try { if (w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } step0(t); };
     try {
       onStep("Opening PACT in this Chrome\u2026");
       await login(w, onStep);
       var code = await (await fetch("/extension/pact-filler.js", { cache: "no-store" })).text();
       var s = w.document.createElement("script"); s.textContent = code; w.document.head.appendChild(s);
-      w.addEventListener("message", function (e) { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) onStep(e.data.sukhnaPactStep.text); });
+      onMsg = function (e) { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) onStep(e.data.sukhnaPactStep.text); };
+      w.addEventListener("message", onMsg);
       if (typeof w.sukhnaDocLabels !== "function") throw new Error("could not start in the PACT window");
       var res = await Promise.race([
         w.sukhnaDocLabels(job),
@@ -160,6 +89,7 @@
       // The panel (screens) stays up, paused with its timer, until the labels are printed.
       if (!w.__isPanel) { try { w.close(); } catch (e) { /* closed */ } }
       if (!res || !res.ok) return { ok: false, error: (res && res.error) || "PACT stopped" };
+      try { if (w.__isPanel) w.__keep(true); } catch (e) { /* closed */ }
       onStep("Laying out the labels for " + sheetText() + " stickers\u2026");
       var pr = await printPdfEx(res.labelUrl, job.docNo, onStep);
       if (pr.labels === 0) return { ok: false, error: 'PACT made an empty label for layout "' + job.labelLayout + '" (try another layout)' };
@@ -168,6 +98,7 @@
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e) };
     } finally {
+      try { if (onMsg) w.removeEventListener("message", onMsg); } catch (x) { /* closed */ }
       try { w.close(); } catch (x) { /* closed */ }
     }
   }
@@ -542,5 +473,5 @@
     });
   }
 
-  window.SukhnaPactLabels = { openWindow: openWindow, pactInPanel: pactInPanel, openPactPanel: openPactPanel, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
+  window.SukhnaPactLabels = { warm: function () { if (window.SukhnaPactPanel) window.SukhnaPactPanel.warm(); }, openWindow: openWindow, pactInPanel: pactInPanel, openPactPanel: openPactPanel, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
 })();

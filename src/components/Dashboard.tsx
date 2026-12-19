@@ -12,7 +12,7 @@ import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
 import { matchSupplier, ALL_SUPPLIERS } from "@/lib/suppliers";
-import { openPactWindow, runInPact, listInPact, LABEL_LAYOUTS, getLabelLayout, setLabelLayout, labelsLib } from "@/lib/pactInPage";
+import { openPactWindow, runInPact, listInPact, LABEL_LAYOUTS, getLabelLayout, setLabelLayout, labelsLib, warmPact } from "@/lib/pactInPage";
 import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, type PactSiVoucher, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
 
 type SalesOrder = { id: string; name: string; at: number; sheets: { name: string; rows: (string | number | null)[][] }[] };
@@ -3806,6 +3806,8 @@ function StickerRollButton() {
 // ---------------------------------------------------------------- Stock Inward home (owner 2026-12-18)
 // First page: two keys. "See all bills" = the vouchers in PACT (with print). "Add bill" = photo or manual.
 function SiHome({ pending, onBills, onAdd, onInbox }: { pending: number; onBills: () => void; onAdd: () => void; onInbox: () => void }) {
+  // Screens: start the kept PACT now (hidden, logs in by itself) so Print labels does not wait for PACT to load.
+  useEffect(() => { let n = 0; const t = setInterval(() => { if ((window as any).SukhnaPactPanel || ++n > 20) { clearInterval(t); warmPact(); } }, 500); return () => clearInterval(t); }, []);
   return (
     <div className="content" style={{ maxWidth: 980, margin: "0 auto", paddingTop: 36 }}>
       <h1 style={{ fontSize: 26, margin: "0 0 4px", color: "#101828" }}>Purchases &amp; GRN</h1>
@@ -3831,6 +3833,8 @@ function SiHome({ pending, onBills, onAdd, onInbox }: { pending: number; onBills
 type SiVoucher = { docNo: string; date: string; supplier: string; billNo: string; value: number; lines: { code: string; name: string; uom?: string; qty?: number; baseQty: number; rate: number; value: number; batch?: string; labels?: number | null }[] };
 const SI_BILLS_KEY = "si-bills-v1";
 function SiBills() {
+  // Screens: start the kept PACT now (hidden, logs in by itself) so Print labels does not wait for PACT to load.
+  useEffect(() => { let n = 0; const t = setInterval(() => { if ((window as any).SukhnaPactPanel || ++n > 20) { clearInterval(t); warmPact(); } }, 500); return () => clearInterval(t); }, []);
   const [data, setData] = useState<{ synced_at: string; from: string; to: string; vouchers: SiVoucher[] } | null>(() => {
     try { const v = sessionStorage.getItem(SI_BILLS_KEY); return v ? JSON.parse(v) : null; } catch { return null; }
   });
