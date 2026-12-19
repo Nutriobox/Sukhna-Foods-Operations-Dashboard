@@ -78,6 +78,19 @@ button,input,select{font:inherit;color:inherit}
 .synctoast.ok{border-left-color:var(--good)}
 .synctoast .x{position:absolute;top:6px;right:9px;cursor:pointer;color:var(--ink-3);border:none;background:none;font-size:14px}
 
+/* ---------- Finished Goods page ---------- */
+.fgfolders{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px}
+.fgfolder{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:14px;border:1px solid var(--grid);border-radius:10px;background:var(--surface);cursor:pointer;text-align:left;color:var(--navy);font:inherit}
+.fgfolder:hover{border-color:var(--gold);box-shadow:0 2px 10px rgba(0,0,0,.08)}
+.fgfolder .d{font-weight:700;font-size:15px}
+.fgfolder .s{font-size:12px;color:var(--ink-2)}
+.fgt{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+.fgt th{position:sticky;top:-14px;background:var(--surface);text-align:left;padding:8px 10px;border-bottom:2px solid var(--grid);font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-2);z-index:1}
+.fgt td{padding:8px 10px;border-bottom:1px solid var(--grid);vertical-align:middle}
+.fgt .n{text-align:right}
+.fgsel{border:1px solid var(--ring);background:var(--surface);color:inherit;border-radius:6px;padding:5px 6px;font:inherit;font-size:12px;max-width:150px}
+.fgnote{font-size:11px;color:#027a48;margin-top:3px;max-width:260px}
+.fgnote.bad{color:var(--crit)}
 /* ---------- tab rail ---------- */
 .rail{background:var(--navy-2);padding:0 18px;display:flex;gap:0;flex:none;overflow-x:auto}
 .rail button{
@@ -238,7 +251,7 @@ html[data-theme="dark"] .sidehd{color:#d8eee5}
   background:rgba(255,255,255,.06);font-variant-numeric:tabular-nums}
 .hero .emblem{position:absolute;right:30px;top:50%;width:132px;height:132px;margin-top:-66px;color:var(--gold);opacity:.55;
   animation:spin 80s linear infinite}
-.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;flex:none}
+.cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;flex:none}
 @media(max-width:1150px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .card{position:relative;text-align:left;font:inherit;color:var(--ink-1);cursor:pointer;overflow:hidden;
   background:var(--surface);border:1px solid var(--ring);border-radius:12px;box-shadow:var(--shadow);
@@ -593,6 +606,7 @@ html[data-theme="dark"] .vrange b{color:#d8eee5}
   <button role="tab" data-tab="batch" aria-selected="false"><span class="no">2</span>Batch-wise Stock</button>
   <button role="tab" data-tab="value" aria-selected="false"><span class="no">3</span>Stock Valuation</button>
   <button role="tab" data-tab="post" aria-selected="false"><span class="no">4</span>PACT Posting</button>
+  <button role="tab" data-tab="fg" aria-selected="false"><span class="no">5</span>Finished Goods</button>
 </nav>
 
 <main>
@@ -635,6 +649,20 @@ html[data-theme="dark"] .vrange b{color:#d8eee5}
       </table>
       <div class="empty" id="emptyMsg" hidden>No records match the selected filters.</div>
     </div>
+  </section>
+  <section class="panel" id="panelFg" hidden>
+    <div class="ptitle">
+      <button class="lite" id="fgBack" hidden>&larr; All dates</button>
+      <h2 id="fgTitle">Finished Goods</h2>
+      <span class="cnt" id="fgCount"></span>
+      <span class="spacer"></span>
+      <span class="cnt" id="fgSynced"></span>
+      <span id="fgTypeWrap" hidden><select id="fgType" class="lite" style="padding:5px 8px"><option value="">Primary + secondary</option><option value="FGRN">Primary (FG Receipt)</option><option value="SSP">Secondary packing</option></select></span>
+      <input id="fgQ" type="search" placeholder="FG name, code, batch or voucher" autocomplete="off" style="width:230px;border:1px solid var(--ring);background:var(--surface);border-radius:6px;padding:6px 9px">
+      <button class="lite" id="fgRoll" type="button" title="Label printer and sticker roll">Printer &#9881;</button>
+      <button class="lite" id="fgSync" type="button" title="Pull the latest batch-wise stock from PACT now">&#8635; Sync now</button>
+    </div>
+    <div id="fgBody" style="flex:1;min-height:0;overflow:auto;padding:14px 16px"></div>
   </section>
   <section class="panel" id="panelPost" hidden>
     <div class="ptitle">
@@ -2870,6 +2898,8 @@ function loadFromSite(onlyIfNewer){
         throw new Error((j && j.error) || "No PACT stock snapshot on the website yet.");
       var at = siteSnapshotAt(j), emb = embeddedAt();
       if(onlyIfNewer && emb && at && at <= emb) return null;
+      if(onlyIfNewer && at && window.__csSiteAt && at.getTime() <= window.__csSiteAt) return null;   /* already showing this snapshot */
+      if(at) window.__csSiteAt = at.getTime();
       var res = rebuild(j.data, null);
       if(at){ DATA.generated = new Date(at.getTime() + 330*60000).toISOString().slice(0,16).replace("T"," "); }
       DATA.src.stock = "PACT live sync";
@@ -3858,7 +3888,7 @@ function openPage(tab, pre){
   if(pre){ pre(); refreshFilters(); }
   PAGEIN = true;
   draw();
-  ["panelHome","panelGrid","panelPost"].forEach(function(id){
+  ["panelHome","panelGrid","panelPost","panelFg"].forEach(function(id){
     var e = el(id); e.classList.remove("pagein"); void e.offsetWidth; if(!e.hidden) e.classList.add("pagein");
   });
   var pl = el("pageLine"); pl.classList.remove("go"); void pl.offsetWidth; pl.classList.add("go");
@@ -3869,7 +3899,8 @@ var HOME_IC = {
   detail:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3.5" width="14" height="13" rx="2"/><path d="M3 8h14M8 8v8.5"/></svg>',
   batch:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2.8 17 6.4v7.2L10 17.2 3 13.6V6.4z"/><path d="M3 6.4 10 10l7-3.6M10 10v7.2"/></svg>',
   value:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4h8M6 7.5h8M11 4c0 5-5 3.5-5 3.5L12 16"/></svg>',
-  post:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 13V3.5M10 3.5 6.5 7M10 3.5 13.5 7M4 12.5v3.5h12v-3.5"/></svg>'
+  post:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 13V3.5M10 3.5 6.5 7M10 3.5 13.5 7M4 12.5v3.5h12v-3.5"/></svg>',
+  fg:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.6l1.7 2H16a1.5 1.5 0 0 1 1.5 1.5V15A1.5 1.5 0 0 1 16 16.5H4A1.5 1.5 0 0 1 2.5 15z"/></svg>'
 };
 function renderHome(){
   var st = homeStats(), src = DATA.src || {}, an = PAGEIN;
@@ -3898,6 +3929,7 @@ function renderHome(){
          nfI.format(st.exp.exp) + " expired · " + nfI.format(st.exp.soon) + " within 30 days") +
     card("value","03","Stock Valuation", st.value, "c", "", "₹ " + nfQ.format(st.value) + " at product master rate") +
     card("post","04","PACT Posting", st.final, "i", st.final === 1 ? "submission" : "submissions", "Scrap and excess vouchers for PACT") +
+    card("fg","05","Finished Goods", fgData().days.length, "i", "days", "Date-wise FG stock, primary and secondary, with label reprint") +
     '</div>';
 
   /* value by warehouse: one measure, one hue, biggest first */
@@ -4137,15 +4169,139 @@ function renderColList(){
   };
 }
 
+
+/* ============================ Finished Goods (owner 2026-12-19) ============================
+ * Date-wise folders of finished-goods stock still in hand, from the same BatchWise StockAnalysis data:
+ * lines that came in on an FG Receipt (FGRN-, primary) or a Stock Secondary Packing (SSP-, secondary) voucher,
+ * grouped by the voucher's date. A folder shows FG name, batch no, batch allocation (/api/cs-fg), UOM, qty and
+ * "Reprint labels": PACT opens that voucher (FG Receipt for FGRN, Secondary Packing for SSP; the voucher number
+ * says which), gives the Barcode command with the layout chosen in the row, and the stickers print on the
+ * size chosen in the row (50 x 50 two across, or 100 x 100). */
+var FG = {day:"", q:"", alloc:{}, allocAt:0, lay:{}, size:{}, note:{}, typ:""};
+var FG_SIZES = [["50x50x2","50 \u00d7 50 mm"],["100x100","100 \u00d7 100 mm"]];
+function fgData(){
+  var d = DATA.dict, map = Object.create(null), days = Object.create(null);
+  if(!d.DOC) return {days:[], by:{}};
+  for(var i=0;i<DATA.rows.length;i++){
+    var r = DATA.rows[i], doc = d.DOC[r[10]] || "", k = lblType(doc);
+    if(!k) continue;
+    var code = d.P[r[0]], batch = d.B[r[1]], key = doc + "\u0001" + code + "\u0001" + batch, g = map[key];
+    if(!g){ var p = DATA.prods[code] || [];
+      g = map[key] = {doc:doc, type:k, code:code, name:p[0] || code, batch:batch, uom:d.U[r[5]] || "", qty:0, day:d.D[r[6]] || "", mfg:d.D[r[7]] || "", wh:{}}; }
+    g.qty += r[4]; g.wh[d.W[r[2]]] = 1;
+  }
+  Object.keys(map).forEach(function(key){
+    var g = map[key]; if(!(g.qty > 0.0005) || !g.day) return;
+    g.qty = Math.round(g.qty * 1000) / 1000; g.wh = Object.keys(g.wh).join(", ");
+    (days[g.day] = days[g.day] || []).push(g);
+  });
+  return {days:Object.keys(days).sort().reverse(), by:days};
+}
+function fgAlloc(){
+  if(!ON_SITE || Date.now() - FG.allocAt < 300000) return;
+  FG.allocAt = Date.now();
+  fetch("/api/cs-fg", {cache:"no-store"}).then(function(r){ return r.json(); })
+    .then(function(j){ if(j && j.alloc){ FG.alloc = j.alloc; if(S.tab === "fg") renderFg(); } }).catch(function(){ FG.allocAt = 0; });
+}
+function fgAllocText(g){
+  var a = FG.alloc[g.doc]; if(!a || a.batch === null || a.batch === undefined || a.batch === "") return "\u2014";
+  return /^\d+$/.test(String(a.batch)) ? "Batch " + a.batch : String(a.batch);
+}
+function fgNum(doc){ return Number(String(doc).replace(/^.*\//, "")) || 0; }
+function renderFg(){
+  fgAlloc();
+  var D = fgData(), box = el("fgBody"), q = FG.q.trim().toLowerCase();
+  var at = DATA.generated ? DATA.generated.slice(8,10) + "-" + DATA.generated.slice(5,7) + "-" + DATA.generated.slice(0,4) + " " + DATA.generated.slice(11,16) : "";
+  el("fgSynced").textContent = at ? "PACT stock as of " + at + " \u00b7 syncs by itself every hour" : "";
+  el("fgBack").hidden = !FG.day;
+  el("fgTypeWrap").hidden = !FG.day;
+  if(!D.days.length){ el("fgTitle").textContent = "Finished Goods"; box.innerHTML = '<div class="empty">No finished-goods stock with an FG Receipt or Secondary Packing voucher in this data. Press Sync PACT.</div>'; return; }
+  if(FG.day && !D.by[FG.day]) FG.day = "";
+  if(!FG.day){
+    el("fgTitle").textContent = "Finished Goods \u00b7 by date";
+    var h = '<div class="fgfolders">', shown = 0;
+    D.days.forEach(function(day){
+      var rows = D.by[day];
+      if(q && !rows.some(function(g){ return (g.code + " " + g.name + " " + g.batch + " " + g.doc).toLowerCase().indexOf(q) >= 0; }) && dmy(day).indexOf(q) < 0) return;
+      var pri = rows.filter(function(g){ return g.type === "FGRN"; }).length, sec = rows.length - pri; shown++;
+      h += '<button class="fgfolder" data-day="' + day + '"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.3h8.4A1.5 1.5 0 0 1 21 8.8v8.7a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg>' +
+        '<span class="d">' + dmy(day) + '</span><span class="s">' + rows.length + ' item' + (rows.length === 1 ? '' : 's') + '</span>' +
+        '<span class="s">' + (pri ? '<span class="pill ok">' + pri + ' primary</span> ' : '') + (sec ? '<span class="pill soon">' + sec + ' secondary</span>' : '') + '</span></button>';
+    });
+    box.innerHTML = shown ? h + '</div>' : '<div class="empty">No date has stock matching that search.</div>';
+    el("fgCount").textContent = shown + " day" + (shown === 1 ? "" : "s");
+    return;
+  }
+  el("fgTitle").textContent = "Finished Goods \u00b7 " + dmy(FG.day);
+  var rows = D.by[FG.day].filter(function(g){
+    return (!FG.typ || g.type === FG.typ) && (!q || (g.code + " " + g.name + " " + g.batch + " " + g.doc).toLowerCase().indexOf(q) >= 0);
+  }).sort(function(a,b){ return a.type === b.type ? (a.name < b.name ? -1 : a.name > b.name ? 1 : fgNum(a.doc) - fgNum(b.doc)) : (a.type === "FGRN" ? -1 : 1); });
+  el("fgCount").textContent = rows.length + " line" + (rows.length === 1 ? "" : "s");
+  var busy = LBL.busy;
+  var h2 = '<div class="fgtw"><table class="fgt"><thead><tr><th>Type</th><th>FG name</th><th>Batch no</th><th>Batch allocation</th><th>UOM</th><th class="n">Qty in hand</th><th>Voucher</th><th>Label</th><th>Sticker</th><th>Reprint labels</th></tr></thead><tbody>';
+  rows.forEach(function(g){
+    var t = LBL_TYPES[g.type], lay = FG.lay[g.doc] || LBL.layout[g.type], size = FG.size[g.doc] || fgDefSize(), n = FG.note[g.doc] || "";
+    h2 += '<tr><td>' + (g.type === "FGRN" ? '<span class="pill ok">Primary</span>' : '<span class="pill soon">Secondary</span>') + '</td>' +
+      '<td><b>' + esc(g.name) + '</b><br><span class="dim mono">' + esc(g.code) + (g.wh ? ' \u00b7 ' + esc(g.wh) : '') + '</span></td>' +
+      '<td class="mono">' + esc(g.batch) + '</td><td>' + esc(fgAllocText(g)) + '</td><td>' + esc(g.uom) + '</td><td class="n">' + fq(g.qty) + '</td>' +
+      '<td class="mono">' + esc(g.doc) + '</td>' +
+      '<td><select class="fgsel" data-k="lay" data-doc="' + esc(g.doc) + '">' + t.layouts.map(function(x){ return '<option' + (x === lay ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join("") + '</select></td>' +
+      '<td><select class="fgsel" data-k="size" data-doc="' + esc(g.doc) + '">' + FG_SIZES.map(function(x){ return '<option value="' + x[0] + '"' + (x[0] === size ? ' selected' : '') + '>' + x[1] + '</option>'; }).join("") + '</select></td>' +
+      '<td><button class="lite fgprint" data-doc="' + esc(g.doc) + '" data-code="' + esc(g.code) + '"' + (busy ? ' disabled' : '') + '>' + (busy === g.doc ? 'Printing\u2026' : '\u2399 Reprint labels') + '</button>' +
+      (n ? '<div class="fgnote' + (/^Not/.test(n) ? ' bad' : '') + '">' + esc(n) + '</div>' : '') + '</td></tr>';
+  });
+  box.innerHTML = rows.length ? h2 + '</tbody></table></div>' : '<div class="empty">Nothing matches on this date.</div>';
+}
+function fgDefSize(){
+  try{ var s = window.SukhnaPactLabels.labelSheet(); return s.w > 60 ? "100x100" : "50x50x2"; }catch(e){ return "50x50x2"; }
+}
+function fgInit(){
+  var t;
+  el("fgQ").oninput = function(){ clearTimeout(t); var v = this.value; t = setTimeout(function(){ FG.q = v; renderFg(); }, 180); };
+  el("fgBack").onclick = function(){ FG.day = ""; renderFg(); };
+  el("fgType").onchange = function(){ FG.typ = this.value; renderFg(); };
+  el("fgSync").onclick = function(){ startSync(); };
+  el("fgBody").addEventListener("change", function(e){
+    var s = e.target.closest && e.target.closest(".fgsel"); if(!s) return;
+    FG[s.dataset.k][s.dataset.doc] = s.value;
+  });
+  el("fgBody").addEventListener("click", function(e){
+    var f = e.target.closest && e.target.closest(".fgfolder");
+    if(f){ FG.day = f.dataset.day; FG.typ = ""; el("fgType").value = ""; el("fgQ").value = ""; FG.q = ""; renderFg(); return; }
+    var b = e.target.closest && e.target.closest(".fgprint"); if(!b || LBL.busy) return;
+    var doc = b.dataset.doc, k = lblType(doc), tp = LBL_TYPES[k], L = window.SukhnaPactLabels;
+    if(!L){ FG.note[doc] = "Not printed: the label printing code did not load. Reload the page."; renderFg(); return; }
+    var lay = FG.lay[doc] || LBL.layout[k], size = FG.size[doc] || fgDefSize();
+    var w = L.openWindow("Printing labels \u00b7 " + doc);
+    if(!w){ FG.note[doc] = 'Not printed: Chrome blocked the PACT window. Allow pop-ups for this site and press it again.'; renderFg(); return; }
+    LBL.busy = doc; var t0 = Date.now();
+    var say = function(s){ var c = document.querySelector('.fgprint[data-doc="' + doc.replace(/"/g, "") + '"]'); if(c) c.title = s; FG.note[doc] = s + " (" + Math.round((Date.now() - t0) / 1000) + " s)"; var nn = c && c.parentNode.querySelector(".fgnote"); if(nn) nn.textContent = FG.note[doc]; else renderFg(); };
+    renderFg();
+    L.runDocLabels(w, {jobId:"csfg-" + t0, form:tp.form, docNo:doc, expectCode:b.dataset.code, labelLayout:lay, sheetPreset:size}, say)
+      .then(function(r){
+        LBL.busy = "";
+        FG.note[doc] = r.ok ? (r.labels > 0 ? r.labels + " sticker" + (r.labels === 1 ? "" : "s") : "Labels") + (r.via === "bridge" ? " sent to the printer" : " ready: choose the label printer and press Print") + " (" + tp.name + ", " + lay + ")"
+                            : "Not printed: " + r.error;
+        renderFg();
+      });
+  });
+}
+
 /* ============================ draw ============================ */
 function draw(keepScroll){
-  var isPost = S.tab === "post", isHome = S.tab === "home";
+  var isFg = S.tab === "fg", isPost = S.tab === "post" || isFg, isHome = S.tab === "home";   /* fg: no grid, no filters, like posting */
   document.querySelectorAll("nav.rail button").forEach(function(b){
     b.setAttribute("aria-selected", b.dataset.tab === S.tab ? "true" : "false");
   });
   el("panelHome").hidden = !isHome;
   el("panelGrid").hidden = isPost || isHome;
-  el("panelPost").hidden = !isPost;
+  el("panelPost").hidden = !isPost || isFg;
+  el("panelFg").hidden = !isFg;
+  if(isFg){
+    document.querySelector(".filters").hidden = true; document.querySelector(".app").classList.add("noside");
+    ["btnCols","btnFit","density","btnExport","btnBasis"].forEach(function(id){ el(id).hidden = true; });
+    renderFg(); return;
+  }
   document.querySelector(".filters").hidden = isPost || isHome;
   document.querySelector(".app").classList.toggle("noside", isPost || isHome);   /* no filters on these pages */
   ["btnCols","btnFit","density","btnExport","btnBasis"].forEach(function(id){ el(id).hidden = (id==="btnBasis") ? isHome : (isPost || isHome); });
@@ -4356,6 +4512,14 @@ function init(){
   el("setSync").value = COUNT.syncUrl || "";
   el("setSync").onchange = function(){ COUNT.syncUrl = this.value.trim(); saveCounts(); };
   el("btnSync").onclick = startSync;
+  fgInit();
+  el("fgRoll").onclick = function(){ if(window.SukhnaPactLabels) window.SukhnaPactLabels.openSheetSettings(function(){}); };
+  /* Owner 2026-12-19: the batch-wise report syncs by itself every hour (website cron queues the PACT pull);
+     an open page picks the new snapshot up within 5 minutes, unless a count or a print is in progress. */
+  if(useSiteSync()) setInterval(function(){
+    if(SYNC.busy || LBL.busy || document.querySelector(".modal.open") || (document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName))) return;
+    loadFromSite(true).catch(function(){ /* keep what is shown */ });
+  }, 300000);
   if(useSiteSync()){
     loadFromSite(true).then(function(res){
       if(res) syncToast("Loaded latest PACT stock", nfI.format(res.rows) + " rows from the website's last sync.", "ok");

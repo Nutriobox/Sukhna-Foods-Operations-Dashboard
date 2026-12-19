@@ -9,6 +9,10 @@
       "schedule": "15 * * * *"
     },
     {
+      "path": "/api/sync-costing?report=bs",
+      "schedule": "40 * * * *"
+    },
+    {
       "path": "/api/sync-costing?report=si",
       "schedule": "25 * * * *"
     },

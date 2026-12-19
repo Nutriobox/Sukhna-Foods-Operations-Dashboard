@@ -96,6 +96,8 @@
     var step0 = onStep || function () {}, onMsg = null;
     onStep = function (t) { try { if (w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } step0(t); };
     try {
+      var pre = job.sheetPreset && SHEET_PRESETS[job.sheetPreset], cur = labelSheet();
+      if (pre && !(pre.w === cur.w && pre.h === cur.h && pre.across === cur.across)) SHEET_ONCE = pre;
       speedStart((job.form || "") + " " + (job.docNo || ""));
       onStep("Opening PACT in this Chrome\u2026");
       await login(w, onStep);
@@ -124,6 +126,7 @@
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e) };
     } finally {
+      SHEET_ONCE = null;
       try { if (onMsg) w.removeEventListener("message", onMsg); } catch (x) { /* closed */ }
       try { w.close(); } catch (x) { /* closed */ }
     }
@@ -152,7 +155,11 @@
     "100x100": { across: 1, w: 100, h: 100, gap: 0, pad: 3, dx: 0, dy: 0 }   /* page 100 x 100 mm */
   };
   var SHEET_DEFAULTS = SHEET_PRESETS["50x50x2"];
+  /* One print on another sticker size (owner 2026-12-19, Closing Stock > Finished Goods: "both 50x50 and 100x100
+   * can be printed"): job.sheetPreset uses that preset for this run only; the saved roll is not changed. */
+  var SHEET_ONCE = null;
   function labelSheet() {
+    if (SHEET_ONCE) { var o = {}; Object.keys(SHEET_ONCE).forEach(function (k) { o[k] = SHEET_ONCE[k]; }); return o; }
     var saved = null;
     try { saved = JSON.parse(localStorage.getItem(SHEET_KEY) || "null"); } catch (e) { /* defaults */ }
     if (!saved && SERVER.si && SERVER.si.sheet) saved = SERVER.si.sheet;     /* the roll saved for every screen */
