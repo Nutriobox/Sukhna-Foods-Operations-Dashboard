@@ -15,7 +15,8 @@
       + '#fgRobotBar button{font:inherit;font-size:11.5px;font-weight:800;border:1px solid #cfd8d1;background:#fff;color:#075c2c;border-radius:7px;padding:3px 10px;cursor:pointer}'
       + '#fgRobotBar button.main{background:#075c2c;border-color:#075c2c;color:#fff}#fgRobotBar button:disabled{opacity:.5;cursor:default}'
       + '#fgRobotBar .line{flex-basis:100%;font-size:11.5px}'
-      + '#fgRobotBar.slim{padding:3px 12px;font-size:11.5px}'
+      // hidden: no row of its own, it sits on the empty right side of the page's first line
+      + '#fgRobotBar.slim{float:right;padding:0;margin:-3px 0 4px 12px;border:0;background:none;font-size:11.5px;gap:6px 10px}'
       + '@media print{#fgRobotBar{display:none!important}}';
     document.head.appendChild(s);
   }
