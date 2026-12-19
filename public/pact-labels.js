@@ -55,7 +55,7 @@
   }
   function speedEnd(ok, note) {
     if (!SPEED) return "";
-    var t = speedText(), line = (noPrint() ? "TEST " : "") + SPEED.what + " " + (ok ? "ok" : "failed") + ": " + t + (note ? " | " + String(note).slice(0, 200) : "");
+    var t = speedText(), line = (noPrint() ? "TEST " : "") + SPEED.what + " " + (ok ? "ok" : "failed") + ": " + t + (note ? " | " + String(note).slice(0, 200) : "") + (SPEED.server ? " | server: " + SPEED.server : "");
     try { fetch("/api/client-log", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ src: "si-speed", msgs: [line] }), keepalive: true }); } catch (e) { /* offline */ }
     SPEED = null; return t;
   }
@@ -451,6 +451,7 @@
       body: JSON.stringify({ action: "pdf", device_id: via.device, ref: ref || "labels", path: path.split("?")[0], sheet: s, dry: noPrint() }) })).json(); }
     catch (e) { return null; }
     speedMark("stickers made");
+    if (d && d.timing && SPEED) SPEED.server = d.timing + ", " + (path.split("?")[0].split("/").pop());
     if (!d || !d.ok) return d && d.error === "screen_not_paired" ? { labels: -1, via: "bridge", error: "the screen chosen for labels is no longer paired (Roll settings)" } : null;
     if (!d.labels) return { labels: 0, via: "bridge" };
     if (d.dry) return { labels: d.labels, via: "bridge", device: name, error: "" };

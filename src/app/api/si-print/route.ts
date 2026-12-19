@@ -30,6 +30,9 @@ import { pdfToTspl, type Sheet } from "@/lib/siLabelTspl";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
+// Mumbai (owner 2026-12-19 speed check: stickers took 12.7 s): PACT's server and Supabase are in India, so the
+// label PDF and the printer files no longer cross to the US and back.
+export const preferredRegion = "bom1";
 const BUCKET = "fg-robot";
 const TABLE = "si_label_queue";
 const IP_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -173,15 +176,18 @@ export async function POST(req: Request) {
       const n = (v: unknown, d: number, lo: number, hi: number) => { const x = Number(v); return Number.isFinite(x) && x >= lo && x <= hi ? x : d; };
       const sh0 = (body.sheet || {}) as Record<string, unknown>;
       const sheet: Sheet = { w: n(sh0.w, 50, 10, 120), h: n(sh0.h, 50, 10, 150), across: Math.round(n(sh0.across, 2, 1, 4)), gap: n(sh0.gap, 3, 0, 20), pad: n(sh0.pad, 1, 0, 10), dx: n(sh0.dx, 0, -20, 20), dy: n(sh0.dy, 0, -20, 20) };
+      const tA = Date.now();
       const [dr, pr] = await Promise.all([
         sb(`print_devices?select=id&id=eq.${dev}&active=eq.true`),
         fetch(`${(process.env.PACT_ORIGIN || "http://140.245.255.130:8443").replace(/\/$/, "")}${file}`, { cache: "no-store" }),
       ]);
       if (!dr.ok || !((await dr.json()) as unknown[]).length) return json({ ok: false, error: "screen_not_paired" }, 400);
       if (!pr.ok) return json({ ok: false, error: "pact_file_not_found" });
-      const made = await pdfToTspl(new Uint8Array(await pr.arrayBuffer()), sheet);
+      const pdfBytes = new Uint8Array(await pr.arrayBuffer()), tB = Date.now();
+      const made = await pdfToTspl(pdfBytes, sheet), tC = Date.now();
+      const timing = `pdf ${Math.round(pdfBytes.length / 1024)} KB fetched in ${tB - tA} ms, ${made.labels} stickers made in ${tC - tB} ms`;
       if (!made.labels) return json({ ok: true, labels: 0, ids: [] });
-      if (body.dry === true) return json({ ok: true, dry: true, labels: made.labels, rows: made.rows, ids: [] });   // speed test: nothing queued
+      if (body.dry === true) return json({ ok: true, dry: true, labels: made.labels, rows: made.rows, ids: [], timing });   // speed test: nothing queued
       const ref = "SI " + (String(body.ref || "labels").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 50) || "labels");
       const ids: number[] = [];
       for (const job of made.jobs) {
@@ -193,7 +199,7 @@ export async function POST(req: Request) {
         if (!ins.ok) return json({ ok: false, error: "no_queue" });
         ids.push(((await ins.json()) as { id: number }[])[0].id);
       }
-      return json({ ok: true, labels: made.labels, rows: made.rows, ids });
+      return json({ ok: true, labels: made.labels, rows: made.rows, ids, timing: timing + `, queued in ${Date.now() - tC} ms` });
     }
     if (body.action === "result") {
       if (!agentOk(req)) return json({ ok: false, error: "forbidden" }, 403);
