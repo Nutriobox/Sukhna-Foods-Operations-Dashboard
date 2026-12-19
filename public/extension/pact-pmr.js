@@ -219,7 +219,7 @@
       if (jobBox && p.docName && norm(jobBox.value).indexOf(norm(p.docName).slice(0, 25)) < 0) fail('PMR is on job "' + jobBox.value + '"');
       // no half lines (a line without a product stops Post)
       var stray = gridRows().find(function (r) { return !cellText(r, 3) && [12, 14, 15].some(function (c) { return cellText(r, c); }); });
-      if (stray) fail('a line without a product is in the PMR (row ' + cellText(stray, 0) + ')');
+      if (stray) fail('a line without a product is in the PMR (row ' + cellText(stray, 0) + ') ' + JSON.stringify(probe));
       var pmrNo = vno.value, pre = ((q('select', vno.parentElement.parentElement) || {}).value || '26-27/');
       probe.afterSize = (await tailRows()).filter(function (r) { return !r.code; }).map(function (r) { return r.n; }).join(',');
       if (p.dryRun) return { ok: true, dryRun: true, probe: probe, pmrNo: 'PMR-' + pre + pmrNo, ms: Date.now() - t0 };
