@@ -672,6 +672,20 @@ class OwnReceiptOcr(unittest.TestCase):
         self.assertFalse(F.ours_by_ocr([{"text": "FG0668 FN0668/16122602", "words": []}], want))
 
 
+class YieldReceived(unittest.TestCase):
+    def test_header(self):
+        L = [ln(wd("Product", 700, 470), wd("Code", 750, 470), wd("Balance", 1000, 471), wd("Yield/Reci...", 1080, 471, 60)),
+             ln(wd("Yield", 10, 900))]
+        self.assertEqual(F.yield_header_x(L, 470), 1110)
+        self.assertIsNone(F.yield_header_x(L[:0], 470))
+        self.assertIsNone(F.yield_header_x([L[1]], 470))
+
+    def test_never_in_a_save(self):
+        F.LOOK_EXTRA = False
+        with self.assertRaises(F.Stop):
+            F.yield_received_look([], 0, None, 0, 0, 0, 1, "", print)
+
+
 class FastFlow(unittest.TestCase):
     """Owner 2026-12-15: FG enters by one OCR of the form, nothing of line 1 read back."""
     FORM = [ln(wd("[Draft]", 331, 154)), ln(wd("Doc", 417, 199), wd("No", 445, 199), wd("*", 470, 199)),

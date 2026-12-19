@@ -952,6 +952,38 @@ def manual_line_look(w, row, out_dir, log):
     return out
 
 USED_UP_SEEN = []
+YIELD_LOOK_QTY = [None]   # no-save runs only: the challan qty to try in Link Info's "Yield/Received" column
+
+
+def yield_header_x(lines, header_y):
+    """Pure, tested. Centre x of Link Info's upper "Yield/Received" column header (OCR, often cut to "Yield/Reci..."),
+    read on the header line of "Product Code"; None when it is not there."""
+    for l in lines or []:
+        for wd in l.get("words", []):
+            if abs(wd["y"] - header_y) <= 12 and re.match(r"Y[i1l|]e[l1i|]d", wd["text"], re.I):
+                return wd["x"] + wd["w"] / 2
+    return None
+
+
+def yield_received_look(lines, header_y, R, row_y, grid_top, grid_bottom, qty, out_dir, log):
+    """Owner 2026-12-19 "fg qty not posted in yield received ... check this": NO-SAVE test only. Types the challan
+    qty into the ticked row's Yield/Received cell and logs the row before and after. The caller goes on to Add Rows
+    / Ok on the draft and the run ends without Save & Add or Post."""
+    if not LOOK_EXTRA:
+        raise Stop("Yield/Received test is for no-save runs only")
+    x = yield_header_x(lines, header_y)
+    if x is None:
+        log("LOOK: Yield/Received column not found in Link Info; not tried")
+        return False
+    read = lambda: " | ".join(l["text"] for l in D.ocr(R.left, int(row_y) - 14, R.right, int(row_y) + 14))
+    log("LOOK: Yield/Received column at x=%d; row before: %s" % (x, read()))
+    D.click(x, row_y); nap(1.0)
+    D.click(x, row_y, double=True); nap(1.0)
+    paste("%g" % float(qty)); nap(1.0)
+    D.keys("{TAB}"); nap(1.5)
+    D.shot(os.path.join(out_dir, "3a-yield-received-typed.jpg"), R)
+    log("LOOK: Yield/Received = %g typed; row after: %s" % (float(qty), read()))
+    return True
 
 
 def link_info(w, dlg, out_dir, log, _again=False):
@@ -1099,6 +1131,8 @@ def link_info(w, dlg, out_dir, log, _again=False):
         USED_UP_SEEN.append(used)
         log("LOOK: PACT already has %s of %s received (item %s); test run goes on, nothing is saved"
             % (used[1], used[0], rows[0]["words"][0]))
+        if YIELD_LOOK_QTY[0]:
+            yield_received_look(lines, code_hdr["y"], R, rows[0]["y"], grid_top, grid_bottom, YIELD_LOOK_QTY[0], out_dir, log)
         used = None
     if used:
         # owner 2026-12-11: DASH-FG-170/173/174 went on to the rate step and stopped there with
@@ -3425,6 +3459,7 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
     global LOOK_EXTRA, RUN_ITEM
     RUN_ITEM = None
     LOOK_EXTRA = not really
+    YIELD_LOOK_QTY[:] = [None if really else row.get("qty")]
     del USED_UP_SEEN[:]
     if really and not ARMED:
         raise Stop("save mode without arm()")
