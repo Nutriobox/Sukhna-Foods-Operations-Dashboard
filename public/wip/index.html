@@ -2751,6 +2751,11 @@
           if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, green: green, why: why, batches: [] }; merged.push(byKey[k]); }
           if (j.batch) byKey[k].batches.push(j.batch);
         });
+        if (WK === 'sp' && !merged.length && !q){
+          var none = document.createElement('tr');
+          none.innerHTML = '<td colspan="5" class="nores">No carton jobs on this date.</td>';
+          body.appendChild(none);
+        }
         merged.forEach(function(j){
           // Issued to production = editable (green, "Edit Post"); anything else is locked (red).
           // Missing flag => locked, so nothing is editable unless the source says Yes.
