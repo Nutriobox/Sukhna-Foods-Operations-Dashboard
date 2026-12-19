@@ -196,8 +196,9 @@
       step('PMR: lines loaded, batch ' + p.batchNo);
       var ba = q('#dcCCNID34'), wantBa = 'Batch ' + p.batchNo;
       if (norm(ba.value) !== norm(wantBa)) {
-        await typeInto(ba, 'Batch');            // PACT lists all allocations for "Batch"; the exact one is picked
-        await pick(wantBa).catch(async function () { await typeInto(ba, wantBa); await pick(wantBa); });
+        // the whole text in one go: typing letter by letter let PACT's list fill in "Batch 3" and run on ("Batch 3atch 1")
+        ba.focus(); setVal(ba, wantBa); ba.dispatchEvent(new KeyboardEvent('keyup', { key: String(p.batchNo).slice(-1), bubbles: true }));
+        await pick(wantBa);
       }
       var aj = q('#dcAlpha19');
       aj.focus(); setVal(aj, String(p.batchQty || 1)); aj.dispatchEvent(new Event('change', { bubbles: true })); aj.dispatchEvent(new Event('blur'));
