@@ -193,7 +193,12 @@
       // Link > Search (jobs) > the job > OK
       step('PMR: linking job ' + p.jobNo);
       // "Pending List" (of "Pending List | Link | Map") opens PACT's job search; OK there opens Link Info
-      var link = await until(function () { return qa('a.quicklink').find(function (e) { return e.innerText.trim() === 'Pending List'; }); }, 10000, 'Pending List');
+      var findPl = function () { return qa('a.quicklink').find(function (e) { return e.innerText.trim() === 'Pending List'; }); };
+      if (!findPl()) {   // the side panel may be on ShortCut / Doc History: open its Link tab
+        var side = qa('span').find(function (e) { return e.children.length === 0 && e.innerText.trim() === 'Link' && e.getBoundingClientRect().left > window.innerWidth - 120; });
+        if (side) realClick(side);
+      }
+      var link = await until(findPl, 10000, 'Pending List');
       link.click();
       var sm = await until(function () { return modal(/^\s*Search/); }, 15000, 'the job search');
       var row = await until(function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); }, 6000, 'job ' + p.jobNo).catch(function () { return null; });
