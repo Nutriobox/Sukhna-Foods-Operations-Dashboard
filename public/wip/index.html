@@ -346,7 +346,14 @@
      said the same thing twice are hidden ("remove unwanted thing"); warnings (PACT data unavailable, sample data,
      auto refresh waiting) still show. Secondary Packing the same (owner 2026-12-19). */
   #wipTable,#wipUnavailable,#wipWarnings,#wipItems{clear:both}   /* Secondary Packing too: it has the same Robot button */
-  .tidy #wipSourceChip.g,.tidy #wipSource .rep,.tidy #wipList .wipAutoNote.idle,.tidy #wipList .refreshnote:empty{display:none}
+  .tidy #wipSourceChip.g,.tidy #wipSource .rep,.tidy #wipList .refreshnote:empty{display:none}
+  /* Settings button of a date page, next to the Robot button (WIP / FG, owner 2026-12-19) */
+  #wipSetBtn{float:right;margin:-3px 0 4px 12px;font:inherit;font-size:11.5px;font-weight:800;border:1px solid #cfd8d1;background:#fff;color:#075c2c;border-radius:7px;padding:3px 10px;cursor:pointer}
+  #wipSetBtn[aria-expanded="true"]{background:#075c2c;border-color:#075c2c;color:#fff}
+  #wipSet{clear:both;background:#fff;border:1px solid #e6e9e6;border-radius:12px;padding:10px 14px;margin:8px 0 12px}
+  #wipSet .sctl{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}#wipSet .sctl .rsw{margin:0}#wipSet .sctl:empty,#wipSetPf:empty,#wipSetHelp:empty,#wipDayNote:empty{display:none}#wipDayNote:empty + .pfrow{margin-top:9px}
+  #wipSet .qbtn{font-size:11.5px;border-radius:7px;padding:3px 10px;margin:0}#wipSetPf{margin-top:8px;font-size:12.5px}#wipSetHelp{margin:8px 0 0}
+  @media print{#wipSetBtn,#wipSet{display:none!important}}
   @media (max-width:680px){.field{grid-template-columns:1fr;gap:5px}.cards3{grid-template-columns:1fr}}
 </style>
 </head>
@@ -424,6 +431,7 @@
 
       <!-- ===== PAGE 2: WIP entry sheet for the selected date ===== -->
       <div id="wipEntry" style="display:none">
+        <button type="button" id="wipSetBtn" style="display:none" aria-expanded="false" aria-controls="wipSet" onclick="wipSetOpen()" title="Print settings, robot window, PACT report and help">Settings</button>
         <div id="wipPrintHead">
           <h2 id="wipPrintTitle" style="margin:0 0 2px;font-size:18px">Sukhna &mdash; WIP sheet (sample draft)</h2>
           <div id="wipPrintDate" style="font-size:13px;color:#555"></div>
@@ -432,8 +440,9 @@
         <div class="crumbs">Production / <span class="wkName">WIP receipts</span> / <span id="wipEntryDate"></span></div>
         <div class="h2"><span id="wipEntryTitle">Receipt From Production &mdash; WIP</span> <span class="chip" id="wipEntryChip">sample data &middot; local draft</span></div>
 
+        <div id="wipSet" style="display:none"><div class="sctl" id="wipSetCtl"></div><div id="wipSetPf"></div><div id="wipSetHelp" class="foot"></div></div>
         <div id="wipDayNote" class="foot" style="margin:2px 0 8px"></div>
-        <div class="pfrow noprint"><button class="btn wipSyncBtn" onclick="wipSyncPact()" title="Read PACT now (read-only)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Sync from PACT</button><span class="refreshnote wipSyncNote"></span><span id="wipPfLink"></span> <span class="refreshnote wipAutoNote"></span></div>
+        <div class="pfrow noprint"><button class="btn wipSyncBtn" onclick="wipSyncPact()" title="Read PACT now (read-only)"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg> Sync from PACT</button><span class="refreshnote wipSyncNote"></span><span id="wipPfLink"></span> <span class="refreshnote wipAutoNote"></span> <span id="wipPrintsOn"></span></div>
 
         <div class="fnote" id="wipFnote">
           <b>Pending</b> = <code id="wipFormulaLabel">&ndash;</code>
@@ -1158,7 +1167,7 @@
     document.getElementById('wipItems').innerHTML = cards;
     wipCardPaint();
     var gs = document.getElementById('wipGroupSummary'); if (gs) gs.innerHTML = '';
-    document.getElementById('wipDayNote').innerHTML = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
+    var help = (wipCurrentJob ? '' : order.length + ' job' + (order.length === 1 ? '' : 's') + ' on ' + fmtDate(date) + '. ')
       + 'Batches are from PACT Process Flow (read-only). '
       + (ro ? 'Past date &mdash; batches already punched in PACT are read-only; the others can still be entered. ' : '')
       + 'Enter each new <b>Challan ' + wkL() + '</b> as it is ready (more than Ideal is allowed as excess), then <b>Submit &amp; Print</b>. '
@@ -1167,18 +1176,41 @@
         ? '<b>Ideal Packing</b> = the cartons planned for the carton job: the number written in its PACT job name (&ldquo;24 Carton Secondry&rdquo; = 24). A job with more than one batch shows its number on the first batch; it counts for the whole job. A job with no number in its name shows no Ideal. A batch opens once its FG is issued to the carton job in PACT. <b>Punched Packing</b> = only what is in PACT: the carton job&rsquo;s Stock Secondary Packing vouchers (SSP), read from the PACT Process Flow report. A Challan entered here shows in Punched once its SSP is in PACT. <b>Pending Packing</b> = Ideal &minus; Punched. ' + (wipQueueOn() ? 'Each challan is sent to PACT by the Secondary Packing robot.' : 'Challans stay on the dashboard; nothing is sent to PACT.')
         : WK === 'fg'
         ? '<b>Punched WIP</b> = the batch&rsquo;s WIP in PACT, converted to the FG unit with the BOM ratio (Ideal FG &divide; Ideal WIP); &ldquo;FG left&rdquo; = that minus Punched FG and the Challan being typed. <b>Ideal FG</b> is per batch from the PACT BOM (last-stage output). A batch opens for FG once its WIP is done. <b>Punched FG</b> = PACT &ldquo;FG Receipt from Production&rdquo; total when punched in PACT, otherwise the total of Challan entries here; <b>Pending FG</b> = Ideal &minus; Punched.'
-        : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.')
-      + (WK === 'wip' && !wipIsSample ? '<br><span class="rsw" id="wipRobotSw"></span>' : '')
-      + (WK === 'fg' ? ' <button type="button" class="qbtn" onclick="fgPrintSettings()" title="Printer names / IPs, sticker position, net weights, QR text">Print settings</button>' : '')
-      + (WK === 'fg' && !wipIsSample ? ' <button type="button" class="qbtn" onclick="fgDevices()" title="Screens / laptops running our Sukhna Print app: pair a new one, see their printers">Devices</button>' : '')
-      + (WK === 'fg' && fgDevice() ? ' <span class="tag" title="This page is open in our app on this device: FG stickers you submit here print on this device">Prints on: ' + String(fgDevice().name || 'this device').replace(/[&<>"]/g, '') + '</span>' : '')
-      + (WK === 'wip' && !wipIsSample ? ' <button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '');
-    wipRobotPaint(); wipRobotLoad();
+        : '<b>Ideal WIP</b> is per batch from the PACT BOM (Stage 1 output). <b>Punched WIP</b> = only what is in PACT (&ldquo;Receipt From Production &ndash; WIP&rdquo;); a submitted Challan shows here once its RFP is in PACT; <b>Pending</b> = Ideal &minus; Punched.');
+    // Secondary Packing shows this text on the page; WIP / FG have it behind the Settings button
+    document.getElementById('wipDayNote').innerHTML = WK === 'sp' ? help : '';
+    document.getElementById('wipSetHelp').innerHTML = WK === 'sp' ? '' : help;
+    fgPrintsOn(); wipRobotLoad();
     wipJobMode = true;
     wipJobGate();
     wipJobPending();
     var sr = document.getElementById('wipSubmitRow');
     if (sr) sr.style.display = 'none';      // each job has its own Submit & Print
+  }
+
+  /* ---- Settings button (owner 2026-12-19: "one Settings button like the robot buttons"), WIP and FG date pages:
+     robot window Show / Hide, Print settings, Devices, the saved PACT report and the help text. Starts closed on
+     every date; a refresh of the page's data leaves it open. Loading / no batches / not connected stay on the page. ---- */
+  function wipSetOpen(on){
+    var box = document.getElementById('wipSet'), b = document.getElementById('wipSetBtn');
+    if (on === undefined) on = box.style.display === 'none';
+    box.style.display = on ? '' : 'none'; b.setAttribute('aria-expanded', on ? 'true' : 'false');
+  }
+  function wipSetFill(){
+    var own = WK === 'wip' || WK === 'fg', live = !wipIsSample;
+    wipSetOpen(false);
+    document.getElementById('wipSetBtn').style.display = own ? '' : 'none';
+    document.getElementById('wipSetHelp').innerHTML = '';
+    document.getElementById('wipSetCtl').innerHTML = (WK === 'wip' && live ? '<span class="rsw" id="wipRobotSw"></span>' : '')
+      + (WK === 'wip' && live ? '<button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '')
+      + (WK === 'fg' ? '<button type="button" class="qbtn" onclick="fgPrintSettings()" title="Printer names / IPs, sticker position, net weights, QR text">Print settings</button>' : '')
+      + (WK === 'fg' && live ? '<button type="button" class="qbtn" onclick="fgDevices()" title="Screens / laptops running our Sukhna Print app: pair a new one, see their printers">Devices</button>' : '');
+    fgPrintsOn(); wipRobotPaint();
+  }
+  // FG inside our app: which device prints (stays on the page, not in Settings)
+  function fgPrintsOn(){
+    var dev = WK === 'fg' ? fgDevice() : null;
+    document.getElementById('wipPrintsOn').innerHTML = dev ? '<span class="tag" title="This page is open in our app on this device: FG stickers you submit here print on this device">Prints on: ' + String(dev.name || 'this device').replace(/[&<>"]/g, '') + '</span>' : '';
   }
 
   /* ---- PACT robot window switch (owner 2026-12-04): "while I submit, open Chrome so I can see
@@ -2208,7 +2240,7 @@
   // FG receipts and Secondary Packing are not changed (owner: "not change any thing in FG").
   var WIP_AUTO_MS = 5 * 60 * 1000, wipAutoAt = null;
   function wipAutoTime(d){ return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
-  function wipAutoNote(t){ document.querySelectorAll('.wipAutoNote').forEach(function(e){ e.textContent = WK === 'wip' ? t : ''; e.classList.toggle('idle', /^Last refreshed/.test(t)); });
+  function wipAutoNote(t){ document.querySelectorAll('.wipAutoNote').forEach(function(e){ e.textContent = WK === 'wip' ? t : ''; });
     var b = document.getElementById('wipRefreshBtn'); if (b) b.title = WK === 'wip' ? t : ''; }
   function wipAutoMark(){ wipAutoAt = new Date(); wipAutoNote('Last refreshed ' + wipAutoTime(wipAutoAt) + ' · auto every 5 min'); }
   function wipAutoBlocked(){
@@ -2530,13 +2562,13 @@
   }
   // Download link for the saved Process Flow report of a date (Supabase Storage date folder).
   function wipPfLink(date){
-    var el = document.getElementById('wipPfLink'); if (!el) return;
-    el.innerHTML = '';
+    var el = document.getElementById(WK === 'sp' ? 'wipPfLink' : 'wipSetPf'); kind = WK; if (!el) return;   // WIP / FG: in Settings
+    document.getElementById('wipPfLink').innerHTML = ''; el.innerHTML = '';
     fetch('/api/pact-reports?date=' + encodeURIComponent(date), { cache: 'no-store' })
       .then(function(x){ return x.json().catch(function(){ return null; }); })
       .catch(function(){ return null; })
       .then(function(d){
-        if (wipCurrentDate !== date || !d || !d.ok) return;
+        if (wipCurrentDate !== date || WK !== kind || !d || !d.ok) return;
         el.innerHTML = '<a class="pflink" href="/api/pact-reports?date=' + date + '&download=1">&#11015; PACT Process Flow report &middot; ' + fmtDate(date) + ' (CSV)</a>'
           + (d.updated_at ? ' <span class="mut">saved ' + new Date(d.updated_at).toLocaleString() + '</span>' : '');
       });
@@ -2546,12 +2578,14 @@
     wipItemsData = [];
     wipRenderItems();
     document.getElementById('wipDayNote').innerHTML = '<b>No Process Flow batches found for ' + fmtDate(date) + '.</b>';
+    wipRobotLoad();
   }
 
   function wipSelectDate(date){
     wipDayCheck();
     wipCurrentDate = date;
     wipJobMode = false; wipJobRows = [];
+    wipSetFill();
     document.getElementById('wipSaved').textContent = '';
     var fn = document.getElementById('wipFnote');
     var sr = document.getElementById('wipSubmitRow');
