@@ -42,3 +42,15 @@ there, with wastage. It lists only jobs that carry a ProductionLinkDoc (staff fl
   and a pending balance; robot-made jobs have no link doc, so the robot's job must be made the way staff jobs are.
 - PACT's save is one call (document.SetTempInvDocument, VoucherGenerator.SaveInventoryDocument) with the whole
   document; its body can only be captured from a real save. With it, a PMR would take a few seconds.
+
+## Real test 2026-12-19 (owner approved): job A004095 + PMR-26-27/11294, Chilli Lime Vinaigrette (500 Gms), 1 batch
+Job: Jobs > open the latest staff job of the same BOM (A004087) > Details > Clone > change Name, Alias, Production
+Date > clear ProductionLinkDoc > Save (new code A004095). Then Edit > ProductionLinkDoc = the job itself > Save.
+The cloned Output tab carries BOM B000196 Stage 2 (FG, Pkt) + Stage 1 (WIP, Gms). A job typed from scratch
+does NOT save: PACT's JobsOutputViewModel.GetXML crashes on Remarks/Status (undefined) - use Clone.
+PMR: New > Link (opens Search of jobs) > pick the job > OK > Link Info > Select All Stages > tick all > Ok.
+All 21 BOM lines with Ref No / ProductionLinkRef = the job in ~18 s. Then Batch Allocation (pick "Batch 1"),
+Actual Job Size 1, Post (~4 s). Posted lines = staff PMR-26-27/11286 for the same product, line for line.
+Gotcha: typing Actual Job Size + Tab left a stray grid row (row 22: only ProductionLinkRef + Job Qty) and Post
+said "Product not selected at row no.22"; clear that row (or fill the header before Link).
+BOM B000196 has no wastage, so wastage on Link is still unproven on a BOM that has some.
