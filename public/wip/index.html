@@ -1129,7 +1129,7 @@
         body += '<tr class="brow b-' + state[0] + '">'
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
           + '<span class="bst ' + state[0] + '">' + state[1] + '</span>' + fgPmTag(b) + '</div></div></td>'
-          + (WK === 'sp' ? '<td class="lcell">' + spFgLotCell(b) + '</td>' : '')
+          + (WK === 'sp' ? '<td class="lcell">' + spFgLotCell(b) + spCartonCell(b) + '</td>' : '')
           + (WK === 'fg' ? '<td class="num wcell" id="jwip-' + idx + '">' + dash + '</td>' : '')
           + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + '</td>'
           + '<td class="pcell" id="jpunch-' + idx + '">' + dash + '</td>'
@@ -1280,6 +1280,19 @@
     }).join('');
     return '<div class="lhead">' + esc(L.fg_code) + ' ' + esc(L.fg_name || '') + '</div>' + rows
       + (L.status === 'many' ? '<div class="lwarn">' + esc(L.note) + '</div>' : '');
+  }
+  /* Secondary Packing only (owner 2026-12-19): cartons the passed FG entry allows, by PACT's BOM (src/lib/sp-carton-bom.ts). */
+  function spCartonCell(b){
+    var p = b && b.sp_cartons, esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); };
+    var q = function(n){ return Number(n || 0).toLocaleString('en-IN', {maximumFractionDigits: 3}); };
+    if (!p) return '';
+    if (p.status === 'no_stock') return '<div class="lwarn">0 cartons: no FG stock left for this job</div>';
+    if (p.status !== 'ok') return p.status === 'no_fg_entry' ? '<div class="lwarn">FG entry not found: pass FG first</div>' : '<div class="lwarn">Cartons not worked out: ' + esc(p.note) + '</div>';
+    var mats = (p.materials || []).map(function(m){ return esc(m.name) + ' ' + q(m.qty) + ' ' + esc(m.unit); }).join(' &middot; ');
+    return '<div class="lrow" title="' + esc(p.bom_code) + ': ' + q(p.fg_stock) + ' / ' + q(p.fg_per_carton) + ' ' + esc(p.fg_unit) + ' per carton"><b class="lqty">Propose ' + q(p.proposed) + ' carton' + (p.proposed === 1 ? '' : 's') + '</b>'
+      + '<div class="lnote">FG stock allows ' + q(p.possible) + ' (' + q(p.fg_per_carton) + ' ' + esc(p.fg_unit) + ' per carton)</div>'
+      + (p.proposed > 0 && mats ? '<div class="lnote">Needs: ' + mats + '</div>' : '')
+      + (p.warn ? '<div class="lwarn">' + esc(p.warn) + '</div>' : '') + '</div>';
   }
   function wkTitle(){ return WK === 'fg' ? 'FG receipts' : WK === 'sp' ? 'Stock Secondary Packing' : 'WIP receipts'; }
   function wkLs(k){ return k === 'fg' ? 'sukhna_fg_jobs_v1' : k === 'sp' ? 'sukhna_sp_jobs_v1' : 'sukhna_wip_jobs_v2'; }

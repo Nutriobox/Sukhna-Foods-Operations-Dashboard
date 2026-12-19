@@ -201,16 +201,19 @@ export async function serve(): Promise<{ snaps: SpSnapshot[]; codes: Record<stri
  * Batch-wise stock - the same snapshot /api/costing/bs serves to the Closing Stock page (costing_snapshots,
  * report "bs", newest with data). Nothing is copied or written. Any failure -> null (the column says so).
  */
-export async function fgLotInputs(): Promise<{ fg: import("./sp-fg-lot").FgReceiptRow[]; stock: unknown; stock_synced_at: string | null } | null> {
+export async function fgLotInputs(): Promise<{ fg: import("./sp-fg-lot").FgReceiptRow[]; stock: unknown; stock_synced_at: string | null; bom: unknown; bom_synced_at: string | null } | null> {
   try {
-    const [rf, rs] = await Promise.all([
+    const [rf, rs, rb] = await Promise.all([
       rest("pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries"),
       rest("costing_snapshots?report=eq.bs&row_count=gt.0&select=synced_at,data&order=synced_at.desc&limit=1"),
+      // the BOM master the PMR page uses (owner 2026-12-19); not readable -> the page only misses the carton numbers
+      rest("costing_snapshots?report=eq.bom&row_count=gt.0&select=synced_at,data&order=synced_at.desc&limit=1").catch(() => null),
     ]);
     if (!rf.ok || !rs.ok) return null;
     const fg = (await rf.json()) as import("./sp-fg-lot").FgReceiptRow[];
     const snap = ((await rs.json()) as { synced_at: string; data: unknown }[])[0];
-    return { fg, stock: snap ? snap.data : [], stock_synced_at: snap ? snap.synced_at : null };
+    const bom = rb && rb.ok ? ((await rb.json().catch(() => [])) as { synced_at: string; data: unknown }[])[0] : undefined;
+    return { fg, stock: snap ? snap.data : [], stock_synced_at: snap ? snap.synced_at : null, bom: bom ? bom.data : [], bom_synced_at: bom ? bom.synced_at : null };
   } catch {
     return null;
   }
