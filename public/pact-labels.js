@@ -39,6 +39,27 @@
    * is enough to press Log in (2026-12-19). If the press does not log in, the person is asked as before. */
   function rememberOn(d) { return Array.prototype.some.call(d.querySelectorAll("input[type=checkbox]"), function (c) { var l = c.closest("label") || c.parentElement; return c.checked && /remember/i.test((l && l.textContent) || ""); }); }
 
+
+  /* Speed check (owner 2026-12-19: "do not print anything, just check speed"). Every label run records how long
+   * each part took (PACT ready, PACT's label file, stickers made, printed) in client_logs (src si-speed).
+   * "Test speed, don't print" (Roll settings, per device) does the whole run except printing. */
+  var NOPRINT_KEY = "si-no-print", SPEED = null;
+  function noPrint() { try { return localStorage.getItem(NOPRINT_KEY) === "1"; } catch (e) { return false; } }
+  function setNoPrint(on) { try { if (on) localStorage.setItem(NOPRINT_KEY, "1"); else localStorage.removeItem(NOPRINT_KEY); } catch (e) { /* no storage */ } }
+  function speedStart(what) { SPEED = { t0: Date.now(), what: what || "", marks: [] }; }
+  function speedMark(n) { if (SPEED) SPEED.marks.push([n, Date.now()]); }
+  function speedText() {
+    if (!SPEED) return "";
+    var prev = SPEED.t0, parts = SPEED.marks.map(function (m) { var t = Math.round((m[1] - prev) / 100) / 10; prev = m[1]; return m[0] + " " + t + " s"; });
+    return parts.join(", ") + " = " + Math.round((Date.now() - SPEED.t0) / 100) / 10 + " s";
+  }
+  function speedEnd(ok, note) {
+    if (!SPEED) return "";
+    var t = speedText(), line = (noPrint() ? "TEST " : "") + SPEED.what + " " + (ok ? "ok" : "failed") + ": " + t + (note ? " | " + String(note).slice(0, 200) : "");
+    try { fetch("/api/client-log", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ src: "si-speed", msgs: [line] }), keepalive: true }); } catch (e) { /* offline */ }
+    SPEED = null; return t;
+  }
+
   async function login(w, onStep) {
     var t0 = Date.now(), pressed = 0, lastPress = 0, asked = false;
     for (;;) {
@@ -75,8 +96,10 @@
     var step0 = onStep || function () {}, onMsg = null;
     onStep = function (t) { try { if (w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } step0(t); };
     try {
+      speedStart((job.form || "") + " " + (job.docNo || ""));
       onStep("Opening PACT in this Chrome\u2026");
       await login(w, onStep);
+      speedMark("PACT ready");
       var code = await (await fetch("/extension/pact-filler.js", { cache: "no-store" })).text();
       var s = w.document.createElement("script"); s.textContent = code; w.document.head.appendChild(s);
       onMsg = function (e) { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) onStep(e.data.sukhnaPactStep.text); };
@@ -88,12 +111,15 @@
       ]);
       // The panel (screens) stays up, paused with its timer, until the labels are printed.
       if (!w.__isPanel) { try { w.close(); } catch (e) { /* closed */ } }
-      if (!res || !res.ok) return { ok: false, error: (res && res.error) || "PACT stopped" };
+      speedMark("PACT label file");
+      if (!res || !res.ok) { speedEnd(false, res && res.error); return { ok: false, error: (res && res.error) || "PACT stopped" }; }
       try { if (w.__isPanel) w.__keep(true); } catch (e) { /* closed */ }
       onStep("Laying out the labels for " + sheetText() + " stickers\u2026");
       var pr = await printPdfEx(res.labelUrl, job.docNo, onStep);
+      var took = speedEnd(!pr.error && pr.labels > 0, pr.error);
       if (pr.labels === 0) return { ok: false, error: 'PACT made an empty label for layout "' + job.labelLayout + '" (try another layout)' };
       if (pr.error) return { ok: false, error: pr.error };
+      if (noPrint()) return { ok: false, error: "speed test, nothing printed (" + pr.labels + " stickers): " + took };
       return { ok: true, labels: pr.labels, via: pr.via };
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e) };
@@ -422,11 +448,13 @@
     var name = deviceName(via.device), d;
     if (onStep) onStep("Sending the labels to " + name + "\u2026");
     try { d = await (await fetch("/api/si-print", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "pdf", device_id: via.device, ref: ref || "labels", path: path.split("?")[0], sheet: s }) })).json(); }
+      body: JSON.stringify({ action: "pdf", device_id: via.device, ref: ref || "labels", path: path.split("?")[0], sheet: s, dry: noPrint() }) })).json(); }
     catch (e) { return null; }
+    speedMark("stickers made");
     if (!d || !d.ok) return d && d.error === "screen_not_paired" ? { labels: -1, via: "bridge", error: "the screen chosen for labels is no longer paired (Roll settings)" } : null;
     if (!d.labels) return { labels: 0, via: "bridge" };
-    var t0 = Date.now(), left = (d.ids || []).slice(), all = left.length;
+    if (d.dry) return { labels: d.labels, via: "bridge", device: name, error: "" };
+    var t0 = Date.now(), left = (d.ids || []).slice();
     while (left.length && Date.now() - t0 < 120000) {
       await sleep(1000);
       if (onStep) onStep("Printing " + d.labels + " stickers on " + name + "\u2026");
@@ -437,6 +465,7 @@
       }
     }
     if (left.length) return { labels: d.labels, via: "bridge", device: name, error: name + " did not print within 2 minutes (is its Sukhna Print app open and online?)" };
+    speedMark("printed");
     return { labels: d.labels, via: "bridge", device: name, error: "" };
   }
 
@@ -452,6 +481,7 @@
       // queues them for the screen's app; this device draws nothing. Falls back to drawing here if that fails.
       var sv = await serverPrint(path, ref, onStep);
       if (sv) return sv;
+      if (noPrint()) return { labels: -1, via: "bridge", error: "speed test: the dashboard could not make the stickers" };
       var data;
       try { data = await (await fetch(path, { cache: "no-store" })).arrayBuffer(); }
       catch (e) { return { labels: -1, via: "bridge", error: "PACT's label file could not be read on this device" }; }
@@ -468,6 +498,8 @@
       var r = viaMode === "device" ? await printOnDevice(images, ref, onStep) : await printOnBridge(images, ref, onStep);
       return { labels: images.length, via: "bridge", device: r.device || "", error: r.ok ? "" : r.error };
     }
+    speedMark("stickers made");
+    if (noPrint()) return { labels: images.length, via: "box" };
     printFrame(labelsHtml(images), null);
     return { labels: images.length, via: "box" };
   }
@@ -525,6 +557,7 @@
       '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="bridge"> Office print program to bridge address <input data-a="ip" placeholder="192.168.1.179" style="width:130px;padding:5px 7px;border:1px solid #d0d5dd;border-radius:7px;font:inherit"></label>' +
       '<small data-a="vianote" style="color:#667085;display:block;margin-top:4px"></small></div>' +
       '<ul style="margin:4px 0 12px;padding-left:18px;color:#667085;font-size:13px"><li>In the print box: the <b>label printer</b>, Margins <b>None</b>, Scale <b>100</b>, no headers and footers.</li><li>The printer\u2019s paper size must be the paper shown above, Portrait, no rotation (Label printer setup adds it).</li><li>If the print sits a little off the sticker, correct it with Shift right / Shift down.</li></ul>' +
+      '<label style="display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:9px 11px;border:1px dashed #d0d5dd;border-radius:8px;font-size:13px;cursor:pointer"><input type="checkbox" data-a="noprint"> <span><b>Test speed, don\u2019t print</b> (this device only): Print labels runs PACT and makes the stickers, prints nothing, and shows how long each part took.</span></label>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button data-a="saveall" style="padding:9px 14px;border:1px solid #1E4221;color:#1E4221;border-radius:8px;background:#fff;cursor:pointer" title="Roll and screen become the default on every computer and screen">Save for all screens</button><button data-a="test" style="padding:9px 14px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer">Print a test row</button><button data-a="ok" style="padding:9px 16px;border:0;border-radius:8px;background:#1E4221;color:#fff;font-weight:600;cursor:pointer">Done</button></div></div>';
     document.body.appendChild(wrap);
     var fill = function () {
@@ -548,6 +581,8 @@
     loadServer().then(fillVia); fillVia();
     wrap.querySelectorAll('input[name="si-via"]').forEach(function (r) { r.addEventListener("change", function () { if (r.checked) { savePrintVia({ mode: r.value }); fillVia(); } }); });
     devSel.addEventListener("change", function () { savePrintVia({ mode: "device", device: devSel.value }); fillVia(); });
+    var npBox = wrap.querySelector('input[data-a="noprint"]'); npBox.checked = noPrint();
+    npBox.addEventListener("change", function () { setNoPrint(npBox.checked); });
     ipBox.addEventListener("input", function (e) { e.stopPropagation(); savePrintVia({ ip: ipBox.value.trim() }); });
     wrap.addEventListener("input", function (e) { var k = e.target.dataset && e.target.dataset.k; if (!k || e.target.value === "") return; var o = {}; o[k] = Number(e.target.value); saveLabelSheet(o); fill(); });
     wrap.addEventListener("click", function (e) {
@@ -565,5 +600,5 @@
     });
   }
 
-  window.SukhnaPactLabels = { warm: function () { if (window.SukhnaPactPanel) window.SukhnaPactPanel.warm(); }, openWindow: openWindow, pactInPanel: pactInPanel, openPactPanel: openPactPanel, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
+  window.SukhnaPactLabels = { noPrint: noPrint, speedStart: speedStart, speedMark: speedMark, speedEnd: speedEnd, warm: function () { if (window.SukhnaPactPanel) window.SukhnaPactPanel.warm(); }, openWindow: openWindow, pactInPanel: pactInPanel, openPactPanel: openPactPanel, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
 })();

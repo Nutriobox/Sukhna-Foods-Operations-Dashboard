@@ -3868,7 +3868,8 @@ function SiBills() {
     say("Opening PACT…");
     const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${t0}`, dryRun: false, mode: "labels", labelLayout: layout, docNo: v.docNo, bill: { billNo: v.billNo || "", supplier: v.supplier, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } }, say);
     setBusy(null);
-    setNote((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? (r.labelVia === "bridge" ? "Labels sent to the printer" : "Labels ready: choose the label printer and press Print") : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
+    const took = (r as any).took ? ` (${(r as any).took})` : "";
+    setNote((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? (r.labelVia === "bridge" ? "Labels sent to the printer" + took : "Labels ready: choose the label printer and press Print") : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
   }
 
   const all = data ? data.vouchers : [];
