@@ -99,9 +99,52 @@ function mediaType(url: string, ct: string | null): string {
   return "image/jpeg";
 }
 
+// DeepSeek vision (OpenAI-compatible). Preferred when DEEPSEEK_API_KEY is set.
+// Model defaults to deepseek-flash (image input is built into it); override with DEEPSEEK_VISION_MODEL.
+async function deepseekRead(dsKey: string, b64: string, mt: string, prompt: string): Promise<{ ok: boolean; data?: any; model?: string; detail?: string }> {
+  const model = process.env.DEEPSEEK_VISION_MODEL || "deepseek-flash";
+  let detail = "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let r: Response;
+    try {
+      r = await fetch("https://api.deepseek.com/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + dsKey },
+        body: JSON.stringify({
+          model,
+          temperature: 0,
+          max_tokens: 4096,
+          response_format: { type: "json_object" },
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "image_url", image_url: { url: "data:" + mt + ";base64," + b64 } },
+                { type: "text", text: prompt },
+              ],
+            },
+          ],
+        }),
+      });
+    } catch (e) {
+      return { ok: false, detail: "fetch " + String(e).slice(0, 120) };
+    }
+    if (r.ok) {
+      const d = await r.json();
+      const text: string = d?.choices?.[0]?.message?.content || "";
+      return { ok: true, data: { text }, model };
+    }
+    detail = "model=" + model + " HTTP " + r.status + " " + (await r.text().catch(() => "")).slice(0, 160);
+    if (r.status === 429 || r.status >= 500) { await sleep(500 * Math.pow(2, attempt)); continue; }
+    break;
+  }
+  return { ok: false, detail };
+}
+
 export async function POST(req: Request) {
+  const dsKey = process.env.DEEPSEEK_API_KEY;
   const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (!key) return NextResponse.json({ ok: false, reason: "not_configured" });
+  if (!dsKey && !key) return NextResponse.json({ ok: false, reason: "not_configured" });
 
   const body = await req.json().catch(() => null);
   const fileUrl: string | undefined = body?.fileUrl;
@@ -125,7 +168,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, reason: "fetch_failed", detail: String(e).slice(0, 200) });
   }
 
-  const models = await candidateModels(key);
+  const models = key ? await candidateModels(key) : [];
 
   const prompt =
     "You are reading a scanned Indian purchase / tax (GST) invoice. Extract its contents into JSON.\n\n" +
@@ -148,23 +191,35 @@ export async function POST(req: Request) {
     "}\n\n" +
     "If a field is not present, use \"\" for strings, 0 for numbers, or [] for arrays. Do not invent values.";
 
-  const res = await generate(
-    key,
-    models,
-    [{ inline_data: { mime_type: mt, data: b64 } }, { text: prompt }],
-    { temperature: 0, maxOutputTokens: 4096, responseMimeType: "application/json" }
-  );
-  if (!res.ok) return NextResponse.json({ ok: false, reason: "vision_error", detail: (res.detail || "").slice(0, 300) });
+  // DeepSeek first (images only; PDFs fall through to Gemini when a Gemini key exists).
+  let text = "";
+  let usedModel = "";
+  if (dsKey && mt !== "application/pdf") {
+    const ds = await deepseekRead(dsKey, b64, mt, prompt);
+    if (ds.ok) { text = ds.data.text; usedModel = ds.model || ""; }
+    else if (!key) return NextResponse.json({ ok: false, reason: "vision_error", detail: (ds.detail || "").slice(0, 300) });
+  } else if (dsKey && !key) {
+    return NextResponse.json({ ok: false, reason: "vision_error", detail: "PDF scans need a Gemini key; DeepSeek reads images (JPG/PNG)." });
+  }
+  if (!text) {
+    const res = await generate(
+      key as string,
+      models,
+      [{ inline_data: { mime_type: mt, data: b64 } }, { text: prompt }],
+      { temperature: 0, maxOutputTokens: 4096, responseMimeType: "application/json" }
+    );
+    if (!res.ok) return NextResponse.json({ ok: false, reason: "vision_error", detail: (res.detail || "").slice(0, 300) });
+    usedModel = res.model || "";
+    const parts = res.data?.candidates?.[0]?.content?.parts || [];
+    text = parts.map((p: { text?: string }) => p?.text || "").join("");
+  }
 
   try {
-    const data = res.data;
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text: string = parts.map((p: { text?: string }) => p?.text || "").join("");
     const m = text.match(/\{[\s\S]*\}/);
-    if (!m) return NextResponse.json({ ok: false, reason: "parse_failed", model: res.model, detail: text.slice(0, 300) });
+    if (!m) return NextResponse.json({ ok: false, reason: "parse_failed", model: usedModel, detail: text.slice(0, 300) });
     const parsed = JSON.parse(m[0]);
-    return NextResponse.json({ ok: true, model: res.model, bill: parsed });
+    return NextResponse.json({ ok: true, model: usedModel, bill: parsed });
   } catch (e) {
-    return NextResponse.json({ ok: false, reason: "parse_failed", model: res.model, detail: String(e).slice(0, 300) });
+    return NextResponse.json({ ok: false, reason: "parse_failed", model: usedModel, detail: String(e).slice(0, 300) });
   }
 }
