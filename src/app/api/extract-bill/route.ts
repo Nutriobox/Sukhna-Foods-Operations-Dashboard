@@ -185,9 +185,10 @@ export async function POST(req: Request) {
     '  "roundOff": number,          // rounding adjustment, 0 if none\n' +
     '  "items": [\n' +
     '    { "name": string, "hsn": string, "qty": number, "uom": string, "price": number, "rate": number }\n' +
-    "    // one per line item. price = per-unit rate. rate = GST % as a number (e.g. 5, 12, 18).\n" +
+    "    // one per line item. price = UNIT price before GST (line Amount divided by qty; NOT the line Amount).\n" +
+    "    // rate = GST % as a plain number (e.g. 5, 12, 18) from the GST/IGST % column; NOT the unit price.\n" +
     "  ],\n" +
-    '  "otherCharges": [ { "label": string, "amount": number } ]  // freight/packing/etc., [] if none\n' +
+    '  "otherCharges": [ { "label": string, "amount": number } ]  // only freight/packing/handling; NEVER IGST/CGST/SGST lines (tax comes from item rates); [] if none\n' +
     "}\n\n" +
     "If a field is not present, use \"\" for strings, 0 for numbers, or [] for arrays. Do not invent values.";
 
@@ -218,6 +219,8 @@ export async function POST(req: Request) {
     const m = text.match(/\{[\s\S]*\}/);
     if (!m) return NextResponse.json({ ok: false, reason: "parse_failed", model: usedModel, detail: text.slice(0, 300) });
     const parsed = JSON.parse(m[0]);
+    if (!Array.isArray(parsed.otherCharges)) parsed.otherCharges = [];
+    if (!Array.isArray(parsed.items)) parsed.items = [];
     return NextResponse.json({ ok: true, model: usedModel, bill: parsed });
   } catch (e) {
     return NextResponse.json({ ok: false, reason: "parse_failed", model: usedModel, detail: String(e).slice(0, 300) });
