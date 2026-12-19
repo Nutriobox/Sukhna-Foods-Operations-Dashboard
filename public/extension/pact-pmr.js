@@ -123,12 +123,12 @@
       realClick(row.querySelector('.slick-cell.l1') || row.querySelector('.slick-cell'));
       await until(function () { return /\bactive\b/.test(row.className); }, 3000, 'job ' + template + ' to be selected');
       step('Job: copying ' + template);
-      clickEl(await until(function () { return headerBtn(/^Edit$/); }, 5000, 'Edit'));
+      realClick(await until(function () { return headerBtn(/^Edit$/); }, 5000, 'Edit'));
       var det = await until(function () { return qa('button').find(function (b) { return b.innerText.trim() === 'Details'; }); }, 10000, 'the job to open');
       det.click();
       var clone = await until(function () { return tabTitle('Edit Jobs') && headerBtn(/^Clone$/); }, 15000, 'the job page');
       await until(function () { return shownCode() === template; }, 10000, 'job ' + template + ' to load (opened ' + shownCode() + ')');
-      clickEl(clone);
+      realClick(clone);
       var jobNo = await until(function () { var c = shownCode(); return c && c !== template ? c : null; }, 15000, 'the copy');
       // Output tab must carry this BOM (stage 1 and 2)
       await navTab('Output');
@@ -143,7 +143,7 @@
       if (link) { setVal(link, ''); link.dispatchEvent(new Event('change', { bubbles: true })); link.dispatchEvent(new Event('blur')); }
       await sleep(200);
       step('Job: saving ' + jobNo);
-      clickEl(headerBtn(/^Save$/));
+      realClick(headerBtn(/^Save$/));
       await until(function () { var c = shownCode(); return (c && c !== jobNo) || errBox(); }, 20000, 'PACT to save the job');
       if (errBox()) fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250));
       await closeTab('Add Edit Jobs');
@@ -161,7 +161,7 @@
       step('PMR ' + p.docName + ' batch ' + p.batchNo + ': opening');
       var fresh = !tabTitle('Production Material Request');
       await openTile('Production Material Request', /^Production\s+Material\s+Request$/i);
-      if (!fresh) { clickEl(await until(function () { return headerBtn(/^New$/); }, 5000, 'New')); await sleep(600); }
+      if (!fresh) { realClick(await until(function () { return headerBtn(/^New$/); }, 5000, 'New')); await sleep(600); }
       var dd = await until(function () { return q('#DocDate'); }, 15000, 'the PMR page');
       var vno = await until(function () { var v = q('#TxtVoucherNo'); return v && v.value ? v : null; }, 10000, 'the PMR number');
       if (p.docDate) setDate(dd, p.docDate);
@@ -193,7 +193,7 @@
       var n = await until(function () { var f = filled(); return f.length ? f.length : 0; }, 20000, 'the PMR lines');
       await sleep(400); n = filled().length;
       // header after the lines (typing it before made a stray line; 19-12 test)
-      step('PMR: ' + n + ' lines, batch ' + p.batchNo);
+      step('PMR: lines loaded, batch ' + p.batchNo);
       var ba = q('#dcCCNID34');
       await typeInto(ba, 'Batch ' + p.batchNo);
       await pick('Batch ' + p.batchNo);
@@ -208,7 +208,7 @@
       if (stray) fail('a line without a product is in the PMR (row ' + cellText(stray, 0) + ')');
       var pmrNo = vno.value, pre = ((q('select', vno.parentElement.parentElement) || {}).value || '26-27/');
       step('PMR: posting ' + pmrNo);
-      clickEl(headerBtn(/^Post$/));
+      realClick(headerBtn(/^Post$/));
       await until(function () { var v = q('#TxtVoucherNo'); return (v && v.value && v.value !== pmrNo) || errBox() || /not selected|required|error/i.test(toast()); }, 30000, 'PACT to post');
       if (errBox()) fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250));
       if (/not selected|required|error/i.test(toast())) fail('PACT says: ' + toast().slice(0, 250));
