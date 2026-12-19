@@ -194,9 +194,11 @@
       await sleep(400); n = filled().length;
       // header after the lines (typing it before made a stray line; 19-12 test)
       step('PMR: lines loaded, batch ' + p.batchNo);
-      var ba = q('#dcCCNID34');
-      await typeInto(ba, 'Batch ' + p.batchNo);
-      await pick('Batch ' + p.batchNo);
+      var ba = q('#dcCCNID34'), wantBa = 'Batch ' + p.batchNo;
+      if (norm(ba.value) !== norm(wantBa)) {
+        await typeInto(ba, 'Batch');            // PACT lists all allocations for "Batch"; the exact one is picked
+        await pick(wantBa).catch(async function () { await typeInto(ba, wantBa); await pick(wantBa); });
+      }
       var aj = q('#dcAlpha19');
       aj.focus(); setVal(aj, String(p.batchQty || 1)); aj.dispatchEvent(new Event('change', { bubbles: true })); aj.dispatchEvent(new Event('blur'));
       await sleep(300);
