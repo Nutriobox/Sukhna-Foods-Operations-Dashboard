@@ -16,11 +16,21 @@
  * { ok: true, source: "error" | "empty" } -> the page falls back to the shared jobs list.
  */
 import { groupsFrom } from "@/lib/sp-data";
-import { bsLines, insideFgLot } from "@/lib/sp-fg-lot";
+import { bsLines, insideFgLot, type SpFgLot } from "@/lib/sp-fg-lot";
+import { cartonBoms, cartonPlan } from "@/lib/sp-carton-bom";
 import { configured, fgLotInputs, json, serve } from "@/lib/sp-store";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
+
+/** Each job + batch gets `sp_cartons`: how many cartons its passed FG entry allows, by the BOM (owner 2026-12-19). */
+function withCartons(groups: ReturnType<typeof groupsFrom>, boms: ReturnType<typeof cartonBoms>) {
+  if (!boms.length) return groups; // BOM master not readable: the page stays as it was
+  return groups.map((g) => ({
+    ...g,
+    jobs: g.jobs.map((j) => ({ ...j, sp_cartons: cartonPlan(j.name, (j as { sp_fg_lot?: SpFgLot }).sp_fg_lot, boms, j.sp_pending) })),
+  }));
+}
 
 export async function GET() {
   if (!configured()) return json({ ok: true, source: "error", error: "not_connected" });
@@ -34,7 +44,7 @@ export async function GET() {
     const fgLotOf = lotIn ? (job: string, batch: number) => insideFgLot(job, batch, lotIn.fg, stock) : undefined;
     return json({
       ok: true, source: "pact", report: "sp_packing_snapshots", last_synced: report_synced_at || newestSnap,
-      jobs: groupsFrom(snaps, codes, fgLotOf),
+      jobs: lotIn ? withCartons(groupsFrom(snaps, codes, fgLotOf), cartonBoms(lotIn.bom)) : groupsFrom(snaps, codes, fgLotOf),
       fg_lot_stock: lotIn ? { synced_at: lotIn.stock_synced_at, lines: stock.length } : { error: "stock not read" },
       ...(note ? { note } : {}),
     });
