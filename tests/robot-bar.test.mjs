@@ -29,57 +29,50 @@ export async function page(hash, answer, store = {}, src = SRC) {
 }
 const OK = { ok: true, online: true, status: ST, poster: "office" };
 
-test("shown unless hidden; Hide leaves one thin line; Show brings the same section back", async () => {
-  for (const hash of ["", "#fg", "#date=2026-12-19"]) {
-    const p = await page(hash, OK);
-    const full = p.bar().innerHTML;
-    assert.match(full, />Restart robot</); assert.match(full, />Update robot</); assert.match(full, />Roll back</); assert.match(full, />Hide</);
-    p.window.fgRobotHide(true);
+test("hidden for everyone: only the Robot button; click shows the whole section, Hide closes it", async () => {
+  for (const hash of ["", "#fg", "#date=2026-12-19", "#fg&date=2026-12-17"]) {
+    const p = await page(hash, OK), small = p.bar().innerHTML;
     assert.equal(p.bar().className, "rbslim");
-    assert.doesNotMatch(p.bar().innerHTML, /Update robot|last seen/);
-    assert.match(p.bar().innerHTML, />Show</);
+    assert.equal(small.match(/<button/g).length, 1); assert.match(small, /<\/span>Robot<\/button>$/);
     p.window.fgRobotHide(false);
     assert.equal(p.bar().className, "rbside");
-    assert.equal(p.bar().innerHTML, full);
+    for (const b of ["Restart robot", "Update robot", "Roll back", "Hide"]) assert.ok(p.bar().innerHTML.includes(">" + b + "<"), b);
+    await p.poll(); assert.equal(p.bar().className, "rbside");                 // a status read does not close it
+    p.window.fgRobotHide(true);
+    assert.equal(p.bar().innerHTML, small);
   }
 });
 
-test("remembered per page: hiding WIP does not hide FG, and it stays after a reload", async () => {
-  const store = {};
-  const p = await page("", OK, store);
-  p.window.fgRobotHide(true);
-  await p.go("#fg");
-  assert.equal(p.bar().className, "rbside");
-  assert.match(p.bar().innerHTML, />Restart robot</);
-  await p.go("");
-  assert.equal(p.bar().className, "rbslim");
-  assert.equal((await page("", OK, store)).bar().className, "rbslim");
-  assert.equal((await page("#fg", OK, store)).bar().className, "rbside");
+test("opening it on WIP does not open it on FG; opened again, the page starts hidden", async () => {
+  const p = await page("", OK);
+  p.window.fgRobotHide(false);
+  await p.go("#fg"); assert.equal(p.bar().className, "rbslim");
+  assert.equal((await page("", OK, p.store)).bar().className, "rbslim");
+  assert.deepEqual(p.store, {});
 });
 
-test("hidden: the status is still read, and what stops posting shows in red", async () => {
-  const p = await page("#fg", OK, { sukhna_robotbar_hidden_fg: "1" });
-  assert.match(p.bar().innerHTML, /Online, posting ON/);
+test("hidden: the status is still read, and what stops posting makes the button red", async () => {
+  const p = await page("#fg", OK);
+  assert.doesNotMatch(p.bar().innerHTML, /class="stop"/);
   const n = p.calls.length;
-  for (const [a, why] of [[{ ...OK, online: false }, /class="bad">Offline/], [{ ...OK, status: { ...ST, armed: false } }, /class="bad">posting paused/],
-    [{ ...OK, status: { ...ST, pact_open: false } }, /class="bad">PACT is not open/], [{ ok: false, error: "x" }, /class="bad">status not available/]]) {
+  for (const [a, why] of [[{ ...OK, online: false }, /class="stop".*Robot: Offline/], [{ ...OK, status: { ...ST, armed: false } }, /class="stop".*Robot: posting paused/],
+    [{ ...OK, status: { ...ST, pact_open: false } }, /class="stop".*Robot: PACT is not open/], [{ ok: false, error: "x" }, /class="stop".*Robot: status not available/]]) {
     p.cur.answer = a; await p.poll(); assert.match(p.bar().innerHTML, why);
   }
-  assert.equal(p.calls.length, n + 4);
+  p.cur.answer = OK; await p.poll(); assert.doesNotMatch(p.bar().innerHTML, /class="stop"/);
+  assert.equal(p.calls.length, n + 5);
 });
 
-test("hidden WIP line: the AWS robot being off is no problem while the office PC posts", async () => {
-  const hid = { sukhna_robotbar_hidden_wip: "1" };
+test("WIP button: the AWS robot being off is no problem while the office PC posts", async () => {
   const off = { ...OK, online: false };
-  const office = (await page("", off, { ...hid })).bar().innerHTML;
-  assert.match(office, /posted by the office PC robot/); assert.doesNotMatch(office, /class="bad"/);
-  assert.match((await page("", { ...off, poster: "aws" }, { ...hid })).bar().innerHTML, /class="bad">Offline/);
-  assert.match((await page("", { ...OK, poster: null }, { ...hid })).bar().innerHTML, /nobody posts/);
+  assert.doesNotMatch((await page("", off)).bar().innerHTML, /class="stop"/);
+  assert.match((await page("", { ...off, poster: "aws" })).bar().innerHTML, /class="stop".*Offline/);
+  assert.match((await page("", { ...OK, poster: null })).bar().innerHTML, /class="stop".*nobody posts/);
 });
 
 test("Hide / Show sends nothing to the robot; the buttons still send the same commands", async () => {
   const p = await page("", OK);
-  p.window.fgRobotHide(true); p.window.fgRobotHide(false);
+  p.window.fgRobotHide(false); p.window.fgRobotHide(true); p.window.fgRobotHide(false);
   assert.ok(p.calls.every((c) => c[1] === null));
   p.window.fgRobotCmd("restart"); await tick(); await tick(); await tick();
   p.window.wipHandover("aws"); await tick(); await tick();

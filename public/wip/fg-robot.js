@@ -19,8 +19,8 @@
       // right side of the page header; on a narrow one it stays on top, full width
       + '#fgRobotBar.rbside{gap:6px 9px}#fgRobotBar.rbside .btns{display:contents}#fgRobotBar.rbside button{flex:0 0 auto;overflow:visible}#fgRobotBar.rbside .br{flex-basis:100%;height:0}'
       + '@media (min-width:1250px){#fgRobotBar.rbside{float:right;width:calc(100% - 680px);max-width:880px;box-sizing:border-box;margin:0 0 12px 20px}}'
-      // hidden: no row of its own, it sits at the right of the page's first line
-      + '#fgRobotBar.rbslim{float:right;padding:0;margin:-3px 0 4px 12px;border:0;background:none;font-size:11.5px;gap:6px 10px}'
+      // hidden: only the Robot button, at the right of the page's first line
+      + '#fgRobotBar.rbslim{float:right;padding:0;margin:-3px 0 4px 12px;border:0;background:none}#fgRobotBar.rbslim button.stop{background:#fef2f2;border-color:#dc2626;color:#b91c1c}'
       + '@media print{#fgRobotBar{display:none!important}}';
     document.head.appendChild(s);
   }
@@ -43,21 +43,16 @@
   }
   function onFg(){ var m = mod(); return m ? document.getElementById(m === 'mr' ? 'view-matreturn' : 'view-wip') : null; }
 
-  /* Hide / Show (owner 2026-12-19: "make the top section on WIP and FG hideable, but keep everything working
-     exactly as now"). WIP and FG only, remembered per page on this computer, shown unless hidden. Hidden = one thin
-     line; the status is still read every 15 s, and a problem that stops posting stays on that line in red. */
-  var HIDE_LS = 'sukhna_robotbar_hidden_', hid = {};
+  /* One button (owner 2026-12-19: "hide it all, or give one button if i click the button then show other wise hide").
+     WIP and FG: the section is hidden for everyone; a small Robot button at the top right opens it, Hide closes it,
+     and a page that is opened again starts hidden. The status is still read every 15 s: when something stops
+     posting, the button turns red and says why. Posting and printing never used this section. */
+  var open = {};
   function canHide(){ return mod() === 'wip' || mod() === 'fg'; }
-  function isHidden(){
-    var m = mod(); if (!canHide()) return false;
-    if (hid[m] === undefined){ try { hid[m] = localStorage.getItem(HIDE_LS + m) === '1'; } catch(e){ hid[m] = false; } }
-    return hid[m];
-  }
+  function isHidden(){ return canHide() && !open[mod()]; }
   window.fgRobotHide = function(on){
-    var m = mod(); if (!canHide()) return;
-    hid[m] = !!on;
-    try { if (on) localStorage.setItem(HIDE_LS + m, '1'); else localStorage.removeItem(HIDE_LS + m); } catch(e){}
-    paint();
+    if (!canHide()) return;
+    open[mod()] = !on; paint();
     var b = document.getElementById('fgRobotToggle'); if (b) b.focus();
   };
   // What stops posting, or ''. While the office PC robot posts WIP, the AWS robot being off is not a problem.
@@ -72,11 +67,9 @@
     return !d.online ? 'Offline' : !st.armed ? 'posting paused (arm file off)' : !st.pact_open ? 'PACT is not open on the box' : '';
   }
   function slim(d){
-    var why = trouble(d), office = mod() === 'wip' && d && d.ok && d.poster === 'office';
-    var ok = office ? 'WIP posted by the office PC robot' : 'Online, posting ON';
-    return '<span><span class="dot" style="background:' + (!d ? '#9ca3af' : why ? '#dc2626' : '#16a34a') + '"></span><b>' + NAMES[mod()] + '</b> '
-      + (!d ? '<span class="mut">checking…</span>' : why ? '<span class="bad">' + esc(why) + '</span>' : '<span class="mut">' + ok + '</span>') + '</span>'
-      + '<span class="btns"><button type="button" id="fgRobotToggle" aria-expanded="false" onclick="fgRobotHide(false)" title="Show the robot section again">Show</button></span>';
+    var why = trouble(d);
+    return '<button type="button" id="fgRobotToggle" class="' + (why ? 'stop' : '') + '" aria-expanded="false" onclick="fgRobotHide(false)" title="Show the robot: status, restart, update">'
+      + '<span class="dot" style="background:' + (!d ? '#9ca3af' : why ? '#dc2626' : '#16a34a') + '"></span>Robot' + (why ? ': ' + esc(why) : '') + '</button>';
   }
 
   function bar(){
@@ -140,7 +133,7 @@
       + (mod() === 'wip' || mod() === 'sp' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'dry\')" title="Robot walks one challan in PACT and stops before Save &amp; Add / Post. Nothing is claimed, typed into a saved voucher or posted.">Test run (no save)</button>' : '')
       + (mod() !== 'fg' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'explore\')" title="Robot opens this module\'s PACT screen, records every field and button with screenshots, and closes it without saving">Explore PACT (read-only)</button>' : '')
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'rollback\')" title="Put back the robot code from before the last Update, then restart">Roll back</button>'
-      + (canHide() ? '<button type="button" id="fgRobotToggle" aria-expanded="true" onclick="fgRobotHide(true)" title="Hide this section on this computer. The robot keeps working; a thin line stays and shows problems.">Hide</button>' : '')
+      + (canHide() ? '<button type="button" id="fgRobotToggle" aria-expanded="true" onclick="fgRobotHide(true)" title="Hide this section. The robot keeps working; the Robot button turns red if posting stops.">Hide</button>' : '')
       + '</span>');
     var lines = [];
     if (cmd && cmd.id && (!lc || lc.id !== cmd.id))
