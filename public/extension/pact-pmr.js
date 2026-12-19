@@ -1,0 +1,204 @@
+/* Job + PMR robot for PACT web, run in PACT's own page (owner 2026-12-19: post from Chrome, not the AWS desktop
+ * robot; one PMR in about 40 s; the dashboard updated job by job). Loaded into a PACT window opened by
+ * /pmr/ (same site), like /extension/pact-filler.js. See pact-worker/PMR-WEB-NOTES.md for the screens.
+ *
+ *   window.sukhnaPmrJob({ bomName, docName, batches, prodDate:"dd/mm/yyyy" })
+ *       -> { ok, jobNo, template, error }       Job made by cloning the newest job of the same BOM (PACT's web page
+ *                                                cannot save a job typed from scratch: its Output tab crashes).
+ *   window.sukhnaPmrPost({ jobNo, docName, batchNo, batchQty, docDate:"dd/mm/yyyy" })
+ *       -> { ok, pmrNo, lines, error }           PMR through PACT's Link (all BOM lines at once), then Post.
+ *
+ * Steps are sent with postMessage({ sukhnaPactStep:{ text } }) for the dashboard's timer card.
+ */
+(function () {
+  if (window.sukhnaPmrJob) return;
+  var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+  var vis = function (e) { return !!e && e.getBoundingClientRect().width > 0; };
+  var norm = function (s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); };
+  var step = function (t) { try { window.postMessage({ sukhnaPactStep: { text: t } }, '*'); } catch (e) { /* */ } };
+  var fail = function (m) { throw new Error(m); };
+  var until = async function (f, ms, what) {
+    var t = Date.now();
+    for (;;) { var v = f(); if (v) return v; if (Date.now() - t > ms) fail('PACT: timed out waiting for ' + what); await sleep(80); }
+  };
+  var setVal = function (el, v) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  var KC = { Enter: 13, Tab: 9, Escape: 27 };
+  var key = function (el, k) { ['keydown', 'keypress', 'keyup'].forEach(function (t) { el.dispatchEvent(new KeyboardEvent(t, { key: k, code: k, keyCode: KC[k] || 0, which: KC[k] || 0, bubbles: true, cancelable: true })); }); };
+  var typeInto = async function (el, text) {
+    el.focus(); el.click(); setVal(el, '');
+    for (var i = 0; i < text.length; i++) {
+      var ch = text[i];
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
+      setVal(el, el.value + ch);
+      el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
+      await sleep(15);
+    }
+  };
+  var setDate = function (el, dmy) {
+    el.focus(); el.click(); setVal(el, dmy); el.dispatchEvent(new Event('change', { bubbles: true }));
+    key(el, 'Enter'); el.dispatchEvent(new Event('blur')); el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  };
+  var q = function (sel, root) { return Array.prototype.find.call((root || document).querySelectorAll(sel), vis) || null; };
+  var qa = function (sel, root) { return Array.prototype.filter.call((root || document).querySelectorAll(sel), vis); };
+  var byText = function (sel, re, root) { return qa(sel, root).find(function (e) { return re.test((e.innerText || '').trim()); }) || null; };
+  var clickEl = function (e) { (e.closest('button,a') || e).click(); };
+  var modals = function () { return qa('modal-container'); };
+  var modal = function (re) { return modals().find(function (m) { return re.test(m.innerText || ''); }) || null; };
+  var errBox = function () { return modals().find(function (m) { return /^\s*(Error!|Warning)/i.test(m.innerText || ''); }) || null; };
+  var toast = function () { var t = qa('[class*=toast], .alert, [class*=notify]').map(function (e) { return (e.innerText || '').trim(); }).filter(Boolean); return t.join(' | '); };
+  var sugs = function () { return qa('.suggestions__list-name'); };
+  var pick = async function (text, ms) {
+    var w = norm(text);
+    var h = await until(function () { return sugs().find(function (e) { return norm(e.innerText) === w; }); }, ms || 8000, '"' + text + '" in PACT\'s list');
+    h.click(); await sleep(150);
+  };
+  window.confirm = function () { return true; };   // PACT asks "New Document?" / "discard changes?" with confirm()
+
+  // ---------- tabs ----------
+  var tabTitle = function (name) { return qa('.PACTTabItemTitle').find(function (e) { return e.innerText.trim() === name; }) || null; };
+  var closeTab = async function (name) {
+    var t = tabTitle(name); if (!t) return;
+    var x = t.closest('li,div').querySelector('svg, i, .close, [class*=close], img') || t.nextElementSibling;
+    (x.closest('a,span,button') || x).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await until(function () { return !tabTitle(name); }, 5000, 'tab ' + name + ' to close');
+  };
+  var openTile = async function (name, re) {
+    var t = tabTitle(name);
+    if (t) { t.click(); await sleep(250); return; }
+    var fl = tabTitle('Flows'); if (fl) { fl.click(); await sleep(300); }
+    var a = await until(function () { return qa('a').find(function (e) { return re.test((e.innerText || '').trim()); }); }, 10000, 'the ' + name + ' tile');
+    a.click();
+    await until(function () { return tabTitle(name); }, 15000, name + ' to open');
+  };
+  var headerBtn = function (re) { return qa('span, button, a').find(function (e) { return e.children.length < 3 && re.test((e.innerText || '').trim()) && e.getBoundingClientRect().y < 160; }) || null; };
+
+  // ---------- Job ----------
+  var gridRows = function (root) {
+    return qa('.slick-row', root).filter(function (r) { return !r.closest('modal-container') || root; })
+      .sort(function (a, b) { return parseFloat(a.style.top) - parseFloat(b.style.top); });
+  };
+  var cellText = function (r, c) { var x = r.querySelector('.slick-cell.l' + c); return x ? (x.innerText || '').trim() : ''; };
+
+  window.sukhnaPmrJob = async function (job) {
+    var t0 = Date.now();
+    try {
+      if (!job || !job.bomName || !job.docName || !job.prodDate) fail('job details missing');
+      for (var nm of ['Add Edit Jobs', 'Edit Jobs', 'Add Jobs']) await closeTab(nm);
+      step('Job: finding the last job of ' + job.bomName);
+      await openTile('Jobs', /^Jobs$/i);
+      var box = await until(function () { return qa('input').find(function (e) { return /Search\.\.\./.test(e.placeholder || ''); }); }, 10000, 'the Jobs search box');
+      box.focus(); setVal(box, job.bomName); key(box, 'Enter');
+      // the funnel button right of the search box applies the filter
+      var bb = box.getBoundingClientRect();
+      var fun = qa('button, span, i, svg, a').filter(function (e) { var r = e.getBoundingClientRect(); return r.left >= bb.right - 2 && r.left < bb.right + 60 && Math.abs((r.top + r.bottom) / 2 - (bb.top + bb.bottom) / 2) < 14; })[0];
+      if (!fun) fail('the Jobs search funnel was not found');
+      (fun.closest('button,a') || fun).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      var want = norm(job.bomName);
+      var strip = function (s) { return norm(s).replace(/^created by ai - /, '').replace(/^test /, ''); };
+      var row = await until(function () {
+        return gridRows().find(function (r) { var n = strip(cellText(r, 1)); return /^[A-Z]\d{5,}$/.test(cellText(r, 0)) && n.indexOf(want + ' ') === 0; });
+      }, 15000, 'a job of ' + job.bomName + ' in the Jobs list (make one by hand once)');
+      var template = cellText(row, 0);
+      var c0 = row.querySelector('.slick-cell.l1') || row.querySelector('.slick-cell');
+      ['mousedown', 'mouseup', 'click'].forEach(function (t) { c0.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })); });
+      await sleep(200);
+      step('Job: copying ' + template);
+      clickEl(await until(function () { return headerBtn(/^Edit$/); }, 5000, 'Edit'));
+      var det = await until(function () { return qa('button').find(function (b) { return b.innerText.trim() === 'Details'; }); }, 10000, 'the job to open');
+      det.click();
+      var clone = await until(function () { return tabTitle('Edit Jobs') && headerBtn(/^Clone$/); }, 15000, 'the job page');
+      var code0 = await until(function () { var c = q('#Code'); return c && c.value === template ? c : null; }, 10000, 'job ' + template + ' to load');
+      clickEl(clone);
+      var codeEl = await until(function () { var c = q('#Code'); return c && c.value && c.value !== template ? c : null; }, 15000, 'the copy');
+      var jobNo = codeEl.value;
+      // Output tab must carry this BOM (stage 1 and 2)
+      var outTab = qa('a, li, span').find(function (e) { return e.innerText.trim() === 'Output' && e.children.length < 2; });
+      if (outTab) { outTab.click(); await sleep(300); var ot = gridRows().map(function (r) { return norm(r.innerText); }).join(' / '); if (ot.indexOf(want.slice(0, 20)) < 0) fail('the copied job ' + template + ' has no BOM ' + job.bomName + ' on its Output tab'); }
+      var genTab = qa('a, li, span').find(function (e) { return e.innerText.trim() === 'General' && e.children.length < 2; });
+      if (genTab) { genTab.click(); await sleep(250); }
+      var name = q('#Name'), alias = q('#AliasName'), size = q('#ccAlpha50'), pd = q('#ccAlpha49'), link = q('#CCNID35');
+      if (!name || !size || !pd) fail('job fields not found');
+      setVal(name, job.docName); name.dispatchEvent(new Event('change', { bubbles: true }));
+      if (alias) { setVal(alias, job.docName); alias.dispatchEvent(new Event('change', { bubbles: true })); }
+      setVal(size, String(job.batches || 1)); size.dispatchEvent(new Event('change', { bubbles: true }));
+      setDate(pd, job.prodDate);
+      if (link) { setVal(link, ''); link.dispatchEvent(new Event('change', { bubbles: true })); link.dispatchEvent(new Event('blur')); }
+      await sleep(200);
+      step('Job: saving ' + jobNo);
+      clickEl(headerBtn(/^Save$/));
+      await until(function () { var c = q('#Code'); return (c && c.value && c.value !== jobNo) || errBox(); }, 20000, 'PACT to save the job');
+      if (errBox()) fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250));
+      await closeTab('Add Edit Jobs');
+      return { ok: true, jobNo: jobNo, template: template, ms: Date.now() - t0 };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
+    }
+  };
+
+  // ---------- PMR ----------
+  window.sukhnaPmrPost = async function (p) {
+    var t0 = Date.now();
+    try {
+      if (!p || !p.jobNo || !p.batchNo) fail('PMR details missing');
+      step('PMR ' + p.docName + ' batch ' + p.batchNo + ': opening');
+      var fresh = !tabTitle('Production Material Request');
+      await openTile('Production Material Request', /^Production\s+Material\s+Request$/i);
+      if (!fresh) { clickEl(await until(function () { return headerBtn(/^New$/); }, 5000, 'New')); await sleep(600); }
+      var dd = await until(function () { return q('#DocDate'); }, 15000, 'the PMR page');
+      var vno = await until(function () { var v = q('#TxtVoucherNo'); return v && v.value ? v : null; }, 10000, 'the PMR number');
+      if (p.docDate) setDate(dd, p.docDate);
+      // Link > Search (jobs) > the job > OK
+      step('PMR: linking job ' + p.jobNo);
+      var link = await until(function () { return qa('a, span, label').find(function (e) { return e.innerText.trim() === 'Link'; }); }, 10000, 'Link');
+      link.click();
+      var sm = await until(function () { return modal(/^\s*Search/); }, 15000, 'the job search');
+      var row = await until(function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); }, 6000, 'job ' + p.jobNo).catch(function () { return null; });
+      if (!row) {
+        var sb = qa('input', sm).find(function (e) { return /Search/.test(e.placeholder || ''); });
+        if (sb) { sb.focus(); setVal(sb, p.jobNo); key(sb, 'Enter'); }
+        row = await until(function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); }, 10000, 'job ' + p.jobNo + ' in Link search');
+      }
+      var cb = row.querySelector('input[type=checkbox]');
+      if (cb) cb.click(); else { var cc = row.querySelector('.slick-cell'); ['mousedown', 'mouseup', 'click'].forEach(function (t) { cc.dispatchEvent(new MouseEvent(t, { bubbles: true, view: window })); }); }
+      await sleep(150);
+      byText('button', /^OK$/i, sm).click();
+      var li = await until(function () { return modal(/Link Info/); }, 20000, 'Link Info');
+      byText('a', /Select All Stages/, li).click();
+      await until(function () { return qa('.slick-row', li).length > 0; }, 15000, 'BOM lines');
+      await sleep(250);
+      var all = qa('input[type=checkbox]', li)[0]; if (all && !all.checked) all.click();
+      await sleep(150);
+      byText('button', /^Ok$/i, li).click();
+      await until(function () { return !modal(/Link Info/); }, 30000, 'the lines to load');
+      var filled = function () { return gridRows().filter(function (r) { return cellText(r, 3); }); };
+      var n = await until(function () { var f = filled(); return f.length ? f.length : 0; }, 20000, 'the PMR lines');
+      await sleep(400); n = filled().length;
+      // header after the lines (typing it before made a stray line; 19-12 test)
+      step('PMR: ' + n + ' lines, batch ' + p.batchNo);
+      var ba = q('#dcCCNID34');
+      await typeInto(ba, 'Batch ' + p.batchNo);
+      await pick('Batch ' + p.batchNo);
+      var aj = q('#dcAlpha19');
+      aj.focus(); setVal(aj, String(p.batchQty || 1)); aj.dispatchEvent(new Event('change', { bubbles: true })); aj.dispatchEvent(new Event('blur'));
+      await sleep(300);
+      if (norm(q('#dcCCNID34').value) !== norm('Batch ' + p.batchNo)) fail('Batch Allocation shows "' + q('#dcCCNID34').value + '"');
+      var jobBox = q('#dcCCNID11');
+      if (jobBox && p.docName && norm(jobBox.value).indexOf(norm(p.docName).slice(0, 25)) < 0) fail('PMR is on job "' + jobBox.value + '"');
+      // no half lines (a line without a product stops Post)
+      var stray = gridRows().find(function (r) { return !cellText(r, 3) && [12, 14, 15].some(function (c) { return cellText(r, c); }); });
+      if (stray) fail('a line without a product is in the PMR (row ' + cellText(stray, 0) + ')');
+      var pmrNo = vno.value, pre = ((q('select', vno.parentElement.parentElement) || {}).value || '26-27/');
+      step('PMR: posting ' + pmrNo);
+      clickEl(headerBtn(/^Post$/));
+      await until(function () { var v = q('#TxtVoucherNo'); return (v && v.value && v.value !== pmrNo) || errBox() || /not selected|required|error/i.test(toast()); }, 30000, 'PACT to post');
+      if (errBox()) fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250));
+      if (/not selected|required|error/i.test(toast())) fail('PACT says: ' + toast().slice(0, 250));
+      return { ok: true, pmrNo: 'PMR-' + pre + pmrNo, lines: n, ms: Date.now() - t0 };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
+    }
+  };
+})();
