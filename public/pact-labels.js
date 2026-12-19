@@ -22,8 +22,50 @@
     });
   }
 
+
+  /* PACT in a panel inside this page (owner 2026-12-19): the Sukhna Print app on the screens (an Android WebView)
+   * cannot open a second window, and Android Chrome stalls a page whose PACT tab is in front. PACT is served
+   * under this site (/PACTALLUSUREWEB/), so it runs in a frame here and is filled the same way. Desktop Chrome
+   * keeps its own PACT window. The panel shows PACT, so a first-time login can be typed in it. */
+  function pactInPanel() {
+    var ua = navigator.userAgent || "";
+    var app = false; try { app = !!localStorage.getItem("sukhna_device_v1"); } catch (e) { /* no storage */ }
+    return app || /Android|; wv\)|Mobile/i.test(ua);
+  }
+  function openPactPanel(url) {
+    var wrap = document.createElement("div");
+    wrap.setAttribute("data-pact-panel", "1");
+    wrap.style.cssText = "position:fixed;inset:3vh 3vw;z-index:2147483000;background:#fff;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden";
+    var bar = document.createElement("div");
+    bar.style.cssText = "display:flex;align-items:center;gap:10px;padding:8px 12px;background:#1E4221;color:#fff;font:600 14px system-ui,Arial,sans-serif";
+    bar.innerHTML = '<span style="flex:1">PACT \u2014 working on it, keep this open</span>';
+    var x = document.createElement("button");
+    x.textContent = "Close"; x.style.cssText = "border:0;border-radius:7px;padding:6px 12px;font:600 13px system-ui,Arial,sans-serif;cursor:pointer";
+    bar.appendChild(x);
+    var f = document.createElement("iframe");
+    f.style.cssText = "flex:1;border:0;width:100%;background:#fff";
+    f.src = url;
+    wrap.appendChild(bar); wrap.appendChild(f);
+    document.body.appendChild(wrap);
+    var gone = false;
+    var close = function () { gone = true; try { wrap.remove(); } catch (e) { /* gone */ } };
+    x.onclick = close;
+    return new Proxy({}, {
+      get: function (_t, k) {
+        if (k === "closed") return gone || !wrap.isConnected;
+        if (k === "close") return close;
+        var w = f.contentWindow;
+        if (!w) return undefined;
+        var v = w[k];
+        return typeof v === "function" ? v.bind(w) : v;
+      },
+      set: function (_t, k, v) { if (f.contentWindow) f.contentWindow[k] = v; return true; },
+    });
+  }
+
   /* Call straight from the click (before any await), or Chrome blocks the window. */
   function openWindow() {
+    if (pactInPanel()) return openPactPanel("/PACTALLUSUREWEB/index.html");
     var n = Math.floor(Math.random() * 6);
     return window.open("/PACTALLUSUREWEB/index.html", "pact-lbl-" + Date.now(),
       "popup=yes,width=1480,height=1000,left=" + (20 + n * 40) + ",top=" + (10 + n * 30));
@@ -453,5 +495,5 @@
     });
   }
 
-  window.SukhnaPactLabels = { openWindow: openWindow, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
+  window.SukhnaPactLabels = { openWindow: openWindow, pactInPanel: pactInPanel, openPactPanel: openPactPanel, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
 })();

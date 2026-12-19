@@ -34,7 +34,45 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 /** Opens the PACT window. Call it straight from the click (before any await) or Chrome blocks it. */
+// PACT in a panel inside the page on the screens / Android (owner 2026-12-19): see /pact-labels.js. Same code here.
+function pactInPanel(): boolean {
+  const ua = navigator.userAgent || "";
+  let app = false; try { app = !!localStorage.getItem("sukhna_device_v1"); } catch { /* no storage */ }
+  return app || /Android|; wv\)|Mobile/i.test(ua);
+}
+function openPactPanel(url: string): Window {
+  const wrap = document.createElement("div");
+  wrap.setAttribute("data-pact-panel", "1");
+  wrap.style.cssText = "position:fixed;inset:3vh 3vw;z-index:2147483000;background:#fff;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden";
+  const bar = document.createElement("div");
+  bar.style.cssText = "display:flex;align-items:center;gap:10px;padding:8px 12px;background:#1E4221;color:#fff;font:600 14px system-ui,Arial,sans-serif";
+  bar.innerHTML = '<span style="flex:1">PACT \u2014 working on it, keep this open</span>';
+  const x = document.createElement("button");
+  x.textContent = "Close"; x.style.cssText = "border:0;border-radius:7px;padding:6px 12px;font:600 13px system-ui,Arial,sans-serif;cursor:pointer";
+  bar.appendChild(x);
+  const f = document.createElement("iframe");
+  f.style.cssText = "flex:1;border:0;width:100%;background:#fff";
+  f.src = url;
+  wrap.appendChild(bar); wrap.appendChild(f);
+  document.body.appendChild(wrap);
+  let gone = false;
+  const close = () => { gone = true; try { wrap.remove(); } catch { /* gone */ } };
+  x.onclick = close;
+  return new Proxy({}, {
+    get(_t, k) {
+      if (k === "closed") return gone || !wrap.isConnected;
+      if (k === "close") return close;
+      const w = f.contentWindow as unknown as Record<string | symbol, unknown> | null;
+      if (!w) return undefined;
+      const v = w[k];
+      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(w) : v;
+    },
+    set(_t, k, v) { const w = f.contentWindow as unknown as Record<string | symbol, unknown> | null; if (w) w[k] = v; return true; },
+  }) as unknown as Window;
+}
+
 export function openPactWindow(): Window | null {
+  if (pactInPanel()) return openPactPanel(PACT_PAGE);
   const n = Math.floor(Math.random() * 6);
   return window.open(PACT_PAGE, `pact-si-${Date.now()}`, `popup=yes,width=1480,height=1000,left=${20 + n * 40},top=${10 + n * 30}`);
 }
