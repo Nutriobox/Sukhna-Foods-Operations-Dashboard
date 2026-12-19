@@ -154,6 +154,8 @@ class BlankPage(unittest.TestCase):
         L = [{"words": [w("TotalRecQty", 20, 300)]}, {"words": [w("Product", 448), w("Name", 500), w("Units", 650), w("Qty", 775), w("JobSize", 860)]}]
         self.assertEqual(X.qty_cell_point(L), (785, 463))
         self.assertIsNone(X.qty_cell_point(L[:1]))
+        M = [{"words": [w("Units", 650)]}, {"words": [w("Qty", 775, 437)]}, {"words": [w("JobSize", 860, 434)]}]   # split OCR lines
+        self.assertEqual(X.qty_cell_point(M), (785, 465))
 
     def test_reason(self):
         self.assertIn("Box_LabelQty", X.blank_reason("Sticker_Small"))

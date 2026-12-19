@@ -630,16 +630,19 @@ def line_one_point(lines):
 
 
 def qty_cell_point(lines):
-    """Pure, tested. OCR lines of the form -> a point inside line 1's Qty cell (under the grid header "Qty", the one
-    on the header line that also has "Units"), or None."""
-    for l in lines or []:
-        ws = l.get("words") or []
-        if not any(w["text"] == "Units" for w in ws):
+    """Pure, tested. OCR lines of the form -> a point inside line 1's Qty cell: under the grid header word "Qty"
+    that sits on the same height as the header word "JobSize" (or "Units"), whatever OCR line each is in. None if
+    not found."""
+    words = [w for l in lines or [] for w in (l.get("words") or [])]
+    marks = [w for w in words if w["text"] in ("JobSize", "Units")]
+    best = None
+    for w in words:
+        if w["text"] != "Qty":
             continue
-        for wd in ws:
-            if wd["text"] == "Qty":
-                return (wd["x"] + wd["w"] / 2, wd["y"] + wd["h"] + 16)
-    return None
+        if any(abs(w["y"] - m["y"]) <= 12 for m in marks):
+            best = w
+            break
+    return (best["x"] + best["w"] / 2, best["y"] + best["h"] + 16) if best else None
 
 
 def walk_direction(doc, target):
