@@ -119,7 +119,11 @@
       onStep("Laying out the labels for " + sheetText() + " stickers\u2026");
       var pr = await printPdfEx(res.labelUrl, job.docNo, onStep);
       var took = speedEnd(!pr.error && pr.labels > 0, pr.error);
-      if (pr.labels === 0) return { ok: false, error: 'PACT made an empty label for layout "' + job.labelLayout + '" (try another layout)' };
+      // "Small Label" / "Sticker_Small" print as many stickers as the voucher line's Box_LabelQty (PACT field dcNum17),
+      // not its Quantity; when nobody filled Box_LabelQty, PACT makes a blank page (2026-12-19).
+      if (pr.labels === 0) return { ok: false, error: /small/i.test(job.labelLayout || "")
+        ? 'PACT made 0 stickers: layout "' + job.labelLayout + '" prints the number in Box_LabelQty on the voucher line, and it is empty or 0 on ' + job.docNo + '. Fill Box_LabelQty in PACT, or use FG Label.'
+        : 'PACT made an empty label for layout "' + job.labelLayout + '" (try another layout)' };
       if (pr.error) return { ok: false, error: pr.error };
       if (noPrint()) return { ok: false, error: "speed test, nothing printed (" + pr.labels + " stickers): " + took };
       return { ok: true, labels: pr.labels, via: pr.via };
