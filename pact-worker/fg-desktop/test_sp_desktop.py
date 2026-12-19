@@ -462,7 +462,7 @@ class JobTest(unittest.TestCase):
     """A test on the PACT job itself (no challan): the ref, the row it walks, what is read from the draft."""
 
     def test_ref(self):
-        self.assertEqual(S.job_test(JOB_REF), {"job_code": "A003770", "batch": 1, "qty": 1, "line": True, "fill": False, "save_add": False, "watched_post": False, "redo_check": False})
+        self.assertEqual(S.job_test(JOB_REF), {"job_code": "A003770", "batch": 1, "qty": 1, "line": True, "fill": False, "save_add": False, "watched_post": False, "redo_check": False, "keep_warehouse": False})
         self.assertEqual(S.job_test("DASH-SP-93003770010001")["fill"], True)      # step 3: draft filled, no save
         self.assertTrue(S.job_test("DASH-SP-95003969010002")["watched_post"])       # Aloo Sabji, owner 2026-12-18
         self.assertEqual(S._words("Created by AI - TOMATO CONCASSE 07-12-2026")[:2], ["TOMATO", "CONCASSE"])
@@ -1513,6 +1513,28 @@ class DecantingStock(unittest.TestCase):
         self.assertIn("no stock found", S.decanting_reason(S.decanting_stock([], "A", "B"), None, "B", None))
         self.assertAlmostEqual(S.sync_age_s("2026-12-19T07:00:00+00:00", 1797663600 + 600), S.sync_age_s("2026-12-19T07:00:00+00:00", 1797663600) + 600)
         self.assertIsNone(S.sync_age_s("not a date", 0))
+
+
+
+class KeepPactWarehouse(unittest.TestCase):
+    def test_steps_7_and_8_are_3_and_5_with_the_warehouse_left(self):
+        t7, t8 = S.job_test("DASH-SP-97003969010002"), S.job_test("DASH-SP-98003969010002")
+        self.assertTrue(t7["fill"] and t7["line"] and t7["keep_warehouse"] and not t7["watched_post"])
+        self.assertTrue(t8["fill"] and t8["watched_post"] and t8["keep_warehouse"])
+        self.assertFalse(S.job_test("DASH-SP-93003969010002")["keep_warehouse"])
+        self.assertFalse(S.job_test("DASH-SP-95003969010002")["keep_warehouse"])
+        with self.assertRaises(S.Stop):   # a watched save stays on the two named jobs, at most 2 cartons
+            S.job_test("DASH-SP-98001234010002")
+        with self.assertRaises(S.Stop):
+            S.job_test("DASH-SP-98003969010003")
+        self.assertIsNone(S.job_test("DASH-SP-99003969010002"))
+        row = S.job_test_row("DASH-SP-98003969010002", t8, [{"job_code": "A003969", "name": "X 15-12-2026", "production_date": "2026-12-15"}])
+        self.assertTrue(row["keep_warehouse"] and row["watched_post"])
+
+    def test_fill_note_says_the_warehouse_was_left(self):
+        n = S.fill_note({"cells": {}, "warehouse": {"ok": True, "kept": True, "shown": "B2B Cold Room 2"}})
+        self.assertIn("left as PACT has it (cell shows 'B2B Cold Room 2')", n)
+        self.assertIn("Ante set", S.fill_note({"cells": {}, "warehouse": {"ok": True, "picked": "Ante", "shown": "Ante cold"}}))
 
 
 if __name__ == "__main__":

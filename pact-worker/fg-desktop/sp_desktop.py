@@ -192,7 +192,7 @@ def report_path(ref, stamp):
 
 
 # ---------------------------------------------------------------- job test (no challan): pure helpers (tested)
-JOB_TEST_RE = re.compile(r"^DASH-SP-9([123456])(\d{6})(\d{2})(\d{4})$")
+JOB_TEST_RE = re.compile(r"^DASH-SP-9([1-8])(\d{6})(\d{2})(\d{4})$")   # 7 / 8 (2026-12-19): as 3 / 5, the Warehouse left as PACT fills it (staff way)
 JOB_CACHE = "pact_jobs_cache"
 SSP_FORM = "ssp"   # the only screen a job test's step 2 (line into a draft) runs on
 
@@ -206,12 +206,12 @@ def job_test(ref):
     batch, qty = int(m.group(3)), int(m.group(4))
     if not (1 <= batch <= 99 and 1 <= qty <= 9999):
         raise Stop("job test ref %r: bad batch or quantity; nothing done" % ref)
-    if m.group(1) in "45" and not (m.group(2) in WATCHED_JOBS and qty <= 2):
-        raise Stop("job test step 4/5 (watched save) is allowed only on job %s with at most 2 cartons "
+    if m.group(1) in "458" and not (m.group(2) in WATCHED_JOBS and qty <= 2):
+        raise Stop("job test step 4/5/8 (watched save) is allowed only on job %s with at most 2 cartons "
                    "(owner 2026-12-16 / 12-18); nothing done" % " or ".join("A" + j for j in sorted(WATCHED_JOBS)))
-    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) in "23456",
-            "fill": m.group(1) in "3456", "save_add": m.group(1) == "4", "watched_post": m.group(1) == "5",
-            "redo_check": m.group(1) == "6"}
+    return {"job_code": "A" + m.group(2), "batch": batch, "qty": qty, "line": m.group(1) in "2345678",
+            "fill": m.group(1) in "345678", "save_add": m.group(1) == "4", "watched_post": m.group(1) in "58",
+            "redo_check": m.group(1) == "6", "keep_warehouse": m.group(1) in "78"}
 
 
 def job_test_ref(job_code, batch, qty, line=True, fill=False):
@@ -235,7 +235,7 @@ def job_test_row(ref, t, cache_rows):
             "qty": t["qty"], "production_date": str(rows[0].get("production_date") or ""), "job_test": True,
             "challan_date": t.get("challan_date") or "", "fill": bool(t.get("fill")),
             "save_add": bool(t.get("save_add")), "watched_post": bool(t.get("watched_post")),
-            "redo_check": bool(t.get("redo_check"))}
+            "redo_check": bool(t.get("redo_check")), "keep_warehouse": bool(t.get("keep_warehouse"))}
 
 
 def _one_line(s):
@@ -834,7 +834,8 @@ def fill_note(fill):
     if ba:
         parts.append("Batch Allocation %s" % ba)
     wh = fill.get("warehouse") or {}
-    parts.append("Warehouse %s" % (("%s set (cell shows %r)" % (wh.get("picked"), wh.get("shown"))) if wh.get("ok")
+    parts.append("Warehouse %s" % (("left as PACT has it (cell shows %r)" % wh.get("shown")) if wh.get("ok") and wh.get("kept")
+                                   else ("%s set (cell shows %r)" % (wh.get("picked"), wh.get("shown"))) if wh.get("ok")
                                    else "NOT set (%s; list read %s)" % (wh.get("why") or "cell read differs", wh.get("list"))))
     return "; ".join(parts)
 
@@ -1642,6 +1643,14 @@ def set_warehouse(w, FD, D, row, out_dir, log):
         log("Warehouse column not found on the screen: left as PACT has it")
         return {"ok": False, "why": "column not found"}
     x, y = int(at[1]), int(at[2])
+    if row.get("keep_warehouse"):
+        # 2026-12-19: staff leave the Warehouse PACT fills (SSP 4535: B2B Cold Room 2) and Post saves at once; both
+        # watched runs with "Ante cold room" typed here ended in PACT's Packing Material Consumptions window
+        # ("Batch Number not defined at row 1"). Job-test steps 7 / 8: the cell is only read, never touched.
+        strip = " ".join(l["text"] for l in D.ocr(x - 90, y - 12, x + 90, y + 12, scale=3)).strip()
+        log("Warehouse left as PACT has it: cell shows %r" % strip)
+        return {"ok": bool(re.search(r"[A-Za-z]{3}", strip)), "kept": True, "picked": None, "shown": strip,
+                "why": "" if strip else "PACT shows no Warehouse on the line"}
     D.click(x, y); FD.nap(0.4)
     D.keys("%{DOWN}"); FD.nap(1.0)
     box = (x - 250, y + 8, x + 650, y + 420)
@@ -2515,10 +2524,9 @@ def prepare_lot(js, row, res, log):
     d = decanting_stock(snap[0].get("data") or [], hit.get("product_code"), row["inside_lot"])
     why = decanting_reason(d, hit.get("product_name"), row["inside_lot"], snap[0].get("synced_at"))
     res["decanting"] = dict(d, reason=why)
-    log("inside packs in %s: %s%s" % (PM_WAREHOUSE, d["qty"], "" if not why else " -> " + why))
-    age = sync_age_s(snap[0].get("synced_at"), time.time())
-    if why and row.get("really") and age is not None and age <= DECANT_FRESH_S:
-        raise Stop("%s; nothing done in PACT, nothing saved" % why)
+    # information only since 2026-12-19 evening: staff's SSP 4535 posted with nothing in De-Canting Area (PACT took the
+    # packs from Ante cold room by itself); the two failed runs had the line's Warehouse changed, see set_warehouse
+    log("inside packs in %s: %s (information only)" % (PM_WAREHOUSE, d["qty"]))
 
 
 def claim_row(js, row):
@@ -2587,16 +2595,10 @@ def test_main(ref):
         res.update(getattr(e, "res", {}) or {})
         res["error"] = str(e)
         res["note"] = str(e)
-        hint = (res.get("decanting") or {}).get("reason")
-        if hint and hint not in res["note"]:   # the likely cause when PACT stopped after Post (old stock read: not stopped before)
-            res["note"] = "%s | likely cause: %s" % (res["note"], hint)
         log("stopped: %s" % e)
     except Exception:
         res["error"] = traceback.format_exc().strip().splitlines()[-1]
         log(traceback.format_exc())
-    hint = (res.get("decanting") or {}).get("reason")
-    if hint and not res.get("error") and res.get("note") and hint not in res["note"]:
-        res["note"] = "%s | BEFORE A REAL POST: %s" % (res["note"], hint)   # a no-save test says it too
     if res.get("left_open"):   # a job test that could not close what it opened says so first
         res["ok"] = False
         res["note"] = "NOT CLEAN: %s. %s" % (res["left_open"], res.get("note") or res.get("error") or "")
