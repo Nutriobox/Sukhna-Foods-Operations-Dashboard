@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
+    "mupdf": "^1.28.6",
     "next": "^14.2.35",
     "pdf-lib": "^1.17.1",
     "qrcode": "^1.5.4",
@@ -21,10 +22,10 @@
   },
   "devDependencies": {
     "@types/node": "20.14.10",
+    "@types/qrcode": "^1.5.5",
     "@types/react": "18.3.3",
     "@types/react-dom": "18.3.0",
     "playwright": "1.49.1",
-    "typescript": "5.5.4",
-    "@types/qrcode": "^1.5.5"
+    "typescript": "5.5.4"
   }
 }
