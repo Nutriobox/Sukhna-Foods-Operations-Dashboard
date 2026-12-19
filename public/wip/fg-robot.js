@@ -15,6 +15,12 @@
       + '#fgRobotBar button{font:inherit;font-size:11.5px;font-weight:800;border:1px solid #cfd8d1;background:#fff;color:#075c2c;border-radius:7px;padding:3px 10px;cursor:pointer}'
       + '#fgRobotBar button.main{background:#075c2c;border-color:#075c2c;color:#fff}#fgRobotBar button:disabled{opacity:.5;cursor:default}'
       + '#fgRobotBar .line{flex-basis:100%;font-size:11.5px}'
+      // WIP / FG (owner 2026-12-19 "this section shift at right"): on a wide screen the section sits on the empty
+      // right side of the page header; on a narrow one it stays on top, full width
+      + '#fgRobotBar.rbside{gap:6px 9px}#fgRobotBar.rbside .btns{display:contents}#fgRobotBar.rbside button{flex:0 0 auto;overflow:visible}#fgRobotBar.rbside .br{flex-basis:100%;height:0}'
+      + '@media (min-width:1250px){#fgRobotBar.rbside{float:right;width:calc(100% - 680px);max-width:880px;box-sizing:border-box;margin:0 0 12px 20px}}'
+      // hidden: only the Robot button, at the right of the page's first line
+      + '#fgRobotBar.rbslim{float:right;padding:0;margin:-3px 0 4px 12px;border:0;background:none}#fgRobotBar.rbslim button.stop{background:#fef2f2;border-color:#dc2626;color:#b91c1c}'
       + '@media print{#fgRobotBar{display:none!important}}';
     document.head.appendChild(s);
   }
@@ -37,6 +43,35 @@
   }
   function onFg(){ var m = mod(); return m ? document.getElementById(m === 'mr' ? 'view-matreturn' : 'view-wip') : null; }
 
+  /* One button (owner 2026-12-19: "hide it all, or give one button if i click the button then show other wise hide").
+     WIP and FG: the section is hidden for everyone; a small Robot button at the top right opens it, Hide closes it,
+     and a page that is opened again starts hidden. The status is still read every 15 s: when something stops
+     posting, the button turns red and says why. Posting and printing never used this section. */
+  var open = {};
+  function canHide(){ return mod() === 'wip' || mod() === 'fg'; }
+  function isHidden(){ return canHide() && !open[mod()]; }
+  window.fgRobotHide = function(on){
+    if (!canHide()) return;
+    open[mod()] = !on; paint();
+    var b = document.getElementById('fgRobotToggle'); if (b) b.focus();
+  };
+  // What stops posting, or ''. While the office PC robot posts WIP, the AWS robot being off is not a problem.
+  function trouble(d){
+    if (!d) return '';
+    if (!d.ok) return 'status not available';
+    var st = d.status || {};
+    if (mod() === 'wip'){
+      if (d.poster === 'office') return '';
+      if (d.poster !== 'aws') return 'WIP switch not readable: nobody posts';
+    }
+    return !d.online ? 'Offline' : !st.armed ? 'posting paused (arm file off)' : !st.pact_open ? 'PACT is not open on the box' : '';
+  }
+  function slim(d){
+    var why = trouble(d);
+    return '<button type="button" id="fgRobotToggle" class="' + (why ? 'stop' : '') + '" aria-expanded="false" onclick="fgRobotHide(false)" title="Show the robot: status, restart, update">'
+      + '<span class="dot" style="background:' + (!d ? '#9ca3af' : why ? '#dc2626' : '#16a34a') + '"></span>Robot' + (why ? ': ' + esc(why) : '') + '</button>';
+  }
+
   function bar(){
     var el = document.getElementById(BAR_ID);
     if (!el){
@@ -54,16 +89,23 @@
     var d = last && last.module === mod() ? last : null;
     // WIP: the office PC robot posts until the AWS one is installed; no bar before its first heartbeat
     if (mod() === 'wip' && !(d && d.ok && d.status)){ el.style.display = 'none'; return; }
+    el.className = isHidden() ? 'rbslim' : canHide() ? 'rbside' : '';
+    if (isHidden()){ el.innerHTML = slim(d); return; }
     if (!d){ el.innerHTML = '<span class="mut">' + NAMES[mod()] + ': checking…</span>'; return; }
     if (!d.ok){ el.innerHTML = '<span class="mut">' + NAMES[mod()] + ' status not available (' + esc(d.error || 'error') + ').</span>'; return; }
     var st = d.status || {}, v = st.version || {}, lt = st.latest || {}, lc = st.last_command || null, cmd = d.command || null;
     var online = !!d.online;
+    // WIP / FG: dates are tooltips (hover), so the section fits on the right side
+    var side = canHide(), tip = function(t){ return t ? ' title="' + esc(t) + '"' : ''; };
     var parts = [];
     parts.push('<span><span class="dot" style="background:' + (online ? '#16a34a' : '#dc2626') + '"></span><b>' + NAMES[mod()] + ' (AWS Lightsail): ' + (online ? 'Online' : 'Offline') + '</b></span>');
-    parts.push('<span class="mut">last seen ' + (st.last_seen ? esc(ago(st.last_seen)) + ' (' + esc(when(st.last_seen)) + ')' : 'never') + '</span>');
+    if (side) parts.push('<span class="mut"' + tip(when(st.last_seen)) + '>last seen ' + (st.last_seen ? esc(ago(st.last_seen)) : 'never') + '</span>');
+    else parts.push('<span class="mut">last seen ' + (st.last_seen ? esc(ago(st.last_seen)) + ' (' + esc(when(st.last_seen)) + ')' : 'never') + '</span>');
     var ver = v.sha ? short(v.sha) : 'not installed by Update yet';
-    parts.push('<span>version <b>' + esc(ver) + '</b>' + (v.installed_at ? ' <span class="mut">installed ' + esc(when(v.installed_at)) + '</span>' : '') + '</span>');
-    if (lt.sha && v.sha !== lt.sha) parts.push('<span class="warn">update available: ' + esc(short(lt.sha)) + (lt.date ? ' (' + esc(when(lt.date)) + ')' : '') + '</span>');
+    if (side) parts.push('<span' + tip(v.installed_at ? 'installed ' + when(v.installed_at) : '') + '>version <b>' + esc(ver) + '</b></span>');
+    else parts.push('<span>version <b>' + esc(ver) + '</b>' + (v.installed_at ? ' <span class="mut">installed ' + esc(when(v.installed_at)) + '</span>' : '') + '</span>');
+    if (side && lt.sha && v.sha !== lt.sha) parts.push('<span class="warn"' + tip(when(lt.date)) + '>update available: ' + esc(short(lt.sha)) + '</span>');
+    else if (lt.sha && v.sha !== lt.sha) parts.push('<span class="warn">update available: ' + esc(short(lt.sha)) + (lt.date ? ' (' + esc(when(lt.date)) + ')' : '') + '</span>');
     else if (lt.sha) parts.push('<span class="good">up to date</span>');
     if (online){
       parts.push(st.armed ? '<span class="good">posting ON</span>' : '<span class="warn">posting paused (arm file off)</span>');
@@ -79,16 +121,19 @@
       parts.push(po === 'aws' ? '<span class="good">WIP posted by: <b>AWS robot</b></span>'
         : po === 'office' ? '<span class="warn">WIP posted by: <b>office PC robot</b> (AWS robot does not post)</span>'
         : '<span class="bad">WIP switch not readable: nobody posts</span>');
+      parts.push('<i class="br"></i>');
       if (po === 'aws' || po === 'office')
         parts.push('<span class="btns"><button type="button"' + dis + ' onclick="wipHandover(\'' + (po === 'aws' ? 'office' : 'aws') + '\')" title="Choose which robot posts WIP challans. Only that robot takes challans; one being posted is finished first.">'
           + (po === 'aws' ? 'Hand WIP to office PC robot' : 'Hand WIP to AWS robot') + '</button></span>');
     }
+    if (mod() === 'fg') parts.push('<i class="br"></i>');
     parts.push('<span class="btns">'
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'restart\')" title="Stop and start the robot\'s watcher on the box (between challans)">Restart robot</button>'
       + '<button type="button" class="main"' + dis + ' onclick="fgRobotCmd(\'update\')" title="Robot downloads the latest robot code from GitHub, checks it with its tests, installs it and restarts. If any check fails it keeps the old code.">Update robot</button>'
       + (mod() === 'wip' || mod() === 'sp' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'dry\')" title="Robot walks one challan in PACT and stops before Save &amp; Add / Post. Nothing is claimed, typed into a saved voucher or posted.">Test run (no save)</button>' : '')
       + (mod() !== 'fg' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'explore\')" title="Robot opens this module\'s PACT screen, records every field and button with screenshots, and closes it without saving">Explore PACT (read-only)</button>' : '')
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'rollback\')" title="Put back the robot code from before the last Update, then restart">Roll back</button>'
+      + (canHide() ? '<button type="button" id="fgRobotToggle" aria-expanded="true" onclick="fgRobotHide(true)" title="Hide this section. The robot keeps working; the Robot button turns red if posting stops.">Hide</button>' : '')
       + '</span>');
     var lines = [];
     if (cmd && cmd.id && (!lc || lc.id !== cmd.id))
