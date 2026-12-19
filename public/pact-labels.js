@@ -455,10 +455,12 @@
     if (!d || !d.ok) return d && d.error === "screen_not_paired" ? { labels: -1, via: "bridge", error: "the screen chosen for labels is no longer paired (Roll settings)" } : null;
     if (!d.labels) return { labels: 0, via: "bridge" };
     if (d.dry) return { labels: d.labels, via: "bridge", device: name, error: "" };
-    var t0 = Date.now(), left = (d.ids || []).slice();
+    // Wait only for the first part to print (proves the printer works); the rest keep printing on the screen's
+    // app while this screen is free again (owner 2026-12-19: 558 stickers take minutes on the printer itself).
+    var t0 = Date.now(), left = (d.ids || []).slice(0, 1);
     while (left.length && Date.now() - t0 < 120000) {
       await sleep(1000);
-      if (onStep) onStep("Printing " + d.labels + " stickers on " + name + "\u2026");
+      if (onStep) onStep("Starting to print " + d.labels + " stickers on " + name + "\u2026");
       for (var q = left.length - 1; q >= 0; q--) {
         var st = null; try { st = await (await fetch("/api/si-print?req=" + left[q], { cache: "no-store" })).json(); } catch (e) { continue; }
         if (st && st.status === "printed") left.splice(q, 1);
