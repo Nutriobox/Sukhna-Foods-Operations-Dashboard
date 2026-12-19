@@ -2034,18 +2034,16 @@ def pmc_var_column(words):
 
 def pmc_ready(rows, col=None):
     """Pure, tested. The consumption window's rows -> the reason NOT to press Ok, else None. rows = [(product code,
-    VarQty or None)] by code (FG's reader), col = the VarQty column top to bottom (pmc_var_column). Ok only when the
-    column shows a number for every row read (at least two: the inside pack and one packing material) and none is
-    below zero: VarQty < 0 = PACT has no stock of it in this warehouse and gives no batch ("Batch Number not defined
-    at row 1", three times on 19 Dec with De-Canting Area)."""
-    col = list(col or [])
+    VarQty or None)] by code (FG's reader), col = every VarQty number read in the column. Only a number READ below
+    zero stops (PACT has no stock of that row in this warehouse and gives it no batch: "Batch Number not defined at
+    row 1", three times on 19 Dec with De-Canting Area). A number the screen reader missed does not stop: PACT checks
+    stock itself at Ok, and on 19 Dec two runs were cancelled with all four rows in stock on the screen."""
     bad = [c for c, v in rows or () if v is not None and v < 0]
     if bad:
         return "no stock in %s for %s" % (PMC_WAREHOUSE, ", ".join(bad))
-    if any(v < 0 for v in col):
-        return "no stock in %s for row %s of the consumption window" % (PMC_WAREHOUSE, ", ".join(str(i + 1) for i, v in enumerate(col) if v < 0))
-    if len(col) < max(2, len(rows or ())):
-        return "the consumption window's rows were not all read (VarQty column %s, rows by code %s)" % (col, [c for c, _ in rows or ()])
+    neg = [v for v in col or () if v is not None and v < 0]
+    if neg:
+        return "a VarQty below zero (%s) in the consumption window: no stock in %s" % (", ".join("%g" % v for v in neg), PMC_WAREHOUSE)
     return None
 
 
@@ -2115,8 +2113,16 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
         Rn = pk.rectangle()
         words = [wd for l in D.ocr_rect(Rn) for wd in l["words"]]
         rows, col = FD.packing_var_rows(words), pmc_var_column(words)
+        hdr = [wd for wd in words if re.fullmatch(r"Var\s*Qty", wd["text"].strip(), re.I)]
+        if len(hdr) == 1:   # the column once more, zoomed, with FG's tolerant number reader (a number split in two is joined)
+            h = hdr[0]
+            try:
+                band = D.ocr(int(h["x"] - 80), int(h["y"] + h["h"] + 2), int(h["x"] + h["w"] + 14), int(Rn.bottom - 4), scale=3)
+                col = col + [n for l in band for n in [FD.var_num(wd["text"]) for wd in FD.join_close(l["words"])] if n is not None]
+            except Exception as e:
+                log("consumption window: zoomed VarQty read failed (%r)" % (e,))
         D.shot(os.path.join(out_dir, "11b-consumption-%s.jpg" % when), Rn)
-        log("consumption window %s: Warehouse shows %r, VarQty by code %s, column %s" % (when, shown.strip()[:60], rows, col))
+        log("consumption window %s: Warehouse shows %r, VarQty by code %s, column reads %s" % (when, shown.strip()[:60], rows, col))
         if not warehouse_shows(shown, PMC_WAREHOUSE):
             return "the consumption window's Warehouse shows %r, not %s" % (shown.strip()[:60], PMC_WAREHOUSE)
         return pmc_ready(rows, col)
@@ -2145,6 +2151,33 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
         FD.set_batch_allocation = real_set
 
 
+def pmc_refused_cleanup(w, FD, D, err, log):
+    """After a real Post that ended without a voucher number: when the carton form is still a Draft and PACT's
+    consumption window is still open, PACT did not take the consumption (it closes that window when it does). Then:
+    Cancel, the draft closed unsaved -> the reason to report ("NOT posted ..."), else None (nothing touched)."""
+    if '"badge": "Draft"' not in str(err):
+        return None
+    ds = D.dialogs(w)
+    if not ds:
+        return None
+    R = ds[-1].rectangle()
+    lines = D.ocr_rect(R)
+    text = " | ".join(l["text"] for l in lines)
+    if not re.search(r"Packing\s*Material\s*Consumptions", text, re.I):
+        return None
+    top = R.top + (R.bottom - R.top) * 0.25
+    cs = [wd for l in lines for wd in l["words"] if wd["text"].strip().lower() == "cancel" and wd["y"] < top]
+    if len(cs) != 1:
+        return None
+    FD.press(cs[0]["x"] + cs[0]["w"] / 2, cs[0]["y"] - 12, label="Cancel"); FD.nap(2.0)
+    if D.dialogs(w):
+        return None
+    FD.close_fg_tabs(w)
+    PMC_CANCELLED.append("refused after Ok")
+    log("PACT kept its consumption window open after Ok (not accepted): Cancel pressed, draft closed without saving")
+    return "NOT posted: PACT did not accept the consumption window (%s); Cancel pressed, draft closed, nothing saved" % text[:160]
+
+
 def post_step(w, FD, D, row, out_dir, log, tick):
     """Narration "Entered by AI - <ref>" (as FG / WIP), then Post. A no-save run only finds the Post
     button (nothing pressed); an armed run presses it once (FG's post_receipt: a confirm gets Yes once,
@@ -2168,6 +2201,13 @@ def post_step(w, FD, D, row, out_dir, log, tick):
             FD.packing_ok = orig
     except Exception as e:
         if row.get("really"):
+            why = None
+            try:
+                why = pmc_refused_cleanup(w, FD, D, e, log)
+            except Exception as e2:
+                log("clean-up after the refused Post failed: %r" % (e2,))
+            if why:
+                raise FD.NotPosted(why)
             raise
         out["post"] = "Post button not found: %s" % e
         log("no-save: %s" % out["post"])

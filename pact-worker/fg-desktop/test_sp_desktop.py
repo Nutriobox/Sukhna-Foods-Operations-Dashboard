@@ -1547,16 +1547,14 @@ class ConsumptionWindow(unittest.TestCase):
         self.assertIsNone(S.pmc_label([{"text": "Warehouse *", "x": 1, "y": 400, "h": 12}], 0, 480))            # not in the header
         self.assertIsNone(S.pmc_label([{"text": "Ante cold room warehouse", "x": 1, "y": 10, "h": 12}], 0, 480))
 
-    def test_ok_only_when_every_row_has_stock(self):
-        rm = [("RM0270", 1456.0), ("RM0443", 5557.0), ("RM0135", 424.75)]
-        # 19 Dec 18:30: row 1 (the pack, code cell in focus) not read by code; the column shows all four with stock
-        self.assertIsNone(S.pmc_ready(rm, [1193120.0, 1456.0, 5557.0, 424.75]))
-        self.assertIsNone(S.pmc_ready([("FG0618", 1193120.0)] + rm, [1193120.0, 1456.0, 5557.0, 424.75]))
+    def test_only_a_number_read_below_zero_stops(self):
+        rm = [("RM0270", 1396.0), ("RM0443", 5527.0), ("RM0135", 423.25)]
+        self.assertIsNone(S.pmc_ready(rm, [1193120.0, 1396.0, 5527.0, 423.25]))
+        self.assertIsNone(S.pmc_ready(rm, [1396.0, 5527.0]))          # 19 Dec 19:02: row 1 not read, all four in stock on screen
+        self.assertIsNone(S.pmc_ready([], []))                        # nothing read: PACT checks stock itself at Ok
         self.assertIn("FG0618", S.pmc_ready([("FG0618", -16000.0), ("RM0270", 26474.96)], [-16000.0, 26474.96]))   # De-Canting Area
-        self.assertIn("row 1", S.pmc_ready(rm, [-16000.0, 1456.0, 5557.0, 424.75]))
-        self.assertIn("not all read", S.pmc_ready(rm, [1456.0, 5557.0]))      # fewer numbers than rows: never Ok
-        self.assertIn("not all read", S.pmc_ready([], [5.0]))
-        self.assertIn("not all read", S.pmc_ready(rm, []))
+        self.assertIn("-16000", S.pmc_ready(rm, [-16000.0, 1396.0, 5527.0, 423.25, None]))
+        self.assertIn("RM0443", S.pmc_ready([("FG0618", 5.0), ("RM0443", -2.0)]))
 
     def test_var_column_is_read_without_the_codes(self):
         w = lambda t, x, y, wd=60: {"text": t, "x": x, "y": y, "w": wd, "h": 10}
