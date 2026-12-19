@@ -134,11 +134,14 @@ async function login(w: Window, onStep: (s: string) => void) {
     const since = Date.now() - t0;
     if (st && st.ready && !st.login) { if (asked && (w as any).__isPanel) (w as any).__panelHide(); await sleep(1200); return; }
     if (st && st.login && since > 2000) {
-      if (st.filled && pressed < 3 && Date.now() - lastPress > 6000 && !asked) {
+      // In the screens' panel, PACT's own page presses Log in (see /PACTALLUSUREWEB/index.html); pressing here too
+      // raced it and PACT answered 500 (2026-12-19). Wait for it, then ask a person if still on the login.
+      if ((w as any).__isPanel && since < 60000) { /* PACT's page is logging in */ }
+      else if (st.filled && !(w as any).__isPanel && pressed < 3 && Date.now() - lastPress > 6000 && !asked) {
         pressed++; lastPress = Date.now();
         onStep("Logging in to PACT…");
         try { const b = [...w.document.querySelectorAll("button")].find((x) => /^\s*log\s*in\s*$/i.test(x.innerText || "") && vis(x)); if (b) b.click(); } catch { /* retry */ }
-      } else if (!st.filled || pressed >= 3) {
+      } else if (!st.filled || pressed >= 3 || (w as any).__isPanel) {
         if (!asked && (w as any).__isPanel) (w as any).__panelShow("Log in to PACT (tick Remember me). It continues by itself.");
         asked = true;
         onStep("Log in to PACT in the window that opened (tick Remember me). It continues by itself.");
