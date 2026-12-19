@@ -618,6 +618,19 @@ def explore_shortcut():
         return False
 
 
+def explore_key():
+    """Owner 2026-12-19 "I need to print from Ctrl Shift N": the letter of the Ctrl+Shift shortcut to try in a look
+    run, explore-target.json {"key": "n"}; one letter only, default l."""
+    try:
+        import jobs_sync as js
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/explore-target.json" % (js.SB_URL, BUCKET),
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+        k = str(json.loads(urllib.request.urlopen(req, timeout=20).read()).get("key") or "l").strip().lower()
+        return k if re.fullmatch(r"[a-z]", k) else "l"
+    except Exception:
+        return "l"
+
+
 def line_one_point(lines):
     """Pure, tested. OCR lines of the form -> a point inside line 1's Product Name cell (just under that column
     header), or None."""
@@ -768,8 +781,9 @@ def barcode_look(w, D, out_dir, log):
             pt = None
         if pt:
             D.click(*pt); time.sleep(1.0)
-        log("%s, then Ctrl+Shift+L on %s (%s); look only" % ("clicked at %d,%d (%s)" % (pt[0], pt[1], shortcut) if pt else "no click", doc, badge))
-        D.keys("^+l")
+        key = explore_key()
+        log("%s, then Ctrl+Shift+%s on %s (%s); look only" % ("clicked at %d,%d (%s)" % (pt[0], pt[1], shortcut) if pt else "no click", key.upper(), doc, badge))
+        D.keys("^+" + key)
         if shortcut == "qty_close":
             # owner 2026-12-19: "you need to close Generate Batch No then you see qty"
             time.sleep(4)
@@ -785,8 +799,8 @@ def barcode_look(w, D, out_dir, log):
                         shut = True
                     break
             if shut and not D.dialogs(w) and not [h for h in _top_windows() if h not in before]:
-                log("nothing open after closing it: Ctrl+Shift+L pressed again")
-                D.keys("^+l")
+                log("nothing open after closing it: Ctrl+Shift+%s pressed again" % key.upper())
+                D.keys("^+" + key)
     else:
         r = bc.rectangle()
         log("pressing Barcode on %s (%s)" % (doc, badge))
