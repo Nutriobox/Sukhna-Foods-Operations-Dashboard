@@ -8,8 +8,9 @@
  *        and, when the switch is on, queues them (status pending). Switch off = save only.
  *        entries[].stickers (owner 2026-12-11) = the "Stickers" box, kept in fg_print_jobs for the
  *        print after the post (empty = the challan qty); see /api/fg-print.
- *        entries[].small_stickers (owner 2026-12-17) = how many packs get PACT's small sticker (Sticker_Small);
- *        the rest get the big FG Label. Whole number, at most the qty; kept in fg_print_jobs (robot, Retry, Reprint).
+ *        entries[].small_stickers (owner 2026-12-17, size only since 2026-12-19) = how many packs print on the
+ *        50 x 50 mm roll; the rest 100 x 100 mm. Whole number, at most the qty; kept in fg_print_jobs.
+ *        entries[].sticker_layout (owner 2026-12-19) = PACT's Print Layout the robot picks; empty = FG Label.
  *   POST { action:"retry", entry_id }      -> failed (or never queued) challan back to pending
  *   POST { action:"update", entry_id, qty } -> new qty while the challan is not yet in PACT.
  *        Once PACT has it (done) the qty is changed in PACT by hand (409 "posted"): the FG robot
@@ -17,7 +18,7 @@
  *   GET  ?date=YYYY-MM-DD -> { ok, enabled, items: { <entry_id>: { status, pact_doc, note, qty, attempts } } }
  * Nothing here touches PACT.
  */
-import { smallOf } from "@/lib/fg-print";
+import { layoutOf, smallOf } from "@/lib/fg-print";
 import { deviceIdOf } from "@/lib/print-devices";
 import {
   ENTRIES, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, fgQueueOn, fgRefFor,
@@ -59,7 +60,7 @@ export async function POST(req: Request) {
 
   const date = typeof body?.date === "string" ? body.date : "";
   if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
-  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { stickers?: unknown; small_stickers?: unknown; device_id?: unknown })[]) : [];
+  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { stickers?: unknown; small_stickers?: unknown; device_id?: unknown; sticker_layout?: unknown })[]) : [];
   const rows = toRows(date, "fg", raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
   const stickers = raw.map((e) => stickersOf(e.stickers));
@@ -69,10 +70,13 @@ export async function POST(req: Request) {
   const devices = raw.map((e) => deviceIdOf(e.device_id));   // owner 2026-12-18: the app device that submitted it
   if (devices.includes("bad")) return json({ ok: false, error: "bad_entry" }, 400);
 
+  const layouts = raw.map((e) => layoutOf(e.sticker_layout));   // owner 2026-12-19: PACT sticker type
+  if (layouts.includes("bad")) return json({ ok: false, error: "bad_entry" }, 400);
+
   const saved = await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
   const queued = fgQueueOn() ? await queueFgEntries(saved) : false;
-  if (queued) await addFgPrintJobs(saved, stickers as (number | null)[], smalls as (number | null)[], devices as (string | null)[]);
+  if (queued) await addFgPrintJobs(saved, stickers as (number | null)[], smalls as (number | null)[], devices as (string | null)[], layouts as (string | null)[]);
   return json({
     ok: true, saved: true, count: saved.length, queued,
     items: saved.map((r) => ({ id: r.id, ref: fgRefFor(r.id), at: isoAt(r.client_at), qty: Number(r.qty), k: `${r.job_key}|${r.batch}` })),

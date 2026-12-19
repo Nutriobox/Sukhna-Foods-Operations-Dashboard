@@ -16,6 +16,15 @@
  *  (fg_print_jobs.small_stickers) so Retry and Reprint use it. Big + Small = the challan qty. */
 export const BIG_LAYOUT = "FG Label";
 export const SMALL_LAYOUT = "Sticker_Small";
+/** Owner 2026-12-19: sticker TYPE and SIZE are two choices. Type = PACT's Print Layout (Barcode > Print), picked by
+ *  the robot in PACT (fg_print_jobs.sticker_layout, null = FG Label). Size = the roll only: 100 x 100 mm, or
+ *  50 x 50 mm (small_stickers = the challan qty). The list is PACT's own, in PACT's order. */
+export const STICKER_TYPES = ["AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small"] as const;
+/** Pure, tested. Sticker type from the page -> null (FG Label, as before), PACT's layout name, or "bad". */
+export function layoutOf(v: unknown): string | null | "bad" {
+  if (v === null || v === undefined || v === "" || v === BIG_LAYOUT) return null;
+  return (STICKER_TYPES as readonly unknown[]).includes(v) ? (v as string) : "bad";
+}
 /** Pure, tested. Small count from the page -> null (none: all big), the count, or "bad" (not whole / over qty). */
 export function smallOf(v: unknown, qty: unknown): number | null | "bad" {
   if (v === null || v === undefined || v === "") return null;

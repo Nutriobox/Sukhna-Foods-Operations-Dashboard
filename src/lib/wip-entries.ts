@@ -132,16 +132,19 @@ export function stickersOf(v: unknown): number | null | "bad" {
 }
 
 export async function addFgPrintJobs(saved: (EntryRow & { id: number })[], stickers: (number | null)[],
-  smalls: (number | null)[] = [], devices: (string | null)[] = []): Promise<boolean> {
+  smalls: (number | null)[] = [], devices: (string | null)[] = [], layouts: (string | null)[] = []): Promise<boolean> {
   // FG only. small_stickers (owner 2026-12-17: big + small stickers per challan) is sent only when some were
   // typed, so the insert is exactly as before otherwise (and before sql/fg_print_jobs_small_stickers.sql).
   const withLayout = saved.some((r) => r.kind === "fg" && smalls[saved.indexOf(r)]);
   const withDevice = saved.some((r) => r.kind === "fg" && devices[saved.indexOf(r)]);
+  const withType = saved.some((r) => r.kind === "fg" && layouts[saved.indexOf(r)]);
   const rows = saved.filter((r) => r.kind === "fg").map((r) => ({
     entry_id: r.id, ref: fgRefFor(r.id), stickers: stickers[saved.indexOf(r)] ?? null, status: "pending",
     ...(withLayout ? { small_stickers: smalls[saved.indexOf(r)] ?? null } : {}),
     // owner 2026-12-18 (print devices): the device whose app page submitted it; only sent when there is one
     ...(withDevice ? { device_id: devices[saved.indexOf(r)] ?? null } : {}),
+    // owner 2026-12-19: PACT sticker type (Print Layout) chosen on the page; null = FG Label
+    ...(withType ? { sticker_layout: layouts[saved.indexOf(r)] ?? null } : {}),
   }));
   if (!rows.length) return true;
   const post = (body: unknown) => sb(`${FG_PRINT_JOBS}?on_conflict=entry_id`, {
@@ -149,10 +152,10 @@ export async function addFgPrintJobs(saved: (EntryRow & { id: number })[], stick
   });
   try {
     const res = await post(rows);
-    if (res.ok || !(withLayout || withDevice)) return res.ok;
+    if (res.ok || !(withLayout || withDevice || withType)) return res.ok;
     // Column not there yet: keep the print job (the default FG Label prints) rather than none, and say so on it.
-    const plain = rows.map((r) => { const c: Record<string, unknown> = { ...r }; delete c.small_stickers; delete c.device_id;
-      return { ...c, note: `small sticker count not saved (server said ${res.status}): all big stickers print` }; });
+    const plain = rows.map((r) => { const c: Record<string, unknown> = { ...r }; delete c.small_stickers; delete c.device_id; delete c.sticker_layout;
+      return { ...c, note: `sticker type / size not saved (server said ${res.status}): FG Label, 100 x 100 mm prints` }; });
     return (await post(plain)).ok;
   } catch {
     return false;

@@ -153,6 +153,16 @@ test("big / small stickers (owner 2026-12-17): small <= qty, whole numbers, empt
   assert.equal(P.smallOf(2, 2.5), "bad");                             // qty not whole: no per-pack stickers
 });
 
+test("sticker type = PACT's Print Layout list; FG Label / empty = as before (owner 2026-12-19)", () => {
+  assert.deepEqual([...P.STICKER_TYPES], ["AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small"]);
+  assert.equal(P.layoutOf(undefined), null);
+  assert.equal(P.layoutOf(""), null);
+  assert.equal(P.layoutOf("FG Label"), null);
+  for (const t of P.STICKER_TYPES) if (t !== "FG Label") assert.equal(P.layoutOf(t), t);
+  assert.equal(P.layoutOf("Other"), "bad");
+  assert.equal(P.layoutOf(3), "bad");
+});
+
 test("a saved receipt whose number is being confirmed is not 'entered by hand' (owner 2026-12-18)", () => {
   const d = P.buildPrintData(row({ pact_doc: null, note: "SAVED in PACT; receipt number to confirm: 26-27/8948-8949 (desktop robot)" }), null, null, S);
   assert.equal(d.posted, false);

@@ -1118,10 +1118,12 @@
         var chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
           + ' value="" oninput="wipJobInput(this)" placeholder="' + (editable ? '0' : '&mdash;') + '"' + (editable ? '' : ' disabled')
           + '>'
-          // FG (owner 2026-12-17): Big / Small sticker choice under the qty. Big = PACT FG Label (as before),
-          // Small = PACT Sticker_Small for every pack of this challan (saved as small_stickers = qty).
-          + (WK === 'fg' && editable ? '<div class="stk">Sticker <select class="jsmall" id="jsmall-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Big = PACT FG Label (4 x 4 roll). Small = PACT Sticker_Small (small roll).">'
-             + '<option value="big" selected>Big</option><option value="small">Small</option></select></div>' : '');
+          // FG (owner 2026-12-19): two choices under the qty. Type = PACT's Print Layout, picked by the robot in PACT
+          // (sticker_layout; FG Label = as before). Size = the roll only (50 x 50 saved as small_stickers = qty).
+          + (WK === 'fg' && editable ? '<div class="stk">Type <select class="jlay" id="jlay-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker type in PACT (Barcode > Print Layout)">'
+             + FG_TYPES.map(function(t){ return '<option value="' + t + '"' + (t === 'FG Label' ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></div>'
+             + '<div class="stk">Size <select class="jsmall" id="jsmall-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker roll size">'
+             + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>' : '');
           // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
           : !issued ? ['lock', !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
@@ -1559,6 +1561,8 @@
                    stickers: (x.stickers === null || x.stickers === undefined) ? null : Number(x.stickers),
                    // FG only (owner 2026-12-17): how many get the small sticker; WIP / SP send nothing new
                    small_stickers: kind === 'fg' && x.small ? Number(x.small) : undefined,
+                   // FG only (owner 2026-12-19): PACT sticker type; FG Label sends nothing extra
+                   sticker_layout: kind === 'fg' && x.layout ? String(x.layout) : undefined,
                    // FG only (owner 2026-12-18): the device whose app page submitted it gets the print
                    device_id: kind === 'fg' && fgDevice() ? fgDevice().id : undefined };
         }) }) })
@@ -1595,7 +1599,7 @@
           (local[k] || []).forEach(function(e){
             if (!e || e.synced === true || !(isFinite(Number(e.qty)) && Number(e.qty) > 0)) return;
             if (!e.at) e.at = stamp;                 // old entries without a time: stamp once so they match after upload
-            pend.push({ k: k, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null, small: e.small || null });
+            pend.push({ k: k, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null, small: e.small || null, layout: e.layout || null });
           });
         });
         if (pend.length){ all[date] = local; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){} }
@@ -1766,8 +1770,10 @@
     } catch(e){}
   })();
   function fgDevice(){ try { var d = JSON.parse(localStorage.getItem(FG_DEVICE_LS) || 'null'); return d && d.id ? d : null; } catch(e){ return null; } }
-  /* FG big / small sticker (owner 2026-12-17): Big or Small for the whole challan. Small = every pack gets PACT's
-     Sticker_Small, saved as small_stickers = the challan qty; Big = nothing extra sent (as before). */
+  /* FG sticker type + size (owner 2026-12-19), for the whole challan. Type = one of PACT's own Print Layouts, in
+     PACT's order. Size = 100 x 100 or 50 x 50 mm roll (50 x 50 is saved as small_stickers = the challan qty). */
+  var FG_TYPES = ['AllSure Label', 'FG Label', 'Manufacture For', 'Small Label', 'Sticker_Small'];
+  function fgLayoutVal(i){ var el = document.getElementById('jlay-' + i); return el && el.value !== 'FG Label' ? el.value : null; }
   function fgIsSmall(i){ var el = document.getElementById('jsmall-' + i); return !!(el && el.value === 'small'); }
   function fgSmallVal(i){ if (!fgIsSmall(i)) return null; var q = wipJobVal(i); return (q !== null && Number.isInteger(q) && q > 0) ? q : null; }
   function fgSmallProblem(i){
@@ -1780,7 +1786,8 @@
     var el = document.getElementById('jsmall-' + i); if (!el) return;
     var bad = fgSmallProblem(i);
     el.classList.toggle('small', fgIsSmall(i)); el.classList.toggle('bad', !!bad);
-    el.title = bad || 'Big = PACT FG Label (4 x 4 roll). Small = PACT Sticker_Small (small roll).';
+    el.title = bad || 'Sticker roll size';
+    var lay = document.getElementById('jlay-' + i); if (lay) lay.classList.toggle('small', !!fgLayoutVal(i));
   }
   function fgPrintBadge(id){
     var d = fgPrintAll[wipCurrentDate], p = d && d.enabled ? d.items[id] : null;
@@ -1789,7 +1796,7 @@
     if (!d.enabled) return '<span class="pst"><span class="qs qn" title="Print status needs sql/fg_print_jobs.sql in Supabase">Print: not set up</span></span>';
     var prev = ' <a href="/api/fg-print?file=sticker&guide=1&entry_id=' + id + '" target="_blank" rel="noopener" title="Stickers as PDF (layout check)">Preview stickers</a>'
       + ' <a href="/api/fg-print?file=slip&guide=1&entry_id=' + id + '" target="_blank" rel="noopener" title="Receipt slip as PDF (layout check)">slip</a>';
-    var n = p && p.count ? ' &middot; ' + (p.small_stickers ? (p.small_stickers >= p.count ? p.count + ' small' : (p.count - p.small_stickers) + ' big + ' + p.small_stickers + ' small') : p.count + ' sticker' + (p.count === 1 ? '' : 's')) : '';
+    var n = p && p.count ? ' &middot; ' + (p.small_stickers ? (p.small_stickers >= p.count ? p.count + ' small' : (p.count - p.small_stickers) + ' big + ' + p.small_stickers + ' small') : p.count + ' sticker' + (p.count === 1 ? '' : 's')) + (p.sticker_layout ? ' &middot; ' + esc(p.sticker_layout) : '') : '';
     var reprint = ' <button type="button" class="qbtn" onclick="fgReprint(' + id + ')" title="Print the same stickers and slip again (PACT is not touched)">Reprint</button>';
     var why = p && p.problems && p.problems.length ? '<span class="why">' + esc(p.problems.join('; ')) + '</span>' : '';
     if (!p || !p.status) return '<span class="pst"><span class="qs qn" title="No print job for this challan (submitted before printing was set up)">Print: none</span>' + prev + reprint + why + '</span>';
@@ -2481,13 +2488,14 @@
       if (v === null) return;
       if (!isFinite(v) || v <= 0){ bad = true; return; }
       var sm = WK === 'fg' ? fgSmallVal(i) : null;      // owner 2026-12-17: small stickers of this challan
-      touched.push({ r: r, v: v, sm: sm && sm > 0 ? sm : null });
+      touched.push({ r: r, v: v, sm: sm && sm > 0 ? sm : null, lay: WK === 'fg' ? fgLayoutVal(i) : null });
     });
     var saved = document.getElementById('jsaved-' + jIdx) || document.getElementById('wipSaved');
     if (bad){ saved.textContent = 'Challan ' + wkL() + ' must be more than 0.'; if (done) done({ invalid: saved.textContent }); return; }
     if (!touched.length){ saved.textContent = 'Enter a new Challan ' + wkL() + ' value first.'; if (done) done({ invalid: saved.textContent }); return; }
     touched.forEach(function(t){
-      t.r.entries.push(t.sm ? { qty: t.v, at: now, pact: t.r.pact, small: t.sm } : { qty: t.v, at: now, pact: t.r.pact }); t.r.dirty = false;
+      var ent = { qty: t.v, at: now, pact: t.r.pact }; if (t.sm) ent.small = t.sm; if (t.lay) ent.layout = t.lay;
+      t.r.entries.push(ent); t.r.dirty = false;
       entries.push({ item_code: t.r.key, item_name: t.r.name, batch: t.r.batch, challan_wip: t.v, punched_wip: wipJobSum(t.r) });
     });
     // Keep the entries on this computer (merged with other jobs for the same date).
@@ -2498,7 +2506,7 @@
     wipJobRows.forEach(function(r, i){
       if (touched.some(function(t){ return t.r === r; })){
         var el = document.getElementById('jchal-' + i); if (el) el.value = '';
-        var sel = document.getElementById('jsmall-' + i); if (sel){ sel.value = 'big'; fgSmallInput(i); }
+        var sel = document.getElementById('jsmall-' + i); var ly = document.getElementById('jlay-' + i); if (ly) ly.value = 'FG Label'; if (sel){ sel.value = 'big'; fgSmallInput(i); }
       }
     });
     wipJobGate(); wipJobPending();
@@ -2506,7 +2514,7 @@
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
     var date = wipCurrentDate;
-    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm }; }), function(ok, refused){
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay }; }), function(ok, refused){
       refused = refused || [];
       touched.forEach(function(t){
         var k = t.r.key + '|' + t.r.batch;

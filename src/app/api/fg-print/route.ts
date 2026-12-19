@@ -30,7 +30,7 @@ const JOBS = "fg_print_jobs";
 const BUCKET = "fg-robot";
 const SETTINGS_PATH = "_print/settings.json";
 const QCOLS = "ref,entry_id,production_date,job_key,job_name,batch,qty,status,pact_doc,finished_at,note";
-type Job = { entry_id: number; ref: string; stickers: number | null; status: string; note: string | null; attempts: number; reprints: number; printed_at: string | null; small_stickers?: number | null };
+type Job = { entry_id: number; ref: string; stickers: number | null; status: string; note: string | null; attempts: number; reprints: number; printed_at: string | null; small_stickers?: number | null; sticker_layout?: string | null };
 
 const sh = (extra: Record<string, string> = {}) => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra });
 async function storageJson(path: string): Promise<unknown> {
@@ -181,7 +181,7 @@ export async function GET(req: Request) {
         status: j ? j.status : null, note: j?.note || null, stickers: j ? j.stickers : null, printed_at: j?.printed_at || null,
         reprints: j?.reprints || 0, posted: d.posted, ready: j?.status === "printed" ? true : d.ready,
         problems: j?.status === "printed" ? [] : d.problems, count: d.count, count_from: d.count_from,
-        small_stickers: j?.small_stickers || null,
+        small_stickers: j?.small_stickers || null, sticker_layout: j?.sticker_layout || null,
       };
     }));
     // Owner 2026-12-18 "show clear reasons": stickers now print on the screen's own Sukhna Print app (print_requests);
