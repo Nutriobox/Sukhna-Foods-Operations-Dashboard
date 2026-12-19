@@ -4187,7 +4187,8 @@ function fgData(){
     if(!k) continue;
     var code = d.P[r[0]], batch = d.B[r[1]], key = doc + "\u0001" + code + "\u0001" + batch, g = map[key];
     if(!g){ var p = DATA.prods[code] || [];
-      g = map[key] = {doc:doc, type:k, code:code, name:p[0] || code, batch:batch, uom:d.U[r[5]] || "", qty:0, day:d.D[r[6]] || "", mfg:d.D[r[7]] || "", wh:{}}; }
+      /* owner 2026-12-19: show the product's default UOM (Pkt, Bottle...) like the Costing dashboard's Batch Actual */
+      g = map[key] = {doc:doc, type:k, code:code, name:p[0] || code, batch:batch, uom:d.U[r[5]] || "", uomD:rUomD[i] || d.U[r[5]] || "", fac:rFac[i] || 1, qty:0, day:d.D[r[6]] || "", mfg:d.D[r[7]] || "", wh:{}}; }
     g.qty += r[4]; g.wh[d.W[r[2]]] = 1;
   }
   Object.keys(map).forEach(function(key){
@@ -4238,12 +4239,12 @@ function renderFg(){
   }).sort(function(a,b){ return a.type === b.type ? (a.name < b.name ? -1 : a.name > b.name ? 1 : fgNum(a.doc) - fgNum(b.doc)) : (a.type === "FGRN" ? -1 : 1); });
   el("fgCount").textContent = rows.length + " line" + (rows.length === 1 ? "" : "s");
   var busy = LBL.busy;
-  var h2 = '<div class="fgtw"><table class="fgt"><thead><tr><th>Type</th><th>FG name</th><th>Batch no</th><th>Batch allocation</th><th>UOM</th><th class="n">Qty in hand</th><th>Voucher</th><th>Label</th><th>Sticker</th><th>Reprint labels</th></tr></thead><tbody>';
+  var h2 = '<div class="fgtw"><table class="fgt"><thead><tr><th>Type</th><th>FG name</th><th>Batch no</th><th>Batch allocation</th><th>UOM</th><th class="n">Qty in hand</th><th class="n">Base qty</th><th>Voucher</th><th>Label</th><th>Sticker</th><th>Reprint labels</th></tr></thead><tbody>';
   rows.forEach(function(g){
     var t = LBL_TYPES[g.type], lay = FG.lay[g.doc] || LBL.layout[g.type], size = FG.size[g.doc] || fgDefSize(), n = FG.note[g.doc] || "";
     h2 += '<tr><td>' + (g.type === "FGRN" ? '<span class="pill ok">Primary</span>' : '<span class="pill soon">Secondary</span>') + '</td>' +
       '<td><b>' + esc(g.name) + '</b><br><span class="dim mono">' + esc(g.code) + (g.wh ? ' \u00b7 ' + esc(g.wh) : '') + '</span></td>' +
-      '<td class="mono">' + esc(g.batch) + '</td><td>' + esc(fgAllocText(g)) + '</td><td>' + esc(g.uom) + '</td><td class="n">' + fq(g.qty) + '</td>' +
+      '<td class="mono">' + esc(g.batch) + '</td><td>' + esc(fgAllocText(g)) + '</td><td>' + esc(g.uomD) + '</td><td class="n"><b>' + fq(Math.round(g.qty / g.fac * 1000) / 1000) + '</b></td><td class="n dim">' + fq(g.qty) + ' ' + esc(g.uom) + '</td>' +
       '<td class="mono">' + esc(g.doc) + '</td>' +
       '<td><select class="fgsel" data-k="lay" data-doc="' + esc(g.doc) + '">' + t.layouts.map(function(x){ return '<option' + (x === lay ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join("") + '</select></td>' +
       '<td><select class="fgsel" data-k="size" data-doc="' + esc(g.doc) + '">' + FG_SIZES.map(function(x){ return '<option value="' + x[0] + '"' + (x[0] === size ? ' selected' : '') + '>' + x[1] + '</option>'; }).join("") + '</select></td>' +
