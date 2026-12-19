@@ -469,7 +469,7 @@ class JobTest(unittest.TestCase):
         self.assertTrue(S.job_test("DASH-SP-93003770010001")["line"])
         self.assertEqual(S.job_test_ref("A003770", 1, 2, fill=True), "DASH-SP-93003770010002")
         self.assertFalse(S.job_test("DASH-SP-91003770010001")["line"])            # step 1: the walk only
-        for ref in ("DASH-SP-215", "DASH-SP-9200377001000", "DASH-SP-920037700100011", "DASH-SP-97003770010001",
+        for ref in ("DASH-SP-215", "DASH-SP-9200377001000", "DASH-SP-920037700100011", "DASH-SP-99003770010001",   # 9 / 0 are no steps (7 and 8 are, since 2026-12-19)
                     "DASH-FG-92003770010001", "DASH-WIP-92003770010001", "", None):
             self.assertIsNone(S.job_test(ref), ref)                               # a challan ref is never a job test
         for bad in ("DASH-SP-92003770000001", "DASH-SP-92003770010000"):          # batch 0, quantity 0
