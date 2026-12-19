@@ -149,6 +149,12 @@ class BlankPage(unittest.TestCase):
         self.assertEqual(X.line_one_point(L), (498, 463))
         self.assertIsNone(X.line_one_point([{"words": [w("Product", 100), w("Code", 150)]}]))
 
+    def test_qty_cell_point(self):
+        w = lambda t, x, y=435: {"text": t, "x": x, "y": y, "w": 20, "h": 12}
+        L = [{"words": [w("TotalRecQty", 20, 300)]}, {"words": [w("Product", 448), w("Name", 500), w("Units", 650), w("Qty", 775), w("JobSize", 860)]}]
+        self.assertEqual(X.qty_cell_point(L), (785, 463))
+        self.assertIsNone(X.qty_cell_point(L[:1]))
+
     def test_reason(self):
         self.assertIn("Box_LabelQty", X.blank_reason("Sticker_Small"))
         self.assertIn("Box_LabelQty", X.blank_reason("Small Label"))

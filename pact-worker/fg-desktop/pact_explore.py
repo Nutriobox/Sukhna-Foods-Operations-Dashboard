@@ -613,7 +613,7 @@ def explore_shortcut():
                                      headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
         v = json.loads(urllib.request.urlopen(req, timeout=20).read()).get("shortcut")
         # true / "line" = line 1 clicked first; "title" = the form's title clicked first; "none" = no click
-        return "line" if v is True else v if v in ("line", "title", "none") else False
+        return "line" if v is True else v if v in ("line", "title", "none", "qty") else False
     except Exception:
         return False
 
@@ -626,6 +626,19 @@ def line_one_point(lines):
         for i, wd in enumerate(ws[:-1]):
             if wd["text"] == "Product" and ws[i + 1]["text"] == "Name":
                 return (wd["x"] + wd["w"], wd["y"] + wd["h"] + 16)
+    return None
+
+
+def qty_cell_point(lines):
+    """Pure, tested. OCR lines of the form -> a point inside line 1's Qty cell (under the grid header "Qty", the one
+    on the header line that also has "Units"), or None."""
+    for l in lines or []:
+        ws = l.get("words") or []
+        if not any(w["text"] == "Units" for w in ws):
+            continue
+        for wd in ws:
+            if wd["text"] == "Qty":
+                return (wd["x"] + wd["w"] / 2, wd["y"] + wd["h"] + 16)
     return None
 
 
@@ -738,6 +751,11 @@ def barcode_look(w, D, out_dir, log):
             pt = line_one_point(D.ocr(R.left, R.top + 200, R.right, R.top + int((R.bottom - R.top) * 0.7)))
             if not pt:
                 raise RuntimeError("line 1 not found on the form; Ctrl+Shift+L not pressed")
+        elif shortcut == "qty":
+            # owner 2026-12-19: "when you click Qty then use the shortcut it will work"
+            pt = qty_cell_point(D.ocr(R.left, R.top + 200, R.right, R.top + int((R.bottom - R.top) * 0.7)))
+            if not pt:
+                raise RuntimeError("line 1 Qty cell not found on the form; Ctrl+Shift+L not pressed")
         elif shortcut == "title":
             tl = D.find_text(D.ocr(R.left, R.top + 130, R.left + 700, R.top + 200), r"Receipt")
             if not tl:
