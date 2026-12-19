@@ -1537,5 +1537,25 @@ class KeepPactWarehouse(unittest.TestCase):
         self.assertIn("Ante set", S.fill_note({"cells": {}, "warehouse": {"ok": True, "picked": "Ante", "shown": "Ante cold"}}))
 
 
+
+class ConsumptionWindow(unittest.TestCase):
+    def test_label_is_the_one_header_warehouse(self):
+        parts = [{"text": "Warehouse *", "x": 681, "y": 183, "h": 12}, {"text": "Batch Allocation *", "x": 55, "y": 183, "h": 12},
+                 {"text": "De-Canting Area", "x": 685, "y": 200, "h": 12}]
+        self.assertEqual(S.pmc_label(parts, 0, 480)["x"], 681)
+        self.assertIsNone(S.pmc_label(parts + [{"text": "Warehouse", "x": 900, "y": 100, "h": 12}], 0, 480))   # two: not guessed
+        self.assertIsNone(S.pmc_label([{"text": "Warehouse *", "x": 1, "y": 400, "h": 12}], 0, 480))            # not in the header
+        self.assertIsNone(S.pmc_label([{"text": "Ante cold room warehouse", "x": 1, "y": 10, "h": 12}], 0, 480))
+
+    def test_ok_only_when_the_inside_pack_has_stock(self):
+        good = [("FG0618", 837000.0), ("RM0270", 1456.0), ("RM0443", 5556.0), ("RM0135", None)]
+        self.assertIsNone(S.pmc_ready(good))
+        self.assertIn("FG0618", S.pmc_ready([("FG0618", -16000.0), ("RM0270", 26474.96)]))   # 19 Dec, De-Canting Area
+        self.assertIn("FG0618", S.pmc_ready([("FG0618", None), ("RM0270", 1.0)]))            # not read: never Ok
+        self.assertIn("RM0443", S.pmc_ready([("FG0618", 5.0), ("RM0443", -2.0)]))
+        self.assertIn("inside pack", S.pmc_ready([("RM0270", 1.0)]))
+        self.assertIn("no product row", S.pmc_ready([]))
+
+
 if __name__ == "__main__":
     unittest.main()

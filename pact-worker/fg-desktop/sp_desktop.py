@@ -1994,6 +1994,122 @@ def finish_fill(w, FD, D, row, plan, out, out_dir, log, tick):
     return out
 
 
+PMC_WAREHOUSE = "Ante cold room warehouse"   # owner 2026-12-19: "for secondary carton packing material consumption is Ante cold room"
+
+
+def pmc_label(parts, top, bottom):
+    """Pure, tested. OCR line parts of the Packing Material Consumptions window -> its header label "Warehouse *"
+    (upper half of the window, exactly one), else None."""
+    hits = [l for l in parts or () if re.fullmatch(r"\s*Warehouse\s*[*\u2022.:]?\s*", str(l.get("text") or ""), re.I)
+            and l.get("y", 0) < top + (bottom - top) * 0.55]
+    return hits[0] if len(hits) == 1 else None
+
+
+def pmc_ready(rows):
+    """Pure, tested. [(product code, VarQty or None)] of the consumption window -> the reason NOT to press Ok, else
+    None: the inside pack (an FG code) must be read with stock left (VarQty >= 0, i.e. PACT has it in this warehouse
+    and can give it a batch); a packing material read below zero stops too. 19 Dec: three Oks on a row with no stock
+    ended in "Batch Number not defined at row 1"."""
+    if not rows:
+        return "no product row read in the consumption window"
+    fg = [(c, v) for c, v in rows if str(c).upper().startswith("FG")]
+    if not fg:
+        return "the inside pack's row was not read in the consumption window"
+    bad = [c for c, v in fg if v is None or v < 0] + [c for c, v in rows if not str(c).upper().startswith("FG") and v is not None and v < 0]
+    return ("no stock in %s for %s" % (PMC_WAREHOUSE, ", ".join(bad))) if bad else None
+
+
+class _PmcAbort(Exception):
+    """Not a Stop on purpose: FG's packing step retries its Batch Allocation on a Stop; this one must pass through."""
+
+
+def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
+    """Secondary only. PACT's Packing Material Consumptions window opens after Post on De-Canting Area (the FG robot's
+    warehouse); a carton's packs, box, labels and tape are consumed from Ante cold room (owner 2026-12-19; PACT's stock
+    shows it: FGO618, RM0443, RM0270, RM0135 go down there with every carton voucher). So: header Warehouse -> Ante
+    cold room, every row read with stock, THEN FG's own packing step (Batch Allocation, Ok). Anything not read as
+    wanted: Cancel, the draft closed unsaved, NOT posted (nothing is left open for a person)."""
+    def cancel(why):
+        R = pk.rectangle()
+        words = [wd for l in D.ocr_rect(R) for wd in l["words"]]
+        top = R.top + (R.bottom - R.top) * 0.25
+        cs = [wd for wd in words if wd["text"].strip().lower() == "cancel" and wd["y"] < top]
+        if len(cs) != 1:
+            raise Stop("check PACT: consumption window Cancel not read once (%d); left open. %s" % (len(cs), why))
+        FD.press(cs[0]["x"] + cs[0]["w"] / 2, cs[0]["y"] - 12, label="Cancel"); FD.nap(2.0)
+        if not D.dialogs(w):
+            FD.close_fg_tabs(w)
+            log("consumption window cancelled, draft closed without saving")
+        raise FD.NotPosted("NOT posted: %s (Cancel pressed, nothing saved)" % why)
+
+    R = pk.rectangle()
+    D.shot(os.path.join(out_dir, "11b-consumption-window.jpg"), R)
+    lab = pmc_label(split_lines(D.ocr_rect(R)), R.top, R.bottom)
+    if not lab:
+        cancel("the consumption window's Warehouse label was not read")
+    combo = FD.combo_at(lab["x"] + 80, lab["y"] + lab["h"] + 12)
+    if combo is None:
+        cancel("the consumption window's Warehouse box was not found under its label")
+    cl, ct, cr, cb = FD._rect(combo)
+    D.click(cl + 40, (ct + cb) / 2); FD.nap(0.5)
+    from pywinauto.uia_defines import IUIA
+    dll = IUIA().UIA_dll
+    try:
+        combo.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(
+            dll.IUIAutomationExpandCollapsePattern).Expand()
+    except Exception as e:
+        log("consumption Warehouse: Expand failed (%s), clicking the arrow" % e)
+        D.click(cr - 8, (ct + cb) / 2)
+    FD.nap(1.5)
+    how = FD.paste_once(PMC_WAREHOUSE); FD.nap(1.2)
+    pop = split_lines(D.ocr(int(cl), int(cb + 2), int(cl + 430), int(cb + 240)))
+    D.shot(os.path.join(out_dir, "11b-consumption-warehouse-list.jpg"), R)
+    hit = warehouse_hit(pop, PMC_WAREHOUSE)
+    log("consumption Warehouse: %r %s; list reads %s" % (PMC_WAREHOUSE, how, [l["text"] for l in pop][:12]))
+    if hit:
+        D.click(hit["x"] + 20, hit["y"] + hit["h"] / 2); FD.nap(1.2)
+    D.keys("{TAB}"); FD.nap(4.0)
+
+    def problem(when):
+        """The reason not to go on (Warehouse box not Ante cold room, or a row without stock), else None."""
+        shown = " ".join(l["text"] for sc in (3, 4) for l in D.ocr(int(cl) - 2, int(ct) - 5, int(cr) - 18, int(cb) + 5, scale=sc))
+        try:
+            sel = FD._selection(combo, dll)
+            shown += " " + (sel[0] if sel else "") + " " + " ".join(d.window_text() for d in combo.descendants(control_type="Text"))
+        except Exception:
+            pass
+        Rn = pk.rectangle()
+        rows = FD.packing_var_rows([wd for l in D.ocr_rect(Rn) for wd in l["words"]])
+        D.shot(os.path.join(out_dir, "11b-consumption-%s.jpg" % when), Rn)
+        log("consumption window %s: Warehouse shows %r, VarQty %s" % (when, shown.strip()[:60], rows))
+        if not warehouse_shows(shown, PMC_WAREHOUSE):
+            return "the consumption window's Warehouse shows %r, not %s" % (shown.strip()[:60], PMC_WAREHOUSE)
+        return pmc_ready(rows)
+
+    why = problem("warehouse-set")
+    if why:
+        cancel(why)
+    # FG's own step picks the Batch Allocation and presses Ok. Checked once more right after the batch is picked
+    # (PACT reloads the rows then): never an Ok on a row without stock.
+    real_set = FD.set_batch_allocation
+
+    def set_and_check(*a, **k):
+        out = real_set(*a, **k)
+        FD.nap(3.0)
+        again = problem("batch-set")
+        if again:
+            raise _PmcAbort(again)
+        return out
+
+    FD.set_batch_allocation = set_and_check
+    try:
+        return orig(w, pk, batch, out_dir, log)
+    except _PmcAbort as e:
+        cancel(str(e))
+    finally:
+        FD.set_batch_allocation = real_set
+
+
 def post_step(w, FD, D, row, out_dir, log, tick):
     """Narration "Entered by AI - <ref>" (as FG / WIP), then Post. A no-save run only finds the Post
     button (nothing pressed); an armed run presses it once (FG's post_receipt: a confirm gets Yes once,
@@ -2007,8 +2123,14 @@ def post_step(w, FD, D, row, out_dir, log, tick):
             raise Stop("narration not typed (%s): NOT posted" % e)
         out["narration"] = "not typed: %s" % e
     tick("narration")
+    orig = FD.packing_ok   # FG's file is not changed: only this Secondary run sees the Secondary consumption step
+    if row.get("really"):
+        FD.packing_ok = lambda w_, pk, b_, od, lg: sp_packing_ok(FD, D, orig, w_, pk, b_, od, lg)
     try:
-        p = FD.post_receipt(w, out_dir, log, bool(row.get("really")), batch=int(row["batch"]))
+        try:
+            p = FD.post_receipt(w, out_dir, log, bool(row.get("really")), batch=int(row["batch"]))
+        finally:
+            FD.packing_ok = orig
     except Exception as e:
         if row.get("really"):
             raise
