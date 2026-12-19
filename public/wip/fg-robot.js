@@ -20,7 +20,7 @@
       + '#fgRobotBar.rbside{gap:6px 9px}#fgRobotBar.rbside .btns{display:contents}#fgRobotBar.rbside button{flex:0 0 auto;overflow:visible}#fgRobotBar.rbside .br{flex-basis:100%;height:0}'
       + '@media (min-width:1250px){#fgRobotBar.rbside{float:right;width:calc(100% - 680px);max-width:880px;box-sizing:border-box;margin:0 0 12px 20px}}'
       // hidden: only the Robot button, at the right of the page's first line
-      + '#fgRobotBar.rbslim{float:right;padding:0;margin:-3px 0 4px 12px;border:0;background:none}#fgRobotBar.rbslim button.stop{background:#fef2f2;border-color:#dc2626;color:#b91c1c}'
+      + '#fgRobotBar.rbslim{float:right;padding:0;margin:-3px 0 4px 12px;border:0;background:none}#fgRobotBar.rbslim button.stop{background:#fef2f2;border-color:#dc2626;color:#b91c1c}#fgRobotBar.rbslim button.off{border-color:#fcd34d;color:#b45309}'
       + '@media print{#fgRobotBar{display:none!important}}';
     document.head.appendChild(s);
   }
@@ -48,7 +48,7 @@
      and a page that is opened again starts hidden. The status is still read every 15 s: when something stops
      posting, the button turns red and says why. Posting and printing never used this section. */
   var open = {};
-  function canHide(){ return mod() === 'wip' || mod() === 'fg'; }
+  function canHide(){ return mod() !== null && mod() !== 'mr'; }   // Secondary Packing too (owner 2026-12-19)
   function isHidden(){ return canHide() && !open[mod()]; }
   window.fgRobotHide = function(on){
     if (!canHide()) return;
@@ -64,12 +64,15 @@
       if (d.poster === 'office') return '';
       if (d.poster !== 'aws') return 'WIP switch not readable: nobody posts';
     }
+    if (paused(d)) return '';
     return !d.online ? 'Offline' : !st.armed ? 'posting paused (arm file off)' : !st.pact_open ? 'PACT is not open on the box' : '';
   }
+  // Secondary Packing: posting is switched off on purpose for now, so "paused" is a calm orange label, not an alarm.
+  function paused(d){ var st = (d && d.ok && d.status) || {}; return mod() === 'sp' && !!d && d.online && !!st.pact_open && !st.armed; }
   function slim(d){
-    var why = trouble(d);
-    return '<button type="button" id="fgRobotToggle" class="' + (why ? 'stop' : '') + '" aria-expanded="false" onclick="fgRobotHide(false)" title="Show the robot: status, restart, update">'
-      + '<span class="dot" style="background:' + (!d ? '#9ca3af' : why ? '#dc2626' : '#16a34a') + '"></span>Robot' + (why ? ': ' + esc(why) : '') + '</button>';
+    var why = trouble(d), off = paused(d);
+    return '<button type="button" id="fgRobotToggle" class="' + (why ? 'stop' : off ? 'off' : '') + '" aria-expanded="false" onclick="fgRobotHide(false)" title="Show the robot: status, restart, update">'
+      + '<span class="dot" style="background:' + (!d ? '#9ca3af' : why ? '#dc2626' : off ? '#d97706' : '#16a34a') + '"></span>Robot' + (why ? ': ' + esc(why) : off ? ': posting paused' : '') + '</button>';
   }
 
   function bar(){
@@ -126,7 +129,7 @@
         parts.push('<span class="btns"><button type="button"' + dis + ' onclick="wipHandover(\'' + (po === 'aws' ? 'office' : 'aws') + '\')" title="Choose which robot posts WIP challans. Only that robot takes challans; one being posted is finished first.">'
           + (po === 'aws' ? 'Hand WIP to office PC robot' : 'Hand WIP to AWS robot') + '</button></span>');
     }
-    if (mod() === 'fg') parts.push('<i class="br"></i>');
+    if (side && mod() !== 'wip') parts.push('<i class="br"></i>');
     parts.push('<span class="btns">'
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'restart\')" title="Stop and start the robot\'s watcher on the box (between challans)">Restart robot</button>'
       + '<button type="button" class="main"' + dis + ' onclick="fgRobotCmd(\'update\')" title="Robot downloads the latest robot code from GitHub, checks it with its tests, installs it and restarts. If any check fails it keeps the old code.">Update robot</button>'

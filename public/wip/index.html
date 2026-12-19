@@ -135,7 +135,7 @@
   .jfull{margin:10px 18px 0;padding:8px 12px;border:1px solid #f1b4b4;background:#fdeeee;color:#9b1c1c;border-radius:8px;font-size:12.5px}
   .jhead:before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--brand)}
   .jtitle{flex:1 1 260px;min-width:0}
-  /* one job card open at a time (WIP / FG, owner 2026-12-19) */
+  /* one job card open at a time (owner 2026-12-19; Secondary Packing too) */
   .jcard.acc .jhead{cursor:pointer}
   .jcard.acc.shut{margin-bottom:8px}
   .jcard.acc.shut .jhead{padding:10px 18px;border-bottom:0}
@@ -344,8 +344,8 @@
   /* WIP and FG only (owner 2026-12-19): the robot section (fg-robot.js) sits on the empty right side of the header
      ("this section shift at right not search box and other"); the tables and job cards start below it. Texts that
      said the same thing twice are hidden ("remove unwanted thing"); warnings (PACT data unavailable, sample data,
-     auto refresh waiting) still show. Secondary Packing keeps its header. */
-  .tidy #wipTable,.tidy #wipUnavailable,.tidy #wipWarnings,.tidy #wipItems{clear:both}
+     auto refresh waiting) still show. Secondary Packing the same (owner 2026-12-19). */
+  #wipTable,#wipUnavailable,#wipWarnings,#wipItems{clear:both}   /* Secondary Packing too: it has the same Robot button */
   .tidy #wipSourceChip.g,.tidy #wipSource .rep,.tidy #wipList .wipAutoNote.idle,.tidy #wipList .refreshnote:empty{display:none}
   @media (max-width:680px){.field{grid-template-columns:1fr;gap:5px}.cards3{grid-template-columns:1fr}}
 </style>
@@ -901,7 +901,7 @@
     if (foot) foot.innerHTML = (kind === 'sample')
       ? 'Click a date row to open its WIP sheet &mdash; <b>today</b> editable, past dates read-only. All codes and names here are made-up samples.'
       : (kind === 'pact')
-        ? (WK === 'sp' ? 'Click a date row to open its WIP sheet. The entry sheet is not connected to PACT yet.' : 'Click a date to see its jobs; click a green job to open it.')
+        ? 'Click a date to see its jobs; click a green job to open it.'
         : '';
   }
 
@@ -1068,7 +1068,7 @@
       });
     }
     wipJobRows = []; wipCardNames = order.slice();
-    var acc = WK !== 'sp' && order.length > 1;
+    var acc = order.length > 1;
     // One card per job (owner 2026-12-03: "more attractive"): header with the job's totals and
     // progress + Submit & Print, then a batch table:
     //   Batch | Ideal WIP | Punched WIP (bar + PACT RFPs + challans) | Pending | Challan WIP (input)
@@ -1425,7 +1425,7 @@
   function wkHash(rest){ return '#' + (WK !== 'wip' ? WK + (rest ? '&' : '') : '') + (rest || ''); }
   function wipSetKind(k){
     WK = (k === 'fg' || k === 'sp') ? k : 'wip';
-    document.getElementById('view-wip').classList.toggle('tidy', WK !== 'sp');
+    document.getElementById('view-wip').classList.add('tidy');
     if (WK !== 'sp') spLeave();   // only does something right after Secondary Packing showed its own list
     wipServer = wipServerAll[WK];
     LS_JOBS = wkLs(WK);
@@ -2672,11 +2672,11 @@
   }, 60000);
   function wipToggle(date){
     var cur = (wipExpanded[date] === undefined) ? (date === TODAY) : wipExpanded[date];
-    // WIP / FG (owner 2026-12-19): one date open at a time; the clicked date stays where it is on the screen
+    // Owner 2026-12-19: one date open at a time; the clicked date stays where it is on the screen
     var main = document.querySelector('.main'), at = function(){ var r = document.getElementById('wipd-' + date); return r ? r.getBoundingClientRect().top : null; }, top = at();
-    if (WK !== 'sp' && !cur) wipGroups.forEach(function(g){ wipExpanded[g.date] = false; });
+    if (!cur) wipGroups.forEach(function(g){ wipExpanded[g.date] = false; });
     wipExpanded[date] = !cur; wipRenderList();
-    if (WK !== 'sp' && top !== null && at() !== null) main.scrollTop += at() - top;
+    if (top !== null && at() !== null) main.scrollTop += at() - top;
   }
 
   function wipRenderList(){
@@ -2726,15 +2726,15 @@
       tr.innerHTML =
         '<td><span class="codecell"><span class="tri'+(expanded?' open':'')+'">'+TRI+'</span><span class="fic">'+ICO_FOLDER+'</span><span class="jcode">'+(g.code || ddmmyyyy(g.date))+'</span></span></td>'
         + '<td>'+dstr+(wipIsSample?' <span class="smpl">(sample)</span>':'')+'</td>'
-        + '<td></td><td>' + (WK === 'sp' ? '' : '<button type="button" class="alljobs" title="All jobs of this date on one page, the locked ones too">All jobs</button>') + '</td>'
+        + '<td></td><td>' + '<button type="button" class="alljobs" title="All jobs of this date on one page, the locked ones too">All jobs</button>' + '</td>'
         + '<td>'+fmtDate(g.date)+(ro?'':'<span class="todaytag">today</span>')+'</td>';
       body.appendChild(tr);
       tr.querySelector('.tri').addEventListener('click', function(ev){ ev.stopPropagation(); wipToggle(g.date); });
-      // WIP / FG (owner 2026-12-19 "all time aisa khule"): a click on a date opens its jobs here in the list, never the
+      // Owner 2026-12-19 "all time aisa khule" (WIP / FG / Secondary Packing): a click on a date opens its jobs here in the list, never the
       // page with all its jobs; that page has its own small button (locked jobs can be read only there).
       var openPage = function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date); }, all = tr.querySelector('.alljobs');
       if (all) all.addEventListener('click', function(ev){ ev.stopPropagation(); openPage(); });
-      tr.addEventListener('click', WK === 'sp' ? openPage : function(){ wipToggle(g.date); });
+      tr.addEventListener('click', function(){ wipToggle(g.date); });
 
       if (expanded){
         if (WK === 'fg' && !wipIsSample){   // owner 2026-12-15: PM issued (FG only), read once per date
@@ -2751,6 +2751,11 @@
           if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, green: green, why: why, batches: [] }; merged.push(byKey[k]); }
           if (j.batch) byKey[k].batches.push(j.batch);
         });
+        if (WK === 'sp' && !merged.length && !q){
+          var none = document.createElement('tr');
+          none.innerHTML = '<td colspan="5" class="nores">No carton jobs on this date.</td>';
+          body.appendChild(none);
+        }
         merged.forEach(function(j){
           // Issued to production = editable (green, "Edit Post"); anything else is locked (red).
           // Missing flag => locked, so nothing is editable unless the source says Yes.
