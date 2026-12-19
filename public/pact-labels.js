@@ -194,22 +194,30 @@
   }
 
   /* PACT's label PDF -> separate label pictures. The printed part of the page is found once (pages share
-   * the layout) and only that part is drawn sharp, so a 200-page voucher stays quick. */
-  async function readPactLabels(data) {
+   * the layout) and only that part is drawn. Speed (owner 2026-12-19, 56 labels took ~60 s on the screens): each
+   * page is drawn at about twice the printer's dots (was ~6x, then shrunk), and with onLabel the label canvases
+   * go straight to the printer code (no PNG pictures in between), one by one as they are drawn. */
+  async function readPactLabels(data, onLabel) {
     var lib = await loadPdfJs();
-    var pdf = await lib.getDocument({ data: data }).promise, images = [], box = null;
+    var pdf = await lib.getDocument({ data: data }).promise, images = [], box = null, count = 0;
     for (var n = 1; n <= Math.min(pdf.numPages, 3) && !box; n++) box = await inkBox(await pdf.getPage(n));
-    if (!box) return images;
+    if (!box) return onLabel ? 0 : images;
     box = { x: Math.max(0, box.x - 6), y: Math.max(0, box.y - 6), w: box.w + 12, h: box.h + 12 };
-    var scale = Math.max(2, Math.min(8, 2400 / Math.max(box.w, box.h)));
+    var target = onLabel ? Math.max(700, Math.min(1400, 2 * paperOf(labelSheet()).w * DOTS)) : 2400;
+    var scale = Math.max(1.5, Math.min(8, target / Math.max(box.w, box.h)));
     for (var k = 1; k <= pdf.numPages; k++) {
       var page = await pdf.getPage(k);
       var c = document.createElement("canvas"); c.width = Math.ceil(box.w * scale); c.height = Math.ceil(box.h * scale);
       var g = c.getContext("2d", { willReadFrequently: true }); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
       await page.render({ canvasContext: g, viewport: page.getViewport({ scale: scale }), transform: [1, 0, 0, 1, -box.x * scale, -box.y * scale] }).promise;
-      splitPageIntoLabels(c).forEach(function (part) { images.push(part.toDataURL("image/png")); });
+      var parts = splitPageIntoLabels(c);
+      for (var j = 0; j < parts.length; j++) {
+        count++;
+        if (onLabel) await onLabel(parts[j], count, pdf.numPages); else images.push(parts[j].toDataURL("image/png"));
+      }
+      try { page.cleanup(); } catch (e) { /* old pdf.js */ }
     }
-    return images;
+    return onLabel ? count : images;
   }
 
   /* ---------------------------------------------------------------- USB print bridge (owner 2026-12-18)
@@ -268,7 +276,7 @@
     var c = document.createElement("canvas"); c.width = W; c.height = H;
     var g = c.getContext("2d", { willReadFrequently: true }); g.fillStyle = "#fff"; g.fillRect(0, 0, W, H);
     for (var i = 0; i < srcs.length; i++) {
-      var img = await loadImg(srcs[i]);
+      var img = typeof srcs[i] === "string" ? await loadImg(srcs[i]) : srcs[i];
       var bx = (i * (s.w + s.gap) + s.pad + s.dx) * DOTS, by = (s.pad + s.dy) * DOTS, bw = (s.w - 2 * s.pad) * DOTS, bh = (s.h - 2 * s.pad) * DOTS;
       var k = Math.min(bw / img.width, bh / img.height), dw = img.width * k, dh = img.height * k;
       g.drawImage(img, Math.round(bx + (bw - dw) / 2), Math.round(by + (bh - dh) / 2), Math.round(dw), Math.round(dh));
@@ -326,6 +334,53 @@
     return { ok: true, device: name };
   }
 
+  /* Screens (owner 2026-12-19: "earlier 40 seconds"): stream PACT's labels to the screen's app as they are drawn.
+   * The first 2 rows go out at once, then 8 rows a job, so the printer is already printing while the rest are drawn.
+   * Resolves { ok, labels, device, error }. */
+  async function streamToDevice(data, ref, onStep) {
+    await loadServer();
+    var via = printVia(), s = labelSheet();
+    if (!via.device) return { ok: false, labels: -1, error: "no screen chosen for labels (Roll settings)" };
+    var name = deviceName(via.device), ids = [], row = [], rows = [], rowNo = 0, sentErr = "";
+    var post = async function (part, first) {
+      var chunks = [], total = 0;
+      for (var r = 0; r < part.length; r++) { var t = await rowTspl(part[r], s); chunks.push(t); total += t.length; }
+      var all = new Uint8Array(total), o = 0; chunks.forEach(function (ch) { all.set(ch, o); o += ch.length; });
+      var d;
+      try { d = await (await fetch("/api/si-print", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "device", device_id: via.device, ref: ref || "labels", rows: part.length, size: s.w > 60 ? "big" : "small", b64: b64(all) }) })).json(); }
+      catch (e) { sentErr = "the labels did not reach the dashboard (internet?)"; return; }
+      if (!d || !d.ok) { sentErr = d && d.error === "screen_not_paired" ? "the screen chosen for labels is no longer paired (Roll settings)" : "the dashboard did not take the labels (" + ((d && d.error) || "error") + ")"; return; }
+      ids.push(d.id);
+      if (onStep) onStep("Printing on " + name + ": rows " + first + " to " + (first + part.length - 1) + " sent\u2026");
+    };
+    var flush = async function (final) {
+      var want = ids.length ? 8 : 2;
+      while (!sentErr && (rows.length >= want || (final && rows.length))) { var part = rows.splice(0, want); await post(part, rowNo - rows.length - part.length + 1); want = 8; }
+    };
+    var count = await readPactLabels(data, async function (canvas, n) {
+      row.push(canvas);
+      if (row.length === s.across) { rows.push(row); row = []; rowNo++; }
+      if (n === 1 && onStep) onStep("Drawing the stickers\u2026");
+      await flush(false);
+    });
+    if (row.length) { rows.push(row); rowNo++; }
+    await flush(true);
+    if (!count) return { ok: false, labels: 0, error: "" };
+    if (sentErr) return { ok: false, labels: count, error: sentErr };
+    var t0 = Date.now(), left = ids.slice();
+    while (left.length && Date.now() - t0 < 120000) {
+      await sleep(1000);
+      if (onStep) onStep("Printing on " + name + " (" + (ids.length - left.length) + " of " + ids.length + " parts printed)\u2026");
+      for (var q = left.length - 1; q >= 0; q--) {
+        var st = null; try { st = await (await fetch("/api/si-print?req=" + left[q], { cache: "no-store" })).json(); } catch (e) { continue; }
+        if (st && st.status === "printed") left.splice(q, 1);
+        else if (st && st.status === "failed") return { ok: false, labels: count, error: name + ": " + (st.note || "did not print") };
+      }
+    }
+    if (left.length) return { ok: false, labels: count, error: name + " did not print within 2 minutes (is its Sukhna Print app open and online?)" };
+    return { ok: true, labels: count, device: name };
+  }
+
   /* Sends label pictures to the bridge through the office print program. Resolves { ok, error }. */
   async function printOnBridge(images, ref, onStep) {
     var s = labelSheet(), via = printVia();
@@ -366,6 +421,13 @@
     try { var u = new URL(url, location.origin); path = u.pathname.replace(/^.*?(\/PACTALLUSUREAPI\/)/, "$1") + u.search; } catch (e) { /* keep */ }
     await loadServer();
     var viaMode = printVia().mode, bridge = viaMode === "bridge" || viaMode === "device", images;
+    if (viaMode === "device") {
+      var data;
+      try { data = await (await fetch(path, { cache: "no-store" })).arrayBuffer(); }
+      catch (e) { return { labels: -1, via: "bridge", error: "PACT's label file could not be read on this device" }; }
+      var sr = await streamToDevice(data, ref, onStep);
+      return { labels: sr.labels, via: "bridge", device: sr.device || "", error: sr.ok ? "" : sr.error };
+    }
     try { images = await readPactLabels(await (await fetch(path, { cache: "no-store" })).arrayBuffer()); }
     catch (e) {
       if (bridge) return { labels: -1, via: "bridge", error: "PACT's label file could not be read on this device" };
