@@ -181,6 +181,7 @@ export async function POST(req: Request) {
       if (!pr.ok) return json({ ok: false, error: "pact_file_not_found" });
       const made = await pdfToTspl(new Uint8Array(await pr.arrayBuffer()), sheet);
       if (!made.labels) return json({ ok: true, labels: 0, ids: [] });
+      if (body.dry === true) return json({ ok: true, dry: true, labels: made.labels, rows: made.rows, ids: [] });   // speed test: nothing queued
       const ref = "SI " + (String(body.ref || "labels").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 50) || "labels");
       const ids: number[] = [];
       for (const job of made.jobs) {

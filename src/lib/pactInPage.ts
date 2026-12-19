@@ -90,9 +90,12 @@ async function login(w: Window, onStep: (s: string) => void) {
 export async function runInPact(w: Window, job: object, step0: (s: string) => void): Promise<LocalResult> {
   const onStep = (t: string) => { try { if ((w as any).__isPanel) (w as any).__panelStep(t); } catch { /* closed */ } step0(t); };
   let onMsg: ((e: MessageEvent) => void) | null = null;
+  let L: any = null;   // /pact-labels.js: speed record + test mode
   try {
+    try { L = await labelsLib(); L.speedStart(((job as { mode?: string }).mode === "labels" ? "SI labels " : "SI post ") + String((job as { docNo?: string }).docNo || "")); } catch { L = null; }
     onStep("Opening PACT in this Chrome…");
     await login(w, onStep);
+    L?.speedMark("PACT ready");
     const code = await (await fetch("/extension/pact-filler.js", { cache: "no-store" })).text();
     const s = w.document.createElement("script"); s.textContent = code; w.document.head.appendChild(s);
     onMsg = (e: MessageEvent) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) onStep(e.data.sukhnaPactStep.text); };
@@ -104,6 +107,7 @@ export async function runInPact(w: Window, job: object, step0: (s: string) => vo
       sleep(4 * 60000).then(() => ({ ok: false, error: "PACT took more than 4 minutes; check PACT for this bill before trying again" })),
       (async () => { while (!w.closed) await sleep(1000); return { ok: false, error: "the PACT window was closed before it finished: check PACT for this bill before trying again" }; })(),
     ]);
+    L?.speedMark("PACT label file");
     if (res && res.labelUrl) {
       const lay = (job as { labelLayout?: string }).labelLayout || getLabelLayout();
       const pr = await printLabelPdf(res.labelUrl, String((job as { docNo?: string }).docNo || res.docNo || ""), onStep);
@@ -112,6 +116,9 @@ export async function runInPact(w: Window, job: object, step0: (s: string) => vo
       if (pr.labels === 0) res.labels = `not printed: PACT made an empty label for layout "${lay}" on this voucher (try another layout)`;
       else if (pr.error) res.labels = "not printed: " + pr.error;
     }
+    const took = L ? L.speedEnd(!!(res && res.ok) && !String(res.labels || "").startsWith("not printed"), res && (res.error || res.labels)) : "";
+    if (res) (res as any).took = took;
+    if (L && L.noPrint() && (job as { mode?: string }).mode === "labels" && res && res.ok) res.labels = `speed test, nothing sent to the printer: ${took}`;
     // Keep the screens' PACT only after a label print; a posted voucher stays open in PACT, so start clean then.
     try { if ((w as any).__isPanel) (w as any).__keep(!!(res && res.ok) && (job as { mode?: string }).mode === "labels"); } catch { /* closed */ }
     return res;
