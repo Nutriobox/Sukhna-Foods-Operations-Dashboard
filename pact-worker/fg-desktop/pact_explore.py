@@ -611,7 +611,9 @@ def explore_shortcut():
         import jobs_sync as js
         req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/explore-target.json" % (js.SB_URL, BUCKET),
                                      headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
-        return json.loads(urllib.request.urlopen(req, timeout=20).read()).get("shortcut") is True
+        v = json.loads(urllib.request.urlopen(req, timeout=20).read()).get("shortcut")
+        # true / "line" = line 1 clicked first; "title" = the form's title clicked first; "none" = no click
+        return "line" if v is True else v if v in ("line", "title", "none") else False
     except Exception:
         return False
 
@@ -732,11 +734,20 @@ def barcode_look(w, D, out_dir, log):
     before = set(_top_windows())
     shortcut = explore_shortcut()
     if shortcut:
-        pt = line_one_point(D.ocr(R.left, R.top + 200, R.right, R.top + int((R.bottom - R.top) * 0.7)))
-        if not pt:
-            raise RuntimeError("line 1 not found on the form; Ctrl+Shift+L not pressed")
-        log("line 1 clicked at %d,%d, then Ctrl+Shift+L on %s (%s); look only" % (pt[0], pt[1], doc, badge))
-        D.click(*pt); time.sleep(1.0)
+        if shortcut == "line":
+            pt = line_one_point(D.ocr(R.left, R.top + 200, R.right, R.top + int((R.bottom - R.top) * 0.7)))
+            if not pt:
+                raise RuntimeError("line 1 not found on the form; Ctrl+Shift+L not pressed")
+        elif shortcut == "title":
+            tl = D.find_text(D.ocr(R.left, R.top + 130, R.left + 700, R.top + 200), r"Receipt")
+            if not tl:
+                raise RuntimeError("form title not found; Ctrl+Shift+L not pressed")
+            pt = D.center(tl)
+        else:
+            pt = None
+        if pt:
+            D.click(*pt); time.sleep(1.0)
+        log("%s, then Ctrl+Shift+L on %s (%s); look only" % ("clicked at %d,%d (%s)" % (pt[0], pt[1], shortcut) if pt else "no click", doc, badge))
         D.keys("^+l")
     else:
         r = bc.rectangle()
