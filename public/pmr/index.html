@@ -58,6 +58,7 @@
   .bar{display:flex;gap:10px;margin-top:14px;justify-content:flex-end}
   .banner{border:1px solid var(--ok);background:#0b7a3b12;border-radius:12px;padding:14px;margin-top:14px}
   .banner b{font-size:16px}
+  .cx.go{border-color:var(--brand);color:var(--brand);font-weight:700}
   /* modal */
   .ov{position:fixed;inset:0;background:rgba(15,23,20,.45);display:none;align-items:flex-start;justify-content:center;padding:40px 12px;z-index:50}
   .ov.on{display:flex}
@@ -153,6 +154,8 @@
   </div>
 </div>
 
+<script src="/pact-panel.js"></script>
+<script src="/pact-labels.js"></script>
 <script>
 'use strict';
 const $ = (id) => document.getElementById(id);
@@ -423,7 +426,7 @@ function renderPlan() {
   if (state.result) {
     const r = state.result;
     body.innerHTML = '<div class="banner"><b>✅ ' + (r.deduped ? 'Already queued' : 'Queued for PACT') + '</b><div class="muted" style="margin-top:4px">#' + r.id + ' — ' + r.jobs + ' job' + (r.jobs !== 1 ? 's' : '') + ' · ' + r.pmrs + ' PMR' + (r.pmrs !== 1 ? 's' : '') +
-      (r.deduped ? ' (this plan was already submitted)' : ' — the PACT robot will post them and fill in the voucher numbers.') + '</div>' +
+      (r.deduped ? ' (this plan was already submitted)' : ' — posting in this Chrome now; voucher numbers fill in job by job.') + '</div>' +
       '<div class="bar" style="justify-content:flex-start"><button class="btn prim" onclick="showTab(\'sub\')">Track on Submitted</button><button class="btn" onclick="state.result=null;renderPlan()">Plan another</button></div></div>';
     return;
   }
@@ -463,6 +466,9 @@ function toggleSec(code) {
 async function submitPlan() {
   if (!state.rows.length) { alert('Add at least one product.'); return; }
   if (!state.date) { alert('Pick a production date.'); return; }
+  // Owner 2026-12-19: post in this Chrome, not on AWS (much faster). PACT is opened now, inside the click, or Chrome
+  // blocks the window.
+  const w = openPactForPmr();
   state.busy = true; $('planErr').textContent = ''; renderPlan();
   try {
     const { jobs, pmrs } = buildVouchers(state.date, state.rows, state.byCode);
@@ -472,7 +478,10 @@ async function submitPlan() {
     if (!res.ok || !j.ok) throw new Error(j.error || ('HTTP ' + res.status));
     state.result = { id: j.id, jobs: j.jobs, pmrs: j.pmrs, deduped: !!j.deduped };
     state.rows = [];
-  } catch (e) { $('planErr').textContent = 'Submit failed: ' + String(e.message || e); alert('Submit failed: ' + String(e.message || e)); }
+    if (w && (!j.deduped || j.status === 'queued' || j.status === 'error')) { showTab('sub'); postInChrome(j.id, w); }
+    else if (w) w.close();
+  } catch (e) {
+    if (w) try { w.close(); } catch (e2) { /* closed */ } $('planErr').textContent = 'Submit failed: ' + String(e.message || e); alert('Submit failed: ' + String(e.message || e)); }
   finally { state.busy = false; renderPlan(); }
 }
 
@@ -547,11 +556,15 @@ function renderSubmitted() {
     const prog = it.status === 'processing' ? parseProgress(it.note) : null;
     const col = stColor(it.status), open = !!state.open[it.id];
     let extra = '';
-    if (prog) extra = '<div class="track"><div class="fill" style="width:' + prog.pct + '%"></div></div><div class="prog">' + prog.pct + '% · ' + esc(prog.label) + '</div>';
+    if (state.running === it.id) extra = '<div class="prog" id="run' + it.id + '">' + esc(state.runStep || 'Working in PACT…') + '</div>';
+    if (prog) extra += '<div class="track"><div class="fill" style="width:' + prog.pct + '%"></div></div><div class="prog">' + prog.pct + '% · ' + esc(prog.label) + '</div>';
     else if (it.status === 'queued') extra = '<div class="prog">' + (it.note && !String(it.note).startsWith('progress:') ? esc(it.note) : 'Waiting for PACT…') + '</div>';
     else if (it.note && !String(it.note).startsWith('progress:')) extra = '<div class="note">' + esc(it.note) + '</div>';
     let h = '<div class="grp"><div class="ghead" onclick="state.open[' + it.id + ']=!state.open[' + it.id + '];renderSubmitted()"><div style="flex:1"><div class="gname">' + esc(it.group_name) + ' <span class="muted" style="font-size:12px;font-weight:500">#' + it.id + '</span></div>' +
       '<div class="gmeta">Jobs ' + postedJobs + '/' + jobs.length + ' · PMRs ' + postedPmrs + '/' + allPmrs.length + ' posted · ' + esc(new Date(it.created_at).toLocaleString()) + '</div>' + extra + '</div>' +
+      ((it.status === 'queued' || it.status === 'error') && !state.running ? '<button class="cx go" onclick="event.stopPropagation();postInChrome(' + it.id + ')">Post in Chrome</button>' : '') +
+      (it.status === 'processing' && (it.result || {}).by === 'chrome' && state.running !== it.id ? '<button class="cx go" title="Use this if the Chrome that was posting it was closed" onclick="event.stopPropagation();if(confirm(\'Is the Chrome that was posting #' + it.id + ' closed? Continue it here.\'))postInChrome(' + it.id + ',null,true)">Continue here</button>' : '') +
+      (it.status === 'error' ? '<button class="cx" title="Let the AWS robot post the rest" onclick="event.stopPropagation();sendToAws(' + it.id + ',this)">Send to AWS</button>' : '') +
       (it.status === 'queued' ? '<button class="cx" onclick="event.stopPropagation();cancelSubmission(' + it.id + ',this)">Cancel</button>' : '') +
       (REMOVABLE.includes(it.status) ? '<button class="cx rm" title="Remove from this list (PACT is not changed)" onclick="event.stopPropagation();removeSubmission(' + it.id + ',this)">Remove</button>' : '') +
       '<span class="st" style="color:' + col + ';border-color:' + col + '">' + esc(String(it.status).toUpperCase()) + '</span><span class="muted">' + (open ? '▾' : '▸') + '</span></div>';
@@ -564,6 +577,85 @@ function renderSubmitted() {
     }
     return h + '</div>';
   }).join('');
+}
+
+// ---------- post in this Chrome ----------
+// Jobs first, then each job's PMRs batch by batch. Every voucher number is saved as soon as PACT gives it, so the
+// Submitted list fills in job by job, and a stopped run resumes where it stopped (done vouchers are skipped).
+function openPactForPmr() {
+  try { const w = window.SukhnaPactLabels.openWindow('Posting PMRs in PACT'); if (w) return w; } catch (e) { /* below */ }
+  alert('Chrome blocked the PACT window. Allow pop-ups for this site and press "Post in Chrome" on the Submitted tab.');
+  return null;
+}
+async function progress(id, body) {
+  const r = await fetch('/api/pmr-progress', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.assign({ id }, body)) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+}
+function ddmmSlash(iso) { return ddmmyyyy(iso).replace(/-/g, '/'); }
+async function postInChrome(id, w0, resume) {
+  if (state.running) { alert('PACT is already posting a submission in this Chrome.'); if (w0) w0.close(); return; }
+  const w = w0 || openPactForPmr(); if (!w) return;
+  state.running = id; renderSubmitted();
+  const step = (t) => { try { if (w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } state.runStep = t; const el = document.getElementById('run' + id); if (el) el.textContent = t; };
+  let onMsg = null, ok = false, t0 = Date.now();
+  try {
+    const row = (await progress(id, { op: 'claim', by: state.operator || 'web', resume: !!resume })).row;
+    loadSubmitted();
+    const p = row.payload || {}, rs = row.result || {};
+    const jobs = p.jobs || [], pmrs = p.pmrs || [], prodDate = ddmmSlash(row.production_date || p.group.productionDate), docDate = ddmmSlash(todayIso());
+    const jobNo = Object.fromEntries((rs.jobs || []).filter((j) => j.jobNo).map((j) => [j.bomCode, j.jobNo]));
+    const done = new Set((rs.pmrs || []).filter((x) => x.pmrNo && !String(x.pmrNo).startsWith('unconfirmed')).map((x) => x.jobBomCode + '#' + x.batchNo));
+    const total = jobs.length + pmrs.length; let n = Object.keys(jobNo).length + done.size;
+    const pct = () => Math.max(2, Math.round(n / total * 100));
+    step('Opening PACT in this Chrome…');
+    await window.SukhnaPactLabels.login(w, step);
+    const code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text();
+    const sc = w.document.createElement('script'); sc.textContent = code; w.document.head.appendChild(sc);
+    if (typeof w.sukhnaPmrJob !== 'function') throw new Error('could not start in the PACT window');
+    onMsg = (e) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) step(e.data.sukhnaPactStep.text); };
+    w.addEventListener('message', onMsg);
+    const guard = (pr) => Promise.race([pr, (async () => { while (!w.closed) await new Promise((r) => setTimeout(r, 1000)); return { ok: false, error: 'the PACT window was closed' }; })()]);
+    for (const j of jobs) {
+      if (jobNo[j.bomCode]) continue;
+      step('Job ' + (Object.keys(jobNo).length + 1) + '/' + jobs.length + ': ' + j.bomName);
+      const r = await guard(w.sukhnaPmrJob({ bomName: j.bomName, docName: j.docName, batches: j.batches, prodDate }));
+      if (!r || !r.ok) throw new Error('Job ' + j.bomName + ': ' + ((r && r.error) || 'PACT stopped'));
+      jobNo[j.bomCode] = r.jobNo; n++;
+      await progress(id, { op: 'job', bomCode: j.bomCode, jobNo: r.jobNo, note: 'progress:' + pct() + '|Job ' + r.jobNo + ' made for ' + j.bomName });
+      loadSubmitted();
+    }
+    for (const j of jobs) {
+      for (const b of pmrs.filter((x) => x.jobBomCode === j.bomCode).sort((a, c) => a.batchNo - c.batchNo)) {
+        if (done.has(j.bomCode + '#' + b.batchNo)) continue;
+        step('PMR ' + j.bomName + ' batch ' + b.batchNo);
+        const r = await guard(w.sukhnaPmrPost({ jobNo: jobNo[j.bomCode], docName: j.docName, batchNo: b.batchNo, batchQty: b.batchQty || 1, docDate }));
+        if (!r || !r.ok) throw new Error('PMR ' + j.bomName + ' batch ' + b.batchNo + ': ' + ((r && r.error) || 'PACT stopped'));
+        done.add(j.bomCode + '#' + b.batchNo); n++;
+        await progress(id, { op: 'pmr', bomCode: j.bomCode, batchNo: b.batchNo, pmrNo: r.pmrNo, note: 'progress:' + pct() + '|' + r.pmrNo + ' posted (' + j.bomName + ' batch ' + b.batchNo + ')' });
+        loadSubmitted();
+      }
+    }
+    const secs = Math.round((Date.now() - t0) / 1000);
+    await progress(id, { op: 'done', note: 'Posted in Chrome by ' + (state.operator || 'web') + ' in ' + Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s' });
+    ok = true;
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    try { await progress(id, { op: 'error', note: 'Stopped: ' + msg + ' — press Post in Chrome to continue from here.' }); } catch (e2) { /* claim failed */ }
+    alert('PMR posting stopped: ' + msg);
+  } finally {
+    if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
+    try { if (w.__isPanel) w.__keep(ok); } catch (e) { /* closed */ }
+    try { w.close(); } catch (e) { /* closed */ }
+    state.running = null; loadSubmitted();
+  }
+}
+async function sendToAws(id, btn) {
+  if (!confirm('Let the AWS robot post the rest of #' + id + '?')) return;
+  btn.disabled = true;
+  try { await progress(id, { op: 'requeue' }); } catch (e) { alert(String(e.message || e)); }
+  loadSubmitted();
 }
 
 // ---------- boot ----------
