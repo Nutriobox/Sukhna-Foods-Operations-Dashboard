@@ -45,6 +45,19 @@
   var qa = function (sel, root) { return Array.prototype.filter.call((root || document).querySelectorAll(sel), vis); };
   var byText = function (sel, re, root) { return qa(sel, root).find(function (e) { return re.test((e.innerText || '').trim()); }) || null; };
   var clickEl = function (e) { (e.closest('button,a') || e).click(); };
+  // SlickGrid rows only select on pointer events that carry a position (19-12 test: plain clicks kept the old row)
+  var realClick = function (el) {
+    var b = el.getBoundingClientRect(), o = { bubbles: true, cancelable: true, view: window, clientX: b.x + Math.min(20, b.width / 2), clientY: b.y + b.height / 2, button: 0 };
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (t) { el.dispatchEvent(new (t.indexOf('pointer') === 0 ? PointerEvent : MouseEvent)(t, o)); });
+  };
+  // the job code on the job page is text, not a box
+  var shownCode = function () {
+    var l = qa('label, span, div').find(function (e) { return e.children.length === 0 && e.innerText.trim() === 'Code' && !e.closest('.slick-header'); });
+    if (!l) return '';
+    var p = l.parentElement, inp = p.querySelector('input');
+    var t = (inp && inp.value) || (p.innerText || '').replace(/^\s*Code\s*/, '');
+    return (t.match(/[A-Z]\d{5,7}/) || [''])[0];
+  };
   var modals = function () { return qa('modal-container'); };
   var modal = function (re) { return modals().find(function (m) { return re.test(m.innerText || ''); }) || null; };
   var errBox = function () { return modals().find(function (m) { return /^\s*(Error!|Warning)/i.test(m.innerText || ''); }) || null; };
@@ -102,18 +115,16 @@
         return gridRows().find(function (r) { var n = strip(cellText(r, 1)); return /^[A-Z]\d{5,}$/.test(cellText(r, 0)) && n.indexOf(want + ' ') === 0; });
       }, 15000, 'a job of ' + job.bomName + ' in the Jobs list (make one by hand once)');
       var template = cellText(row, 0);
-      var c0 = row.querySelector('.slick-cell.l1') || row.querySelector('.slick-cell');
-      ['mousedown', 'mouseup', 'click'].forEach(function (t) { c0.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window })); });
-      await sleep(200);
+      realClick(row.querySelector('.slick-cell.l1') || row.querySelector('.slick-cell'));
+      await until(function () { return /\bactive\b/.test(row.className); }, 3000, 'job ' + template + ' to be selected');
       step('Job: copying ' + template);
       clickEl(await until(function () { return headerBtn(/^Edit$/); }, 5000, 'Edit'));
       var det = await until(function () { return qa('button').find(function (b) { return b.innerText.trim() === 'Details'; }); }, 10000, 'the job to open');
       det.click();
       var clone = await until(function () { return tabTitle('Edit Jobs') && headerBtn(/^Clone$/); }, 15000, 'the job page');
-      var code0 = await until(function () { var c = q('#Code'); return c && c.value === template ? c : null; }, 10000, 'job ' + template + ' to load');
+      await until(function () { return shownCode() === template; }, 10000, 'job ' + template + ' to load (opened ' + shownCode() + ')');
       clickEl(clone);
-      var codeEl = await until(function () { var c = q('#Code'); return c && c.value && c.value !== template ? c : null; }, 15000, 'the copy');
-      var jobNo = codeEl.value;
+      var jobNo = await until(function () { var c = shownCode(); return c && c !== template ? c : null; }, 15000, 'the copy');
       // Output tab must carry this BOM (stage 1 and 2)
       var outTab = qa('a, li, span').find(function (e) { return e.innerText.trim() === 'Output' && e.children.length < 2; });
       if (outTab) { outTab.click(); await sleep(300); var ot = gridRows().map(function (r) { return norm(r.innerText); }).join(' / '); if (ot.indexOf(want.slice(0, 20)) < 0) fail('the copied job ' + template + ' has no BOM ' + job.bomName + ' on its Output tab'); }
@@ -129,7 +140,7 @@
       await sleep(200);
       step('Job: saving ' + jobNo);
       clickEl(headerBtn(/^Save$/));
-      await until(function () { var c = q('#Code'); return (c && c.value && c.value !== jobNo) || errBox(); }, 20000, 'PACT to save the job');
+      await until(function () { var c = shownCode(); return (c && c !== jobNo) || errBox(); }, 20000, 'PACT to save the job');
       if (errBox()) fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250));
       await closeTab('Add Edit Jobs');
       return { ok: true, jobNo: jobNo, template: template, ms: Date.now() - t0 };
@@ -162,7 +173,7 @@
         row = await until(function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); }, 10000, 'job ' + p.jobNo + ' in Link search');
       }
       var cb = row.querySelector('input[type=checkbox]');
-      if (cb) cb.click(); else { var cc = row.querySelector('.slick-cell'); ['mousedown', 'mouseup', 'click'].forEach(function (t) { cc.dispatchEvent(new MouseEvent(t, { bubbles: true, view: window })); }); }
+      if (cb) cb.click(); else realClick(row.querySelector('.slick-cell.l1') || row.querySelector('.slick-cell'));
       await sleep(150);
       byText('button', /^OK$/i, sm).click();
       var li = await until(function () { return modal(/Link Info/); }, 20000, 'Link Info');
