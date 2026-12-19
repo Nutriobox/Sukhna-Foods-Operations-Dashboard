@@ -97,6 +97,37 @@ function rowTspl(labels: Gray[], s: Sheet): Uint8Array {
   return out;
 }
 
+/** PACT label PDF -> printer jobs, yielded as they are made (owner 2026-12-19: Ananda Dairy STI-26-27/2900 has
+ *  558 stickers): the first job is 2 rows, so the printer starts within seconds while the rest are still being
+ *  made; then up to 60 rows (~2.5 MB) a job. Pages are drawn one by one, never all at once. */
+export async function* pdfToTsplJobs(pdf: Uint8Array, s: Sheet): AsyncGenerator<{ rows: number; labels: number; bytes: Uint8Array }> {
+  const m = await mupdf();
+  const doc = m.Document.openDocument(pdf, "application/pdf");
+  const n = doc.countPages();
+  let box: { x: number; y: number; w: number; h: number } | null = null;
+  for (let i = 0; i < Math.min(n, 3) && !box; i++) {
+    const g = render(m, doc.loadPage(i), 2), b = inkBox(g);
+    if (b) box = { x: b.x0 / 2, y: b.y0 / 2, w: (b.x1 - b.x0) / 2, h: (b.y1 - b.y0) / 2 };
+  }
+  if (!box) return;
+  box = { x: Math.max(0, box.x - 3), y: Math.max(0, box.y - 3), w: box.w + 6, h: box.h + 6 };
+  const scale = PT_DOTS * 2;   // twice the printer's dots: sharp after the fit, still quick
+  let pending: Gray[] = [], rows: Uint8Array[] = [], size = 0, labels = 0, first = true;
+  const cut = () => { const all = new Uint8Array(size); let o = 0; for (const r of rows) { all.set(r, o); o += r.length; } const job = { rows: rows.length, labels, bytes: all }; rows = []; size = 0; labels = 0; first = false; return job; };
+  for (let i = 0; i < n; i++) {
+    const g = render(m, doc.loadPage(i), scale);
+    pending.push(...splitLabels(crop(g, Math.floor(box.x * scale), Math.floor(box.y * scale), Math.ceil(box.w * scale), Math.ceil(box.h * scale))));
+    while (pending.length >= s.across) {
+      const row = rowTspl(pending.splice(0, s.across), s);
+      if (size + row.length > 2600000) yield cut();
+      rows.push(row); size += row.length; labels += s.across;
+      if ((first && rows.length >= 2) || rows.length >= 60) yield cut();
+    }
+  }
+  if (pending.length) { const row = rowTspl(pending, s); rows.push(row); size += row.length; labels += pending.length; }
+  if (rows.length) yield cut();
+}
+
 /** PACT label PDF -> { labels, rows, jobs }: jobs are TSPL byte blocks of at most ~2.6 MB (several rows each). */
 export async function pdfToTspl(pdf: Uint8Array, s: Sheet): Promise<{ labels: number; rows: number; jobs: { rows: number; bytes: Uint8Array }[] }> {
   const m = await mupdf();

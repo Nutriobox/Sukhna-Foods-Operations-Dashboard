@@ -26,7 +26,7 @@
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
-import { pdfToTspl, type Sheet } from "@/lib/siLabelTspl";
+import { pdfToTsplJobs, type Sheet } from "@/lib/siLabelTspl";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -184,22 +184,27 @@ export async function POST(req: Request) {
       if (!dr.ok || !((await dr.json()) as unknown[]).length) return json({ ok: false, error: "screen_not_paired" }, 400);
       if (!pr.ok) return json({ ok: false, error: "pact_file_not_found" });
       const pdfBytes = new Uint8Array(await pr.arrayBuffer()), tB = Date.now();
-      const made = await pdfToTspl(pdfBytes, sheet), tC = Date.now();
-      const timing = `pdf ${Math.round(pdfBytes.length / 1024)} KB fetched in ${tB - tA} ms, ${made.labels} stickers made in ${tC - tB} ms`;
-      if (!made.labels) return json({ ok: true, labels: 0, ids: [] });
-      if (body.dry === true) return json({ ok: true, dry: true, labels: made.labels, rows: made.rows, ids: [], timing });   // speed test: nothing queued
       const ref = "SI " + (String(body.ref || "labels").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 50) || "labels");
+      const dry = body.dry === true;   // speed test: stickers made, nothing queued
       const ids: number[] = [];
-      for (const job of made.jobs) {
+      let labels = 0, rows = 0, firstAt = 0;
+      // Each job is queued as soon as it is made, so the screen's app starts printing the first rows at once.
+      for await (const job of pdfToTsplJobs(pdfBytes, sheet)) {
+        labels += job.labels; rows += job.rows;
+        if (!firstAt) firstAt = Date.now();
+        if (dry) continue;
         const path = `_print/jobs/${dev}/si-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.prn`;
         const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, { method: "POST", headers: sh({ "content-type": "application/octet-stream" }), body: Buffer.from(job.bytes) });
-        if (!up.ok) return json({ ok: false, error: "not_stored" });
+        if (!up.ok) return json({ ok: false, error: "not_stored", ids });
         const ins = await sb("print_requests", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({
           device_id: dev, kind: "fg", ref, size: sheet.w > 60 ? "big" : "small", file_path: path, bytes: job.bytes.length }) });
-        if (!ins.ok) return json({ ok: false, error: "no_queue" });
+        if (!ins.ok) return json({ ok: false, error: "no_queue", ids });
         ids.push(((await ins.json()) as { id: number }[])[0].id);
       }
-      return json({ ok: true, labels: made.labels, rows: made.rows, ids, timing: timing + `, queued in ${Date.now() - tC} ms` });
+      const tC = Date.now();
+      const timing = `pdf ${Math.round(pdfBytes.length / 1024)} KB fetched in ${tB - tA} ms, first rows ready in ${firstAt ? firstAt - tB : 0} ms, ${labels} stickers made${dry ? "" : " and queued"} in ${tC - tB} ms`;
+      if (!labels) return json({ ok: true, labels: 0, ids: [] });
+      return json({ ok: true, dry, labels, rows, ids, timing });
     }
     if (body.action === "result") {
       if (!agentOk(req)) return json({ ok: false, error: "forbidden" }, 403);
