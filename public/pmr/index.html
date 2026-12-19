@@ -473,12 +473,12 @@ async function submitPlan() {
   try {
     const { jobs, pmrs } = buildVouchers(state.date, state.rows, state.byCode);
     const res = await fetch('/api/pmr-inbox', { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ productionDate: state.date, createdBy: state.operator || 'web', jobs, pmrs, dedupeKey: dedupeKey(state.date, state.rows) }) });
+      body: JSON.stringify({ productionDate: state.date, createdBy: state.operator || 'web', jobs, pmrs, dedupeKey: dedupeKey(state.date, state.rows), via: w ? 'chrome' : undefined }) });
     const j = await res.json().catch(() => ({}));
     if (!res.ok || !j.ok) throw new Error(j.error || ('HTTP ' + res.status));
     state.result = { id: j.id, jobs: j.jobs, pmrs: j.pmrs, deduped: !!j.deduped };
     state.rows = [];
-    if (w && (!j.deduped || j.status === 'queued' || j.status === 'error')) { showTab('sub'); postInChrome(j.id, w); }
+    if (w && (!j.deduped || j.status === 'queued' || j.status === 'error')) { showTab('sub'); postInChrome(j.id, w, !j.deduped); }
     else if (w) w.close();
   } catch (e) {
     if (w) try { w.close(); } catch (e2) { /* closed */ } $('planErr').textContent = 'Submit failed: ' + String(e.message || e); alert('Submit failed: ' + String(e.message || e)); }
