@@ -2096,7 +2096,7 @@ function wireLabels(){
     var b = e.target.closest && e.target.closest(".lblbtn"); if(!b || LBL.busy) return;
     var doc = b.dataset.doc, k = lblType(doc), t = LBL_TYPES[k];
     if(!window.SukhnaPactLabels){ lblMsg("The label printing code did not load. Reload the page.", true); return; }
-    var w = window.SukhnaPactLabels.openWindow();   /* straight from the click, or Chrome blocks it */
+    var w = window.SukhnaPactLabels.openWindow("Printing labels");   /* straight from the click, or Chrome blocks it */
     if(!w){ lblMsg('Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose "Always allow pop-ups" for this site, and press it again.', true); return; }
     LBL.busy = doc; renderBody(true);
     var t0 = Date.now();
