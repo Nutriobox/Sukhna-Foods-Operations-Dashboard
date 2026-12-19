@@ -25,7 +25,13 @@
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
     el.dispatchEvent(new Event('input', { bubbles: true }));
   };
-  var KC = { Enter: 13, Tab: 9, Escape: 27 };
+  var KC = { Enter: 13, Tab: 9, Escape: 27, Delete: 46, Backspace: 8 };
+  var keyEv = function (el, type, k) {
+    var ev = new KeyboardEvent(type, { key: k, code: k, bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'keyCode', { get: function () { return KC[k] || 0; } });
+    Object.defineProperty(ev, 'which', { get: function () { return KC[k] || 0; } });
+    el.dispatchEvent(ev);
+  };
   var key = function (el, k) {
     ['keydown', 'keypress', 'keyup'].forEach(function (t) {
       var ev = new KeyboardEvent(t, { key: k, code: k, bubbles: true, cancelable: true });
@@ -73,7 +79,11 @@
   var modals = function () { return qa('modal-container'); };
   var modal = function (re) { return modals().find(function (m) { return re.test(m.innerText || ''); }) || null; };
   var errBox = function () { return modals().find(function (m) { return /^\s*(Error!|Warning)/i.test(m.innerText || ''); }) || null; };
-  var toast = function () { var t = qa('[class*=toast], .alert, [class*=notify]').map(function (e) { return (e.innerText || '').trim(); }).filter(Boolean); return t.join(' | '); };
+  // PACT's warning banner at the top ("Product not selected at row no.22")
+  var toast = function () {
+    return qa('div, span, p').filter(function (e) { var b = e.getBoundingClientRect(); return e.children.length <= 2 && b.top < 110 && b.top > 50 && /not selected|required|cannot|invalid|mandatory|please/i.test(e.innerText || ''); })
+      .map(function (e) { return e.innerText.trim(); }).slice(0, 1).join(' | ');
+  };
   var sugs = function () { return qa('.suggestions__list-name'); };
   var pick = async function (text, ms) {
     var w = norm(text);
@@ -207,6 +217,28 @@
       var filled = function () { return gridRows().filter(function (r) { return cellText(r, 3); }); };
       var n = await until(function () { var f = filled(); return f.length ? f.length : 0; }, 20000, 'the PMR lines');
       await sleep(400); n = filled().length;
+      // PACT's Link adds one empty line holding only the job and Job Qty; a line without a product stops Post
+      // ("Product not selected at row no.22"). Empty its cells like a person would: select, Delete, Tab.
+      for (var guard = 0; guard < 3; guard++) {
+        var stray0 = (await tailRows()).filter(function (r) { return !r.code; });
+        if (!stray0.length) break;
+        for (var col of [15, 14, 12]) {
+          var rr = (await tailRows()).filter(function (r) { return !r.code; })[0]; if (!rr) break;
+          var cell = rr.el.querySelector('.slick-cell.l' + col); if (!cell || !(cell.innerText || '').trim()) continue;
+          cell.scrollIntoView({ block: 'nearest', inline: 'nearest' }); await sleep(120);
+          realClick(cell); await sleep(300);
+          var ed = cell.querySelector('input'); if (!ed) continue;
+          ed.focus(); try { ed.setSelectionRange(0, ed.value.length); } catch (e) { /* */ }
+          keyEv(ed, 'keydown', 'Delete');
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(ed, '');
+          ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentForward' }));
+          keyEv(ed, 'keyup', 'Delete'); await sleep(250);
+          keyEv(ed, 'keydown', 'Tab'); keyEv(ed, 'keyup', 'Tab'); await sleep(350);
+        }
+        if (document.activeElement) keyEv(document.activeElement, 'keydown', 'Escape');
+        await sleep(200);
+      }
+      var vp0 = qa('.slick-viewport').find(function (e) { return !e.closest('modal-container'); }); if (vp0) vp0.scrollTop = 0;
       var probe = {};
       probe.afterLink = (await tailRows()).filter(function (r) { return !r.code; }).map(function (r) { return r.n; }).join(',');
       // header after the lines (typing it before made a stray line; 19-12 test)
@@ -225,8 +257,9 @@
       var jobBox = q('#dcCCNID11');
       if (jobBox && p.docName && norm(jobBox.value).indexOf(norm(p.docName).slice(0, 25)) < 0) fail('PMR is on job "' + jobBox.value + '"');
       // no half lines (a line without a product stops Post)
-      var stray = gridRows().find(function (r) { return !cellText(r, 3) && [12, 14, 15].some(function (c) { return cellText(r, c); }); });
-      if (stray) fail('a line without a product is in the PMR (row ' + cellText(stray, 0) + ') ' + JSON.stringify(probe));
+      var strays = (await tailRows()).filter(function (r) { return !r.code; });
+      if (vp0) vp0.scrollTop = 0;
+      if (strays.length) fail('a line without a product is in the PMR (row ' + strays[0].n + ') ' + JSON.stringify(probe));
       var pmrNo = vno.value, pre = ((q('select', vno.parentElement.parentElement) || {}).value || '26-27/');
       probe.afterSize = (await tailRows()).filter(function (r) { return !r.code; }).map(function (r) { return r.n; }).join(',');
       if (p.dryRun) return { ok: true, dryRun: true, probe: probe, pmrNo: 'PMR-' + pre + pmrNo, ms: Date.now() - t0 };
