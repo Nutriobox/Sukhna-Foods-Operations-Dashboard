@@ -210,6 +210,7 @@
       var stray = gridRows().find(function (r) { return !cellText(r, 3) && [12, 14, 15].some(function (c) { return cellText(r, c); }); });
       if (stray) fail('a line without a product is in the PMR (row ' + cellText(stray, 0) + ')');
       var pmrNo = vno.value, pre = ((q('select', vno.parentElement.parentElement) || {}).value || '26-27/');
+      if (p.dryRun) return { ok: true, dryRun: true, pmrNo: 'PMR-' + pre + pmrNo, ms: Date.now() - t0 };
       step('PMR: posting ' + pmrNo);
       realClick(headerBtn(/^Post$/));
       await until(function () { var v = q('#TxtVoucherNo'); return (v && v.value && v.value !== pmrNo) || errBox() || /not selected|required|error/i.test(toast()); }, 30000, 'PACT to post');
