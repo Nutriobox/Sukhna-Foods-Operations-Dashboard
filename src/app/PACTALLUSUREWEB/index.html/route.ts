@@ -9,6 +9,7 @@ const ORIGIN = (process.env.PACT_ORIGIN || "http://140.245.255.130:8443").replac
 
 const DESKTOP = `<script>(function(){try{
   var ua = navigator.userAgent || "";
+  window.__sukhnaRealUA = ua;
   if (!/Android|; wv\\)/i.test(ua)) return;
   var m = /Chrome\\/([0-9.]+)/.exec(ua), v = m ? m[1] : "131.0.0.0";
   var desk = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + v + " Safari/537.36";
@@ -21,11 +22,35 @@ const DESKTOP = `<script>(function(){try{
     getHighEntropyValues: function () { return Promise.resolve({ mobile: false, platform: "Windows", platformVersion: "10.0.0", architecture: "x86", model: "", uaFullVersion: v }); } });
 }catch(e){}})();</script>`;
 
+// Android only: report PACT's errors and the status of its failed/login requests to /api/client-log, because
+// nobody can open developer tools inside the Sukhna Print app. Only URLs, statuses and error texts; never bodies.
+const REPORT = `<script>(function(){try{
+  if (!/Android|; wv\\)/i.test(window.__sukhnaRealUA || "")) return;
+  var q = [], t = null, src = /sukhna_device_v1/.test(Object.keys(localStorage).join(",")) ? "app" : "chrome";
+  function flush(){ t = null; if (!q.length) return; var m = q.splice(0, 40);
+    try { fetch("/api/client-log", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ src: "pact-" + src, msgs: m }), keepalive: true }); } catch (e) {} }
+  function log(s){ q.push(new Date().toISOString().slice(11, 19) + " " + s); if (!t) t = setTimeout(flush, 2500); }
+  window.__sukhnaLog = log;
+  var ce = console.error; console.error = function(){ try { log("console.error " + Array.prototype.map.call(arguments, function(a){ return a && a.message ? a.message : String(a); }).join(" ").slice(0, 600)); } catch (e) {} return ce.apply(console, arguments); };
+  window.addEventListener("error", function(e){ log("error " + (e.message || "") + " @" + (e.filename || "").split("/").pop() + ":" + e.lineno); });
+  window.addEventListener("unhandledrejection", function(e){ var r = e.reason; log("rejection " + String(r && (r.message || r.Message) || r).slice(0, 600)); });
+  var path = function(u){ try { return new URL(u, location.href).pathname; } catch (e) { return String(u).slice(0, 120); } };
+  var op = XMLHttpRequest.prototype.open, sd = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function(m, u){ this.__sk = m + " " + path(u); return op.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function(){ var x = this, t0 = Date.now();
+    x.addEventListener("loadend", function(){ var p = x.__sk || ""; if (x.status < 200 || x.status >= 300 || /login|authent|encrypt|decrypt|getinfo|validate/i.test(p)) log("xhr " + p + " -> " + x.status + " " + (Date.now() - t0) + "ms"); });
+    return sd.apply(this, arguments); };
+  var of = window.fetch; if (of) window.fetch = function(u, o){ var p = (o && o.method || "GET") + " " + path(u && u.url || u), t0 = Date.now();
+    return of.apply(this, arguments).then(function(r){ if (!r.ok || /login|authent|encrypt|decrypt/i.test(p)) { if (!/client-log/.test(p)) log("fetch " + p + " -> " + r.status + " " + (Date.now() - t0) + "ms"); } return r; }, function(e){ log("fetch " + p + " failed " + e); throw e; }); };
+  document.addEventListener("click", function(e){ var b = e.target && e.target.closest && e.target.closest("button"); if (b) log("click button '" + (b.innerText || "").trim().slice(0, 40) + "'"); }, true);
+  log("pact page loaded, inFrame=" + (window.top !== window));
+}catch(e){}})();</script>`;
+
 export async function GET() {
   try {
     const r = await fetch(`${ORIGIN}/PACTALLUSUREWEB/index.html`, { cache: "no-store" });
     const html = await r.text();
-    const out = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, (h) => h + DESKTOP) : DESKTOP + html;
+    const out = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, (h) => h + DESKTOP + REPORT) : DESKTOP + html;
     return new Response(out, { status: r.status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   } catch {
     return new Response("PACT is not reachable", { status: 502 });
