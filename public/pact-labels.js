@@ -284,7 +284,11 @@
   function printVia() {
     var v = {}; try { v = JSON.parse(localStorage.getItem(VIA_KEY) || "{}") || {}; } catch (e) { /* default */ }
     var app = appDevice();
-    var dev = (typeof v.device === "string" && v.device) || (app && app.id) || SERVER.si.device_id || "";
+    // A screen that was unpaired (or re-paired under a new id) is skipped, so one re-pairing does not stop every label
+    // print (2026-12-19: the Cold Section screen was re-paired and all FG prints failed with "no longer paired").
+    var live = function (id) { return !!id && (!SERVER.loaded || SERVER.devices.some(function (x) { return x.id === id; }) || (app && app.id === id)); };
+    var tsc = SERVER.devices.filter(function (x) { return x.kind === "android" && (x.printers || []).some(function (p) { return p.connected && /tsc/i.test(p.name + " " + p.maker); }); });
+    var dev = [typeof v.device === "string" && v.device, app && app.id, SERVER.si.device_id].filter(live)[0] || (tsc.length === 1 ? tsc[0].id : "") || "";
     var mode = v.mode === "bridge" || v.mode === "box" || v.mode === "device" ? v.mode : (dev ? "device" : "box");
     return { mode: mode, ip: typeof v.ip === "string" && v.ip ? v.ip : SERVER.ip, device: dev, inApp: !!app };
   }
