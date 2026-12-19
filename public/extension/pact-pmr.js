@@ -167,14 +167,9 @@
       if (p.docDate) setDate(dd, p.docDate);
       // Link > Search (jobs) > the job > OK
       step('PMR: linking job ' + p.jobNo);
-      // the "Link" of "Pending List | Link | Map" (not the side tab also called Link)
-      var link = await until(function () {
-        var pl = qa('a, span, label').find(function (e) { return e.children.length === 0 && e.innerText.trim() === 'Pending List'; });
-        if (!pl) return null;
-        var y = pl.getBoundingClientRect().top;
-        return qa('a, span, label').find(function (e) { return e.children.length === 0 && e.innerText.trim() === 'Link' && Math.abs(e.getBoundingClientRect().top - y) < 8; });
-      }, 10000, 'Link');
-      realClick(link);
+      // "Pending List" (of "Pending List | Link | Map") opens PACT's job search; OK there opens Link Info
+      var link = await until(function () { return qa('a.quicklink').find(function (e) { return e.innerText.trim() === 'Pending List'; }); }, 10000, 'Pending List');
+      link.click();
       var sm = await until(function () { return modal(/^\s*Search/); }, 15000, 'the job search');
       var row = await until(function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); }, 6000, 'job ' + p.jobNo).catch(function () { return null; });
       if (!row) {
