@@ -1,42 +1,28 @@
-import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHmac, randomInt } from "node:crypto";
 
 /**
- * Server-side helpers for the tools login (Node runtime only).
+ * Server-side helpers for the tools sign-in (Node runtime only).
  *
- * Passwords: scrypt with a random 16-byte salt, stored hex in
- * dashboard_users.password_salt / password_hash.
- * Email codes: 6-digit code, stored as an HMAC keyed by DASHBOARD_TOOLS_SECRET,
- * so a leaked table row alone cannot be turned back into a code.
+ * Sign-in is by email code only: the person enters an email that is on the
+ * dashboard_tool_emails allow-list and gets a 6-digit code. The code is stored
+ * as an HMAC keyed by the tools secret, so a leaked table row alone cannot be
+ * turned back into a code.
  */
 
-const SCRYPT_KEYLEN = 64;
-
-export function newPasswordSalt(): string {
-  return randomBytes(16).toString("hex");
+export function toolsSecret(): string {
+  const s = process.env.DASHBOARD_TOOLS_SECRET || process.env.SUPABASE_SERVICE_KEY || "";
+  if (s.length < 16) throw new Error("Tools secret not configured");
+  return s;
 }
 
-export function hashPassword(salt: string, password: string): string {
-  return scryptSync(password, salt, SCRYPT_KEYLEN).toString("hex");
-}
-
-export function passwordMatches(salt: string, hash: string, password: string): boolean {
-  const expected = Buffer.from(hash, "hex");
-  const got = scryptSync(password, salt, SCRYPT_KEYLEN);
-  return expected.length === got.length && timingSafeEqual(expected, got);
+export function normaliseEmail(raw: unknown): string {
+  return String(raw || "").trim().toLowerCase();
 }
 
 export function newEmailCode(): string {
   return String(randomInt(0, 1000000)).padStart(6, "0");
 }
 
-export function emailCodeHash(username: string, code: string): string {
-  const key = process.env.DASHBOARD_TOOLS_SECRET || "";
-  if (key.length < 16) throw new Error("DASHBOARD_TOOLS_SECRET not configured");
-  return createHmac("sha256", key).update(`${username}:${code}`).digest("hex");
-}
-
-export function maskEmail(email: string): string {
-  const [name, domain] = email.split("@");
-  if (!name || !domain) return "your email";
-  return `${name.slice(0, 1)}${"*".repeat(Math.max(2, name.length - 1))}@${domain}`;
+export function emailCodeHash(email: string, code: string): string {
+  return createHmac("sha256", toolsSecret()).update(`${email}:${code}`).digest("hex");
 }

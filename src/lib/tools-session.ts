@@ -3,8 +3,9 @@
  *
  * Edge-safe (Web Crypto only) so middleware.ts can verify it before a tool
  * page or its data API is served. The cookie is HMAC-SHA256 signed with
- * DASHBOARD_TOOLS_SECRET (any random string >= 16 chars, set in Vercel) and
- * carries { u: username, exp }. HttpOnly, Secure, SameSite=Lax, 12 hours.
+ * DASHBOARD_TOOLS_SECRET if set, otherwise SUPABASE_SERVICE_KEY (the same
+ * fallback the outlet portal session uses), and carries { u: email, exp }.
+ * HttpOnly, Secure, SameSite=Lax, 12 hours.
  */
 
 export const TOOLS_COOKIE = "tools_session";
@@ -13,8 +14,8 @@ const MAX_AGE_SECONDS = 60 * 60 * 12;
 const enc = new TextEncoder();
 
 function secret(): string {
-  const s = process.env.DASHBOARD_TOOLS_SECRET || "";
-  if (s.length < 16) throw new Error("DASHBOARD_TOOLS_SECRET not configured");
+  const s = process.env.DASHBOARD_TOOLS_SECRET || process.env.SUPABASE_SERVICE_KEY || "";
+  if (s.length < 16) throw new Error("Tools secret not configured");
   return s;
 }
 
@@ -36,8 +37,8 @@ async function hmacKey(): Promise<CryptoKey> {
 
 export type ToolsSession = { u: string; exp: number };
 
-export async function signToolsSession(username: string): Promise<string> {
-  const payload: ToolsSession = { u: username, exp: Math.floor(Date.now() / 1000) + MAX_AGE_SECONDS };
+export async function signToolsSession(email: string): Promise<string> {
+  const payload: ToolsSession = { u: email, exp: Math.floor(Date.now() / 1000) + MAX_AGE_SECONDS };
   const body = b64urlEncode(enc.encode(JSON.stringify(payload)));
   const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(), enc.encode(body)));
   return `${body}.${b64urlEncode(sig)}`;
