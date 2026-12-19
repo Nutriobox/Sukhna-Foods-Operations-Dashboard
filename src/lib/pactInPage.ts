@@ -35,44 +35,79 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Opens the PACT window. Call it straight from the click (before any await) or Chrome blocks it. */
 // PACT in a panel inside the page on the screens / Android (owner 2026-12-19): see /pact-labels.js. Same code here.
-function pactInPanel(): boolean {
-  const ua = navigator.userAgent || "";
-  let app = false; try { app = !!localStorage.getItem("sukhna_device_v1"); } catch { /* no storage */ }
-  return app || /Android|; wv\)|Mobile/i.test(ua);
-}
-function openPactPanel(url: string): Window {
-  const wrap = document.createElement("div");
-  wrap.setAttribute("data-pact-panel", "1");
-  wrap.style.cssText = "position:fixed;inset:3vh 3vw;z-index:2147483000;background:#fff;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden";
-  const bar = document.createElement("div");
-  bar.style.cssText = "display:flex;align-items:center;gap:10px;padding:8px 12px;background:#1E4221;color:#fff;font:600 14px system-ui,Arial,sans-serif";
-  bar.innerHTML = '<span style="flex:1">PACT \u2014 working on it, keep this open</span>';
-  const x = document.createElement("button");
-  x.textContent = "Close"; x.style.cssText = "border:0;border-radius:7px;padding:6px 12px;font:600 13px system-ui,Arial,sans-serif;cursor:pointer";
-  bar.appendChild(x);
-  const f = document.createElement("iframe");
-  f.style.cssText = "flex:1;border:0;width:100%;background:#fff";
-  f.src = url;
-  wrap.appendChild(bar); wrap.appendChild(f);
-  document.body.appendChild(wrap);
-  let gone = false;
-  const close = () => { gone = true; try { wrap.remove(); } catch { /* gone */ } };
-  x.onclick = close;
-  return new Proxy({}, {
-    get(_t, k) {
-      if (k === "closed") return gone || !wrap.isConnected;
-      if (k === "close") return close;
-      const w = f.contentWindow as unknown as Record<string | symbol, unknown> | null;
-      if (!w) return undefined;
-      const v = w[k];
-      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(w) : v;
-    },
-    set(_t, k, v) { const w = f.contentWindow as unknown as Record<string | symbol, unknown> | null; if (w) w[k] = v; return true; },
-  }) as unknown as Window;
-}
+// Same panel as /pact-labels.js (owner 2026-12-19): PACT hidden, screen paused with a timer, "Show PACT" to see it.
+/* eslint-disable no-var */
+  function pactInPanel(): boolean {
+    var ua = navigator.userAgent || "";
+    var app = false; try { app = !!localStorage.getItem("sukhna_device_v1"); } catch (e) { /* no storage */ }
+    return app || /Android|; wv\)|Mobile/i.test(ua);
+  }
+  function openPactPanel(url: string, title?: string): Window {
+    var FONT = "system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif";
+    var wrap = document.createElement("div");
+    wrap.setAttribute("data-pact-panel", "1");
+    wrap.style.cssText = "position:fixed;inset:0;z-index:2147483000;background:rgba(10,25,14,.62);touch-action:none";
+    var box = document.createElement("div");
+    box.style.cssText = "position:absolute;inset:3vh 3vw;background:#fff;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden;opacity:0;pointer-events:none";
+    var bar = document.createElement("div");
+    bar.style.cssText = "display:flex;align-items:center;gap:10px;padding:8px 12px;background:#1E4221;color:#fff;font:600 14px " + FONT;
+    var barText = document.createElement("span"); barText.style.cssText = "flex:1"; barText.textContent = "PACT";
+    var barTime = document.createElement("span"); barTime.style.cssText = "font-variant-numeric:tabular-nums;opacity:.85";
+    var hideBtn = document.createElement("button");
+    hideBtn.textContent = "Hide PACT"; hideBtn.style.cssText = "border:0;border-radius:7px;padding:6px 12px;font:600 13px " + FONT + ";cursor:pointer";
+    bar.appendChild(barText); bar.appendChild(barTime); bar.appendChild(hideBtn);
+    var f = document.createElement("iframe");
+    f.style.cssText = "flex:1;border:0;width:100%;background:#fff";
+    f.src = url;
+    box.appendChild(bar); box.appendChild(f);
+    var card = document.createElement("div");
+    card.style.cssText = "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(440px,90vw);background:#fff;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.4);padding:26px 24px 20px;text-align:center;font:14px " + FONT + ";color:#1f2937";
+    card.innerHTML =
+      '<style>@keyframes sk-spin{to{transform:rotate(360deg)}}</style>' +
+      '<div style="width:46px;height:46px;margin:0 auto 14px;border-radius:50%;border:4px solid #d9e8dc;border-top-color:#1E4221;animation:sk-spin 1s linear infinite"></div>' +
+      '<div data-k="title" style="font-weight:700;font-size:17px;color:#1E4221"></div>' +
+      '<div data-k="time" style="font:700 40px ' + FONT + ';font-variant-numeric:tabular-nums;margin:10px 0 4px;color:#111">0:00</div>' +
+      '<div data-k="step" style="min-height:38px;color:#4b5563;line-height:1.4"></div>' +
+      '<div style="font-size:12px;color:#9ca3af;margin:6px 0 16px">Please wait. The screen is paused until this finishes.</div>' +
+      '<div style="display:flex;gap:10px;justify-content:center">' +
+      '<button data-k="show" style="border:1px solid #1E4221;background:#fff;color:#1E4221;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Show PACT</button>' +
+      '<button data-k="cancel" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Cancel</button></div>';
+    var q = function (k: string) { return card.querySelector('[data-k="' + k + '"]') as HTMLElement; };
+    q("title").textContent = title || "Working in PACT";
+    q("step").textContent = "Opening PACT\u2026";
+    wrap.appendChild(box); wrap.appendChild(card);
+    document.body.appendChild(wrap);
+    var t0 = Date.now();
+    var fmt = function () { var s = Math.floor((Date.now() - t0) / 1000); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); };
+    var tick = setInterval(function () { var t = fmt(); q("time").textContent = t; barTime.textContent = t; }, 1000);
+    var show = function (why?: string) { box.style.opacity = "1"; box.style.pointerEvents = "auto"; card.style.display = "none"; barText.textContent = why || "PACT"; };
+    var hide = function () { box.style.opacity = "0"; box.style.pointerEvents = "none"; card.style.display = "block"; };
+    var gone = false;
+    var close = function () { gone = true; clearInterval(tick); try { wrap.remove(); } catch (e) { /* gone */ } };
+    q("show").onclick = function () { show(); };
+    hideBtn.onclick = hide;
+    q("cancel").onclick = close;
+    var api: Record<string, unknown> = {
+      __isPanel: true, __panelShow: show, __panelHide: hide,
+      __panelStep: function (t: string) { if (t) q("step").textContent = String(t); },
+      __panelTitle: function (t: string) { if (t) q("title").textContent = String(t); },
+    };
+    return new Proxy({}, {
+      get: function (_t: object, k: string | symbol) {
+        if (k === "closed") return gone || !wrap.isConnected;
+        if (k === "close") return close;
+        if (Object.prototype.hasOwnProperty.call(api, k)) return api[k as string];
+        var w = f.contentWindow as unknown as Record<string | symbol, unknown> | null;
+        if (!w) return undefined;
+        var v = w[k];
+        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(w) : v;
+      },
+      set: function (_t: object, k: string | symbol, v: unknown) { const w = f.contentWindow as unknown as Record<string | symbol, unknown> | null; if (w) w[k] = v; return true; },
+    }) as unknown as Window;
+  }
 
-export function openPactWindow(): Window | null {
-  if (pactInPanel()) return openPactPanel(PACT_PAGE);
+export function openPactWindow(title?: string): Window | null {
+  if (pactInPanel()) return openPactPanel(PACT_PAGE, title || "Working in PACT");
   const n = Math.floor(Math.random() * 6);
   return window.open(PACT_PAGE, `pact-si-${Date.now()}`, `popup=yes,width=1480,height=1000,left=${20 + n * 40},top=${10 + n * 30}`);
 }
@@ -93,13 +128,14 @@ async function login(w: Window, onStep: (s: string) => void) {
       st = { ready: [...d.querySelectorAll(".PACTTabItemTitle")].some(vis), login: !!u || /#\/login/i.test(w.location.hash), filled: !!(u && u.value.trim() && p && p.value) };
     } catch { /* the window is still loading */ }
     const since = Date.now() - t0;
-    if (st && st.ready && !st.login) { await sleep(1200); return; }
+    if (st && st.ready && !st.login) { if (asked && (w as any).__isPanel) (w as any).__panelHide(); await sleep(1200); return; }
     if (st && st.login && since > 2000) {
       if (st.filled && pressed < 3 && Date.now() - lastPress > 6000 && !asked) {
         pressed++; lastPress = Date.now();
         onStep("Logging in to PACT…");
         try { const b = [...w.document.querySelectorAll("button")].find((x) => /^\s*log\s*in\s*$/i.test(x.innerText || "") && vis(x)); if (b) b.click(); } catch { /* retry */ }
       } else if (!st.filled || pressed >= 3) {
+        if (!asked && (w as any).__isPanel) (w as any).__panelShow("Log in to PACT (tick Remember me). It continues by itself.");
         asked = true;
         onStep("Log in to PACT in the window that opened (tick Remember me). It continues by itself.");
       }
@@ -109,7 +145,8 @@ async function login(w: Window, onStep: (s: string) => void) {
 }
 
 /** Posts a Stock Inward (or job.mode "labels": Save & Barcode on a saved voucher) in the PACT window. */
-export async function runInPact(w: Window, job: object, onStep: (s: string) => void): Promise<LocalResult> {
+export async function runInPact(w: Window, job: object, step0: (s: string) => void): Promise<LocalResult> {
+  const onStep = (t: string) => { try { if ((w as any).__isPanel) (w as any).__panelStep(t); } catch { /* closed */ } step0(t); };
   try {
     onStep("Opening PACT in this Chrome…");
     await login(w, onStep);
@@ -142,7 +179,8 @@ export async function runInPact(w: Window, job: object, onStep: (s: string) => v
 const LIST_COLS = ["docNo", "docDate", "supplier", "billNo", "billDate", "deliveryDate", "code", "name", "warehouse", "hsn", "level", "unit", "qty", "rejectedQty", "baseQty", "baseUnit", "rate", "batch", "mfg", "exp", "printLevel", "packUnit", "packSize", "labels", "labelQty", "netWeight", "value"];
 
 /** Reads PACT's "List Of Stock Inward Reports Detailed" (financial year to date) in the PACT window. Read only. */
-export async function listInPact(w: Window, onStep: (s: string) => void): Promise<PactSiList> {
+export async function listInPact(w: Window, step0: (s: string) => void): Promise<PactSiList> {
+  const onStep = (t: string) => { try { if ((w as any).__isPanel) (w as any).__panelStep(t); } catch { /* closed */ } step0(t); };
   try {
     onStep("Opening PACT in this Chrome…");
     await login(w, onStep);

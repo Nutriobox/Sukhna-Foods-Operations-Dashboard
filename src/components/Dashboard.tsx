@@ -1084,7 +1084,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
     // Post in THIS Chrome from the web app itself (owner 2026-12-16: "all settings in the web app only"):
     // PACT opens in its own window under this site's address and this page fills it (src/lib/pactInPage.ts).
-    const w = openPactWindow();
+    const w = openPactWindow("Posting the bill to PACT");
     if (!w) { setPushing(false); setPushErr("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     const fin = await runInPact(w, job, say);
     setPushing(false);
@@ -1362,7 +1362,7 @@ function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boo
     const doc = billVoucher(b.items);
     if (!doc) { setLblMsg("No PACT voucher number on this bill."); return; }
     if (!getLabelLayout()) { setLblMsg("Choose the label layout first (the \"Label layout\" box)."); return; }
-    const w = openPactWindow();
+    const w = openPactWindow("Printing labels · " + doc);
     if (!w) { setLblMsg("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     setLblBusy(true); setLblMsg("Opening PACT in this Chrome…");
     const t0 = Date.now();
@@ -3629,7 +3629,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
   useEffect(() => { if (!busy) return; const t = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(t); }, [busy]);
 
   async function refresh() {
-    const w = openPactWindow();
+    const w = openPactWindow("Reading bills from PACT");
     if (!w) { setErr("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     setErr(""); setBusy(true); t0.current = Date.now(); setStep("Opening PACT in this Chrome…");
     const r = await listInPact(w, setStep);
@@ -3643,7 +3643,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
   async function reprint(v: PactSiVoucher) {
     if (lblBusy) return;
     if (!getLabelLayout()) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: choose the label layout at the top first" })); return; }
-    const w = openPactWindow();
+    const w = openPactWindow("Printing labels · " + v.docNo);
     if (!w) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: Chrome blocked the PACT window (allow pop-ups for this site)" })); return; }
     setLblBusy(v.docNo); const s0 = Date.now();
     setLbl((m) => ({ ...m, [v.docNo]: "Opening PACT in this Chrome…" }));
@@ -3857,7 +3857,7 @@ function SiBills() {
     if (busy) return;
     const layout = lay[v.docNo] || getLabelLayout();
     if (!layout) { setNote((m) => ({ ...m, [v.docNo]: "Choose the label layout on this voucher first" })); return; }
-    const w = openPactWindow();
+    const w = openPactWindow("Printing labels · " + v.docNo);
     if (!w) { setNote((m) => ({ ...m, [v.docNo]: "Chrome blocked the PACT window: allow pop-ups for this site" })); return; }
     setBusy(v.docNo); const t0 = Date.now();
     const say = (st: string) => setNote((m) => ({ ...m, [v.docNo]: `${st} (${Math.round((Date.now() - t0) / 1000)} s)` }));
