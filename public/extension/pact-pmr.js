@@ -154,6 +154,14 @@
   };
 
   // ---------- PMR ----------
+  // the grid only draws the rows in view: scroll to the end to read the last lines
+  var tailRows = async function () {
+    var vp = qa('.slick-viewport').find(function (e) { return !e.closest('modal-container'); });
+    if (!vp) return [];
+    vp.scrollTop = vp.scrollHeight; await sleep(250);
+    var rows = gridRows().map(function (r) { return { n: cellText(r, 0), code: cellText(r, 3), ref: cellText(r, 14), jq: cellText(r, 15), el: r }; });
+    return rows.filter(function (r) { return r.code || r.ref || r.jq; });
+  };
   window.sukhnaPmrPost = async function (p) {
     var t0 = Date.now();
     try {
@@ -192,6 +200,8 @@
       var filled = function () { return gridRows().filter(function (r) { return cellText(r, 3); }); };
       var n = await until(function () { var f = filled(); return f.length ? f.length : 0; }, 20000, 'the PMR lines');
       await sleep(400); n = filled().length;
+      var probe = {};
+      probe.afterLink = (await tailRows()).filter(function (r) { return !r.code; }).map(function (r) { return r.n; }).join(',');
       // header after the lines (typing it before made a stray line; 19-12 test)
       step('PMR: lines loaded, batch ' + p.batchNo);
       var ba = q('#dcCCNID34'), wantBa = 'Batch ' + p.batchNo;
@@ -200,6 +210,7 @@
         ba.focus(); setVal(ba, wantBa); ba.dispatchEvent(new KeyboardEvent('keyup', { key: String(p.batchNo).slice(-1), bubbles: true }));
         await pick(wantBa);
       }
+      probe.afterAlloc = (await tailRows()).filter(function (r) { return !r.code; }).map(function (r) { return r.n; }).join(',');
       var aj = q('#dcAlpha19');
       aj.focus(); setVal(aj, String(p.batchQty || 1)); aj.dispatchEvent(new Event('change', { bubbles: true })); aj.dispatchEvent(new Event('blur'));
       await sleep(300);
@@ -210,7 +221,8 @@
       var stray = gridRows().find(function (r) { return !cellText(r, 3) && [12, 14, 15].some(function (c) { return cellText(r, c); }); });
       if (stray) fail('a line without a product is in the PMR (row ' + cellText(stray, 0) + ')');
       var pmrNo = vno.value, pre = ((q('select', vno.parentElement.parentElement) || {}).value || '26-27/');
-      if (p.dryRun) return { ok: true, dryRun: true, pmrNo: 'PMR-' + pre + pmrNo, ms: Date.now() - t0 };
+      probe.afterSize = (await tailRows()).filter(function (r) { return !r.code; }).map(function (r) { return r.n; }).join(',');
+      if (p.dryRun) return { ok: true, dryRun: true, probe: probe, pmrNo: 'PMR-' + pre + pmrNo, ms: Date.now() - t0 };
       step('PMR: posting ' + pmrNo);
       realClick(headerBtn(/^Post$/));
       await until(function () { var v = q('#TxtVoucherNo'); return (v && v.value && v.value !== pmrNo) || errBox() || /not selected|required|error/i.test(toast()); }, 30000, 'PACT to post');
