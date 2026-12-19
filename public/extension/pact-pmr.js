@@ -26,7 +26,14 @@
     el.dispatchEvent(new Event('input', { bubbles: true }));
   };
   var KC = { Enter: 13, Tab: 9, Escape: 27 };
-  var key = function (el, k) { ['keydown', 'keypress', 'keyup'].forEach(function (t) { el.dispatchEvent(new KeyboardEvent(t, { key: k, code: k, keyCode: KC[k] || 0, which: KC[k] || 0, bubbles: true, cancelable: true })); }); };
+  var key = function (el, k) {
+    ['keydown', 'keypress', 'keyup'].forEach(function (t) {
+      var ev = new KeyboardEvent(t, { key: k, code: k, bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'keyCode', { get: function () { return KC[k] || 0; } });   // Chrome ignores keyCode in the init
+      Object.defineProperty(ev, 'which', { get: function () { return KC[k] || 0; } });
+      el.dispatchEvent(ev);
+    });
+  };
   var typeInto = async function (el, text) {
     el.focus(); el.click(); setVal(el, '');
     for (var i = 0; i < text.length; i++) {
@@ -193,7 +200,7 @@
       byText('a', /Select All Stages/, li).click();
       await until(function () { return qa('.slick-row', li).length > 0; }, 15000, 'BOM lines');
       await sleep(250);
-      var all = qa('input[type=checkbox]', li)[0]; if (all && !all.checked) all.click();
+      if (!p.noSelectAll) { var all = qa('input[type=checkbox]', li)[0]; if (all && !all.checked) all.click(); }
       await sleep(150);
       byText('button', /^Ok$/i, li).click();
       await until(function () { return !modal(/Link Info/); }, 30000, 'the lines to load');
