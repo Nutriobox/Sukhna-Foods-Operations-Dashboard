@@ -34,3 +34,11 @@ Do not switch the dashboard to Chrome posting before this is checked on one real
 ## Link pane (not usable for robot jobs)
 Link > Jobs > tick a job > Link opens "Link Info" (BOM, stages, quantity, wastage, Add Rows): PACT explodes the BOM
 there, with wastage. It lists only jobs that carry a ProductionLinkDoc (staff flow); robot-made jobs have none.
+
+## Speed (owner target 2026-12-19: one PMR in 40 s)
+- Typing lines (Stage, BOM, Product, Qty): ~6 s a line with safe waits; a 14-line PMR ~90 s. Too slow.
+- Link pane (Pending List > tick job > Link > Select All Stages > tick all > Ok): all BOM lines in ~9 s
+  (measured on draft, PIZZA BASE 26-06-2026 Batch - 2, 12 lines). Only lists jobs that have a ProductionLinkDoc
+  and a pending balance; robot-made jobs have no link doc, so the robot's job must be made the way staff jobs are.
+- PACT's save is one call (document.SetTempInvDocument, VoucherGenerator.SaveInventoryDocument) with the whole
+  document; its body can only be captured from a real save. With it, a PMR would take a few seconds.
