@@ -2624,9 +2624,12 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
       const r = await fetch("/api/extract-bill", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fileUrl: url }) });
       const j = await r.json().catch(() => null);
       if (!j || !j.ok) {
+        const outOfCredit = j?.reason === "vision_error" && /402|429|quota|credit|RESOURCE_EXHAUSTED|prepayment/i.test(String(j?.detail || ""));
         setErr(j?.reason === "not_configured"
           ? "AI reading isn't set up yet (add the Gemini key the stamp-check uses). The scan is saved — fill the fields below and Add."
-          : "Couldn't read the scan automatically. The scan is saved — fill the fields below and Add.");
+          : outOfCredit
+            ? "AI reading is out of credit (Gemini prepayment depleted). Top up billing in Google AI Studio to auto-fill from photos. The scan is saved — fill the fields below and Add."
+            : "Couldn't read the scan automatically. The scan is saved — fill the fields below and Add.");
         setBusy(false); return;
       }
       applyExtract(j.bill);
