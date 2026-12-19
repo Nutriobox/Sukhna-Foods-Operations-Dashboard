@@ -1547,15 +1547,29 @@ class ConsumptionWindow(unittest.TestCase):
         self.assertIsNone(S.pmc_label([{"text": "Warehouse *", "x": 1, "y": 400, "h": 12}], 0, 480))            # not in the header
         self.assertIsNone(S.pmc_label([{"text": "Ante cold room warehouse", "x": 1, "y": 10, "h": 12}], 0, 480))
 
-    def test_ok_only_when_the_inside_pack_has_stock(self):
-        good = [("FG0618", 837000.0), ("RM0270", 1456.0), ("RM0443", 5556.0), ("RM0135", None)]
-        self.assertIsNone(S.pmc_ready(good))
-        self.assertIn("FG0618", S.pmc_ready([("FG0618", -16000.0), ("RM0270", 26474.96)]))   # 19 Dec, De-Canting Area
-        self.assertIn("FG0618", S.pmc_ready([("FG0618", None), ("RM0270", 1.0)]))            # not read: never Ok
-        self.assertIn("RM0443", S.pmc_ready([("FG0618", 5.0), ("RM0443", -2.0)]))
-        self.assertIn("inside pack", S.pmc_ready([("RM0270", 1.0)]))
-        self.assertIn("no product row", S.pmc_ready([]))
+    def test_ok_only_when_every_row_has_stock(self):
+        rm = [("RM0270", 1456.0), ("RM0443", 5557.0), ("RM0135", 424.75)]
+        # 19 Dec 18:30: row 1 (the pack, code cell in focus) not read by code; the column shows all four with stock
+        self.assertIsNone(S.pmc_ready(rm, [1193120.0, 1456.0, 5557.0, 424.75]))
+        self.assertIsNone(S.pmc_ready([("FG0618", 1193120.0)] + rm, [1193120.0, 1456.0, 5557.0, 424.75]))
+        self.assertIn("FG0618", S.pmc_ready([("FG0618", -16000.0), ("RM0270", 26474.96)], [-16000.0, 26474.96]))   # De-Canting Area
+        self.assertIn("row 1", S.pmc_ready(rm, [-16000.0, 1456.0, 5557.0, 424.75]))
+        self.assertIn("not all read", S.pmc_ready(rm, [1456.0, 5557.0]))      # fewer numbers than rows: never Ok
+        self.assertIn("not all read", S.pmc_ready([], [5.0]))
+        self.assertIn("not all read", S.pmc_ready(rm, []))
 
+    def test_var_column_is_read_without_the_codes(self):
+        w = lambda t, x, y, wd=60: {"text": t, "x": x, "y": y, "w": wd, "h": 10}
+        words = [w("VarQty", 726, 230, 36), w("QtyonHand", 562, 230), w("FGO618]", 88, 252), w("12,09,120.0000", 560, 252, 66),
+                 w("16,000.000000", 636, 252, 64), w("11,93,120.00", 716, 252, 46), w("RM0270", 88, 272), w("1,456.00", 734, 272, 28),
+                 w("RM0443", 88, 293), w("5,557.00", 734, 293, 28), w("RM0135", 88, 313), w("424.75", 740, 313, 22),
+                 w("12,00,557.75", 716, 446, 46), w("0.05849300", 810, 252, 50)]
+        self.assertEqual(S.pmc_var_column(words), [1193120.0, 1456.0, 5557.0, 424.75])
+        neg = [dict(x, text="\u201416,000.00") if x["text"] == "11,93,120.00" else x for x in words]
+        self.assertEqual(S.pmc_var_column(neg)[0], -16000.0)
+        self.assertEqual(S.pmc_var_column([x for x in words if x["text"] != "VarQty"]), [])
+        self.assertEqual(S.pmc_num("-16,000.00"), -16000.0)
+        self.assertIsNone(S.pmc_num("Pcs"))
 
 if __name__ == "__main__":
     unittest.main()

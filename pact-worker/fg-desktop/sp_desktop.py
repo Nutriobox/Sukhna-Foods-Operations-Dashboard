@@ -2005,18 +2005,51 @@ def pmc_label(parts, top, bottom):
     return hits[0] if len(hits) == 1 else None
 
 
-def pmc_ready(rows):
-    """Pure, tested. [(product code, VarQty or None)] of the consumption window -> the reason NOT to press Ok, else
-    None: the inside pack (an FG code) must be read with stock left (VarQty >= 0, i.e. PACT has it in this warehouse
-    and can give it a batch); a packing material read below zero stops too. 19 Dec: three Oks on a row with no stock
-    ended in "Batch Number not defined at row 1"."""
-    if not rows:
-        return "no product row read in the consumption window"
-    fg = [(c, v) for c, v in rows if str(c).upper().startswith("FG")]
-    if not fg:
-        return "the inside pack's row was not read in the consumption window"
-    bad = [c for c, v in fg if v is None or v < 0] + [c for c, v in rows if not str(c).upper().startswith("FG") and v is not None and v < 0]
-    return ("no stock in %s for %s" % (PMC_WAREHOUSE, ", ".join(bad))) if bad else None
+def pmc_num(t):
+    """Pure, tested. A grid number as PACT writes it ("11,93,120.00", "-16,000.00", a long dash for minus) -> float, else None."""
+    m = re.fullmatch(r"\s*([-\u2212\u2013\u2014])?\s*(\d[\d,]*(?:\.\d+)?)\s*", str(t or ""))
+    if not m:
+        return None
+    try:
+        return (-1 if m.group(1) else 1) * float(m.group(2).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def pmc_var_column(words):
+    """Pure, tested. OCR words of the consumption window -> the VarQty numbers of its rows, top to bottom, WITHOUT the
+    totals line under the grid (the lowest number). Read by the column alone, not by the product code: 19 Dec the
+    first row's code cell had the focus box and was not read as a code, so the row was missed. [] when the header is
+    not read once."""
+    hdr = [wd for wd in words or () if re.fullmatch(r"Var\s*Qty", str(wd.get("text") or "").strip(), re.I)]
+    if len(hdr) != 1:
+        return []
+    h = hdr[0]
+    right = h["x"] + h["w"]
+    cells = sorted((wd for wd in words if wd["y"] > h["y"] + h["h"] and pmc_num(wd["text"]) is not None
+                    and abs((wd["x"] + wd["w"]) - right) <= 40), key=lambda wd: wd["y"])
+    vals = [pmc_num(wd["text"]) for wd in cells]
+    return vals[:-1] if len(vals) >= 2 else []
+
+
+def pmc_ready(rows, col=None):
+    """Pure, tested. The consumption window's rows -> the reason NOT to press Ok, else None. rows = [(product code,
+    VarQty or None)] by code (FG's reader), col = the VarQty column top to bottom (pmc_var_column). Ok only when the
+    column shows a number for every row read (at least two: the inside pack and one packing material) and none is
+    below zero: VarQty < 0 = PACT has no stock of it in this warehouse and gives no batch ("Batch Number not defined
+    at row 1", three times on 19 Dec with De-Canting Area)."""
+    col = list(col or [])
+    bad = [c for c, v in rows or () if v is not None and v < 0]
+    if bad:
+        return "no stock in %s for %s" % (PMC_WAREHOUSE, ", ".join(bad))
+    if any(v < 0 for v in col):
+        return "no stock in %s for row %s of the consumption window" % (PMC_WAREHOUSE, ", ".join(str(i + 1) for i, v in enumerate(col) if v < 0))
+    if len(col) < max(2, len(rows or ())):
+        return "the consumption window's rows were not all read (VarQty column %s, rows by code %s)" % (col, [c for c, _ in rows or ()])
+    return None
+
+
+PMC_CANCELLED = []   # this run's clean cancels of the consumption window (the one-try lock is not used up by them)
 
 
 class _PmcAbort(Exception):
@@ -2039,6 +2072,7 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
         FD.press(cs[0]["x"] + cs[0]["w"] / 2, cs[0]["y"] - 12, label="Cancel"); FD.nap(2.0)
         if not D.dialogs(w):
             FD.close_fg_tabs(w)
+            PMC_CANCELLED.append(why)   # Cancel pressed and the draft closed: nothing can have been saved
             log("consumption window cancelled, draft closed without saving")
         raise FD.NotPosted("NOT posted: %s (Cancel pressed, nothing saved)" % why)
 
@@ -2079,12 +2113,13 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
         except Exception:
             pass
         Rn = pk.rectangle()
-        rows = FD.packing_var_rows([wd for l in D.ocr_rect(Rn) for wd in l["words"]])
+        words = [wd for l in D.ocr_rect(Rn) for wd in l["words"]]
+        rows, col = FD.packing_var_rows(words), pmc_var_column(words)
         D.shot(os.path.join(out_dir, "11b-consumption-%s.jpg" % when), Rn)
-        log("consumption window %s: Warehouse shows %r, VarQty %s" % (when, shown.strip()[:60], rows))
+        log("consumption window %s: Warehouse shows %r, VarQty by code %s, column %s" % (when, shown.strip()[:60], rows, col))
         if not warehouse_shows(shown, PMC_WAREHOUSE):
             return "the consumption window's Warehouse shows %r, not %s" % (shown.strip()[:60], PMC_WAREHOUSE)
-        return pmc_ready(rows)
+        return pmc_ready(rows, col)
 
     why = problem("warehouse-set")
     if why:
@@ -2701,7 +2736,9 @@ def test_main(ref):
             finally:
                 # 18 Dec 11:50: Post was pressed (FG's post_receipt notes it in its own list, not WRITES_SP) and the
                 # lock was not set. A watched run now locks itself whatever happened; the next one needs the owner's OK.
-                if t.get("watched_post"):
+                # 19 Dec: not when the robot itself pressed Cancel in the consumption window and closed the draft (nothing
+                # saved for sure); every run still needs its own command from the owner.
+                if t.get("watched_post") and not PMC_CANCELLED:
                     with open(WATCHED_ONCE, "w", encoding="utf-8") as f:
                         f.write("%s %s writes=%s doc=%s" % (time.strftime("%Y-%m-%d %H:%M:%S"), ref, WRITES_SP,
                                                              (res.get("post") or {}).get("doc")))
