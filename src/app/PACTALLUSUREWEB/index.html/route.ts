@@ -59,11 +59,34 @@ const KEYBOARD = `<script>(function(){try{
     if (edit(a)) { try { a.blur(); } catch (e) {} } };
 }catch(e){}})();</script>`;
 
+// Android, inside the dashboard's PACT panel only: PACT keeps the saved login (Remember me) and fills the user,
+// but nothing pressed Log in, so every print waited for a person (2026-12-19). Here PACT itself presses Log in once
+// the saved user is filled and Remember me is ticked (at most twice per load). It never types anything.
+const AUTOLOGIN = `<script>(function(){try{
+  if (!/Android|; wv\\)/i.test(window.__sukhnaRealUA || "") || window.top === window) return;
+  var tries = 0, last = 0, log = function(s){ try { window.__sukhnaLog && window.__sukhnaLog(s); } catch (e) {} };
+  var vis = function(e){ return e && e.getBoundingClientRect().width > 0; };
+  var iv = setInterval(function(){
+    try {
+      if (document.querySelector(".PACTTabItemTitle")) { clearInterval(iv); log("autologin: PACT open after " + tries + " press(es)"); return; }
+      var u = Array.prototype.find.call(document.querySelectorAll("#txtUserName"), vis);
+      if (!u) return;
+      var rem = Array.prototype.some.call(document.querySelectorAll("input[type=checkbox]"), function(c){ var l = c.closest("label") || c.parentElement; return vis(c) && c.checked && /remember/i.test((l && l.textContent) || ""); });
+      if (!u.value.trim() || !rem) return;
+      if (tries >= 2 || Date.now() - last < 12000) { if (tries >= 2) { clearInterval(iv); log("autologin: gave up after 2 presses"); } return; }
+      var b = Array.prototype.find.call(document.querySelectorAll("button"), function(x){ return /^\\s*log\\s*in\\s*$/i.test(x.innerText || "") && vis(x); });
+      if (!b) return;
+      tries++; last = Date.now(); log("autologin: pressing Log in (" + tries + ")"); b.click();
+    } catch (e) { log("autologin error " + e); }
+  }, 1500);
+  setTimeout(function(){ clearInterval(iv); }, 120000);
+}catch(e){}})();</script>`;
+
 export async function GET() {
   try {
     const r = await fetch(`${ORIGIN}/PACTALLUSUREWEB/index.html`, { cache: "no-store" });
     const html = await r.text();
-    const out = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, (h) => h + DESKTOP + REPORT + KEYBOARD) : DESKTOP + html;
+    const out = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, (h) => h + DESKTOP + REPORT + KEYBOARD + AUTOLOGIN) : DESKTOP + html;
     return new Response(out, { status: r.status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   } catch {
     return new Response("PACT is not reachable", { status: 502 });
