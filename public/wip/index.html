@@ -814,8 +814,13 @@
     var flag = /[?&]sample=1(?:&|$)/.test(location.search);
     return local && flag;                         // BOTH required; live domain can never pass
   }
-  var WIP_STALE_MS = 6 * 60 * 60 * 1000;          // cache older than this counts as unavailable (stale)
-  function wipStale(iso){ if (!iso) return true; var t = Date.parse(iso); return isNaN(t) || (Date.now() - t) > WIP_STALE_MS; }
+  // Owner 2026-12-19 ("Yes, show old data": the PACT sync stopped and the page went empty after 6 h): data older than
+  // 6 h is still SHOWN, with a red "old data" warning; only data older than 36 h counts as unavailable.
+  var WIP_OLD_MS = 6 * 60 * 60 * 1000;
+  var WIP_STALE_MS = 36 * 60 * 60 * 1000;
+  function wipAge(iso){ var t = iso ? Date.parse(iso) : NaN; return isNaN(t) ? Infinity : Date.now() - t; }
+  function wipStale(iso){ return wipAge(iso) > WIP_STALE_MS; }
+  var wipOldData = false;          // true while the list shows PACT data older than 6 h
 
   var wipGroups = [];              // dataset the list renders (empty unless sample or fresh PACT)
   var wipIsSample = false;         // true only in localhost sample mode
@@ -831,7 +836,7 @@
       .then(function(r){ return r.ok ? r.json() : null; }))
       .then(function(d){
         if (d && d.source === 'pact' && Array.isArray(d.jobs) && d.jobs.length && !wipStale(d.last_synced)){
-          wipGroups = d.jobs; wipIsSample = false; wipSetMode('pact', d.last_synced, null);
+          wipGroups = d.jobs; wipIsSample = false; wipOldData = wipAge(d.last_synced) > WIP_OLD_MS; wipSetMode('pact', d.last_synced, null);
         } else {
           var reason = !d ? 'api'
             : d.source === 'pact' ? 'stale'
@@ -896,6 +901,10 @@
       chip.textContent = 'PACT · read-only'; chip.className = 'chip g';
       line.innerHTML = '<span class="rep">Live from PACT (read-only). </span><b>Last synced at ' + (synced || 'unknown') + '</b>.';
       banner.innerHTML = '';   // owner 2026-12-04: no "Live PACT jobs (read-only)" banner
+      if (wipOldData){
+        line.innerHTML = '<b style="color:#b91c1c">OLD PACT data</b> &mdash; last synced at <b>' + (synced || 'unknown') + '</b>.';
+        banner.innerHTML = '<b>PACT data is old (last synced ' + (synced || 'unknown') + ').</b> The PACT sync is not running. Batches issued, received or posted in PACT after that time are not shown here, so a batch may look locked or pending when it is not. Press <b>Sync from PACT</b>; if this stays, tell IT.';
+      }
     } else {
       chip.textContent = 'PACT · read-only'; chip.className = 'chip';
       var why = reason === 'stale' ? 'the cached data is stale'
