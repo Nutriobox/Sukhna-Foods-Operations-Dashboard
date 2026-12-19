@@ -73,8 +73,8 @@
     var t0 = Date.now();
     var fmt = function () { var s = Math.floor((Date.now() - t0) / 1000); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); };
     var tick = setInterval(function () { var t = fmt(); q("time").textContent = t; barTime.textContent = t; }, 1000);
-    var show = function (why) { box.style.opacity = "1"; box.style.pointerEvents = "auto"; card.style.display = "none"; barText.textContent = why || "PACT"; };
-    var hide = function () { box.style.opacity = "0"; box.style.pointerEvents = "none"; card.style.display = "block"; };
+    var show = function (why) { try { f.contentWindow.__sukhnaSetKbd(true); } catch (e) { /* not loaded */ } box.style.opacity = "1"; box.style.pointerEvents = "auto"; card.style.display = "none"; barText.textContent = why || "PACT"; };
+    var hide = function () { try { f.contentWindow.__sukhnaSetKbd(false); } catch (e) { /* not loaded */ } box.style.opacity = "0"; box.style.pointerEvents = "none"; card.style.display = "block"; };
     var gone = false;
     var close = function () { gone = true; clearInterval(tick); try { wrap.remove(); } catch (e) { /* gone */ } };
     q("show").onclick = function () { show(); };
@@ -107,6 +107,10 @@
       "popup=yes,width=1480,height=1000,left=" + (20 + n * 40) + ",top=" + (10 + n * 30));
   }
 
+  /* PACT keeps the saved password itself (Remember me); the box can look empty. Saved user + Remember me ticked
+   * is enough to press Log in (2026-12-19). If the press does not log in, the person is asked as before. */
+  function rememberOn(d) { return Array.prototype.some.call(d.querySelectorAll("input[type=checkbox]"), function (c) { var l = c.closest("label") || c.parentElement; return c.checked && /remember/i.test((l && l.textContent) || ""); }); }
+
   async function login(w, onStep) {
     var t0 = Date.now(), pressed = 0, lastPress = 0, asked = false;
     for (;;) {
@@ -118,7 +122,7 @@
         var u = Array.prototype.find.call(d.querySelectorAll("#txtUserName"), vis);
         var p = Array.prototype.find.call(d.querySelectorAll("#txtPassword"), vis);
         st = { ready: Array.prototype.some.call(d.querySelectorAll(".PACTTabItemTitle"), vis),
-               login: !!u || /#\/login/i.test(w.location.hash), filled: !!(u && u.value.trim() && p && p.value) };
+               login: !!u || /#\/login/i.test(w.location.hash), filled: !!(u && u.value.trim() && p && (p.value || rememberOn(d))) };
       } catch (e) { /* still loading */ }
       var since = Date.now() - t0;
       if (st && st.ready && !st.login) { if (asked && w.__isPanel) w.__panelHide(); await sleep(1200); return; }

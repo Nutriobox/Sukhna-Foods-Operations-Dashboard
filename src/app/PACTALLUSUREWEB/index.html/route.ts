@@ -46,11 +46,24 @@ const REPORT = `<script>(function(){try{
   log("pact page loaded, inFrame=" + (window.top !== window));
 }catch(e){}})();</script>`;
 
+// Android only: while PACT works hidden behind the paused screen it puts the cursor in its own boxes, which raised
+// the screen keyboard over the page and swallowed every tap (2026-12-19). Boxes get inputmode=none unless the panel
+// is showing PACT (window.__sukhnaKbd, set by the panel), so the keyboard comes up only when someone types in PACT.
+const KEYBOARD = `<script>(function(){try{
+  if (!/Android|; wv\\)/i.test(window.__sukhnaRealUA || "")) return;
+  var edit = function(el){ return el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable); };
+  document.addEventListener("focusin", function(e){ var el = e.target; if (!edit(el)) return;
+    if (window.__sukhnaKbd) { if (el.getAttribute("data-sk-im") === "1") { el.removeAttribute("inputmode"); el.removeAttribute("data-sk-im"); } }
+    else if (!el.hasAttribute("inputmode")) { el.setAttribute("inputmode", "none"); el.setAttribute("data-sk-im", "1"); } }, true);
+  window.__sukhnaSetKbd = function(on){ window.__sukhnaKbd = !!on; var a = document.activeElement;
+    if (edit(a)) { try { a.blur(); } catch (e) {} } };
+}catch(e){}})();</script>`;
+
 export async function GET() {
   try {
     const r = await fetch(`${ORIGIN}/PACTALLUSUREWEB/index.html`, { cache: "no-store" });
     const html = await r.text();
-    const out = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, (h) => h + DESKTOP + REPORT) : DESKTOP + html;
+    const out = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, (h) => h + DESKTOP + REPORT + KEYBOARD) : DESKTOP + html;
     return new Response(out, { status: r.status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   } catch {
     return new Response("PACT is not reachable", { status: 502 });
