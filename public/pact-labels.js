@@ -70,7 +70,7 @@
         var d = w.document;
         var u = Array.prototype.find.call(d.querySelectorAll("#txtUserName"), vis);
         var p = Array.prototype.find.call(d.querySelectorAll("#txtPassword"), vis);
-        st = { ready: Array.prototype.some.call(d.querySelectorAll(".PACTTabItemTitle"), vis),
+        st = { ready: Array.prototype.some.call(d.querySelectorAll(".PACTTabItemTitle"), vis) && !Array.prototype.some.call(d.querySelectorAll("modal-container"), vis),
                login: !!u || /#\/login/i.test(w.location.hash), filled: !!(u && u.value.trim() && p && (p.value || rememberOn(d))) };
       } catch (e) { /* still loading */ }
       var since = Date.now() - t0;

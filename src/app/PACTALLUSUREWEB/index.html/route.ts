@@ -66,8 +66,15 @@ const AUTOLOGIN = `<script>(function(){try{
   if (!/Android|; wv\\)/i.test(window.__sukhnaRealUA || "") || window.top === window) return;
   var tries = 0, last = 0, log = function(s){ try { window.__sukhnaLog && window.__sukhnaLog(s); } catch (e) {} };
   var vis = function(e){ return e && e.getBoundingClientRect().width > 0; };
+  // PACT's first login after the screen's app was closed while logged in answers 500 at InitLoginSession and leaves
+  // an "Error! ... InitLoginSession ..." box on PACT's screen, which stopped the print (2026-12-19). The second
+  // login works. So that box is closed here and Log in is pressed again soon after.
+  var loginErr = function(){ return Array.prototype.find.call(document.querySelectorAll("modal-container"), function(m){ return vis(m) && /InitLoginSession|UserLoginCheck/i.test(m.innerText || ""); }); };
   var iv = setInterval(function(){
     try {
+      var em = loginErr();
+      if (em) { var ok = Array.prototype.find.call(em.querySelectorAll("button"), function(x){ return vis(x); });
+        log("autologin: closing PACT's login error box"); if (ok) ok.click(); last = Date.now() - 9000; return; }
       // PACT is open: keep watching (the screens keep one PACT all day; if its session ends, log in again).
       if (document.querySelector(".PACTTabItemTitle")) { if (tries) log("autologin: PACT open after " + tries + " press(es)"); tries = 0; return; }
       var u = Array.prototype.find.call(document.querySelectorAll("#txtUserName"), vis);

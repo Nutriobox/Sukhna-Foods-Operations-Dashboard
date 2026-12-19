@@ -64,7 +64,7 @@ async function login(w: Window, onStep: (s: string) => void) {
       const d = w.document;
       const u = [...d.querySelectorAll<HTMLInputElement>("#txtUserName")].find(vis);
       const p = [...d.querySelectorAll<HTMLInputElement>("#txtPassword")].find(vis);
-      st = { ready: [...d.querySelectorAll(".PACTTabItemTitle")].some(vis), login: !!u || /#\/login/i.test(w.location.hash), filled: !!(u && u.value.trim() && p && (p.value || rememberOn(d))) };
+      st = { ready: [...d.querySelectorAll(".PACTTabItemTitle")].some(vis) && ![...d.querySelectorAll("modal-container")].some(vis), login: !!u || /#\/login/i.test(w.location.hash), filled: !!(u && u.value.trim() && p && (p.value || rememberOn(d))) };
     } catch { /* the window is still loading */ }
     const since = Date.now() - t0;
     if (st && st.ready && !st.login) { if (asked && (w as any).__isPanel) (w as any).__panelHide(); await sleep(1200); return; }
