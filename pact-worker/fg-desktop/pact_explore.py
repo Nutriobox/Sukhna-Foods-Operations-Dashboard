@@ -309,8 +309,12 @@ def _close_window(x, D, log):
             names.append(((b.window_text() or "").strip(), (b.element_info.element.CurrentHelpText or "").strip()))
         except Exception:
             names.append(("", ""))
-    i = close_choice(names)
+    # 2026-12-19: PACT's Search window also has a hidden toolbar button "Close" (no size); clicking it did nothing
+    # and the window stayed open. Only buttons that are on screen are used.
+    shown = [k for k, b in enumerate(btns) if b.rectangle().right - b.rectangle().left > 4 and b.rectangle().bottom - b.rectangle().top > 4]
+    i = close_choice([names[k] for k in shown])
     if i is not None:
+        i = shown[i]
         r = btns[i].rectangle()
         log("closing with %r" % (names[i],))
         D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)

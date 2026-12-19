@@ -3520,6 +3520,14 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
             t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
             if re.search(r"Stages|Detailed", t):
                 D.keys("{ESC}"); nap(1.5)
+            if D.dialogs(w) and re.search(r"Stages|Detailed", t):
+                # 2026-12-19: a Search window left by a look run stayed open after Esc and blocked the next FG.
+                # Search / Link Info are pick windows: their Close icon (above the word "Close") cancels, saves nothing.
+                dl = D.dialogs(w)[0]
+                cb = D.find_text(D.ocr_rect(dl.rectangle()), r"Close")
+                if cb:
+                    log("a Search / Link Info window was left open: closing it with its Close button")
+                    D.click(cb["x"] + cb["w"] / 2, cb["y"] - 20); nap(1.5)
         if D.dialogs(w):
             raise Stop("a PACT pop-up is already open; close it first")
         # 2026-12-17 DASH-FG-399/405/406/407: a draft left by a test run or a failed run was used again and
