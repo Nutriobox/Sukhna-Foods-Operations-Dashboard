@@ -50,6 +50,11 @@
     var b = el.getBoundingClientRect(), o = { bubbles: true, cancelable: true, view: window, clientX: b.x + Math.min(20, b.width / 2), clientY: b.y + b.height / 2, button: 0 };
     ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (t) { el.dispatchEvent(new (t.indexOf('pointer') === 0 ? PointerEvent : MouseEvent)(t, o)); });
   };
+  var navTab = async function (name) {
+    var a = qa('a.nav-link').find(function (e) { return e.innerText.trim() === name; });
+    if (!a) fail('tab ' + name + ' not found');
+    realClick(a); await sleep(250);
+  };
   // the job code on the job page is text, not a box
   var shownCode = function () {
     var l = qa('label, span, div').find(function (e) { return e.children.length === 0 && e.innerText.trim() === 'Code' && !e.closest('.slick-header'); });
@@ -126,10 +131,9 @@
       clickEl(clone);
       var jobNo = await until(function () { var c = shownCode(); return c && c !== template ? c : null; }, 15000, 'the copy');
       // Output tab must carry this BOM (stage 1 and 2)
-      var outTab = qa('a, li, span').find(function (e) { return e.innerText.trim() === 'Output' && e.children.length < 2; });
-      if (outTab) { outTab.click(); await sleep(300); var ot = gridRows().map(function (r) { return norm(r.innerText); }).join(' / '); if (ot.indexOf(want.slice(0, 20)) < 0) fail('the copied job ' + template + ' has no BOM ' + job.bomName + ' on its Output tab'); }
-      var genTab = qa('a, li, span').find(function (e) { return e.innerText.trim() === 'General' && e.children.length < 2; });
-      if (genTab) { genTab.click(); await sleep(250); }
+      await navTab('Output');
+      await until(function () { return gridRows().some(function (r) { return norm(r.innerText).indexOf(want) >= 0; }); }, 6000, 'BOM ' + job.bomName + ' on the Output tab of ' + template);
+      await navTab('General');
       var name = q('#Name'), alias = q('#AliasName'), size = q('#ccAlpha50'), pd = q('#ccAlpha49'), link = q('#CCNID35');
       if (!name || !size || !pd) fail('job fields not found');
       setVal(name, job.docName); name.dispatchEvent(new Event('change', { bubbles: true }));
