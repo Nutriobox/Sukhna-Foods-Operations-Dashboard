@@ -48,6 +48,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           strategy="afterInteractive"
         />
         <Script src="/js/sync-refresh.js" strategy="afterInteractive" />
+        {/* One kept PACT for the Android screens (prints in ~40 s instead of ~2 min) */}
+        <Script src="/pact-panel.js" strategy="afterInteractive" />
       </body>
     </html>
   );

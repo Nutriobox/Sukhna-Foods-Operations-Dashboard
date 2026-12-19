@@ -1,0 +1,109 @@
+/* One PACT for the screens (owner 2026-12-19: "earlier it took only 40 sec, now 2 minutes").
+ * On the Android screens PACT runs in a frame inside the dashboard page (see /pact-labels.js). Starting PACT fresh
+ * for every print cost ~35 s (21 MB of PACT to load, then its start-up and login) before the voucher even opened.
+ * Now one PACT frame is kept per page, hidden and logged in, and reused for every print; it is started early
+ * (SukhnaPactPanel.warm(), called when the bills page opens) so the first print does not wait either.
+ * While a print runs, the page is paused behind a card with the step and a timer; "Show PACT" shows PACT.
+ * After a run that failed, the frame is thrown away so the next run starts from a clean PACT. */
+(function () {
+  if (window.SukhnaPactPanel) return;
+  var URL_ = "/PACTALLUSUREWEB/index.html";
+  var FONT = "system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif";
+  var P = null;   // the kept PACT: { wrap, box, f, card, q, barText, barTime, run }
+
+  function inPanel() {
+    var ua = navigator.userAgent || "";
+    var app = false; try { app = !!localStorage.getItem("sukhna_device_v1"); } catch (e) { /* no storage */ }
+    return app || /Android|; wv\)|Mobile/i.test(ua);
+  }
+  function alive() { return !!(P && P.wrap.isConnected && P.f.contentWindow); }
+
+  function build() {
+    var wrap = document.createElement("div");
+    wrap.setAttribute("data-pact-panel", "1");
+    // Idle: kept in the page at full size but invisible and untouchable (PACT needs real layout to work).
+    wrap.style.cssText = "position:fixed;inset:0;z-index:2147483000;background:rgba(10,25,14,.62);touch-action:none;visibility:hidden;pointer-events:none";
+    var box = document.createElement("div");
+    box.style.cssText = "position:absolute;inset:3vh 3vw;background:#fff;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.45);display:flex;flex-direction:column;overflow:hidden;opacity:0;pointer-events:none";
+    var bar = document.createElement("div");
+    bar.style.cssText = "display:flex;align-items:center;gap:10px;padding:8px 12px;background:#1E4221;color:#fff;font:600 14px " + FONT;
+    var barText = document.createElement("span"); barText.style.cssText = "flex:1"; barText.textContent = "PACT";
+    var barTime = document.createElement("span"); barTime.style.cssText = "font-variant-numeric:tabular-nums;opacity:.85";
+    var hideBtn = document.createElement("button");
+    hideBtn.textContent = "Hide PACT"; hideBtn.style.cssText = "border:0;border-radius:7px;padding:6px 12px;font:600 13px " + FONT + ";cursor:pointer";
+    bar.appendChild(barText); bar.appendChild(barTime); bar.appendChild(hideBtn);
+    var f = document.createElement("iframe");
+    f.style.cssText = "flex:1;border:0;width:100%;background:#fff";
+    f.src = URL_;
+    box.appendChild(bar); box.appendChild(f);
+    var card = document.createElement("div");
+    card.style.cssText = "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(440px,90vw);background:#fff;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.4);padding:26px 24px 20px;text-align:center;font:14px " + FONT + ";color:#1f2937";
+    card.innerHTML =
+      '<style>@keyframes sk-spin{to{transform:rotate(360deg)}}</style>' +
+      '<div style="width:46px;height:46px;margin:0 auto 14px;border-radius:50%;border:4px solid #d9e8dc;border-top-color:#1E4221;animation:sk-spin 1s linear infinite"></div>' +
+      '<div data-k="title" style="font-weight:700;font-size:17px;color:#1E4221"></div>' +
+      '<div data-k="time" style="font:700 40px ' + FONT + ';font-variant-numeric:tabular-nums;margin:10px 0 4px;color:#111">0:00</div>' +
+      '<div data-k="step" style="min-height:38px;color:#4b5563;line-height:1.4"></div>' +
+      '<div style="font-size:12px;color:#9ca3af;margin:6px 0 16px">Please wait. The screen is paused until this finishes.</div>' +
+      '<div style="display:flex;gap:10px;justify-content:center">' +
+      '<button data-k="show" style="border:1px solid #1E4221;background:#fff;color:#1E4221;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Show PACT</button>' +
+      '<button data-k="cancel" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Cancel</button></div>';
+    wrap.appendChild(box); wrap.appendChild(card);
+    document.body.appendChild(wrap);
+    var p = { wrap: wrap, box: box, f: f, card: card, barText: barText, barTime: barTime, run: null,
+      q: function (k) { return card.querySelector('[data-k="' + k + '"]'); } };
+    hideBtn.onclick = function () { hide(); };
+    p.q("show").onclick = function () { show(); };
+    p.q("cancel").onclick = function () { if (p.run) p.run.end(false); };
+    return p;
+  }
+  function kbd(on) { try { P.f.contentWindow.__sukhnaSetKbd(on); } catch (e) { /* not loaded yet */ } }
+  function show(why) { if (!P) return; kbd(true); P.box.style.opacity = "1"; P.box.style.pointerEvents = "auto"; P.card.style.display = "none"; P.barText.textContent = why || "PACT"; }
+  function hide() { if (!P) return; kbd(false); P.box.style.opacity = "0"; P.box.style.pointerEvents = "none"; P.card.style.display = "block"; }
+  function idle() { if (!P) return; hide(); P.wrap.style.visibility = "hidden"; P.wrap.style.pointerEvents = "none"; }
+  function drop() { if (!P) return; try { P.wrap.remove(); } catch (e) { /* gone */ } P = null; }
+
+  /** Start PACT in the background (hidden), so it is loaded and logged in before the first print. */
+  function warm() { if (inPanel() && !alive()) { drop(); P = build(); } }
+
+  /** One run (a print or a post): pauses the page and returns a Window-like handle on the kept PACT.
+   *  handle.close() ends the run; it keeps PACT for the next run if the run went well (handle.__keep(true)). */
+  function begin(title) {
+    if (!alive()) { drop(); P = build(); }
+    if (P.run) P.run.end(false);
+    var p = P, t0 = Date.now(), gone = false, keep = false;
+    p.q("title").textContent = title || "Working in PACT";
+    p.q("step").textContent = "Opening PACT\u2026";
+    p.q("time").textContent = "0:00"; p.barTime.textContent = "";
+    hide(); p.wrap.style.visibility = "visible"; p.wrap.style.pointerEvents = "auto";
+    var tick = setInterval(function () {
+      var s = Math.floor((Date.now() - t0) / 1000), t = Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2);
+      p.q("time").textContent = t; p.barTime.textContent = t;
+    }, 1000);
+    var run = { end: function (ok) {
+      if (gone) return; gone = true; clearInterval(tick); if (p.run === run) p.run = null;
+      if (ok && P === p) idle(); else if (P === p) drop();
+    } };
+    p.run = run;
+    var api = {
+      __isPanel: true, __panelShow: show, __panelHide: hide,
+      __panelStep: function (t) { if (t && !gone) p.q("step").textContent = String(t); },
+      __panelTitle: function (t) { if (t) p.q("title").textContent = String(t); },
+      __keep: function (ok) { keep = !!ok; },
+    };
+    return new Proxy({}, {
+      get: function (_t, k) {
+        if (k === "closed") return gone || !p.wrap.isConnected;
+        if (k === "close") return function () { run.end(keep); };
+        if (Object.prototype.hasOwnProperty.call(api, k)) return api[k];
+        var w = p.f.contentWindow;
+        if (!w) return undefined;
+        var v = w[k];
+        return typeof v === "function" ? v.bind(w) : v;
+      },
+      set: function (_t, k, v) { if (p.f.contentWindow) p.f.contentWindow[k] = v; return true; },
+    });
+  }
+
+  window.SukhnaPactPanel = { inPanel: inPanel, warm: warm, begin: begin };
+})();
