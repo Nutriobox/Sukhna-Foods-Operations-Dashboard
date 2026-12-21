@@ -1,0 +1,101 @@
+"""Label page size and calibration for stickers PACT prints straight to a screen's printer (step 5).
+
+Owner 2026-12-21 (photo of DASH-FG-566, small sticker): one printed row, then two blank rows, and the QR cut at the
+bottom. The Windows printer on this box kept a long page (three 50 mm rows), so every small sticker fed two blank rows.
+
+set_paper   before PACT prints, sets this Windows user's default page of the printer to the sticker's own size:
+            small 100 x 50 mm (two 50 x 50 stickers side by side), big 100 x 100 mm. Never stops a print.
+calibrate   sends the printer's own gap calibration (TSPL) through the screen, for 50 x 50 or 100 x 100 labels.
+"""
+import socket
+
+SMALL_MM = (100.0, 50.0)     # page of the small layouts: two 50 x 50 mm stickers in one row
+BIG_MM = (100.0, 100.0)      # page of the big layouts: one 100 x 100 mm sticker
+GAP_MM = 3.0
+SIZES = ("small", "big")
+
+
+def is_small(layout):
+    """Pure, tested. PACT's small layouts are 'Sticker_Small' and 'Small Label'; every other layout is big."""
+    return "small" in str(layout or "").lower()
+
+
+def page_mm(layout):
+    """Pure, tested. (width, height) in mm of the page the layout prints on."""
+    return SMALL_MM if is_small(layout) else BIG_MM
+
+
+def page_tenths(layout, width_now=0):
+    """Pure, tested. (width, height) in tenths of a mm for the driver. The width the driver already has is kept when
+    it is a sane roll width (90-110 mm): only the height was wrong on the photo."""
+    w, h = page_mm(layout)
+    wt = int(width_now) if 900 <= int(width_now or 0) <= 1100 else int(round(w * 10))
+    return wt, int(round(h * 10))
+
+
+def set_paper(printer, layout, log):
+    """Returns None when the page is set (or already right), else a short reason. Never raises."""
+    try:
+        import win32print
+        h = win32print.OpenPrinter(printer, {"DesiredAccess": win32print.PRINTER_ACCESS_USE})
+        try:
+            dm = None
+            try:
+                dm = win32print.GetPrinter(h, 9).get("pDevMode")
+            except Exception:
+                dm = None
+            if dm is None:
+                dm = win32print.GetPrinter(h, 2)["pDevMode"]
+            was = (dm.PaperWidth, dm.PaperLength, dm.PaperSize)
+            wt, ht = page_tenths(layout, dm.PaperWidth)
+            if (dm.PaperWidth, dm.PaperLength) == (wt, ht):
+                log("label page of %s already %.1f x %.1f mm" % (printer, wt / 10.0, ht / 10.0))
+                return None
+            dm.PaperSize, dm.PaperWidth, dm.PaperLength = 256, wt, ht
+            dm.Fields = dm.Fields | 0x2 | 0x4 | 0x8
+            try:
+                win32print.DocumentProperties(0, h, printer, dm, dm, 2 | 8)
+            except Exception as e:
+                log("label page of %s: driver check skipped (%s)" % (printer, str(e)[:120]))
+            win32print.SetPrinter(h, 9, {"pDevMode": dm}, 0)
+            now = win32print.GetPrinter(h, 9).get("pDevMode")
+            got = (now.PaperWidth, now.PaperLength) if now is not None else (0, 0)
+        finally:
+            win32print.ClosePrinter(h)
+        log("label page of %s set for %s: asked %.1f x %.1f mm, driver now says %.1f x %.1f mm (was %.1f x %.1f mm, "
+            "paper code %s)" % (printer, layout, wt / 10.0, ht / 10.0, got[0] / 10.0, got[1] / 10.0,
+                                was[0] / 10.0, was[1] / 10.0, was[2]))
+        return None if got == (wt, ht) else "driver kept %.1f x %.1f mm" % (got[0] / 10.0, got[1] / 10.0)
+    except Exception as e:
+        log("label page of %s not set (%s): the printer's own page size is used" % (printer, str(e)[:160]))
+        return str(e)[:160]
+
+
+def calibrate_bytes(size):
+    """Pure, tested. TSPL the printer runs to find the gap again for this label: page size, gap, then GAPDETECT
+    (feeds two or three blank labels and stops at the top of the next one). Prints nothing."""
+    if size not in SIZES:
+        raise ValueError("size must be small or big")
+    w, h = SMALL_MM if size == "small" else BIG_MM
+    return ("SIZE %g mm,%g mm\r\nGAP %g mm,0 mm\r\nGAPDETECT\r\n" % (w, h, GAP_MM)).encode("ascii")
+
+
+def calibrate(host, port, size, timeout=8):
+    """Sends the calibration to the screen's printer port. Returns a short result text; raises on a bad size or when
+    the screen cannot be reached."""
+    data = calibrate_bytes(size)
+    with socket.create_connection((str(host), int(port)), timeout=timeout) as s:
+        s.sendall(data)
+    return "calibration for %s sticker sent to %s:%s (%d bytes)" % (size, host, port, len(data))
+
+
+def target_for(conf, device, size):
+    """Pure, tested. (host, port) of the screen's printer for this size from direct-printers.json, or None. With no
+    device given and exactly one screen in the file, that screen is used."""
+    conf = conf if isinstance(conf, dict) else {}
+    if not device and len(conf) == 1:
+        device = next(iter(conf))
+    d = (conf.get(device) or {}).get(size) or {}
+    if d.get("host") and d.get("port"):
+        return str(d["host"]), int(d["port"])
+    return None
