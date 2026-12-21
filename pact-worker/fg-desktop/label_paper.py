@@ -142,6 +142,42 @@ def target_for(conf, device, size):
     return None
 
 
+def box_info():
+    """Read-only, never raises: this box's Windows printers (name, driver, port), its raw TCP printer ports and whether
+    the robot's Windows user is an administrator. Shown in the calibrate result so the owner sees the setup."""
+    out = []
+    try:
+        import win32print
+        ps = win32print.EnumPrinters(win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS, None, 2)
+        out.append("printers: " + "; ".join("%s [%s -> %s]" % (x.get("pPrinterName"), x.get("pDriverName"),
+                                                               x.get("pPortName")) for x in ps)[:700])
+    except Exception as e:
+        out.append("printers not read (%s)" % str(e)[:80])
+    try:
+        import winreg
+        base = r"SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports"
+        ports = []
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as k:
+            for i in range(winreg.QueryInfoKey(k)[0]):
+                name = winreg.EnumKey(k, i)
+                with winreg.OpenKey(k, name) as pk:
+                    def val(n):
+                        try:
+                            return winreg.QueryValueEx(pk, n)[0]
+                        except OSError:
+                            return "?"
+                    ports.append("%s = %s:%s" % (name, val("HostName") or val("IPAddress"), val("PortNumber")))
+        out.append("tcp ports: " + "; ".join(ports)[:300])
+    except Exception as e:
+        out.append("tcp ports not read (%s)" % str(e)[:80])
+    try:
+        import ctypes
+        out.append("admin: %s" % bool(ctypes.windll.shell32.IsUserAnAdmin()))
+    except Exception:
+        out.append("admin: not read")
+    return " | ".join(out)
+
+
 def calibrate_cmd(doc, conf):
     """Dashboard command {cmd: "calibrate", size: "small" | "big", device?: <screen id>} -> (ok, message).
     Owner 2026-12-21: "calibration button for small sticker 50*50 mm and for big sticker 100*100 mm".
@@ -154,6 +190,6 @@ def calibrate_cmd(doc, conf):
     if not tgt:
         return False, "calibrate: no printer is set for the %s sticker in direct-printers.json; nothing done" % size
     try:
-        return True, calibrate(tgt[0], tgt[1], size) + "; the printer feeds a few blank labels and stops"
+        return True, calibrate(tgt[0], tgt[1], size) + "; the printer feeds a few blank labels and stops | " + box_info()
     except Exception as e:
         return False, "calibrate: screen %s:%s not reached (%s); nothing sent" % (tgt[0], tgt[1], str(e)[:200])
