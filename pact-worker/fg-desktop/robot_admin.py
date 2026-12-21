@@ -62,7 +62,7 @@ AUTO_FILE = os.path.join(HERE, "auto-retry.json")
 BACKUP_DIR = os.path.join(HERE, "backup")
 STAGE_DIR = os.path.join(HERE, "update")
 AUTO_MAX = 2
-COMMANDS = ("restart", "update", "rollback", "explore", "dry", "netcheck")   # dry = test run (no save) of one challan
+COMMANDS = ("restart", "update", "rollback", "explore", "dry", "netcheck", "calibrate")   # dry = test run (no save) of one challan
 DRY_REF = {"wip": r"DASH-WIP-\d+", "sp": r"DASH-SP-\d+", "fg": r"DASH-FG-\d+"}   # fg: 2026-12-15 (no-save check)   # modules whose robot has a test run for a challan ref (2026-12-11)
 
 # box file name -> path in the repo. Only the robot's own files.
@@ -83,6 +83,10 @@ FILES = {
     "test_wip_desktop.py": "pact-worker/fg-desktop/test_wip_desktop.py",
     "sp_desktop.py": "pact-worker/fg-desktop/sp_desktop.py",
     "test_sp_desktop.py": "pact-worker/fg-desktop/test_sp_desktop.py",
+    "fg_reprint.py": "pact-worker/fg-desktop/fg_reprint.py",
+    "test_fg_reprint.py": "pact-worker/fg-desktop/test_fg_reprint.py",
+    "label_paper.py": "pact-worker/fg-desktop/label_paper.py",
+    "test_label_paper.py": "pact-worker/fg-desktop/test_label_paper.py",
 }
 # module -> extra files only that module's folder gets (2026-12-11: the wip robot uses the office robot's
 # queue rules, so C:\pact-wip gets the current wip_agent.py; the FG box keeps its own copy untouched).
@@ -96,7 +100,7 @@ def files_for(module):
 
 BASE_FILES = dict(FILES)   # every module's files; FILES below adds this box's module files
 FILES = files_for(MODULE)
-TESTS = ["test_fg_desktop", "test_fg_watch", "test_robot_admin", "test_pact_explore", "test_wip_desktop", "test_sp_desktop"]
+TESTS = ["test_fg_desktop", "test_fg_watch", "test_robot_admin", "test_pact_explore", "test_wip_desktop", "test_sp_desktop", "test_fg_reprint", "test_label_paper"]
 
 # Auto-fix: failures that happen while READING PACT's screen, before the lot window's Save & Add.
 # Only these note starts are retried, and only when the note does not hit NEVER_RETRY.
