@@ -120,26 +120,89 @@ SIZE_RX = re.compile(rb"(^|\n)SIZE\s+([0-9.]+)(\s*mm)?\s*,\s*([0-9.]+)(\s*mm)?",
 GAP0_RX = re.compile(rb"(^|\n)GAP\s+0(\.0+)?(\s*mm)?\s*,\s*0(\.0+)?(\s*mm)?", re.I)
 
 
+DOTS_MM = 8.0       # TSC TE244: 203 dpi
+PIC_RX = re.compile(rb"BITMAP\s+(-?\d+)\s*,\s*(-?\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,")
+XY_RX = re.compile(rb"(^|\n)(BAR|TEXT|QRCODE|BARCODE|REVERSE|ERASE|DMATRIX|PDF417|PUTBMP|PUTPCX|BLOCK|CIRCLE)"
+                   rb"(\s+)(-?\d+)(\s*,\s*)(-?\d+)", re.I)
+BOX_RX = re.compile(rb"(^|\n)(BOX\s+-?\d+\s*,\s*)(-?\d+)(\s*,\s*-?\d+\s*,\s*)(-?\d+)", re.I)
+GAP_RX = re.compile(rb"(^|\n)(GAP|BLINE)\s", re.I)
+
+
+def _parts(data):
+    """Job bytes -> list of ("text", bytes) and ("pic", x, y, wbytes, h, mode, payload) in order. A picture's own
+    bytes are stepped over by their exact length, so they are never read as commands."""
+    out, pos = [], 0
+    while True:
+        m = PIC_RX.search(data, pos)
+        if not m:
+            out.append(("text", data[pos:]))
+            return out
+        out.append(("text", data[pos:m.start()]))
+        x, y, wb, h, mode = (int(g) for g in m.groups())
+        end = m.end() + wb * h
+        out.append(("pic", x, y, wb, h, mode, data[m.end():end]))
+        pos = end
+
+
 def fit_job(data, layout):
-    """Pure, tested. Owner 2026-12-21 (four test prints: PACT sends its sticker on a 104.1 x 152.4 mm page whatever the
-    Windows printer says, so the printer fed three sticker rows per print). The printer's own job text (TSPL) from the
-    driver -> the same job with the page height in every SIZE line set to the sticker's (50 mm small, 100 mm big); a
-    'no gap' line becomes a 3 mm gap so the printer stops at each sticker. Nothing else is touched.
+    """Pure, tested. Owner 2026-12-21. The driver's job for a PACT sticker, as caught on DASH-FG-566:
+        SIZE 101.6 mm, 152.4 mm / DIRECTION 0,0 / ... / CLS / BITMAP 602,867,... (no GAP line)
+    i.e. a 152 mm page with the sticker drawn in its LAST 50 mm (y 867 dots = 108 mm) and no gap command: two blank
+    rows came out before every sticker and the print height drifted. This makes the job fit one label:
+      - every SIZE line gets the label's height (50 mm small, 100 mm big);
+      - everything drawn moves up by the cut-off length, so it sits where PACT drew it inside the label;
+      - a 3 mm gap line is added when the job has none (a 'gap 0' line becomes 3 mm).
+    When something is drawn above the label's part of the page, the job is sent exactly as PACT made it.
     Returns (job bytes, short text of what changed)."""
+    data = data or b""
     h = page_mm(layout)[1]
-    seen = []
+    m = SIZE_RX.search(data)
+    if not m:
+        return data, "no SIZE line found: sent as PACT made it"
+    mm = bool(m.group(3) or m.group(5))
+    page = float(m.group(4)) * (1.0 if mm else 25.4)
+    was = (m.group(2) + b" x " + m.group(4)).decode("ascii") + (" mm" if mm else " in")
+    shift = int(round((page - h) * DOTS_MM)) if page > h + 1 else 0
+    parts = _parts(data)
+    ys = [p[2] for p in parts if p[0] == "pic"]
+    for p in parts:
+        if p[0] == "text":
+            ys += [int(x.group(6)) for x in XY_RX.finditer(p[1])]
+            ys += [int(v) for x in BOX_RX.finditer(p[1]) for v in (x.group(3), x.group(5))]
+    if shift and ys and min(ys) < shift:
+        return data, ("page %s: something is drawn at %d dots, above the last %g mm: sent as PACT made it"
+                      % (was, min(ys), h))
 
-    def size(m):
-        mm = bool(m.group(3) or m.group(5))
-        seen.append((m.group(2) + b" x " + m.group(4)).decode("ascii") + (" mm" if mm else " in"))
-        new = ("%g mm" % h) if mm else ("%.2f" % (h / 25.4))
-        return m.group(1) + b"SIZE " + m.group(2) + (m.group(3) or b"") + b"," + new.encode("ascii")
+    def size(x):
+        new = ("%g mm" % h) if (x.group(3) or x.group(5)) else ("%.2f" % (h / 25.4))
+        return x.group(1) + b"SIZE " + x.group(2) + (x.group(3) or b"") + b"," + new.encode("ascii")
 
-    out, n = SIZE_RX.subn(size, data or b"")
-    out, g = GAP0_RX.subn(lambda m: m.group(1) + b"GAP 3 mm,0 mm", out)
-    if not n:
-        return out, "no SIZE line found: sent as PACT made it"
-    return out, "page %s -> height %g mm in %d place(s)%s" % (seen[0], h, n, "; gap 0 -> 3 mm" if g else "")
+    def text(t):
+        t = XY_RX.sub(lambda x: x.group(1) + x.group(2) + x.group(3) + x.group(4) + x.group(5)
+                      + str(int(x.group(6)) - shift).encode("ascii"), t)
+        t = BOX_RX.sub(lambda x: x.group(1) + x.group(2) + str(int(x.group(3)) - shift).encode("ascii")
+                       + x.group(4) + str(int(x.group(5)) - shift).encode("ascii"), t)
+        return SIZE_RX.sub(size, t)
+
+    has_gap = any(p[0] == "text" and GAP_RX.search(p[1]) for p in parts)
+    out, n, g = [], 0, 0
+    for p in parts:
+        if p[0] == "text":
+            t = text(p[1]) if shift else SIZE_RX.sub(size, p[1])
+            t, k = GAP0_RX.subn(lambda x: x.group(1) + b"GAP 3 mm,0 mm", t)
+            g += k
+            if not has_gap:      # no gap command at all: one right after the (first) SIZE line
+                t, k = re.subn(rb"((?:^|\n)SIZE[^\r\n]*)(\r?\n)", lambda x: x.group(1) + x.group(2) + b"GAP 3 mm,0 mm"
+                               + x.group(2), t, count=1)
+                if k:
+                    has_gap, g = True, g + 1
+            out.append(t)
+        else:
+            n += 1
+            out.append(b"BITMAP %d,%d,%d,%d,%d," % (p[1], p[2] - shift, p[3], p[4], p[5]) + p[6])
+    span = (" (was drawn at %d-%d dots down the page)" % (min(ys), max(ys))) if ys else ""
+    return b"".join(out), ("page %s -> %g mm long; %d picture(s) and the rest moved up %d dots (%.1f mm)%s%s"
+                           % (was, h, n, shift, shift / DOTS_MM, span, "; gap set to 3 mm" if g else ""))
 
 
 def job_head(data):
