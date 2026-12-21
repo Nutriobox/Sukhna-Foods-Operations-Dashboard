@@ -13,6 +13,7 @@ SMALL_MM = (100.0, 50.0)     # page of the small layouts: two 50 x 50 mm sticker
 BIG_MM = (100.0, 100.0)      # page of the big layouts: one 100 x 100 mm sticker
 GAP_MM = 3.0
 SIZES = ("small", "big")
+DIRECT_CONF = "_robot/fg/direct-printers.json"   # same file the robot reads for step 5
 
 
 def is_small(layout):
@@ -99,3 +100,20 @@ def target_for(conf, device, size):
     if d.get("host") and d.get("port"):
         return str(d["host"]), int(d["port"])
     return None
+
+
+def calibrate_cmd(doc, conf):
+    """Dashboard command {cmd: "calibrate", size: "small" | "big", device?: <screen id>} -> (ok, message).
+    Owner 2026-12-21: "calibration button for small sticker 50*50 mm and for big sticker 100*100 mm".
+    The screen is the one named, else the only screen in direct-printers.json. Never raises, never touches PACT."""
+    size = str(doc.get("size") or "").strip().lower() if isinstance(doc, dict) else ""
+    if size not in SIZES:
+        return False, "calibrate: say which sticker, small (50 x 50) or big (100 x 100); nothing done"
+    device = str(doc.get("device") or "").strip() or None
+    tgt = target_for(conf, device, size) or target_for(conf, None, size)
+    if not tgt:
+        return False, "calibrate: no printer is set for the %s sticker in direct-printers.json; nothing done" % size
+    try:
+        return True, calibrate(tgt[0], tgt[1], size) + "; the printer feeds a few blank labels and stops"
+    except Exception as e:
+        return False, "calibrate: screen %s:%s not reached (%s); nothing sent" % (tgt[0], tgt[1], str(e)[:200])

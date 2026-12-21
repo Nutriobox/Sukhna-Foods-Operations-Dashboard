@@ -54,6 +54,39 @@ class Calibrate(unittest.TestCase):
         self.assertIsNone(L.target_for(None, SCREEN, "small"))
         self.assertIsNone(L.target_for({}, None, "small"))
 
+    def test_cmd_refuses(self):
+        self.assertEqual(L.calibrate_cmd(None, CONF)[0], False)
+        self.assertEqual(L.calibrate_cmd({"cmd": "calibrate"}, CONF)[0], False)
+        self.assertEqual(L.calibrate_cmd({"size": "medium"}, CONF)[0], False)
+        ok, msg = L.calibrate_cmd({"size": "small"}, {})
+        self.assertFalse(ok)
+        self.assertIn("no printer", msg)
+
+    def test_cmd_sends(self):
+        sent = []
+        real = L.calibrate
+        L.calibrate = lambda host, port, size, timeout=8: sent.append((host, port, size)) or "sent"
+        try:
+            self.assertEqual(L.calibrate_cmd({"size": "Small", "device": SCREEN}, CONF)[0], True)
+            self.assertEqual(L.calibrate_cmd({"size": "big", "device": "office-laptop"}, CONF)[0], True)  # only screen
+            self.assertEqual(L.calibrate_cmd({"size": "big"}, CONF)[0], True)
+        finally:
+            L.calibrate = real
+        self.assertEqual(sent, [("100.77.208.84", 9102, "small"), ("100.77.208.84", 9102, "big"),
+                                ("100.77.208.84", 9102, "big")])
+
+    def test_cmd_never_raises(self):
+        real = L.calibrate
+        def boom(*a, **k):
+            raise OSError("timed out")
+        L.calibrate = boom
+        try:
+            ok, msg = L.calibrate_cmd({"size": "small"}, CONF)
+        finally:
+            L.calibrate = real
+        self.assertFalse(ok)
+        self.assertIn("not reached", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
