@@ -62,7 +62,9 @@ def direct_done(rep):
 
 def page_note(res):
     """Pure, tested. The label page line of a reprint run's log (what the printer driver was set to), else ''."""
-    lines = [str(x)[9:] for x in (res.get("log") or [] if isinstance(res, dict) else []) if "label page" in str(x)]
+    keep = ("label relay", "label page job", "not ready", "not set", "not made")
+    lines = [str(x)[9:] for x in (res.get("log") or [] if isinstance(res, dict) else [])
+             if "label page" in str(x) and any(k in str(x) for k in keep) or "label relay" in str(x)]
     return " | ".join(lines)[:700]   # without the HH:MM:SS prefix
 
 

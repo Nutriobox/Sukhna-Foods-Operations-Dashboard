@@ -54,14 +54,14 @@ class Reprint(unittest.TestCase):
 
     def test_page_note(self):
         res = {"ok": True, "log": ["19:40:01 reprint DASH-FG-566: receipt 26-27/9079",
-                                   "19:40:20 label page of SF-Landi-Label set for Sticker_Small: asked 100.0 x 50.0 mm",
+                                   "19:40:20 label page job: PACT sent 104.1 x 152.4 mm",
                                    "19:40:25 PACT sticker sent"]}
-        self.assertEqual(R.page_note(res), "label page of SF-Landi-Label set for Sticker_Small: asked 100.0 x 50.0 mm")
+        self.assertEqual(R.page_note(res), "label page job: PACT sent 104.1 x 152.4 mm")
         self.assertEqual(R.page_note({"ok": True}), "")
         self.assertEqual(R.page_note(None), "")
         body = R.result_body(res, "2026-12-21T14:10:00+00:00")
         self.assertEqual(body["status"], "printed")
-        self.assertTrue(body["note"].startswith(R.REPRINTED_NOTE + "; label page of SF-Landi-Label"))
+        self.assertTrue(body["note"].startswith(R.REPRINTED_NOTE + "; label page job"))
 
 
 

@@ -45,6 +45,46 @@ class Paper(unittest.TestCase):
         self.assertTrue(any("is used" in x for x in seen))
 
 
+class Relay(unittest.TestCase):
+    JOB = (b"SIZE 104.1 mm, 152.4 mm\r\nGAP 3 mm, 0 mm\r\nDIRECTION 0,0\r\nCLS\r\n"
+           b"BITMAP 40,16,50,300,0,\x00\xff\x10\nSIZE\x00" + b"\r\nPRINT 1,1\r\n")
+
+    def test_fit_small(self):
+        out, what = L.fit_job(self.JOB, "Sticker_Small")
+        self.assertTrue(out.startswith(b"SIZE 104.1 mm,50 mm\r\nGAP 3 mm, 0 mm\r\n"))
+        self.assertIn(b"BITMAP 40,16,50,300,0,\x00\xff\x10\nSIZE\x00", out)     # the picture is not touched
+        self.assertTrue(out.endswith(b"PRINT 1,1\r\n"))
+        self.assertIn("104.1 x 152.4 mm", what)
+        self.assertIn("50 mm in 1 place", what)
+
+    def test_fit_big_and_pages(self):
+        out, what = L.fit_job(self.JOB + self.JOB, "FG Label")
+        self.assertEqual(out.count(b"SIZE 104.1 mm,100 mm"), 2)
+        self.assertIn("2 place", what)
+
+    def test_fit_inches_and_gap(self):
+        out, what = L.fit_job(b"SIZE 4.10, 6.00\r\nGAP 0,0\r\nCLS\r\nPRINT 1\r\n", "Sticker_Small")
+        self.assertTrue(out.startswith(b"SIZE 4.10,1.97\r\nGAP 3 mm,0 mm\r\n"))
+        self.assertIn("gap 0 -> 3 mm", what)
+
+    def test_fit_nothing(self):
+        out, what = L.fit_job(b"CLS\r\nPRINT 1\r\n", "Sticker_Small")
+        self.assertEqual(out, b"CLS\r\nPRINT 1\r\n")
+        self.assertIn("no SIZE", what)
+        self.assertEqual(L.fit_job(None, "FG Label")[0], b"")
+
+    def test_job_head(self):
+        h = L.job_head(self.JOB)
+        self.assertIn("SIZE 104.1 mm, 152.4 mm / GAP 3 mm, 0 mm / DIRECTION 0,0 / CLS", h)
+        self.assertIn("40,16,50,300", h)
+        self.assertEqual(L.job_head(b""), "")
+
+    def test_start_relay_never_raises(self):
+        seen = []
+        self.assertFalse(L.start_relay("no such printer here", "no such printer here-Small", "Sticker_Small", seen.append))
+        self.assertTrue(any("without the relay" in x for x in seen))
+
+
 class Calibrate(unittest.TestCase):
     def test_bytes(self):
         s = L.calibrate_bytes("small")

@@ -7,7 +7,9 @@ set_paper   before PACT prints, sets this Windows user's default page of the pri
             small 100 x 50 mm (two 50 x 50 stickers side by side), big 100 x 100 mm. Never stops a print.
 calibrate   sends the printer's own gap calibration (TSPL) through the screen, for 50 x 50 or 100 x 100 labels.
 """
+import re
 import socket
+import subprocess
 import threading
 import time
 
@@ -112,6 +114,148 @@ def set_paper(printer, layout, log):
         return str(e)[:160]
 
 
+RELAY_PORT_NAME = "FG-Relay-9111"     # Windows printer port on this box that ends at the robot (127.0.0.1)
+RELAY_ADDR = ("127.0.0.1", 9111)
+SIZE_RX = re.compile(rb"(^|\n)SIZE\s+([0-9.]+)(\s*mm)?\s*,\s*([0-9.]+)(\s*mm)?", re.I)
+GAP0_RX = re.compile(rb"(^|\n)GAP\s+0(\.0+)?(\s*mm)?\s*,\s*0(\.0+)?(\s*mm)?", re.I)
+
+
+def fit_job(data, layout):
+    """Pure, tested. Owner 2026-12-21 (four test prints: PACT sends its sticker on a 104.1 x 152.4 mm page whatever the
+    Windows printer says, so the printer fed three sticker rows per print). The printer's own job text (TSPL) from the
+    driver -> the same job with the page height in every SIZE line set to the sticker's (50 mm small, 100 mm big); a
+    'no gap' line becomes a 3 mm gap so the printer stops at each sticker. Nothing else is touched.
+    Returns (job bytes, short text of what changed)."""
+    h = page_mm(layout)[1]
+    seen = []
+
+    def size(m):
+        mm = bool(m.group(3) or m.group(5))
+        seen.append((m.group(2) + b" x " + m.group(4)).decode("ascii") + (" mm" if mm else " in"))
+        new = ("%g mm" % h) if mm else ("%.2f" % (h / 25.4))
+        return m.group(1) + b"SIZE " + m.group(2) + (m.group(3) or b"") + b"," + new.encode("ascii")
+
+    out, n = SIZE_RX.subn(size, data or b"")
+    out, g = GAP0_RX.subn(lambda m: m.group(1) + b"GAP 3 mm,0 mm", out)
+    if not n:
+        return out, "no SIZE line found: sent as PACT made it"
+    return out, "page %s -> height %g mm in %d place(s)%s" % (seen[0], h, n, "; gap 0 -> 3 mm" if g else "")
+
+
+def job_head(data):
+    """Pure, tested. The readable start of a driver job (up to the first picture), for the log."""
+    d = data or b""
+    i = d.find(b"BITMAP")
+    head = d[: i if 0 <= i < 400 else 400].decode("latin-1")
+    pics = re.findall(rb"BITMAP\s+(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", d)[:3]
+    txt = " / ".join(x.strip() for x in re.split(r"[\r\n]+", head) if x.strip() and x.isprintable())
+    return (txt[:300] + ("; pictures x,y,wbytes,h: " + "; ".join(b",".join(x).decode() for x in pics) if pics else ""))
+
+
+def tcp_port(name):
+    """(host, port number) of a Windows raw TCP printer port, read from the registry; None when not found."""
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports\\" + name
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+            def val(n):
+                try:
+                    return winreg.QueryValueEx(k, n)[0]
+                except OSError:
+                    return None
+            host, port = val("HostName") or val("IPAddress"), val("PortNumber")
+            return (str(host), int(port)) if host and port else None
+    except Exception:
+        return None
+
+
+def _serve(srv, target, layout, log):
+    try:
+        srv.settimeout(100)
+        conn, _ = srv.accept()
+        chunks = []
+        with conn:
+            conn.settimeout(15)
+            while True:
+                try:
+                    b = conn.recv(65536)
+                except socket.timeout:
+                    break
+                if not b:
+                    break
+                chunks.append(b)
+        data = b"".join(chunks)
+        out, what = fit_job(data, layout)
+        log("label relay: job start: %s" % job_head(data))
+        with socket.create_connection(target, timeout=12) as s:
+            s.sendall(out)
+        log("label relay: %d bytes from PACT, %s; sent to the screen %s:%s" % (len(data), what, target[0], target[1]))
+    except socket.timeout:
+        log("label relay: no print job arrived in 100 s (nothing sent)")
+    except Exception as e:
+        log("label relay: failed (%s)" % str(e)[:160])
+    finally:
+        try:
+            srv.close()
+        except Exception:
+            pass
+
+
+def start_relay(base, name, layout, log):
+    """The sized printer `name` prints to this robot (Windows port FG-Relay-9111 = 127.0.0.1:9111); the robot corrects
+    the page height in the job and passes it on to the screen that `base` prints to. True when the robot is listening
+    and `name` is on that port. False -> the caller prints to `base` itself, as before. Never raises."""
+    try:
+        import win32print
+        target = None
+        hb = win32print.OpenPrinter(base)
+        try:
+            target = tcp_port(win32print.GetPrinter(hb, 2).get("pPortName"))
+        finally:
+            win32print.ClosePrinter(hb)
+        if not target or target[0].startswith("127."):
+            log("label relay: screen address of %s not read: printing without the relay" % base)
+            return False
+        if not tcp_port(RELAY_PORT_NAME):
+            ps = ("Add-PrinterPort -Name '%s' -PrinterHostAddress '%s' -PortNumber %d"
+                  % (RELAY_PORT_NAME, RELAY_ADDR[0], RELAY_ADDR[1]))
+            r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+                               text=True, timeout=90, creationflags=0x08000000)
+            if not tcp_port(RELAY_PORT_NAME):
+                log("label relay: Windows port %s not made (%s): printing without the relay"
+                    % (RELAY_PORT_NAME, (r.stderr or r.stdout or "").strip()[-140:]))
+                return False
+            log("label relay: Windows port %s made (%s:%d)" % (RELAY_PORT_NAME, RELAY_ADDR[0], RELAY_ADDR[1]))
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            srv.bind(RELAY_ADDR)
+            srv.listen(2)
+        except Exception as e:
+            srv.close()
+            log("label relay: cannot listen on %s:%d (%s): printing without the relay" % (RELAY_ADDR + (str(e)[:80],)))
+            return False
+        try:
+            h = win32print.OpenPrinter(name, {"DesiredAccess": win32print.PRINTER_ALL_ACCESS})
+            try:
+                i2 = win32print.GetPrinter(h, 2)
+                if i2.get("pPortName") != RELAY_PORT_NAME:
+                    i2["pPortName"], i2["pSecurityDescriptor"] = RELAY_PORT_NAME, None
+                    win32print.SetPrinter(h, 2, i2, 0)
+                    log("label relay: printer %s now prints to %s" % (name, RELAY_PORT_NAME))
+            finally:
+                win32print.ClosePrinter(h)
+        except Exception as e:
+            srv.close()
+            log("label relay: printer %s not moved to %s (%s): printing without the relay"
+                % (name, RELAY_PORT_NAME, str(e)[:120]))
+            return False
+        threading.Thread(target=_serve, args=(srv, target, layout, log)).start()
+        return True
+    except Exception as e:
+        log("label relay: not started (%s): printing without the relay" % str(e)[:140])
+        return False
+
+
 def sized_name(printer, layout):
     """Pure, tested. Name of the Windows printer that carries this layout's page: '<printer>-Small' / '<printer>-Big'."""
     return "%s-%s" % (printer, "Small" if is_small(layout) else "Big")
@@ -168,6 +312,9 @@ def printer_for(printer, layout, log):
             _printer_default(name, layout, log)
     except Exception as e:
         log("label page printer %s not ready (%s): %s is used" % (name, str(e)[:160], printer))
+        set_paper(printer, layout, log)
+        return printer
+    if not start_relay(printer, name, layout, log):
         set_paper(printer, layout, log)
         return printer
     set_paper(name, layout, log)
