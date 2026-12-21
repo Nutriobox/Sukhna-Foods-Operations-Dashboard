@@ -27,7 +27,7 @@ const MODULES = ["fg", "sp", "mr", "wip"] as const;   // wip: 2026-12-11 (pact-w
 const modOf = (v: unknown) => ((MODULES as readonly string[]).includes(String(v || "")) ? String(v) : "fg");
 const statusPath = (m: string) => `_robot/${m}/status.json`;
 const commandPath = (m: string) => `_robot/${m}/command.json`;
-const COMMANDS = ["restart", "update", "rollback", "explore", "dry"] as const;
+const COMMANDS = ["restart", "update", "rollback", "explore", "dry", "calibrate"] as const;
 // dry = test run (no save) of one challan; only modules whose robot has one (2026-12-11: wip, 2026-12-12: sp)
 const DRY_REF: Record<string, RegExp> = { wip: /^DASH-WIP-\d+$/, sp: /^DASH-SP-\d+$/ };   // sp: 2026-12-12
 const ONLINE_S = 90;
@@ -83,7 +83,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
-  let body: { cmd?: unknown; module?: unknown; ref?: unknown; to?: unknown };
+  let body: { cmd?: unknown; module?: unknown; ref?: unknown; to?: unknown; size?: unknown; device?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const cmd = String(body?.cmd || "");
   if (cmd === "handover") {
@@ -94,7 +94,11 @@ export async function POST(req: Request) {
   const module = modOf(body?.module);
   const ref = String(body?.ref || "").trim();
   if (cmd === "dry" && !DRY_REF[module]?.test(ref)) return json({ ok: false, error: "bad_ref" }, 400);
-  const command = { id: randomUUID(), cmd, at: new Date().toISOString(), by: `${module} page`, ...(cmd === "dry" ? { ref } : {}) };
+  // owner 2026-12-21: calibrate = the sticker printer at the screen finds the gap again (small 50 x 50 / big 100 x 100)
+  const size = String(body?.size || "");
+  const device = String(body?.device || "").slice(0, 64);
+  if (cmd === "calibrate" && (module !== "fg" || (size !== "small" && size !== "big"))) return json({ ok: false, error: "bad_size" }, 400);
+  const command = { id: randomUUID(), cmd, at: new Date().toISOString(), by: `${module} page`, ...(cmd === "dry" ? { ref } : {}), ...(cmd === "calibrate" ? { size, device } : {}) };
   try {
     const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${commandPath(module)}`, {
       method: "POST",
