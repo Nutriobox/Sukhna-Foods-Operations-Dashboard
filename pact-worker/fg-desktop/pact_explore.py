@@ -719,6 +719,60 @@ def direct_conf(d, device, size):
     return {"printer": p, "host": h, "port": port}
 
 
+def docno_look(D, out_dir, log, doc):
+    out = {"doc": doc, "steps": []}
+    if not doc:
+        out["error"] = "no receipt number in explore-target.json"
+        return out
+    w = D.pact_window(); w.set_focus(); time.sleep(0.5)
+    if D.dialogs(w):
+        out["error"] = "a PACT pop-up is already open; nothing done"
+        return out
+    vno = D.by_id(w, "txtVoucherNo", "Edit")
+    if not vno:
+        out["error"] = "Doc No box not found"
+        return out
+    R = w.rectangle()
+
+    def head():
+        return " | ".join(l["text"] for l in D.ocr(R.left, R.top + 100, R.left + 1000, R.top + 240))
+
+    def record(tag):
+        time.sleep(2.5)
+        D.shot(os.path.join(out_dir, "d-%s.jpg" % tag))
+        wins = [_record_window(x, D, out_dir, "d-%s-win%d" % (tag, i + 1), log) for i, x in enumerate(D.dialogs(w))]
+        st = {"tag": tag, "docno": (vno.window_text() or "").strip(), "head": head()[:300],
+              "windows": [{"title": x["title"], "ocr": [o["text"] for o in x["ocr"]][:30]} for x in wins]}
+        out["steps"].append(st)
+        log("%s: Doc No %r, form top %r, %d window(s) %s" % (tag, st["docno"], st["head"][:120], len(wins),
+                                                            [s2["ocr"][:8] for s2 in st["windows"]]))
+        return st
+    record("0-before")
+    r = vno.rectangle()
+    D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2, double=True)
+    st = record("1-double-click")
+    if not st["windows"]:
+        D.keys("^a"); time.sleep(0.2)
+        D.keys(str(doc)); time.sleep(0.3)
+        record("2-typed")
+        D.keys("{ENTER}")
+        st = record("3-enter")
+    for i in range(3):   # close what opened: Cancel / Close / No only (never Yes / OK / Save)
+        if not D.dialogs(w):
+            break
+        x = D.dialogs(w)[-1]
+        lines = D.ocr_rect(x.rectangle())
+        b = D.find_text(lines, r"Cancel") or D.find_text(lines, r"Close") or D.find_text(lines, r"No")
+        if b:
+            log("closing a window with %r (look only)" % b["text"])
+            D.click(b["x"] + b["w"] / 2, b["y"] - 18)
+        else:
+            D.keys("{ESC}")
+        time.sleep(2)
+    record("4-end")
+    return out
+
+
 def explore_target():
     """Owner 2026-12-11 "give one Apni Mandi": the receipt to look at can be named in the private bucket,
     _robot/fg/explore-target.json {"doc": "8582"}; none = the latest saved receipt."""
@@ -846,7 +900,7 @@ def explore_shortcut():
                                      headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
         v = json.loads(urllib.request.urlopen(req, timeout=20).read()).get("shortcut")
         # true / "line" = line 1 clicked first; "title" = the form's title clicked first; "none" = no click
-        return "line" if v is True else v if v in ("line", "title", "none", "qty", "qty_close", "recover") else False
+        return "line" if v is True else v if v in ("line", "title", "none", "qty", "qty_close", "recover", "docno") else False
     except Exception:
         return False
 
@@ -1218,6 +1272,15 @@ def main():
 
     report = {"module": a.module, "stamp": stamp, "ok": False, "log": notes}
     try:
+        if a.module == "fg" and explore_shortcut() == "docno":
+            # owner 2026-12-21 "double click [Doc No] and enter voucher no that is posted then load document then it is
+            # open": look only. Double-click Doc No, type the number, Enter, record every window PACT shows (with its
+            # buttons), then close what opened with Cancel / Close / No. Nothing is saved.
+            report["docno"] = docno_look(D, out_dir, log, explore_target())
+            report["ok"] = not report["docno"].get("error")
+            if report["docno"].get("error"):
+                report["error"] = report["docno"]["error"]
+            raise _Done()
         if a.module == "fg" and explore_shortcut() == "recover":
             # explore-target.json {"shortcut": "recover"}: only the waiting print's save window is answered
             report["recover"] = recover_print(D, out_dir, log)
