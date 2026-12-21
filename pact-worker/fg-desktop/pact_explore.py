@@ -603,7 +603,7 @@ def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
         res["error"] = "the Windows Print window (printer choice) did not open"
         return res
     try:
-        combo = pd.child_window(auto_id="1139", control_type="ComboBox")
+        combo = next(c for c in pd.descendants(control_type="ComboBox") if c.element_info.automation_id == "1139")
         if not printer_shown(combo.selected_text(), printer):
             combo.select(printer)
             time.sleep(1.0)
