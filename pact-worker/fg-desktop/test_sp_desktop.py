@@ -773,7 +773,7 @@ class LineWalk(unittest.TestCase):
         S.time = types.SimpleNamespace(sleep=lambda s: None, time=_t.time, strftime=_t.strftime)
         S.FORM_FILE = os.path.join(self.tmp.name, "sp-form.txt")
         # the Link Info step itself has its own tests (LinkInfo below); here it is the pretend one
-        S.link_info_ssp = lambda w, dlg, FD, D, out_dir, log, line: FD.link_info(w, dlg, out_dir, log)
+        S.link_info_ssp = lambda w, dlg, FD, D, out_dir, log, line, qty=None: FD.link_info(w, dlg, out_dir, log)
         if form_text:
             with open(S.FORM_FILE, "w") as f:
                 f.write(form_text)
@@ -1646,6 +1646,14 @@ class AfterOk(unittest.TestCase):
         out, logs = self.run_with([RuntimeError("busy"), RuntimeError("busy"), []], wait=0.0)
         self.assertIsNone(out)
         self.assertTrue(any("not answering" in l for l in logs))
+
+
+class LinkYield(unittest.TestCase):
+    def test_last_number_of_the_row(self):
+        row = ["FG0623", "Aloo", "Sabji", "-", "Apni", "Mandi", "(8", "Pkt/C", "504,000.0000", "45", "2", "43.0000", "43.0000", "Carton"]
+        self.assertEqual(S.link_yield_now(row), 43.0)
+        self.assertEqual(S.link_yield_now(row[:-2] + ["2.0000", "Carton"]), 2.0)
+        self.assertIsNone(S.link_yield_now(["FG0623", "Carton"]))
 
 if __name__ == "__main__":
     unittest.main()

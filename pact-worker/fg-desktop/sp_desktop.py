@@ -1443,7 +1443,20 @@ def stages_offered(shown, listed):
     return sorted(out, key=lambda n: int(re.sub(r"\D", "", n) or 0))
 
 
-def link_info_ssp(w, dlg, FD, D, out_dir, log, line):
+def link_yield_now(words):
+    """Pure, tested. A Link Info row's words (OCR) -> the number in its last numeric cell (Yield/Received, the qty
+    PACT brings into the draft), None when no number is read."""
+    last = None
+    for wd in words or ():
+        t = str(wd).strip().replace(",", "")
+        try:
+            last = float(t)
+        except ValueError:
+            pass
+    return last
+
+
+def link_info_ssp(w, dlg, FD, D, out_dir, log, line, qty=None):
     """Link Info on the Stock Secondary Packing screen, read as fg_desktop.link_info reads it (same
     places, same helpers) with one difference. That step re-opens the Stages list for every stage
     and looks for the entry in it; on this screen PACT has the job's only stage already selected,
@@ -1519,6 +1532,19 @@ def link_info_ssp(w, dlg, FD, D, out_dir, log, line):
     if not line:
         close()
         return out
+    # 21 Dec: staff's carton vouchers come in with the Qty already the challan's (no Qty typed, so PACT's lot window
+    # never opens and PACT makes the carton lot itself from ManualBatch + "."). The robot typed 2 over PACT's 43 on the
+    # line, the lot window opened and was closed unsaved, and Post ended "Batch Number not defined at row 1". So the
+    # challan's cartons go into Link Info's Yield/Received (the qty PACT brings), as the FG robot does on a full batch.
+    if qty is not None:
+        now = link_yield_now(rows[0]["words"])
+        if now is None or abs(now - float(qty)) > 1e-9:
+            if not FD.yield_received_look(lines, code_hdr["y"], R, rows[0]["y"], grid_top, grid_bottom, qty, out_dir, log):
+                close()
+                raise Stop("Link Info: the challan's %g cartons were not taken in Yield/Received (it shows %s); "
+                           "nothing brought into a draft, nothing saved" % (float(qty), now))
+            out["yield_typed"] = float(qty)
+            log("Link Info: Yield/Received %s -> %g (the challan's cartons; PACT brings this qty)" % (now, float(qty)))
     add = D.find_text(lines, r"Add")
     if not add:
         raise Stop("Link Info: 'Add Rows' not read; nothing brought into a draft")
@@ -2556,7 +2582,8 @@ def run_pact(row, out_dir, log, line=False):
             FD.link_info_used_up = used_up_reader(w, D, line, log)
         try:
             try:
-                li = (link_info_ssp(w, dlg, FD, D, out_dir, log, line) if key == SSP_FORM
+                li = (link_info_ssp(w, dlg, FD, D, out_dir, log, line, qty=(row.get("qty") if line else None))
+                      if key == SSP_FORM
                       else FD.link_info(w, dlg, out_dir, log))
             except Stop as e:
                 if not (line and re.search(r"still open after Ok", str(e)) and len(SEEN) == 1):
