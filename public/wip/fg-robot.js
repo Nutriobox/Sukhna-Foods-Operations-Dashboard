@@ -135,6 +135,8 @@
       + '<button type="button" class="main"' + dis + ' onclick="fgRobotCmd(\'update\')" title="Robot downloads the latest robot code from GitHub, checks it with its tests, installs it and restarts. If any check fails it keeps the old code.">Update robot</button>'
       + (mod() === 'wip' || mod() === 'sp' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'dry\')" title="Robot walks one challan in PACT and stops before Save &amp; Add / Post. Nothing is claimed, typed into a saved voucher or posted.">Test run (no save)</button>' : '')
       + (mod() !== 'fg' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'explore\')" title="Robot opens this module\'s PACT screen, records every field and button with screenshots, and closes it without saving">Explore PACT (read-only)</button>' : '')
+      + (mod() === 'fg' ? '<button type="button"' + dis + ' onclick="fgRobotCmd(\'calibrate\',\'small\')" title="The sticker printer at the screen finds the gap again for the small 50 x 50 mm stickers. It feeds a few blank stickers; nothing is printed.">Calibrate small 50x50</button>'
+        + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'calibrate\',\'big\')" title="The sticker printer at the screen finds the gap again for the big 100 x 100 mm stickers. It feeds a few blank stickers; nothing is printed.">Calibrate big 100x100</button>' : '')
       + '<button type="button"' + dis + ' onclick="fgRobotCmd(\'rollback\')" title="Put back the robot code from before the last Update, then restart">Roll back</button>'
       + (canHide() ? '<button type="button" id="fgRobotToggle" aria-expanded="true" onclick="fgRobotHide(true)" title="Hide this section. The robot keeps working; the Robot button turns red if posting stops.">Hide</button>' : '')
       + '</span>');
@@ -159,12 +161,15 @@
       .then(function(d){ last = d; paint(); });
   }
 
-  window.fgRobotCmd = function(cmd){
+  window.fgRobotCmd = function(cmd, size){
+    // calibrate (owner 2026-12-21): size = 'small' (50 x 50) or 'big' (100 x 100); the screen this page runs on is named
+    var device; try { device = (JSON.parse(localStorage.getItem('sukhna_device_v1') || '{}') || {}).id || undefined; } catch (e) { device = undefined; }
     var ask = {
       restart: 'Restart the ' + NAMES[mod()] + ' on the AWS box?\n\nIt restarts between challans; nothing is posted or changed in PACT.',
       update: 'Update the ' + NAMES[mod()] + ' from GitHub?\n\nThe robot downloads the latest code, runs its tests, installs it and restarts. If any check fails it keeps the old code. It never updates in the middle of a challan.',
       explore: 'Let the robot read this module\'s PACT screen?\n\nIt opens the screen, records every field and button with screenshots, and closes it WITHOUT saving. Nothing is typed or posted. Takes a few minutes; do not use PACT on that box meanwhile.',
-      rollback: 'Roll the ' + NAMES[mod()] + ' back to the code it had before the last Update, and restart it?'
+      rollback: 'Roll the ' + NAMES[mod()] + ' back to the code it had before the last Update, and restart it?',
+      calibrate: 'Calibrate the sticker printer at the screen for the ' + (size === 'small' ? 'small 50 x 50 mm' : 'big 100 x 100 mm') + ' stickers? Put that sticker roll in the printer first. The printer feeds a few blank stickers to find the gap; nothing is printed and PACT is not touched.'
     }[cmd];
     var ref = '', DRY = { wip: 'DASH-WIP-', sp: 'DASH-SP-' };
     if (cmd === 'dry'){
@@ -174,7 +179,7 @@
     }
     if (!ask || busy || (cmd !== 'dry' && !window.confirm(ask))) return;
     busy = true; msg = 'Sending ' + cmd + '…'; paint();
-    fetch('/api/fg-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cmd: cmd, module: mod(), ref: ref || undefined }) })
+    fetch('/api/fg-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cmd: cmd, module: mod(), ref: ref || undefined, size: cmd === 'calibrate' ? size : undefined, device: cmd === 'calibrate' ? device : undefined }) })
       .then(function(r){ return r.json(); }).catch(function(){ return null; })
       .then(function(d){
         busy = false;
