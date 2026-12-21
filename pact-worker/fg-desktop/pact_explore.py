@@ -622,6 +622,17 @@ def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
         return res
     log("Windows Print window: printer %s chosen and checked; OK pressed" % printer)
     _press(pb[j], D)
+    res["sent"] = True   # from here the job may print: a caller must not print it again another way
+    if out_file is None:
+        # 2026-12-21 (step 5): a network printer (Raw TCP port to a screen over Tailscale): no file to wait for.
+        # Wait until Windows has the job and then until its queue is empty again.
+        q = queue_watch(printer, timeout)
+        res.update(q)
+        if q.get("error"):
+            res["error"] = q["error"]
+        else:
+            log("PACT sticker sent to %s (Windows queue empty again after %.0f s)" % (printer, q.get("seconds", 0)))
+        return res
 
     def written():
         s = file_sig(out_file)
@@ -640,6 +651,72 @@ def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
     res.update({"file": out_file, "bytes": len(data), "prints": tspl_prints(data)})
     log("PACT sticker printed to %s: %d bytes, %d sticker print(s)" % (printer, len(data), res["prints"]))
     return res
+
+
+def queue_watch(printer, timeout=120, appear=30):
+    """After PACT's print OK: wait until the Windows queue of `printer` has had the job and is empty again.
+    Returns {"seconds", "seen"} or {"error"}. A job still waiting after `timeout` s (printer refused it) is an error."""
+    import win32print
+    t0 = time.time()
+    seen = False
+    h = win32print.OpenPrinter(printer)
+    try:
+        while time.time() - t0 < timeout:
+            jobs = win32print.EnumJobs(h, 0, 99, 1)
+            if jobs:
+                seen = True
+                bad = [j for j in jobs if j.get("Status", 0) & (0x2 | 0x20 | 0x400 | 0x40)]   # error/offline/blocked/user
+                if bad:
+                    return {"error": "Windows shows the job on %s as failed (%s)" % (printer, bad[0].get("pStatus") or bad[0].get("Status")),
+                            "seconds": time.time() - t0, "seen": True}
+            elif seen or time.time() - t0 > appear:
+                return {"seconds": time.time() - t0, "seen": seen}
+            time.sleep(1.0)
+    finally:
+        win32print.ClosePrinter(h)
+    return {"error": "the job on %s was still waiting after %d s" % (printer, timeout), "seconds": time.time() - t0, "seen": seen}
+
+
+def probe_screen(host, port, wait=0.8):
+    """2026-12-21 (step 5): is the screen's print door open AND is its printer there? The Sukhna Print Bridge accepts
+    the connection and resets it at once when the printer is missing; a door that stays quiet means ready.
+    Nothing is sent. Returns None when ready, else the reason."""
+    import socket
+    try:
+        c = socket.create_connection((host, int(port)), timeout=4)
+    except Exception as e:
+        return "the screen's print door %s:%s does not answer (%s)" % (host, port, str(e)[:80])
+    try:
+        c.settimeout(wait)
+        try:
+            data = c.recv(1)
+        except socket.timeout:
+            return None
+        except (ConnectionResetError, ConnectionAbortedError, OSError):
+            return "the screen refused the job (its printer is not on USB or not allowed)"
+        return None if data else "the screen closed the door at once (its printer is not on USB or not allowed)"
+    finally:
+        try:
+            c.close()
+        except Exception:
+            pass
+
+
+def direct_conf(d, device, size):
+    """Pure, tested. direct-printers.json {"<device id>": {"big": {"printer", "host", "port"}, "small": {...}}} ->
+    the entry for this screen and sticker size, or None (not set up = today's PDF path)."""
+    e = ((d or {}).get(str(device or "")) or {}) if isinstance(d, dict) else {}
+    e = e.get(size) if isinstance(e, dict) else None
+    if not isinstance(e, dict):
+        return None
+    p, h = str(e.get("printer") or "").strip(), str(e.get("host") or "").strip()
+    try:
+        port = int(e.get("port"))
+    except (TypeError, ValueError):
+        return None
+    if not p or not re.fullmatch(r"100\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}", h) or not 9100 <= port <= 9110:
+        return None
+    return {"printer": p, "host": h, "port": port}
 
 
 def explore_target():

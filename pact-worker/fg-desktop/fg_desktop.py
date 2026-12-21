@@ -3775,7 +3775,7 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
             if res["doc"] and not os.path.exists(STICKER_OFF_FILE):
                 lot = next((x[4:].split(" qty ")[0].strip() for x in WRITES if str(x).startswith("lot ")), "")
                 want = {"code": (res.get("line_before_post") or {}).get("Product Code"), "lot": lot, "qty": row.get("qty"),
-                        "small": small_stickers_for(row.get("ref"), row.get("qty"), log), "layout": sticker_layout_for(row.get("ref"), log)}
+                        "small": small_stickers_for(row.get("ref"), row.get("qty"), log), "layout": sticker_layout_for(row.get("ref"), log), "ref": row.get("ref")}
 
                 def right_number(d):
                     res.update(doc=d, note="posted by the desktop robot as %s" % d)
@@ -3876,7 +3876,7 @@ def confirm_and_sticker(w, rng, row, res, out_dir, log, on_number=None, on_stick
     from `lo` upward; sets res doc / note, calls on_number(doc), makes the PACT sticker. Returns what happened."""
     lot = next((x[4:].split(" qty ")[0].strip() for x in WRITES if str(x).startswith("lot ")), "")
     want = {"code": (res.get("line_before_post") or {}).get("Product Code"), "lot": lot, "qty": row.get("qty"),
-            "small": small_stickers_for(row.get("ref"), row.get("qty"), log), "layout": sticker_layout_for(row.get("ref"), log), "exact": True}
+            "small": small_stickers_for(row.get("ref"), row.get("qty"), log), "layout": sticker_layout_for(row.get("ref"), log), "ref": row.get("ref"), "exact": True}
     if not want["code"] or not lot:
         log("receipt number stays to confirm: item / lot of this run not known")
         return {"ok": False, "why": "item / lot not known"}
@@ -4020,6 +4020,32 @@ def small_stickers_for(ref, qty, log):
     return n
 
 
+def direct_printer_for(ref, small, log):
+    """Step 5 (owner 2026-12-21 "Yes, build step 5"): the Windows printer on this box that prints straight to the screen
+    the challan came from (fg_print_jobs.device_id), from the private bucket _robot/fg/direct-printers.json.
+    No file / no entry for that screen and size / unreadable = None = today's PDF path, unchanged."""
+    import pact_explore as PX
+    if not ref:
+        return None
+    try:
+        import jobs_sync as js
+        rows = js.sb("GET", "fg_print_jobs?select=device_id&ref=eq.%s" % ref) or []
+        device = (rows[0] or {}).get("device_id") if rows else None
+        if not device:
+            return None
+        import urllib.request
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/direct-printers.json" % (js.SB_URL, REPORT_BUCKET),
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+        conf = json.loads(urllib.request.urlopen(req, timeout=15).read())
+    except Exception:
+        return None
+    c = PX.direct_conf(conf, device, "small" if small else "big")
+    if c:
+        c["device"] = device
+        log("sticker: screen %s has a direct printer %s (%s:%s)" % (device[:8], c["printer"], c["host"], c["port"]))
+    return c
+
+
 def sticker_layout_for(ref, log):
     """Owner 2026-12-19 "you need to select sticker type in pact": PACT's Print Layout chosen on the FG page for this
     challan (fg_print_jobs.sticker_layout). None chosen / unreadable / not one of PACT's = FG Label, as before. The
@@ -4076,6 +4102,24 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
         layout = (want or {}).get("layout") or PX.DEFAULT_LAYOUT
         out["layout"] = layout
         n = label_count_for(layout, (want or {}).get("small"), (want or {}).get("qty"))
+        direct = direct_printer_for(row_ref(want), int((want or {}).get("small") or 0), log)
+        if direct:
+            why = PX.probe_screen(direct["host"], direct["port"])
+            if why:
+                log("sticker: direct print to %s not used (%s): PDF path as before" % (direct["printer"], why))
+                out["direct_skipped"] = why
+                direct = None
+        if direct:
+            out["direct"] = {"printer": direct["printer"], "host": direct["host"], "port": direct["port"]}
+            if n:
+                out["print_qty"] = n
+            res = (sticker_print_qty(w, n, layout, (want or {}).get("code"), out_dir, log, printer=direct["printer"]) if n
+                   else _direct_print(w, bc, doc, layout, out_dir, log, direct["printer"]))
+            if res.get("error"):
+                raise Stop("direct print to %s: %s" % (direct["printer"], res["error"]))
+            out.update(ok=True, printed_direct=True, file=None, sent_after=res.get("seconds"))
+            log("sticker: PACT %s printed straight to %s; no PDF made (nothing for the office program to print)" % (layout, direct["printer"]))
+            return out
         if n:
             out["print_qty"] = n
             res = sticker_print_qty(w, n, layout, (want or {}).get("code"), out_dir, log)
@@ -4120,7 +4164,7 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
     return out
 
 
-def sticker_print_qty(w, n, layout, code, out_dir, log):
+def sticker_print_qty(w, n, layout, code, out_dir, log, printer=None):
     """Owner 2026-12-21 ("open voucher again and click on qty and enter command Alt+Shift+L, it opens Generate
     Barcode, close that one, then Print Labels, enter qty and done"): on the posted receipt on screen, click line 1's
     Qty, Alt+Shift+L, close Generate Batch Numbers with its Close icon (nothing saved), type n in the Barcode window's
@@ -4177,7 +4221,20 @@ def sticker_print_qty(w, n, layout, code, out_dir, log):
         raise Stop("OK not read in PACT's Barcode window; closed, no sticker")
     log("sticker: Print Qty %d typed, OK pressed" % n)
     D.click(ok["x"] + ok["w"] / 2, ok["y"] - 20)
+    if printer:
+        return _sticker_window_print(w, layout, None, out_dir, log, printer=printer, out_file=None)
     return _sticker_window_print(w, layout, "fg-label.pdf", out_dir, log)
+
+
+def row_ref(want):
+    return (want or {}).get("ref")
+
+
+def _direct_print(w, bc, doc, layout, out_dir, log, printer):
+    log("sticker: Barcode on posted receipt %s (%s -> %s, straight to the screen)" % (doc, layout, printer))
+    r = bc.rectangle()
+    D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    return _sticker_window_print(w, layout, None, out_dir, log, printer=printer, out_file=None)
 
 
 def _sticker_window_print(w, layout, name, out_dir, log, printer=None, out_file=None):
@@ -4277,7 +4334,7 @@ def confirm_main(a):
             if m:
                 taken.add(int(m.group(1)))
         want = {"code": code, "lot": lot, "qty": row.get("qty"), "exact": True, "skip": sorted(taken), "max_no": hi,
-                "small": small_stickers_for(a.ref, row.get("qty"), log), "layout": sticker_layout_for(a.ref, log)}
+                "small": small_stickers_for(a.ref, row.get("qty"), log), "layout": sticker_layout_for(a.ref, log), "ref": a.ref}
         log("self-check %s: receipts %s%d-%d, item %s lot %s qty %s (nothing typed or posted)" % (a.ref, prefix, lo, hi, code, lot, row.get("qty")))
         FAST = True
         w = D.pact_window(); w.set_focus(); nap(0.5)

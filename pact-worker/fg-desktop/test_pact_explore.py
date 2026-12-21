@@ -220,5 +220,36 @@ class PrintQtyWindow(unittest.TestCase):
         self.assertIsNone(X.print_qty_cell([{"text": "", "words": [self.w("Quantity", 393, 86)]}], "FG0709"))
 
 
+class DirectPrinters(unittest.TestCase):
+    """2026-12-21 step 5: which Windows printer prints straight to the screen a challan came from."""
+    CONF = {"36423e37-7c7a-4e36-8df9-f8ceb9a2b34f": {"big": {"printer": "SF-Landi-Label", "host": "100.77.208.84", "port": 9102}}}
+
+    def test_found(self):
+        c = X.direct_conf(self.CONF, "36423e37-7c7a-4e36-8df9-f8ceb9a2b34f", "big")
+        self.assertEqual(c, {"printer": "SF-Landi-Label", "host": "100.77.208.84", "port": 9102})
+
+    def test_not_set_up(self):
+        self.assertIsNone(X.direct_conf(self.CONF, "36423e37-7c7a-4e36-8df9-f8ceb9a2b34f", "small"))
+        self.assertIsNone(X.direct_conf(self.CONF, "0db7ca5c-ee42-4244-98fc-d1ac23405623", "big"))
+        self.assertIsNone(X.direct_conf(None, "x", "big"))
+        self.assertIsNone(X.direct_conf({"d": {"big": {"printer": "P", "host": "8.8.8.8", "port": 9102}}}, "d", "big"))
+        self.assertIsNone(X.direct_conf({"d": {"big": {"printer": "P", "host": "100.1.2.3", "port": 22}}}, "d", "big"))
+        self.assertIsNone(X.direct_conf({"d": {"big": {"printer": "", "host": "100.1.2.3", "port": 9102}}}, "d", "big"))
+
+    def test_probe(self):
+        import socket, threading
+        srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(2); port = srv.getsockname()[1]
+        def quiet():
+            c, _ = srv.accept(); import time; time.sleep(1.5); c.close()
+        threading.Thread(target=quiet, daemon=True).start()
+        self.assertIsNone(X.probe_screen("127.0.0.1", port))
+        def refuse():
+            c, _ = srv.accept(); c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\x01\x00\x00\x00\x00\x00\x00\x00"); c.close()
+        threading.Thread(target=refuse, daemon=True).start()
+        self.assertIsNotNone(X.probe_screen("127.0.0.1", port))
+        srv.close()
+        self.assertIsNotNone(X.probe_screen("127.0.0.1", port))
+
+
 if __name__ == "__main__":
     unittest.main()
