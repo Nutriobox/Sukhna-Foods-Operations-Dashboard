@@ -775,6 +775,18 @@ def explore_key():
         return "l"
 
 
+def explore_mod():
+    """Owner 2026-12-21 "click on qty and enter command Alt+Shift+L ... it opens Generate Barcode, close that one,
+    then Print Labels ... enter qty": explore-target.json {"mod": "alt"} = Alt+Shift+<key> instead of Ctrl+Shift."""
+    try:
+        import jobs_sync as js
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/explore-target.json" % (js.SB_URL, BUCKET),
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+        return "alt" if str(json.loads(urllib.request.urlopen(req, timeout=20).read()).get("mod") or "").lower() == "alt" else "ctrl"
+    except Exception:
+        return "ctrl"
+
+
 def line_one_point(lines):
     """Pure, tested. OCR lines of the form -> a point inside line 1's Product Name cell (just under that column
     header), or None."""
@@ -931,8 +943,10 @@ def barcode_look(w, D, out_dir, log):
         if pt:
             D.click(*pt); time.sleep(1.0)
         key = explore_key()
-        log("%s, then Ctrl+Shift+%s on %s (%s); look only" % ("clicked at %d,%d (%s)" % (pt[0], pt[1], shortcut) if pt else "no click", key.upper(), doc, badge))
-        D.keys("^+" + key)
+        mod = explore_mod()
+        mk, mname = ("%+", "Alt") if mod == "alt" else ("^+", "Ctrl")
+        log("%s, then %s+Shift+%s on %s (%s); look only" % ("clicked at %d,%d (%s)" % (pt[0], pt[1], shortcut) if pt else "no click", mname, key.upper(), doc, badge))
+        D.keys(mk + key)
         if shortcut == "qty_close":
             # owner 2026-12-19: "you need to close Generate Batch No then you see qty"
             time.sleep(4)
@@ -947,7 +961,14 @@ def barcode_look(w, D, out_dir, log):
                         time.sleep(3)
                         shut = True
                     break
-            if shut and not D.dialogs(w) and not [h for h in _top_windows() if h not in before]:
+            if shut and mod == "alt":
+                # owner 2026-12-21: after Generate Batch Numbers is closed PACT shows Print Labels (qty, then done):
+                # recorded below, nothing typed, closed with Cancel / Close
+                time.sleep(3)
+                D.shot(os.path.join(out_dir, "4b-after-closing-batch.jpg"))
+                log("Generate Batch Numbers closed: %d PACT window(s) and %d new window(s) open now"
+                    % (len(D.dialogs(w)), len([h for h in _top_windows() if h not in before])))
+            elif shut and not D.dialogs(w) and not [h for h in _top_windows() if h not in before]:
                 log("nothing open after closing it: Ctrl+Shift+%s pressed again" % key.upper())
                 D.keys("^+" + key)
     else:
