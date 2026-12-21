@@ -163,5 +163,36 @@ class BlankPage(unittest.TestCase):
         self.assertNotIn("Box_LabelQty", X.blank_reason("Manufacture For"))
 
 
+class PactStateText(unittest.TestCase):
+    """2026-12-21: when PACT's main window is not found the run says why (asked from Windows, read only)."""
+    Q = " SESSION  USERNAME  ID  STATE\n services            0  Disc\n>console  Administrator  2  Active\n"
+
+    def row(self, status, title, session="2", pid="4321"):
+        return '"PACT.VIEW.exe","%s","Console","%s","410,000 K","%s","BOX\\Administrator","0:10:00","%s"\n' % (pid, session, status, title)
+
+    def test_not_open(self):
+        t = X.pact_state_text("INFO: No tasks are running which match the specified criteria.\n", self.Q, 2, ["fg watcher"])
+        self.assertIn("PACT is not open", t)
+        self.assertIn("session 2 is Active", t)
+
+    def test_frozen(self):
+        self.assertIn("frozen", X.pact_state_text(self.row("Not Responding", "PACT RevenU"), self.Q, 2, []))
+
+    def test_login_screen(self):
+        t = X.pact_state_text(self.row("Running", "Login"), self.Q, 2, ["Login"])
+        self.assertIn("not on its main screen", t)
+        self.assertIn('"Login"', t)
+
+    def test_other_session(self):
+        self.assertIn("another Windows sign-in (session 3)", X.pact_state_text(self.row("Unknown", "N/A", session="3"), self.Q, 2, []))
+
+    def test_twice(self):
+        t = X.pact_state_text(self.row("Not Responding", "PACT RevenU") + self.row("Running", "PACT RevenU", pid="99"), self.Q, 2, [])
+        self.assertIn("open 2 times", t)
+
+    def test_running_but_silent(self):
+        self.assertIn("did not answer", X.pact_state_text(self.row("Running", "PACT RevenU - Allsure"), self.Q, 2, []))
+
+
 if __name__ == "__main__":
     unittest.main()

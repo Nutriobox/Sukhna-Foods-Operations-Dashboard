@@ -589,6 +589,11 @@ def handle_command(mutex):
         elif cmd in ("explore", "dry"):
             # both drive the PACT window: only with the PACT turn (owner 2026-12-11: WIP + FG share it)
             wait_for_fg("dashboard " + cmd)
+            if RA.MODULE == "fg":   # 2026-12-21: same step a real challan takes (Remote Desktop tab closed -> console)
+                try:
+                    ensure_desktop()
+                except Exception as e:
+                    log("ensure_desktop error: %r" % (e,))
             with PactTurn(RUN_TIMEOUT + 60) as got:
                 if not got:
                     ok, msg = False, TURN_BUSY

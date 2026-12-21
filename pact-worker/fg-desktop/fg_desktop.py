@@ -174,6 +174,23 @@ class Stop(Exception):
     pass
 
 
+def find_pact(out_dir=None, log=None):
+    """PACT's main window, or Stop with what Windows says about PACT (2026-12-21: after PACT froze on the box
+    a run only said "timed out"). Read only: on a miss it asks Windows and keeps one picture of the screen."""
+    try:
+        return D.pact_window()
+    except Exception:
+        import pact_explore as PX
+        why = PX.pact_state()
+        if out_dir:
+            try:
+                D.shot(os.path.join(out_dir, "0-no-pact.jpg"))
+            except Exception as e:
+                if log:
+                    log("no picture of the screen: %s" % (str(e)[:120],))
+        raise Stop("PACT's main screen was not found on the robot box; nothing was done in PACT. " + why)
+
+
 # ---------------------------------------------------------------- pure helpers (tested)
 def pick_fg_stage(by_stage):
     """by_stage = {"Stage 1": [["WP0047", ...words], ...], ...} -> the one stage whose only row has an FG code."""
@@ -3507,7 +3524,7 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         res["row"] = {k: row.get(k) for k in ("ref", "job_name", "batch", "qty", "production_date")}
         log(("SAVE RUN: this run posts the FG receipt in PACT." if really else
              "TEST MODE (%s): nothing will be saved in PACT." % mode) + " Challan %s, job %s" % (row.get("ref"), row["job_name"]))
-        w = D.pact_window(); w.set_focus(); nap(0.5)
+        w = find_pact(out_dir, log); w.set_focus(); nap(0.5)
         try:   # 2026-12-11 speed (option 3): which screen size the run had (1920 = RDP tab closed)
             import ctypes
             u = ctypes.windll.user32

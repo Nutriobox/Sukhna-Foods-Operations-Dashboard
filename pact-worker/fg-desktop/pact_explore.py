@@ -137,6 +137,74 @@ def ok_choice(buttons):
     return None
 
 
+def pact_state_text(tasklist_csv, session_text, sid, titles):
+    """Pure, tested. Plain words for why PACT's main window is not found. tasklist_csv = `tasklist /V /FO CSV
+    /NH` rows of PACT.VIEW.exe; session_text = `query session`; sid = this program's Windows session id;
+    titles = the visible top-level window titles of this session."""
+    import csv
+    import io
+    import re
+    procs = []
+    for r in csv.reader(io.StringIO(tasklist_csv or "")):
+        if len(r) >= 9 and r[0].upper().startswith("PACT.VIEW"):
+            procs.append({"pid": r[1], "session": r[3], "status": r[5], "title": r[8]})
+    st = None
+    for line in (session_text or "").splitlines():
+        parts = line.lstrip(">").split()
+        for i, q in enumerate(parts):
+            if q == str(sid) and i + 1 < len(parts):
+                st = parts[i + 1]
+    seen = "; windows on this screen: " + (", ".join(t[:40] for t in (titles or [])[:8]) or "none")
+    where = " (robot's Windows session %s is %s)" % (sid, st or "unknown")
+    if not procs:
+        return "PACT is not open on the box." + where + seen
+    mine = [q for q in procs if str(q["session"]) == str(sid)]
+    if not mine:
+        return ("PACT is open under another Windows sign-in (session %s), not the robot's: close it there and open it "
+                "in the robot's sign-in." % ", ".join(sorted({q["session"] for q in procs}))) + where + seen
+    if len(mine) > 1:
+        return ("PACT is open %d times on the box (%s): close all of them and open PACT once."
+                % (len(mine), ", ".join("%s %s" % (q["status"], q["title"][:30]) for q in mine))) + where + seen
+    q = mine[0]
+    if q["status"].lower().startswith("not"):
+        return ("PACT is frozen (Windows says Not Responding): end it in Task Manager and open it again."
+                + where + seen)
+    if not re.match(r"PACT RevenU", q["title"] or ""):
+        return ("PACT is open but not on its main screen (it shows \"%s\"): finish the PACT login."
+                % (q["title"] or "no window")) + where + seen
+    return ("PACT is open and Windows says it is running (\"%s\"), but its window did not answer the robot in 15 s."
+            % q["title"][:40]) + where + seen
+
+
+def pact_state():
+    """Read only, never raises: asks Windows (tasklist, query session, window titles) why PACT's main window
+    is not found. Nothing in PACT is touched."""
+    import ctypes
+    import os
+    import subprocess
+    try:
+        sid = ctypes.c_ulong()
+        ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid))
+        tl = subprocess.run(["tasklist", "/V", "/FO", "CSV", "/NH", "/FI", "IMAGENAME eq PACT.VIEW.exe"],
+                            capture_output=True, text=True, timeout=40, creationflags=0x08000000).stdout
+        qs = subprocess.run(["query", "session"], capture_output=True, text=True, timeout=20,
+                            creationflags=0x08000000).stdout
+        titles = []
+        u = ctypes.windll.user32
+
+        def each(h, _):
+            if u.IsWindowVisible(h):
+                b = ctypes.create_unicode_buffer(200)
+                u.GetWindowTextW(h, b, 200)
+                if b.value.strip() and b.value not in ("Program Manager",):
+                    titles.append(b.value.strip())
+            return True
+        u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(each), 0)
+        return pact_state_text(tl, qs, sid.value, titles)
+    except Exception as e:
+        return "the box could not say why (%s)" % (str(e)[:120],)
+
+
 def pdf_blank(data):
     """Pure, tested. A 'Microsoft Print to PDF' file with no font and no picture on it = PACT printed nothing
     (DASH-FG-519 / 522: 780 bytes for Sticker_Small)."""
@@ -915,7 +983,11 @@ def main():
 
     report = {"module": a.module, "stamp": stamp, "ok": False, "log": notes}
     try:
-        w = D.pact_window(); w.set_focus(); time.sleep(0.5)
+        try:
+            w = D.pact_window()
+        except Exception:
+            raise RuntimeError("PACT's main screen was not found on the robot box; nothing was done in PACT. " + pact_state())
+        w.set_focus(); time.sleep(0.5)
         D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
         if D.dialogs(w):
             raise RuntimeError("a PACT pop-up is already open; nothing explored")
