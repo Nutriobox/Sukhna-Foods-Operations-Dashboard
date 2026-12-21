@@ -2642,8 +2642,13 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   function applyExtract(x: any) {
     if (!x) return;
-    if (x.vendor) setVendor(String(x.vendor));
-    if (x.vendorGst) setVendorGst(String(x.vendorGst));
+    // Prefer the PACT supplier master: a GSTIN match (or close name match) gives the exact, correctly spelled name.
+    const sup = matchSupplier(String(x.vendorGst || ""), String(x.vendor || "")).supplier;
+    if (sup) { setVendor(sup.name); setVendorGst(sup.gstin || String(x.vendorGst || "")); }
+    else {
+      if (x.vendor) setVendor(String(x.vendor));
+      if (x.vendorGst) setVendorGst(String(x.vendorGst));
+    }
     if (x.invoice) setInvoice(String(x.invoice));
     if (x.invoiceDate && /^\d{4}-\d{2}-\d{2}/.test(String(x.invoiceDate))) setDateStr(String(x.invoiceDate).slice(0, 10));
     if (x.buyer) setBuyer(String(x.buyer));
