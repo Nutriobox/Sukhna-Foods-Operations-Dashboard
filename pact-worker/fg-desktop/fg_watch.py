@@ -582,6 +582,20 @@ def handle_command(mutex):
             again, msg = RA.do_update(PY, log)
         elif cmd == "rollback":
             again, msg = RA.do_rollback(PY, log)
+        elif cmd == "netcheck":
+            # owner 2026-12-21: can this box reach a screen's printer port over Tailscale? Opens the TCP connection
+            # and closes it at once: no byte is sent, so nothing prints; PACT is not touched.
+            tgt = RA.netcheck_target(doc)
+            if not tgt:
+                ok, msg = False, "netcheck: give a Tailscale address 100.x.x.x and a port 9100-9110 (nothing done)"
+            else:
+                import socket
+                t0 = time.time()
+                try:
+                    socket.create_connection(tgt, timeout=8).close()
+                    msg = "netcheck %s:%d reachable in %d ms (connection opened and closed, nothing sent)" % (tgt[0], tgt[1], (time.time() - t0) * 1000)
+                except Exception as e:
+                    ok, msg = False, "netcheck %s:%d NOT reachable after %.1f s: %s" % (tgt[0], tgt[1], time.time() - t0, str(e)[:200])
         elif cmd in ("explore", "dry") and ROBOT.get("shares") and not partner_ready(
                 RA.get_json("_robot/%s/status.json" % ROBOT["shares"]), time.time()):
             ok, msg = False, ("the %s watcher sharing this PACT is offline or has no PACT turn lock yet "

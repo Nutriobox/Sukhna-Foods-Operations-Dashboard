@@ -62,7 +62,7 @@ AUTO_FILE = os.path.join(HERE, "auto-retry.json")
 BACKUP_DIR = os.path.join(HERE, "backup")
 STAGE_DIR = os.path.join(HERE, "update")
 AUTO_MAX = 2
-COMMANDS = ("restart", "update", "rollback", "explore", "dry")   # dry = test run (no save) of one challan
+COMMANDS = ("restart", "update", "rollback", "explore", "dry", "netcheck")   # dry = test run (no save) of one challan
 DRY_REF = {"wip": r"DASH-WIP-\d+", "sp": r"DASH-SP-\d+", "fg": r"DASH-FG-\d+"}   # fg: 2026-12-15 (no-save check)   # modules whose robot has a test run for a challan ref (2026-12-11)
 
 # box file name -> path in the repo. Only the robot's own files.
@@ -215,6 +215,22 @@ def command_ref(cmd_doc, module):
     rx = DRY_REF.get(module)
     ref = str((cmd_doc or {}).get("ref") or "").strip() if isinstance(cmd_doc, dict) else ""
     return ref if rx and re.fullmatch(rx, ref) else None
+
+
+def netcheck_target(cmd_doc):
+    """Pure, tested. Owner 2026-12-21 (screens over Tailscale): a "netcheck" command names a Tailscale address
+    (100.64.0.0/10) and a printer port 9100-9110 -> (host, port), else None. Nothing else can be checked."""
+    if not isinstance(cmd_doc, dict):
+        return None
+    host, port = str(cmd_doc.get("host") or "").strip(), cmd_doc.get("port")
+    m = re.fullmatch(r"100\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})", host)
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return None
+    if not m or not (64 <= int(m.group(1)) <= 127) or int(m.group(2)) > 255 or int(m.group(3)) > 255:
+        return None
+    return (host, port) if 9100 <= port <= 9110 else None
 
 
 def raw_url(sha, repo_path):

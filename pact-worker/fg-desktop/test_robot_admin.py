@@ -119,5 +119,17 @@ class SelfCheck(unittest.TestCase):
         self.assertIsNone(RA.self_check_pick([], {}, now))
 
 
+class NetcheckTarget(unittest.TestCase):
+    def test_target(self):
+        f = RA.netcheck_target
+        self.assertEqual(f({"host": "100.101.5.7", "port": 9100}), ("100.101.5.7", 9100))
+        self.assertEqual(f({"host": "100.64.0.1", "port": "9110"}), ("100.64.0.1", 9110))
+        self.assertIsNone(f({"host": "192.168.1.119", "port": 9100}))
+        self.assertIsNone(f({"host": "100.128.0.1", "port": 9100}))
+        self.assertIsNone(f({"host": "100.101.5.7", "port": 22}))
+        self.assertIsNone(f({"host": "sukhna-landi-1", "port": 9100}))
+        self.assertIsNone(f(None))
+
+
 if __name__ == "__main__":
     unittest.main()
