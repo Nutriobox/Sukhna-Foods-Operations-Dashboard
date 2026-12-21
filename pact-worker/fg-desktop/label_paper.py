@@ -144,16 +144,69 @@ def _parts(data):
         pos = end
 
 
+LINE_XY = re.compile(rb"\s*(BAR|TEXT|QRCODE|BARCODE|REVERSE|ERASE|DMATRIX|PDF417|PUTBMP|PUTPCX|BLOCK|CIRCLE)"
+                     rb"(\s+)(-?\d+)(\s*,\s*)(-?\d+)", re.I)
+LINE_BOX = re.compile(rb"\s*(BOX\s+-?\d+\s*,\s*)(-?\d+)(\s*,\s*-?\d+\s*,\s*)(-?\d+)", re.I)
+
+
+def _commands(data):
+    """Job bytes -> list of dicts, one per command, in order: kind 'cls' | 'print' | 'draw' (has y) | 'other'."""
+    out, eat = [], False
+    for p in _parts(data):
+        if p[0] == "pic":
+            out.append({"kind": "draw", "y": p[2], "pic": p[1:], "eol": b""})
+            eat = True
+            continue
+        t = p[1]
+        if eat:                      # the line end that closes the picture belongs to the picture
+            m = re.match(rb"\r?\n", t)
+            if m:
+                out[-1]["eol"], t = m.group(0), t[m.end():]
+            eat = False
+        for line in t.splitlines(True):
+            word = line.strip().upper()
+            mx, mb = LINE_XY.match(line), LINE_BOX.match(line)
+            if word == b"CLS":
+                out.append({"kind": "cls", "raw": line})
+            elif re.match(rb"PRINT\s+-?\d", word):
+                out.append({"kind": "print", "raw": line})
+            elif mx:
+                out.append({"kind": "draw", "y": int(mx.group(5)), "raw": line, "m": mx})
+            elif mb:
+                out.append({"kind": "draw", "y": int(mb.group(2)), "raw": line, "box": mb})
+            else:
+                out.append({"kind": "other", "raw": line})
+    return out
+
+
+def _moved(c, shift):
+    """One drawing command, moved up by `shift` dots."""
+    if "pic" in c:
+        x, y, wb, h, mode, payload = c["pic"]
+        return b"BITMAP %d,%d,%d,%d,%d," % (x, y - shift, wb, h, mode) + payload + c["eol"]
+    raw = c["raw"]
+    if "box" in c:
+        m = c["box"]
+        return (raw[:m.start(2)] + str(int(m.group(2)) - shift).encode() + m.group(3)
+                + str(int(m.group(4)) - shift).encode() + raw[m.end(4):])
+    m = c["m"]
+    return raw[:m.start(5)] + str(int(m.group(5)) - shift).encode() + raw[m.end(5):]
+
+
 def fit_job(data, layout):
-    """Pure, tested. Owner 2026-12-21. The driver's job for a PACT sticker, as caught on DASH-FG-566:
-        SIZE 101.6 mm, 152.4 mm / DIRECTION 0,0 / ... / CLS / BITMAP 602,867,... (no GAP line)
-    i.e. a 152 mm page with the sticker drawn in its LAST 50 mm (y 867 dots = 108 mm) and no gap command: two blank
-    rows came out before every sticker and the print height drifted. This makes the job fit one label:
-      - every SIZE line gets the label's height (50 mm small, 100 mm big);
-      - everything drawn moves up by the cut-off length, so it sits where PACT drew it inside the label;
-      - a 3 mm gap line is added when the job has none (a 'gap 0' line becomes 3 mm).
-    When something is drawn above the label's part of the page, the job is sent exactly as PACT made it.
-    Returns (job bytes, short text of what changed)."""
+    """Pure, tested. Owner 2026-12-21. The driver's job for a PACT sticker, as caught on DASH-FG-566 (Print Qty 1):
+        SIZE 101.6 mm, 152.4 mm / DIRECTION 0,0 / ... / CLS / BITMAP 602,867,... / PRINT 1,1      (no GAP line)
+    PACT lays its stickers out on a 152 mm page: the small ones 2 across and 3 rows down, filled from the END of the
+    page (one sticker = drawn at 867-1107 dots, the last row), and the driver sends no gap command. On 50 mm labels
+    that gave two blank rows before a short print, and rows that drift off the labels.
+    This turns the page into single labels:
+      - every SIZE line gets the label's height (50 mm small, 100 mm big) and a 3 mm gap line is added when the job
+        has none (a 'gap 0' line becomes 3 mm), so the printer stops at every label;
+      - small: each of the page's rows that has something drawn becomes its own label (CLS ... PRINT), moved up to
+        the top of that label; empty rows are left out, so no blank row is fed;
+      - big: the one sticker (drawn in the last 100 mm of the page) is moved up to the top of its label.
+    Anything not understood (no SIZE / CLS / PRINT, a big sticker drawn higher up) -> the job goes out exactly as PACT
+    made it. Returns (job bytes, short text of what changed)."""
     data = data or b""
     h = page_mm(layout)[1]
     m = SIZE_RX.search(data)
@@ -162,14 +215,14 @@ def fit_job(data, layout):
     mm = bool(m.group(3) or m.group(5))
     page = float(m.group(4)) * (1.0 if mm else 25.4)
     was = (m.group(2) + b" x " + m.group(4)).decode("ascii") + (" mm" if mm else " in")
-    shift = int(round((page - h) * DOTS_MM)) if page > h + 1 else 0
-    parts = _parts(data)
-    ys = [p[2] for p in parts if p[0] == "pic"]
-    for p in parts:
-        if p[0] == "text":
-            ys += [int(x.group(6)) for x in XY_RX.finditer(p[1])]
-            ys += [int(v) for x in BOX_RX.finditer(p[1]) for v in (x.group(3), x.group(5))]
-    if shift and ys and min(ys) < shift:
+    cmds = _commands(data)
+    ys = [c["y"] for c in cmds if c["kind"] == "draw"]
+    if not any(c["kind"] == "cls" for c in cmds) or not any(c["kind"] == "print" for c in cmds):
+        return data, "page %s: no CLS / PRINT found: sent as PACT made it" % was
+    rows = max(1, int(page // h)) if page > h + 1 else 1
+    cell = page * DOTS_MM / rows
+    one = int(round((page - h) * DOTS_MM)) if (rows == 1 and page > h + 1) else 0     # big: drawn in the last part
+    if one and ys and min(ys) < one:
         return data, ("page %s: something is drawn at %d dots, above the last %g mm: sent as PACT made it"
                       % (was, min(ys), h))
 
@@ -177,32 +230,44 @@ def fit_job(data, layout):
         new = ("%g mm" % h) if (x.group(3) or x.group(5)) else ("%.2f" % (h / 25.4))
         return x.group(1) + b"SIZE " + x.group(2) + (x.group(3) or b"") + b"," + new.encode("ascii")
 
-    def text(t):
-        t = XY_RX.sub(lambda x: x.group(1) + x.group(2) + x.group(3) + x.group(4) + x.group(5)
-                      + str(int(x.group(6)) - shift).encode("ascii"), t)
-        t = BOX_RX.sub(lambda x: x.group(1) + x.group(2) + str(int(x.group(3)) - shift).encode("ascii")
-                       + x.group(4) + str(int(x.group(5)) - shift).encode("ascii"), t)
-        return SIZE_RX.sub(size, t)
-
-    has_gap = any(p[0] == "text" and GAP_RX.search(p[1]) for p in parts)
-    out, n, g = [], 0, 0
-    for p in parts:
-        if p[0] == "text":
-            t = text(p[1]) if shift else SIZE_RX.sub(size, p[1])
-            t, k = GAP0_RX.subn(lambda x: x.group(1) + b"GAP 3 mm,0 mm", t)
-            g += k
-            if not has_gap:      # no gap command at all: one right after the (first) SIZE line
-                t, k = re.subn(rb"((?:^|\n)SIZE[^\r\n]*)(\r?\n)", lambda x: x.group(1) + x.group(2) + b"GAP 3 mm,0 mm"
-                               + x.group(2), t, count=1)
-                if k:
-                    has_gap, g = True, g + 1
-            out.append(t)
-        else:
-            n += 1
-            out.append(b"BITMAP %d,%d,%d,%d,%d," % (p[1], p[2] - shift, p[3], p[4], p[5]) + p[6])
+    has_gap = any(c["kind"] == "other" and GAP_RX.match(b"\n" + c["raw"].lstrip()) for c in cmds)
+    out, labels, page_cmds, in_page, cls_raw, gapped = [], 0, [], False, b"CLS\r\n", 0
+    for c in cmds:
+        if c["kind"] == "cls":
+            in_page, page_cmds, cls_raw = True, [], c["raw"]
+            continue
+        if c["kind"] == "print" and in_page:
+            used = {}
+            for d in page_cmds:
+                if d["kind"] == "draw":
+                    used.setdefault(min(rows - 1, max(0, int(d["y"] // cell))), []).append(d)
+            other = [d["raw"] for d in page_cmds if d["kind"] != "draw"]
+            if not used:
+                out += [cls_raw] + other + [c["raw"]]
+            for n, r in enumerate(sorted(used)):
+                shift = one if rows == 1 else int(round(r * cell))
+                out += [cls_raw] + (other if n == 0 else []) + [_moved(d, shift) for d in used[r]] + [c["raw"]]
+                labels += 1
+            in_page = False
+            continue
+        if in_page:
+            page_cmds.append(c)
+            continue
+        raw = c.get("raw", b"") if c["kind"] != "draw" else _moved(c, 0)
+        if c["kind"] == "other":
+            is_size = bool(SIZE_RX.match(raw.lstrip()))
+            raw = SIZE_RX.sub(size, raw.lstrip()) if is_size else raw
+            raw, k = GAP0_RX.subn(lambda x: x.group(1) + b"GAP 3 mm,0 mm", raw)
+            gapped += k
+            if is_size and not has_gap:
+                eol = raw[len(raw.rstrip(b"\r\n")):] or b"\r\n"
+                raw, has_gap, gapped = raw + b"GAP 3 mm,0 mm" + eol, True, gapped + 1
+        out.append(raw)
+    if in_page:                      # a page without its PRINT: keep what PACT sent
+        return data, "page %s: a page has no PRINT: sent as PACT made it" % was
     span = (" (was drawn at %d-%d dots down the page)" % (min(ys), max(ys))) if ys else ""
-    return b"".join(out), ("page %s -> %g mm long; %d picture(s) and the rest moved up %d dots (%.1f mm)%s%s"
-                           % (was, h, n, shift, shift / DOTS_MM, span, "; gap set to 3 mm" if g else ""))
+    return b"".join(out), ("page %s -> %d label(s) of %g mm%s%s"
+                           % (was, labels, h, span, "; gap set to 3 mm" if gapped else ""))
 
 
 def job_head(data):
