@@ -671,6 +671,54 @@ def explore_layout():
         return None
 
 
+class _Done(Exception):
+    pass
+
+
+def recover_print(D, out_dir, log):
+    """2026-12-21: PACT on the box could not be seen by the robot for two days: it was waiting on a hidden
+    "Save Print Output As" window (a print to Microsoft Print to PDF that nobody answered). This gives that window a
+    file name in the run's folder and presses Save, the same step the sticker print takes, so PACT can go on and the
+    file shows what was printed. Nothing is typed or pressed in PACT itself. At most 3 files."""
+    import ctypes
+    from pywinauto import Desktop
+    u = ctypes.windll.user32
+    u.FindWindowW.restype = ctypes.c_void_p
+    res = {"saved": []}
+    for n in (1, 2, 3):
+        h = u.FindWindowW(None, "Save Print Output As")
+        if not h:
+            break
+        x = Desktop(backend="uia").window(handle=int(h)).wrapper_object()
+        edits = [e for e in x.descendants(control_type="Edit") if e.element_info.automation_id == "1001"]
+        sb, sn = _buttons(x)
+        k = next((j for j, (nm, _h) in enumerate(sn) if nm.strip().lower() == "save"), None)
+        try:
+            D.shot(os.path.join(out_dir, "r%d-save-window.jpg" % n))
+        except Exception:
+            pass
+        if not edits or k is None:
+            res["error"] = "the Save Print Output As window has no file-name box or no Save button: left as it is"
+            break
+        pdf = os.path.join(out_dir, "stuck-print-%d.pdf" % n)
+        edits[0].set_edit_text(pdf)
+        time.sleep(0.5)
+        _press(sb[k], D)
+        log("Save Print Output As: file name given, Save pressed (%s)" % pdf)
+        size = D.wait_until(lambda: os.path.exists(pdf) and os.path.getsize(pdf) > 0 and os.path.getsize(pdf), 90, 1.0)
+        time.sleep(3)
+        if not size:
+            res["error"] = "stuck-print-%d.pdf was not written within 90 s" % n
+            break
+        data = open(pdf, "rb").read()
+        res["saved"].append({"file": os.path.basename(pdf), "bytes": len(data), "pages": pdf_pages(data), "blank": pdf_blank(data)})
+        log("the waiting print is saved: %d bytes, %d page(s)" % (len(data), pdf_pages(data)))
+        time.sleep(6)
+    if not res["saved"] and "error" not in res:
+        res["error"] = "no Save Print Output As window was found"
+    return res
+
+
 def explore_shortcut():
     """Owner 2026-12-19 "ctrl+shift+l then enter the qty then ok": explore-target.json {"doc": "9009", "shortcut": true}
     = on that posted receipt press Ctrl+Shift+L on line 1 instead of the Barcode button, record what opens and close
@@ -681,7 +729,7 @@ def explore_shortcut():
                                      headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
         v = json.loads(urllib.request.urlopen(req, timeout=20).read()).get("shortcut")
         # true / "line" = line 1 clicked first; "title" = the form's title clicked first; "none" = no click
-        return "line" if v is True else v if v in ("line", "title", "none", "qty", "qty_close") else False
+        return "line" if v is True else v if v in ("line", "title", "none", "qty", "qty_close", "recover") else False
     except Exception:
         return False
 
@@ -983,6 +1031,43 @@ def main():
 
     report = {"module": a.module, "stamp": stamp, "ok": False, "log": notes}
     try:
+        if a.module == "fg" and explore_shortcut() == "recover":
+            # explore-target.json {"shortcut": "recover"}: only the waiting print's save window is answered
+            report["recover"] = recover_print(D, out_dir, log)
+            try:
+                D.shot(os.path.join(out_dir, "r-after-save.jpg"))
+            except Exception:
+                pass
+            try:
+                w = D.pact_window()
+            except Exception:
+                report["error"] = "PACT still does not answer. " + pact_state()
+                raise _Done()
+            open_now = []
+            for x in D.dialogs(w):
+                l2 = D.ocr_rect(x.rectangle())
+                t2 = " ".join(l["text"] for l in l2)
+                open_now.append(t2[:200])
+                if re.search(r"Generate\s+Batch", t2, re.I):
+                    cb = D.find_text(l2, r"Close")
+                    if cb:   # same step as the 2026-12-19 look run: the lot window's Close icon, nothing saved
+                        log("Generate Batch Numbers is open: closed with its Close button (nothing saved)")
+                        D.click(cb["x"] + cb["w"] / 2, cb["y"] - 20)
+                        time.sleep(3)
+                    else:
+                        log("Generate Batch Numbers is open but its Close button is not on the screen: left open")
+            report["open_windows"] = open_now
+            report["open_tabs_before"] = [tt for _, tt, _ in D.screen_tabs(w)]
+            D.shot(os.path.join(out_dir, "r-end.jpg"))
+            left = [" ".join(l["text"] for l in D.ocr_rect(x.rectangle()))[:120] for x in D.dialogs(w)]
+            if report["recover"].get("error"):
+                report["error"] = report["recover"]["error"]
+            elif left:
+                report["error"] = "PACT answers again, but a window is still open: " + " / ".join(left)
+            else:
+                report["ok"] = True
+                log("PACT answers again and no pop-up is open")
+            raise _Done()
         try:
             w = D.pact_window()
         except Exception:
@@ -1048,6 +1133,8 @@ def main():
         else:
             report["ok"] = True
             log("form closed without saving")
+    except _Done:
+        pass
     except Exception as e:
         report["error"] = "%s: %s" % (type(e).__name__, e)
         report["trace"] = traceback.format_exc()[-1500:]
