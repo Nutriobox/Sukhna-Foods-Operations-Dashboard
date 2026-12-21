@@ -3951,13 +3951,30 @@ def find_own_receipt(w, guess, want, log):
         if D.dialogs(w):
             raise Stop("PACT asked something after %s: left for a person" % name)
 
+    # Owner 2026-12-21 ("search the voucher no and click double enter"; DASH-FG-557: the blank draft showed the
+    # saved receipt's own number 9067 and the arrows walk stopped): open the posted receipt by typing its number
+    # into Doc No and pressing Enter twice. Not shown as posted after that -> the arrows walk below, as before.
+    cur, badge = state()
+    if str(guess).strip().isdigit() and not (cur == str(guess).strip() and badge and badge != "Draft"):
+        r = vno.rectangle()
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2); nap(0.4)
+        D.keys("^a"); time.sleep(0.2)
+        paste(str(guess).strip()); time.sleep(0.3)
+        D.keys("{ENTER}"); nap(2.0)
+        if not D.dialogs(w):
+            D.keys("{ENTER}"); nap(2.5)
+        if D.dialogs(w):
+            raise Stop("PACT asked something after the voucher number %s was typed: left for a person" % guess)
+        cur, badge = state()
+        log("receipt %s typed into Doc No, Enter twice: form shows %s %s" % (guess, cur, badge or "(no badge read)"))
     for _ in range(OWN_LOOK):
         cur, badge = state()
         step = PX.target_step(cur, guess, badge)
         if step == "stop":
             break
-        if step == "past":
+        if step == "past" and not (cur == str(guess).strip() and badge == "Draft"):
             raise Stop("receipt %s not reached (at %s %s)" % (guess, cur, badge))
+        # same number but still a Draft = PACT's new blank draft reusing the number: Previous goes to the saved one
         arrow(prev, "Previous")
     else:
         raise Stop("receipt %s not reached with Previous" % guess)

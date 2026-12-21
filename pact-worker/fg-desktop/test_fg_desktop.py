@@ -624,17 +624,26 @@ class OwnReceipt(unittest.TestCase):
                 st["n"] += 1
             else:
                 st["n"], st["draft"] = st["n"] + 1, True
+        def keys(k):
+            # owner 2026-12-21: number typed into Doc No + Enter = PACT opens that saved receipt
+            if k == "{ENTER}" and st["t"]:
+                n = int(st["t"])
+                if n in receipts or (typed_ok and n in typed_ok):
+                    st["n"], st["draft"] = n, False
+                st["t"] = ""
         D, keep = F.D, {}
-        new = {"by_id": lambda w, i, t: El({"btnPrev": 1, "btnNext": 2}.get(i, 3)), "click": click,
+        new = {"by_id": lambda w, i, t: El({"btnPrev": 1, "btnNext": 2}.get(i, 3)), "click": click, "keys": keys,
                "dialogs": lambda w: [], "ocr": lambda *a, **k: [{"text": "[Draft]" if st["draft"] else "[Posted]"}]}
+        typed_ok = getattr(self, "typed_ok", None)
         for k, v in new.items():
             keep[k] = getattr(D, k, None); setattr(D, k, v)
-        nap, line = F.nap, F.line_one_plain
+        nap, line, paste = F.nap, F.line_one_plain, F.paste
         F.nap, F.line_one_plain = (lambda s: None), (lambda w: (receipts.get(st["n"], {}), None))
+        F.paste = lambda t: st.update(t=t)
         try:
             return F.find_own_receipt(El(0), str(guess), self.WANT, lambda t: None)
         finally:
-            F.nap, F.line_one_plain = nap, line
+            F.nap, F.line_one_plain, F.paste = nap, line, paste
             for k, v in keep.items():
                 setattr(D, k, v)
 
@@ -644,6 +653,11 @@ class OwnReceipt(unittest.TestCase):
     def test_another_person_saved_first(self):
         self.assertEqual(self.find({8795: self.DAL, 8796: self.OURS}, 8796, 8795), "8796")      # DASH-FG-311
         self.assertEqual(self.find({8795: self.DAL, 8796: self.DAL, 8797: self.OURS}, 8796, 8795), "8797")
+
+    def test_blank_draft_reuses_the_number(self):
+        # DASH-FG-557 (2026-12-21): after Post the blank draft showed 9067 (the saved receipt's own number) as Draft;
+        # typing 9067 into Doc No + Enter twice opens the posted 9067
+        self.assertEqual(self.find({9067: self.OURS}, 9067, 9067), "9067")
 
     def test_not_found_is_an_error(self):
         with self.assertRaises(F.Stop):
