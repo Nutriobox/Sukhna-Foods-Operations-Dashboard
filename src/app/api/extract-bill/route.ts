@@ -142,7 +142,8 @@ async function deepseekRead(dsKey: string, b64: string, mt: string, prompt: stri
 }
 
 export async function POST(req: Request) {
-  const dsKey = process.env.DEEPSEEK_API_KEY;
+  // Accept the DeepSeek key under either name (the Vercel variable was saved as 'deepseekapikey').
+  const dsKey = process.env.DEEPSEEK_API_KEY || process.env.deepseekapikey || process.env.DEEPSEEK_KEY;
   const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!dsKey && !key) return NextResponse.json({ ok: false, reason: "not_configured" });
 
