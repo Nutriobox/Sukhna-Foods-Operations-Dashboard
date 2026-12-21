@@ -11,7 +11,8 @@ import { Icon } from "./icons";
 import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
-import { matchSupplier, ALL_SUPPLIERS } from "@/lib/suppliers";
+import { matchSupplier, ALL_SUPPLIERS, PRINTED_NAME_BY_GST } from "@/lib/suppliers";
+const normGstKey = (g: string) => String(g || "").replace(/\s+/g, "").toUpperCase();
 import { openPactWindow, runInPact, listInPact, LABEL_LAYOUTS, getLabelLayout, setLabelLayout, labelsLib, warmPact } from "@/lib/pactInPage";
 import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, type PactSiVoucher, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
 
@@ -2644,7 +2645,10 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
     if (!x) return;
     // Prefer the PACT supplier master: a GSTIN match (or close name match) gives the exact, correctly spelled name.
     const sup = matchSupplier(String(x.vendorGst || ""), String(x.vendor || "")).supplier;
-    if (sup) { setVendor(sup.name); setVendorGst(sup.gstin || String(x.vendorGst || "")); }
+    if (sup) {
+      setVendor(PRINTED_NAME_BY_GST[normGstKey(sup.gstin)] || sup.name);
+      setVendorGst(sup.gstin || String(x.vendorGst || ""));
+    }
     else {
       if (x.vendor) setVendor(String(x.vendor));
       if (x.vendorGst) setVendorGst(String(x.vendorGst));

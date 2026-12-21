@@ -67,3 +67,9 @@ export function matchSupplier(gst: string, name: string): SupplierMatch {
   if (best && bestScore >= 0.6) return { supplier: best, by: "name", score: bestScore };
   return { supplier: null, by: null, score: bestScore };
 }
+
+// Name as printed on the bill's letterhead, keyed by GSTIN. The bill reader can garble small print,
+// so for these suppliers the form shows this name. PACT posting still uses the PACT master name.
+export const PRINTED_NAME_BY_GST: Record<string, string> = {
+  "09ABSPG3380Q1ZT": "VRISHTY ENTERPRISES", // Vrishty Enterprise (PACT master), WP-41 Sector-71, Noida
+};
