@@ -590,12 +590,17 @@ def handle_command(mutex):
                 ok, msg = False, "netcheck: give a Tailscale address 100.x.x.x and a port 9100-9110 (nothing done)"
             else:
                 import socket
+                try:   # the box's own Tailscale address(es): shows whether Tailscale is up here at all
+                    mine = sorted({a for a in socket.gethostbyname_ex(socket.gethostname())[2] if a.startswith("100.")})
+                except Exception:
+                    mine = []
                 t0 = time.time()
                 try:
                     socket.create_connection(tgt, timeout=8).close()
                     msg = "netcheck %s:%d reachable in %d ms (connection opened and closed, nothing sent)" % (tgt[0], tgt[1], (time.time() - t0) * 1000)
                 except Exception as e:
                     ok, msg = False, "netcheck %s:%d NOT reachable after %.1f s: %s" % (tgt[0], tgt[1], time.time() - t0, str(e)[:200])
+                msg += "; this box's Tailscale address: %s" % (", ".join(mine) or "none (Tailscale not up on the box)")
         elif cmd in ("explore", "dry") and ROBOT.get("shares") and not partner_ready(
                 RA.get_json("_robot/%s/status.json" % ROBOT["shares"]), time.time()):
             ok, msg = False, ("the %s watcher sharing this PACT is offline or has no PACT turn lock yet "
