@@ -3600,6 +3600,15 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         if D.dialogs(w):
             # left from an earlier test run: only Link Info / Search are closed (Esc = cancel, no save)
             t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
+            if re.search(r"discard\s+changes", t, re.I):
+                # 2026-12-21: a look run left PACT's "Do you want to discard changes?" over a blank draft. Yes = throw
+                # away the unsaved draft (nothing saved is touched); the run then opens its own fresh form.
+                dl = D.dialogs(w)[0]
+                yes = D.find_text(D.ocr_rect(dl.rectangle()), r"Yes")
+                if yes:
+                    log("PACT's 'Do you want to discard changes?' was left open: Yes (the unsaved draft is dropped)")
+                    D.click(yes["x"] + yes["w"] / 2, yes["y"] - 18); nap(2.0)
+                    t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle())) if D.dialogs(w) else ""
             if re.search(r"Print\s*Qty|Generate\s+Batch", t, re.I):
                 # 2026-12-21 (DASH-FG-550): a sticker look left PACT's Barcode (Print Qty) window open. Pick / sticker
                 # windows only: closed with their Cancel / Close icon, nothing saved
