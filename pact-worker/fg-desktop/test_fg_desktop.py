@@ -797,6 +797,25 @@ class KeepMoved(unittest.TestCase):
         self.assertIs(F.keep_moved(before, before, {"no": "8957"}), before)  # 'moved' to the same number: no
 
 
+class BoxLabelQty(unittest.TestCase):
+    """2026-12-21: Sticker_Small prints BoxLabelQty stickers; the robot types the count on line 1."""
+    def test_count(self):
+        self.assertEqual(F.label_count_for("Sticker_Small", 2, 2), 2)
+        self.assertEqual(F.label_count_for("Sticker_Small", None, 3), 3)
+        self.assertEqual(F.label_count_for("Small Label", 0, "2.0"), 2)
+        self.assertEqual(F.label_count_for("FG Label", 2, 2), 0)
+        self.assertEqual(F.label_count_for("AllSure Label", 2, 2), 0)
+        self.assertEqual(F.label_count_for("Sticker_Small", None, None), 0)
+        self.assertEqual(F.label_count_for("Sticker_Small", "x", 2), 0)
+
+    def test_cell_under(self):
+        head = [2619, 452, 2719, 476]   # receipt 9043, BoxLabelQty header (look run 2026-12-21)
+        cells = [{"rect": [2519, 478, 2619, 502]}, {"rect": [2619, 478, 2719, 502], "id": "l1"},
+                 {"rect": [2619, 502, 2719, 526], "id": "l2"}, {"rect": [2619, 900, 2719, 924]}]
+        self.assertEqual(F.cell_under(head, cells)["id"], "l1")
+        self.assertIsNone(F.cell_under(head, [{"rect": [2519, 478, 2619, 502]}]))
+
+
 if __name__ == "__main__":
     unittest.main()
 

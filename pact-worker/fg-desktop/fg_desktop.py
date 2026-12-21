@@ -3458,6 +3458,84 @@ def fast_narration(w, fm, log):
     return FAST_NARRATION
 
 
+LABEL_COUNT_LAYOUTS = ("Sticker_Small", "Small Label")   # PACT prints these as many times as BoxLabelQty says
+
+
+def label_count_for(layout, small, qty):
+    """Pure, tested. Owner 2026-12-21 (Gobhi Parantha sheet; DASH-FG-542 blank): Sticker_Small / Small Label print
+    BoxLabelQty stickers, which staff type on the receipt line and the robot left at 0. -> the number to type:
+    the small-sticker count from the FG page, else the challan qty (whole packs). 0 = nothing to type (other layouts)."""
+    if layout not in LABEL_COUNT_LAYOUTS:
+        return 0
+    try:
+        n = int(small or 0)
+        if n <= 0:
+            n = int(float(qty or 0))
+    except (TypeError, ValueError):
+        return 0
+    return n if n > 0 else 0
+
+
+def cell_under(header_rect, cells, row_h=40):
+    """Pure, tested. Line 1 cell = the first cell whose left edge lies inside the header's columns, just under it.
+    header_rect / cells' "rect" = [left, top, right, bottom]."""
+    l, t, r, b = header_rect
+    under = [c for c in cells if c.get("rect") and l - 2 <= c["rect"][0] < r - 2 and b - 2 <= c["rect"][1] <= b + row_h
+             and c["rect"][2] - c["rect"][0] > 4]
+    return min(under, key=lambda c: c["rect"][1]) if under else None
+
+
+def set_box_label_qty(w, n, out_dir, log):
+    """Line 1 BoxLabelQty = n (the sticker count PACT's Sticker_Small prints). The column sits far to the right, so
+    the grid is scrolled to it (UI Automation), the cell clicked, F2, n pasted, Tab -- the same typing as Qty -- read
+    back, and the grid scrolled back. Returns the value PACT shows, or raises Stop (caller posts anyway)."""
+    def header():
+        return next((h for h in w.descendants(control_type="HeaderItem") if (h.window_text() or "").strip() == "BoxLabelQty"), None)
+    h = header()
+    if h is None:
+        raise Stop("BoxLabelQty column not found on the FG grid")
+    grid = h
+    for _ in range(8):
+        grid = grid.parent()
+        if grid is None or grid.element_info.control_type in ("DataGrid", "Table"):
+            break
+    view = w.rectangle()
+    try:
+        grid.iface_scroll.SetScrollPercent(100.0, -1.0)
+    except Exception as e:
+        log("BoxLabelQty: grid did not scroll by UI Automation (%s)" % str(e)[:80])
+    nap(0.8)
+    h = header()
+    hr = h.rectangle()
+    if hr.left < view.left or hr.right > view.right:
+        raise Stop("BoxLabelQty column not on the screen after scrolling (%d-%d)" % (hr.left, hr.right))
+    cells = []
+    for c in grid.descendants(control_type="Custom"):
+        r = c.rectangle()
+        cells.append({"rect": [r.left, r.top, r.right, r.bottom], "el": c})
+    cell = cell_under([hr.left, hr.top, hr.right, hr.bottom], cells)
+    if not cell:
+        raise Stop("line 1 BoxLabelQty cell not found")
+    l, t, r, b = cell["rect"]
+    D.click((l + r) / 2, (t + b) / 2); nap(0.5)
+    D.keys("{F2}"); time.sleep(0.3)
+    paste(str(n)); time.sleep(0.2)
+    D.keys("{TAB}"); nap(0.8)
+    try:
+        now = (cell["el"].window_text() or "").strip()
+    except Exception:
+        now = ""
+    D.shot(os.path.join(out_dir, "8b-box-label-qty.jpg"), w.rectangle())
+    try:
+        grid.iface_scroll.SetScrollPercent(0.0, -1.0)
+    except Exception:
+        pass
+    nap(0.5)
+    if D.dialogs(w):
+        raise Stop("PACT opened a window after BoxLabelQty (%s)" % " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))[:160])
+    return now
+
+
 def fast_fill(w, row, li, res, really, out_dir, log):
     """Owner 2026-12-15 FG fast flow after Link Info Ok: Batch Allocation (pasted from the dashboard),
     Narration, Qty, lot window -- boxes found by one OCR of the form, nothing of line 1 read back.
@@ -3491,6 +3569,21 @@ def fast_fill(w, row, li, res, really, out_dir, log):
                 close_fg_tabs(w)
             raise Stop("NOT posted: %s (nothing saved for the receipt)" % why)
         log("PACT opened no lot window for line 1; line 1 checked once; posting without a lot (owner 2026-12-09)")
+    layout = sticker_layout_for(row.get("ref"), log)
+    n = label_count_for(layout, small_stickers_for(row.get("ref"), row.get("qty"), log), row.get("qty"))
+    if n:
+        # owner 2026-12-21 "Build the fix": Sticker_Small needs BoxLabelQty on the line, as staff type it.
+        # Not set -> posted as before (the sticker step then reports the blank page); FG never stops for it.
+        try:
+            got = set_box_label_qty(w, n, out_dir, log)
+            ok = qty_same(got, str(n)) if got else False
+            res["box_label_qty"] = {"want": n, "shows": got, "ok": ok}
+            log("BoxLabelQty %s typed on line 1 for %s; PACT shows %r" % (n, layout, got))
+        except Stop as e:
+            res["box_label_qty"] = {"want": n, "error": str(e)}
+            log("BoxLabelQty NOT set (%s): posting as before; the %s sticker may be blank" % (e, layout))
+            if D.dialogs(w):
+                raise
     before = doc_state_ocr(w)
     if not (before["no"] and before["badge"]):
         log("fast: Doc No / badge not read by OCR (%s): reading them the old way" % json.dumps(before))
