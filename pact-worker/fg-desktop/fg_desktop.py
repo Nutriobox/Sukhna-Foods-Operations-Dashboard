@@ -4261,6 +4261,12 @@ def _direct_print(w, bc, doc, layout, out_dir, log, printer):
 def _sticker_window_print(w, layout, name, out_dir, log, printer=None, out_file=None):
     """After Barcode: wait for PACT's Print window, set `layout`, then print it to PDF as `name`, or (step 4) to the
     driver printer `printer` whose port file is `out_file`. Raises Stop."""
+    if printer:
+        try:
+            import label_paper
+            label_paper.set_paper(printer, layout, log)
+        except Exception as e:
+            log("label page size not set: %r" % (e,))
     import pact_explore as PX
     def print_window():
         # 2026-12-16 DASH-FG-351: PACT was busy after Barcode and its window could not be looked up for a
