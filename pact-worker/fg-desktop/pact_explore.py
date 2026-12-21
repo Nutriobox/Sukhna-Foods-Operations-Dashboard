@@ -671,6 +671,34 @@ def explore_layout():
         return None
 
 
+def explore_look_only():
+    """Owner 2026-12-21 "Yes, look only": explore-target.json {"doc": "9043", "layout": "Sticker_Small", "look": true}
+    = choose the layout and record every window, but press no OK and print nothing (not even to a PDF file)."""
+    try:
+        import jobs_sync as js
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/explore-target.json" % (js.SB_URL, BUCKET),
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+        return json.loads(urllib.request.urlopen(req, timeout=20).read()).get("look") is True
+    except Exception:
+        return False
+
+
+def receipt_cells(w, limit=4000):
+    """Read only: every element of the receipt form with its text and value (grid headers and cells), to see
+    which line columns PACT has (for example Box_LabelQty) and what they hold."""
+    out = []
+    for d in w.descendants():
+        row = element_row(d)
+        try:
+            row["value"] = (d.iface_value.CurrentValue or "")[:120]
+        except Exception:
+            pass
+        out.append(row)
+        if len(out) >= limit:
+            break
+    return out
+
+
 class _Done(Exception):
     pass
 
@@ -872,6 +900,11 @@ def barcode_look(w, D, out_dir, log):
             raise RuntimeError("receipt %s not reached with Previous; Barcode not pressed" % (target or "(saved)"))
     out["doc"], out["badge"] = doc, badge
     D.shot(os.path.join(out_dir, "3-receipt.jpg"), R)
+    look_only = explore_look_only()
+    if look_only:
+        out["look_only"] = True
+        out["receipt_cells"] = receipt_cells(w)
+        log("look only: %d elements of receipt %s recorded; no OK will be pressed" % (len(out["receipt_cells"]), doc))
     bc = next((b for b in w.descendants(control_type="Button")
                if (b.element_info.element.CurrentHelpText or "").strip() == "Barcode"), None)
     if not bc:
@@ -947,6 +980,16 @@ def barcode_look(w, D, out_dir, log):
         if why:
             out["layout_error"] = why
             lay = None          # nothing printed; the windows are closed below
+        if look_only:
+            time.sleep(2)
+            D.shot(os.path.join(out_dir, "6-layout-chosen.jpg"))
+            out["after_layout"] = [_record_window(x, D, out_dir, "6-window-%d" % (i + 1), log)
+                                   for i, x in enumerate(list(D.dialogs(w)) + [x for h, x in _top_windows().items() if h not in before])]
+            log("look only: %s chosen and recorded; OK not pressed, nothing printed" % want_layout)
+            lay = None
+    elif look_only:
+        log("look only: no layout chosen; OK not pressed, nothing printed")
+        lay = None
     drv = explore_driver() if lay is not None else None
     if drv and out.get("default_printer") == PDF_PRINTER:
         out["driver"] = print_to_driver(w, lay, D, out_dir, log, drv[0], drv[1])
