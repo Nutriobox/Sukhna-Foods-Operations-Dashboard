@@ -3965,17 +3965,12 @@ def find_own_receipt(w, guess, want, log):
     # into Doc No and pressing Enter twice. Not shown as posted after that -> the arrows walk below, as before.
     cur, badge = state()
     if str(guess).strip().isdigit() and not (cur == str(guess).strip() and badge and badge != "Draft"):
-        r = vno.rectangle()
-        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2); nap(0.4)
-        D.keys("^a"); time.sleep(0.2)
-        paste(str(guess).strip()); time.sleep(0.3)
-        D.keys("{ENTER}"); nap(2.0)
-        if not D.dialogs(w):
-            D.keys("{ENTER}"); nap(2.5)
-        if D.dialogs(w):
-            raise Stop("PACT asked something after the voucher number %s was typed: left for a person" % guess)
+        # owner 2026-12-21: double-click Doc No, type the number, Enter, "discard changes?" Yes, "Load Document?" Yes
+        why = PX.open_by_number(w, D, vno, str(guess).strip(), log)
+        if why:
+            raise Stop("receipt %s not opened by number: %s" % (guess, why))
         cur, badge = state()
-        log("receipt %s typed into Doc No, Enter twice: form shows %s %s" % (guess, cur, badge or "(no badge read)"))
+        log("receipt %s opened by number: form shows %s %s" % (guess, cur, badge or "(no badge read)"))
     for _ in range(OWN_LOOK):
         cur, badge = state()
         step = PX.target_step(cur, guess, badge)

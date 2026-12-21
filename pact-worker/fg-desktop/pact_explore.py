@@ -719,6 +719,38 @@ def direct_conf(d, device, size):
     return {"printer": p, "host": h, "port": port}
 
 
+OPEN_YES = r"discard\s+changes|Load\s+Document"   # the only two questions answered Yes when opening by number
+
+
+def open_by_number(w, D, vno, number, log, record=None):
+    """Owner 2026-12-21 ("double click [Doc No], enter voucher no, then load document"): double-click Doc No, type the
+    number, Enter; PACT asks "Do you want to discard changes?" (only the typed number) and then "Do you want Load
+    Document?": both Yes. Any other question is left open and reported. Returns None when done, else the reason."""
+    r = vno.rectangle()
+    D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2, double=True); time.sleep(0.6)
+    D.keys("^a"); time.sleep(0.2)
+    D.keys(str(number)); time.sleep(0.3)
+    D.keys("{ENTER}")
+    for step in range(4):
+        found = D.wait_until(lambda: D.dialogs(w) or None, 4, 0.4)
+        if not found:
+            break
+        x = D.dialogs(w)[-1]
+        lines = D.ocr_rect(x.rectangle())
+        text = " ".join(l["text"] for l in lines)
+        if not re.search(OPEN_YES, text, re.I):
+            return "PACT asked %r after the receipt number: left open" % text[:120]
+        yes = D.find_text(lines, r"Yes")
+        if not yes:
+            return "Yes not read on %r" % text[:80]
+        log("opening receipt %s: %r -> Yes" % (number, re.search(OPEN_YES, text, re.I).group(0)))
+        D.click(yes["x"] + yes["w"] / 2, yes["y"] - 18)
+        time.sleep(2.0)
+        if record:
+            record("4-yes-%d" % (step + 1))
+    return "a PACT window is still open after opening receipt %s" % number if D.dialogs(w) else None
+
+
 def docno_look(D, out_dir, log, doc):
     out = {"doc": doc, "steps": []}
     if not doc:
@@ -748,29 +780,10 @@ def docno_look(D, out_dir, log, doc):
                                                             [s2["ocr"][:8] for s2 in st["windows"]]))
         return st
     record("0-before")
-    r = vno.rectangle()
-    D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2, double=True)
-    st = record("1-double-click")
-    if not st["windows"]:
-        D.keys("^a"); time.sleep(0.2)
-        D.keys(str(doc)); time.sleep(0.3)
-        record("2-typed")
-        D.keys("{ENTER}")
-        st = record("3-enter")
-        # owner 2026-12-21: PACT then asks "Do you want to discard changes?" (only the typed number): Yes = load that
-        # document. Yes is pressed only on that exact question.
-        for x in D.dialogs(w):
-            lines = D.ocr_rect(x.rectangle())
-            if re.search(r"discard\s+changes", " ".join(l["text"] for l in lines), re.I):
-                yes = D.find_text(lines, r"Yes")
-                if yes:
-                    log("'Do you want to discard changes?': Yes (loads the typed receipt; nothing is saved)")
-                    D.click(yes["x"] + yes["w"] / 2, yes["y"] - 18)
-                    st = record("4-after-yes")
-                    if not D.dialogs(w):
-                        D.keys("{ENTER}")
-                        st = record("5-enter-again")
-                break
+    why = open_by_number(w, D, vno, doc, log, record)
+    if why:
+        out["error"] = why
+    record("8-opened")
     for i in range(3):   # close what opened: Cancel / Close / No only (never Yes / OK / Save)
         if not D.dialogs(w):
             break

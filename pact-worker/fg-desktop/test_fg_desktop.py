@@ -617,7 +617,9 @@ class OwnReceipt(unittest.TestCase):
             def __init__(s, k): s.k = k
             def window_text(s): return str(st["n"])
             def rectangle(s): return type("R", (), dict(left=s.k, right=s.k, top=0, bottom=0))()
-        def click(x, y):
+        def click(x, y, double=False):
+            if double:
+                return
             if x == 1:
                 st["n"], st["draft"] = st["n"] - 1, False
             elif st["n"] + 1 in receipts:
@@ -625,7 +627,10 @@ class OwnReceipt(unittest.TestCase):
             else:
                 st["n"], st["draft"] = st["n"] + 1, True
         def keys(k):
-            # owner 2026-12-21: number typed into Doc No + Enter = PACT opens that saved receipt
+            # owner 2026-12-21: number typed into Doc No + Enter (+ PACT's two questions, Yes) = that saved receipt
+            if k.isdigit():
+                st["t"] = k
+                return
             if k == "{ENTER}" and st["t"]:
                 n = int(st["t"])
                 if n in receipts or (typed_ok and n in typed_ok):
@@ -633,7 +638,8 @@ class OwnReceipt(unittest.TestCase):
                 st["t"] = ""
         D, keep = F.D, {}
         new = {"by_id": lambda w, i, t: El({"btnPrev": 1, "btnNext": 2}.get(i, 3)), "click": click, "keys": keys,
-               "dialogs": lambda w: [], "ocr": lambda *a, **k: [{"text": "[Draft]" if st["draft"] else "[Posted]"}]}
+               "dialogs": lambda w: [], "ocr": lambda *a, **k: [{"text": "[Draft]" if st["draft"] else "[Posted]"}],
+               "wait_until": lambda fn, *a, **k: fn()}
         typed_ok = getattr(self, "typed_ok", None)
         for k, v in new.items():
             keep[k] = getattr(D, k, None); setattr(D, k, v)
