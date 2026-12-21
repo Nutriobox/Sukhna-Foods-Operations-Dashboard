@@ -2142,13 +2142,25 @@
       if (!window.confirm('PACT job full: PACT refused FG on this job (no room left for any batch).\n\nPress OK ONLY if stores has raised the job quantity in PACT. Otherwise press Cancel: it would fail again.')) return;
       wipFullOk[jname] = true;
     } else if (WK === 'fg' && !full){
-      // Owner 2026-12-17 ("Yes, add the warning"): a challan typed on a batch PACT already has in full
-      // (Punched FG >= Ideal FG) is often refused (DASH-FG-405 Roti 40/40). Ask first; OK still submits.
-      var fullB = wipJobRows.map(function(r, i){ return { r: r, i: i }; }).filter(function(x){
-        var r = x.r; return r.j === jIdx && r.dirty && wipJobVal(x.i) > 0 && r.pact !== null && r.ideal !== null && r.ideal > 0 && wipJobPunched(x.i) >= r.ideal;
+      // Owner 2026-12-21 ("the rule of FG is it not take more than punched WIP; if WIP is available then FG entry
+      // can be posted"; screens like iMin: no alert, submit at once). The 2026-12-17 "already full in PACT -
+      // Submit anyway?" question is gone. Only a challan above the FG still left from the batch's Punched WIP is
+      // stopped. No Punched WIP read (or no BOM ratio) = no check, submitted as typed.
+      var overB = wipJobRows.map(function(r, i){ return { r: r, i: i }; }).filter(function(x){
+        var r = x.r, v = wipJobVal(x.i);
+        if (r.j !== jIdx || !r.dirty || !(v > 0)) return false;
+        var fg = wkWipInFg(r.wip);
+        if (fg === null) return false;
+        return v > Math.round((fg - (wipJobPunched(x.i) || 0)) * 100) / 100 + 1e-9;
       });
-      if (fullB.length && !window.confirm('Batch ' + fullB.map(function(x){ return x.r.batch + ' (' + wipJobPunched(x.i) + ' of ' + x.r.ideal + ' ' + (x.r.unit || '') + ')'; }).join(', ')
-          + ' is already full in PACT.\n\nPACT may refuse more FG on it unless stores has raised the job quantity. Submit anyway?')) return;
+      if (overB.length){
+        window.alert(overB.map(function(x){
+          var r = x.r, fg = wkWipInFg(r.wip), left = Math.max(0, Math.round((fg - (wipJobPunched(x.i) || 0)) * 100) / 100);
+          return 'Batch ' + r.batch + ': ' + wipJobVal(x.i) + ' ' + (r.unit || '') + ' is more than the FG left from its Punched WIP ('
+            + left + ' ' + (r.wip.fgUnit || r.unit || '') + ').';
+        }).join('\n') + '\n\nFG cannot be more than the punched WIP. Nothing was submitted.');
+        return;
+      }
     }
     wipLockBusy = true;
     wipLockShow('busy', 'Submitting&hellip;', 'Saving the challan&hellip;');
