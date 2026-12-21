@@ -587,6 +587,11 @@ def handle_command(mutex):
             again, msg = RA.do_update(PY, log)
         elif cmd == "rollback":
             again, msg = RA.do_rollback(PY, log)
+        elif cmd == "calibrate":
+            # owner 2026-12-21: gap calibration of the screen's printer for small (50 x 50) or big (100 x 100) stickers;
+            # sends only the printer's own calibration command through the screen: prints nothing, PACT is not touched.
+            import label_paper
+            ok, msg = label_paper.calibrate_cmd(doc, RA.get_json(label_paper.DIRECT_CONF))
         elif cmd == "netcheck":
             # owner 2026-12-21: can this box reach a screen's printer port over Tailscale? Opens the TCP connection
             # and closes it at once: no byte is sent, so nothing prints; PACT is not touched.
