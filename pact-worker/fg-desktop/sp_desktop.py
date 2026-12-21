@@ -2144,11 +2144,62 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
 
     FD.set_batch_allocation = set_and_check
     try:
-        return orig(w, pk, batch, out_dir, log)
+        out = orig(w, pk, batch, out_dir, log)
     except _PmcAbort as e:
         cancel(str(e))
     finally:
         FD.set_batch_allocation = real_set
+    # 21 Dec (DASH-SP-98…, 12:23): after this Ok PACT filled the lot columns but kept the window open, and FG's rule
+    # "form still Draft after the packing Ok: press Post again" then clicked into this window (nothing was saved).
+    # Secondary: watch the window here; FG's re-Post never runs while it is open.
+    left = pmc_after_ok(w, FD, D, pk, out_dir, log)
+    if left:
+        cancel(left)
+    return out
+
+
+PMC_OK_WAIT = 45.0     # s the consumption window may stay open after Ok before the robot cancels it
+
+
+def pmc_after_ok(w, FD, D, pk, out_dir, log, wait=None):
+    """After the consumption window's Ok. None = the window closed (or another PACT message came up: FG's post loop
+    answers or stops on it); else the reason to Cancel (the window stayed open and PACT answers). While PACT does not
+    answer (saving) nothing is pressed and the wait goes on (up to 3 min, as for FG)."""
+    t0, n, last = time.time(), 0, ""
+    end = t0 + (PMC_OK_WAIT if wait is None else wait)
+    while True:
+        FD.nap(2.0)
+        try:
+            ds = D.dialogs(w)
+            texts = []
+            for d in ds:
+                R = d.rectangle()
+                texts.append(" | ".join(l["text"] for l in D.ocr(R.left, R.top, R.right, R.top + int((R.bottom - R.top) * 0.3))))
+        except Exception as e:
+            if time.time() - t0 > 180:
+                return "PACT did not answer for 3 min after the consumption Ok"
+            log("consumption Ok: PACT not answering (%r), waiting, nothing pressed" % (e,))
+            end = max(end, time.time() + 10)
+            continue
+        open_pmc = [t for t in texts if re.search(r"Packing\s*Material\s*Consumptions", t, re.I)]
+        if not open_pmc:
+            log("consumption window closed after Ok (%d s)%s" % (time.time() - t0, (": " + " || ".join(texts)[:200]) if texts else ""))
+            return None
+        if len(texts) > len(open_pmc):
+            log("consumption Ok: PACT shows a message over the window: %s" % " || ".join(texts)[:300])
+            D.shot(os.path.join(out_dir, "11e-after-ok-message.jpg"), ds[-1].rectangle())
+            return None
+        if n < 8:
+            D.shot(os.path.join(out_dir, "11e-after-ok-%d.jpg" % n), pk.rectangle()); n += 1
+        if open_pmc[0] != last:
+            log("consumption window still open after Ok (%d s): %s" % (time.time() - t0, open_pmc[0][:240]))
+            last = open_pmc[0]
+        if time.time() > end:
+            R = pk.rectangle()
+            whole = " | ".join(l["text"] for l in D.ocr_rect(R))
+            D.shot(os.path.join(out_dir, "11e-after-ok-final.jpg"), R)
+            log("consumption window after Ok, whole text: %s" % whole[:900])
+            return "PACT kept the consumption window open %d s after Ok (did not take it)" % (time.time() - t0)
 
 
 def pmc_refused_cleanup(w, FD, D, err, log):
