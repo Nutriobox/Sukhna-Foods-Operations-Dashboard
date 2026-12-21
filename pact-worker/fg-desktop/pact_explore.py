@@ -757,6 +757,20 @@ def docno_look(D, out_dir, log, doc):
         record("2-typed")
         D.keys("{ENTER}")
         st = record("3-enter")
+        # owner 2026-12-21: PACT then asks "Do you want to discard changes?" (only the typed number): Yes = load that
+        # document. Yes is pressed only on that exact question.
+        for x in D.dialogs(w):
+            lines = D.ocr_rect(x.rectangle())
+            if re.search(r"discard\s+changes", " ".join(l["text"] for l in lines), re.I):
+                yes = D.find_text(lines, r"Yes")
+                if yes:
+                    log("'Do you want to discard changes?': Yes (loads the typed receipt; nothing is saved)")
+                    D.click(yes["x"] + yes["w"] / 2, yes["y"] - 18)
+                    st = record("4-after-yes")
+                    if not D.dialogs(w):
+                        D.keys("{ENTER}")
+                        st = record("5-enter-again")
+                break
     for i in range(3):   # close what opened: Cancel / Close / No only (never Yes / OK / Save)
         if not D.dialogs(w):
             break
@@ -769,7 +783,7 @@ def docno_look(D, out_dir, log, doc):
         else:
             D.keys("{ESC}")
         time.sleep(2)
-    record("4-end")
+    record("9-end")
     return out
 
 
