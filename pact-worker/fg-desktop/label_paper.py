@@ -112,6 +112,68 @@ def set_paper(printer, layout, log):
         return str(e)[:160]
 
 
+def sized_name(printer, layout):
+    """Pure, tested. Name of the Windows printer that carries this layout's page: '<printer>-Small' / '<printer>-Big'."""
+    return "%s-%s" % (printer, "Small" if is_small(layout) else "Big")
+
+
+def _printer_default(name, layout, log):
+    """Printer-wide default page of a printer this robot made (needs an administrator; the robot's user is one)."""
+    try:
+        import win32print
+        h = win32print.OpenPrinter(name, {"DesiredAccess": win32print.PRINTER_ALL_ACCESS})
+        try:
+            i2 = win32print.GetPrinter(h, 2)
+            dm = i2["pDevMode"]
+            wt, ht = page_tenths(layout, dm.PaperWidth)
+            dm.PaperSize, dm.PaperWidth, dm.PaperLength = 256, wt, ht
+            dm.Fields = dm.Fields | 0x2 | 0x4 | 0x8
+            try:
+                win32print.DocumentProperties(0, h, name, dm, dm, 2 | 8)
+            except Exception:
+                pass
+            i2["pDevMode"], i2["pSecurityDescriptor"] = dm, None
+            win32print.SetPrinter(h, 2, i2, 0)
+        finally:
+            win32print.ClosePrinter(h)
+        log("label page printer %s: printer-wide page set to %.1f x %.1f mm" % (name, wt / 10.0, ht / 10.0))
+    except Exception as e:
+        log("label page printer %s: printer-wide page not set (%s)" % (name, str(e)[:140]))
+
+
+def printer_for(printer, layout, log):
+    """Owner 2026-12-21 (DASH-FG-575 and three test reprints: PACT sent 104.1 x 152.4 mm though the printer was set to
+    104.1 x 50). PACT keeps the page of the printer NAME it printed to before; the Windows Print window gives a
+    printer its own page only when the name is a different one. So each sticker size gets its own Windows printer
+    (the owner's first answer for the small sticker: "different printer"): '<printer>-Small' with a 50 mm page and
+    '<printer>-Big' with a 100 mm page, made once as copies of `printer` (same driver, same port, so the print still
+    goes through the same screen). Returns the name to print to; any problem -> `printer` itself, as before."""
+    name = sized_name(printer, layout)
+    try:
+        import win32print
+        have = [x[2] for x in win32print.EnumPrinters(win32print.PRINTER_ENUM_LOCAL, None, 1)]
+        if name not in have:
+            hb = win32print.OpenPrinter(printer)
+            try:
+                info = win32print.GetPrinter(hb, 2)
+            finally:
+                win32print.ClosePrinter(hb)
+            info["pPrinterName"], info["pShareName"], info["pSecurityDescriptor"] = name, "", None
+            info["pComment"] = "made by the FG robot from %s for %s stickers" % (
+                printer, "small 50 x 50" if is_small(layout) else "big 100 x 100")
+            info["Attributes"] = int(info.get("Attributes") or 0) & ~0x8   # not shared
+            win32print.ClosePrinter(win32print.AddPrinter(None, 2, info))
+            log("label page printer %s made (driver %s, port %s, same as %s)"
+                % (name, info.get("pDriverName"), info.get("pPortName"), printer))
+            _printer_default(name, layout, log)
+    except Exception as e:
+        log("label page printer %s not ready (%s): %s is used" % (name, str(e)[:160], printer))
+        set_paper(printer, layout, log)
+        return printer
+    set_paper(name, layout, log)
+    return name
+
+
 def calibrate_bytes(size):
     """Pure, tested. TSPL the printer runs to find the gap again for this label: page size, gap, then GAPDETECT
     (feeds two or three blank labels and stops at the top of the next one). Prints nothing."""

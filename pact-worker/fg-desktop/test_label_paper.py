@@ -33,6 +33,17 @@ class Paper(unittest.TestCase):
         self.assertTrue(L.set_paper("no such printer here", "Sticker_Small", seen.append))
         self.assertTrue(any("not set" in x for x in seen))
 
+    def test_sized_name(self):
+        self.assertEqual(L.sized_name("SF-Landi-Label", "Sticker_Small"), "SF-Landi-Label-Small")
+        self.assertEqual(L.sized_name("SF-Landi-Label", "Small Label"), "SF-Landi-Label-Small")
+        self.assertEqual(L.sized_name("SF-Landi-Label", "FG Label"), "SF-Landi-Label-Big")
+        self.assertLess(len(L.sized_name("SF-Landi-Label", "FG Label")), 32)   # Windows device name limit
+
+    def test_printer_for_falls_back(self):
+        seen = []
+        self.assertEqual(L.printer_for("no such printer here", "Sticker_Small", seen.append), "no such printer here")
+        self.assertTrue(any("is used" in x for x in seen))
+
 
 class Calibrate(unittest.TestCase):
     def test_bytes(self):
