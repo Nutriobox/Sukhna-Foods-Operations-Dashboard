@@ -808,12 +808,24 @@ class BoxLabelQty(unittest.TestCase):
         self.assertEqual(F.label_count_for("Sticker_Small", None, None), 0)
         self.assertEqual(F.label_count_for("Sticker_Small", "x", 2), 0)
 
-    def test_cell_under(self):
-        head = [2619, 452, 2719, 476]   # receipt 9043, BoxLabelQty header (look run 2026-12-21)
-        cells = [{"rect": [2519, 478, 2619, 502]}, {"rect": [2619, 478, 2719, 502], "id": "l1"},
-                 {"rect": [2619, 502, 2719, 526], "id": "l2"}, {"rect": [2619, 900, 2719, 924]}]
-        self.assertEqual(F.cell_under(head, cells)["id"], "l1")
-        self.assertIsNone(F.cell_under(head, [{"rect": [2519, 478, 2619, 502]}]))
+
+
+class PackingShort(unittest.TestCase):
+    """2026-12-21 DASH-FG-543: Charcoal Lemonade Sticker 0 on hand, VarQty -2: PACT kept the packing window open."""
+    def test_line_text(self):
+        def wd(t, x):
+            return {"text": t, "x": x, "y": 427, "w": 30, "h": 12}
+        ls = [{"text": "4 RM0415 Charcoal Lemonade Sticker Pcs 0.0000 2.000000 -2.00",
+               "words": [wd("4", 40), wd("RM0415", 61), wd("Charcoal", 162), wd("Lemonade", 210), wd("Sticker", 260),
+                         wd("Pcs", 372), wd("0.0000", 480), wd("2.000000", 500), wd("-2.00", 560)]}]
+        self.assertEqual(F.short_line_text(ls, "RM0415", -2.0), "RM0415 Charcoal Lemonade Sticker (VarQty -2)")
+        self.assertEqual(F.short_line_text([], "RM0415", -2.0), "RM0415 (VarQty -2)")
+
+    def test_note(self):
+        n = F.packing_refused_note(["RM0415 Charcoal Lemonade Sticker (VarQty -2)"])
+        self.assertTrue(n.startswith("NOT posted: PACT did not take the packing Ok"))
+        self.assertIn("RM0415 Charcoal Lemonade Sticker", n)
+        self.assertIn("nothing saved", n)
 
 
 if __name__ == "__main__":

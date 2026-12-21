@@ -194,5 +194,31 @@ class PactStateText(unittest.TestCase):
         self.assertIn("did not answer", X.pact_state_text(self.row("Running", "PACT RevenU - Allsure"), self.Q, 2, []))
 
 
+class PrintQtyWindow(unittest.TestCase):
+    """2026-12-21 look run on receipt 9043: Alt+Shift+L on Qty, Generate Batch closed -> PACT's Barcode window."""
+    def w(self, text, x, y, wd=40, h=12):
+        return {"text": text, "x": x, "y": y, "w": wd, "h": h}
+
+    def lines(self):
+        ws = [self.w("Barcode", 14, 22), self.w("Summary", 90, 28), self.w("Detail", 155, 28),
+              self.w("OK", 1830, 34, 14), self.w("Cancel", 1857, 34),
+              self.w("Copy", 562, 61, 28), self.w("Qty", 592, 61, 20),
+              self.w("#", 28, 86, 8), self.w("Product", 56, 86), self.w("Code", 98, 86, 26),
+              self.w("Quantity", 393, 86, 40), self.w("Print", 459, 86, 26), self.w("Qty", 488, 86, 20),
+              self.w("1", 20, 105, 6), self.w("FGO709", 48, 105), self.w("Aloo-Pyaz", 131, 105, 60), self.w("2", 437, 105, 6)]
+        return [{"text": " ".join(x["text"] for x in ws), "words": ws}]
+
+    def test_window(self):
+        self.assertTrue(X.is_print_qty_window("Barcode 0 | Summary | Detail | 0K | Cancel | Search Filter Copy Qty | Quantity Print Qty"))
+        self.assertFalse(X.is_print_qty_window("Print | Print Layout | FG Label | 0K Cancel"))
+
+    def test_cell(self):
+        x, y = X.print_qty_cell(self.lines(), "FG0709")
+        self.assertTrue(459 <= x <= 508)
+        self.assertEqual(y, 111)
+        self.assertIsNone(X.print_qty_cell(self.lines(), "FG0013"))
+        self.assertIsNone(X.print_qty_cell([{"text": "", "words": [self.w("Quantity", 393, 86)]}], "FG0709"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -387,12 +387,24 @@ def _close_window(x, D, log):
         log("closing with %r" % (names[i],))
         D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
     else:
-        log("no Cancel / Close button: pressing Esc")
+        # 2026-12-21: PACT's Barcode (Print Qty) window has icon buttons with no names: Esc did not close it.
+        # Its OK / Cancel words sit under the icons -> click 20 px above the word "Cancel" (or "Close").
+        cb = None
         try:
-            x.set_focus()
+            lines = D.ocr_rect(x.rectangle())
+            cb = D.find_text(lines, r"Cancel") or D.find_text(lines, r"Close")
         except Exception:
-            pass
-        D.keys("{ESC}")
+            cb = None
+        if cb:
+            log("closing with the %r icon (found by OCR)" % cb["text"])
+            D.click(cb["x"] + cb["w"] / 2, cb["y"] - 20)
+        else:
+            log("no Cancel / Close button: pressing Esc")
+            try:
+                x.set_focus()
+            except Exception:
+                pass
+            D.keys("{ESC}")
     time.sleep(1.5)
 
 
@@ -812,6 +824,40 @@ def qty_cell_point(lines):
             best = w
             break
     return (best["x"] + best["w"] / 2, best["y"] + best["h"] + 16) if best else None
+
+
+def is_print_qty_window(ocr_text):
+    """Pure, tested. PACT's Barcode window opened by Alt+Shift+L on the Qty cell (owner 2026-12-21): a product grid
+    with Quantity and Print Qty, and Copy Qty / OK / Cancel."""
+    t = ocr_text or ""
+    return bool(re.search(r"Print\s*Qty", t, re.I) and re.search(r"Copy\s*Qty|Quantity", t, re.I))
+
+
+def print_qty_cell(lines, code):
+    """Pure, tested. OCR lines of the Barcode window + the item code -> (x, y) of line 1's Print Qty cell: x under the
+    header "Print Qty", y on the row that shows the item code. None when either is not read."""
+    words = [w for l in lines or [] for w in (l.get("words") or [])]
+    head = None
+    for i, w in enumerate(words):
+        if w["text"].strip() == "Print":
+            nxt = [o for o in words if o is not w and o["text"].strip() == "Qty" and abs(o["y"] - w["y"]) <= 6
+                   and 0 <= o["x"] - (w["x"] + w["w"]) < 20]
+            if nxt:
+                q = nxt[0]
+                head = (w["x"], q["x"] + q["w"], w["y"], w["h"])
+                break
+    if not head:
+        return None
+    def digits(t):
+        t = str(t or "").strip().upper()
+        return re.sub(r"\D", "", t[2:].replace("O", "0") if t[:2] in ("FG", "FN") else t)
+    want = digits(code)
+    rows = [w for w in words if w["y"] > head[2] + 6 and re.fullmatch(r"F[GN]O?\d{3,}", w["text"].strip(), re.I)
+            and (not want or digits(w["text"]) == want)]
+    if not rows:
+        return None
+    r = min(rows, key=lambda w: w["y"])
+    return (int((head[0] + head[1]) / 2), int(r["y"] + r["h"] / 2))
 
 
 def walk_direction(doc, target):

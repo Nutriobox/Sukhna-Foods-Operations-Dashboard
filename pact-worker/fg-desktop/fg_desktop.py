@@ -2603,6 +2603,36 @@ def packing_problem(rows):
     return None
 
 
+PACK_SHORT = []      # packing lines with VarQty <= 0 at the last packing Ok (code + name as PACT shows them)
+PACK_REFUSED_WAIT = 20   # s the packing window may stay open after its Ok when a line is short, then Cancel
+
+
+def short_line_text(lines, code, var):
+    """Pure, tested. OCR lines of the packing window + a short line's code and VarQty -> 'RM0415 Charcoal Lemonade
+    Sticker (VarQty -2)': the item's name as PACT shows it on that row (the words after the code up to the unit)."""
+    name = ""
+    for l in lines or []:
+        ws = [wd["text"].strip() for wd in l.get("words") or []]
+        if code in ws:
+            after = ws[ws.index(code) + 1:]
+            keep = []
+            for t in after:
+                if t in ("Pcs", "Nos", "Kg", "KG", "Gms", "ML", "Ltr", "Pkt", "Bottle") or re.fullmatch(r"-?[\d,]+(\.\d+)?", t):
+                    break
+                keep.append(t)
+            name = " ".join(keep)
+            break
+    v = ("%g" % var) if isinstance(var, (int, float)) else str(var)
+    return ("%s %s (VarQty %s)" % (code, name, v)).replace("  ", " ")
+
+
+def packing_refused_note(short):
+    """Pure, tested. The challan note when PACT kept the packing window open after Ok because of short lines."""
+    what = "; ".join(short) if short else "a packing item"
+    return ("NOT posted: PACT did not take the packing Ok: no stock in PACT for %s. Issue it to production in PACT, "
+            "then press Retry (Cancel pressed, nothing saved)" % what)
+
+
 def packing_ok(w, pk, batch, out_dir, log):
     """Owner 2026-12-09: after Post PACT opens a 'Packing Material Consumptions' draft: Batch
     Allocation = the challan's FG batch, check every VarQty is positive, then its Ok -> PACT posts
@@ -2687,6 +2717,7 @@ def packing_ok(w, pk, batch, out_dir, log):
                         " Cancel pressed, FG draft closed, nothing saved" % (batch or 1, rows, len(oks)))
     if len(oks) != 1:
         raise Stop("POSTED? check PACT: Packing Material Consumptions Ok not read once (%d); left open" % len(oks))
+    PACK_SHORT[:] = [short_line_text(ls, c, v) for c, v in neg]
     press(oks[0]["x"] + oks[0]["w"] / 2, oks[0]["y"] - 12, label="Ok")
     WRITES.append("packing ok")
     log("Packing Material Consumptions: Batch %s, VarQty %s, Ok pressed" % (
@@ -2742,6 +2773,7 @@ def post_receipt(w, out_dir, log, really, batch=None, pre=None):
     log("Post button found by %s at %d,%d" % (how, x, y))
     if not really:
         return {"before": before, "post_at": [how, x, y], "note": "no-save check: Post not pressed"}
+    del PACK_SHORT[:]
     press(x, y, label="Post")
     WRITES.append("post")
     msgs, doc, yes_done, packed, blank_seen = [], None, False, False, False
@@ -2831,6 +2863,21 @@ def post_receipt(w, out_dir, log, really, batch=None, pre=None):
                 packing_ok(w, ds[-1], batch, out_dir, log)
                 packed, packed_at = True, time.time()
                 continue
+            if packed and PACK_SHORT and re.search(r"Packing\s*Material\s*Consumptions", text, re.I) \
+                    and time.time() - packed_at > PACK_REFUSED_WAIT:
+                # 2026-12-21 DASH-FG-543: a packing item with 0 stock (Charcoal Lemonade Sticker, VarQty -2): PACT keeps
+                # the window open after Ok and saves nothing; the robot used to wait 90 s and say "POSTED? check PACT"
+                cancels = [wd for l in lines for wd in l["words"] if wd["text"].strip().lower() == "cancel"
+                           and wd["y"] < R.top + (R.bottom - R.top) * 0.25]
+                if len(cancels) != 1:
+                    raise Stop("check PACT: the packing window stayed open after Ok (short: %s) and its Cancel was not "
+                               "read once; left open" % "; ".join(PACK_SHORT))
+                press(cancels[0]["x"] + cancels[0]["w"] / 2, cancels[0]["y"] - 12, label="Cancel"); nap(2.0)
+                log("packing window still open %d s after Ok, short lines %s: Cancel pressed" % (time.time() - packed_at, PACK_SHORT))
+                if not D.dialogs(w):
+                    close_fg_tabs(w)
+                    log("FG draft closed without saving")
+                raise NotPosted(packing_refused_note(PACK_SHORT))
             if packed and re.search(r"Packing\s*Material\s*Consumptions|Saving|please\s*wait", text, re.I) \
                     and not re.search(r"Saved\s*as", text, re.I):
                 continue        # still saving after the packing Ok
@@ -3458,12 +3505,12 @@ def fast_narration(w, fm, log):
     return FAST_NARRATION
 
 
-LABEL_COUNT_LAYOUTS = ("Sticker_Small", "Small Label")   # PACT prints these as many times as BoxLabelQty says
+LABEL_COUNT_LAYOUTS = ("Sticker_Small", "Small Label")   # PACT prints these Print Qty times (Alt+Shift+L window)
 
 
 def label_count_for(layout, small, qty):
     """Pure, tested. Owner 2026-12-21 (Gobhi Parantha sheet; DASH-FG-542 blank): Sticker_Small / Small Label print
-    BoxLabelQty stickers, which staff type on the receipt line and the robot left at 0. -> the number to type:
+    nothing from the Barcode button; staff use Alt+Shift+L on the Qty cell and type the count in Print Qty. -> the count:
     the small-sticker count from the FG page, else the challan qty (whole packs). 0 = nothing to type (other layouts)."""
     if layout not in LABEL_COUNT_LAYOUTS:
         return 0
@@ -3474,66 +3521,6 @@ def label_count_for(layout, small, qty):
     except (TypeError, ValueError):
         return 0
     return n if n > 0 else 0
-
-
-def cell_under(header_rect, cells, row_h=40):
-    """Pure, tested. Line 1 cell = the first cell whose left edge lies inside the header's columns, just under it.
-    header_rect / cells' "rect" = [left, top, right, bottom]."""
-    l, t, r, b = header_rect
-    under = [c for c in cells if c.get("rect") and l - 2 <= c["rect"][0] < r - 2 and b - 2 <= c["rect"][1] <= b + row_h
-             and c["rect"][2] - c["rect"][0] > 4]
-    return min(under, key=lambda c: c["rect"][1]) if under else None
-
-
-def set_box_label_qty(w, n, out_dir, log):
-    """Line 1 BoxLabelQty = n (the sticker count PACT's Sticker_Small prints). The column sits far to the right, so
-    the grid is scrolled to it (UI Automation), the cell clicked, F2, n pasted, Tab -- the same typing as Qty -- read
-    back, and the grid scrolled back. Returns the value PACT shows, or raises Stop (caller posts anyway)."""
-    def header():
-        return next((h for h in w.descendants(control_type="HeaderItem") if (h.window_text() or "").strip() == "BoxLabelQty"), None)
-    h = header()
-    if h is None:
-        raise Stop("BoxLabelQty column not found on the FG grid")
-    grid = h
-    for _ in range(8):
-        grid = grid.parent()
-        if grid is None or grid.element_info.control_type in ("DataGrid", "Table"):
-            break
-    view = w.rectangle()
-    try:
-        grid.iface_scroll.SetScrollPercent(100.0, -1.0)
-    except Exception as e:
-        log("BoxLabelQty: grid did not scroll by UI Automation (%s)" % str(e)[:80])
-    nap(0.8)
-    h = header()
-    hr = h.rectangle()
-    if hr.left < view.left or hr.right > view.right:
-        raise Stop("BoxLabelQty column not on the screen after scrolling (%d-%d)" % (hr.left, hr.right))
-    cells = []
-    for c in grid.descendants(control_type="Custom"):
-        r = c.rectangle()
-        cells.append({"rect": [r.left, r.top, r.right, r.bottom], "el": c})
-    cell = cell_under([hr.left, hr.top, hr.right, hr.bottom], cells)
-    if not cell:
-        raise Stop("line 1 BoxLabelQty cell not found")
-    l, t, r, b = cell["rect"]
-    D.click((l + r) / 2, (t + b) / 2); nap(0.5)
-    D.keys("{F2}"); time.sleep(0.3)
-    paste(str(n)); time.sleep(0.2)
-    D.keys("{TAB}"); nap(0.8)
-    try:
-        now = (cell["el"].window_text() or "").strip()
-    except Exception:
-        now = ""
-    D.shot(os.path.join(out_dir, "8b-box-label-qty.jpg"), w.rectangle())
-    try:
-        grid.iface_scroll.SetScrollPercent(0.0, -1.0)
-    except Exception:
-        pass
-    nap(0.5)
-    if D.dialogs(w):
-        raise Stop("PACT opened a window after BoxLabelQty (%s)" % " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))[:160])
-    return now
 
 
 def fast_fill(w, row, li, res, really, out_dir, log):
@@ -3569,21 +3556,6 @@ def fast_fill(w, row, li, res, really, out_dir, log):
                 close_fg_tabs(w)
             raise Stop("NOT posted: %s (nothing saved for the receipt)" % why)
         log("PACT opened no lot window for line 1; line 1 checked once; posting without a lot (owner 2026-12-09)")
-    layout = sticker_layout_for(row.get("ref"), log)
-    n = label_count_for(layout, small_stickers_for(row.get("ref"), row.get("qty"), log), row.get("qty"))
-    if n:
-        # owner 2026-12-21 "Build the fix": Sticker_Small needs BoxLabelQty on the line, as staff type it.
-        # Not set -> posted as before (the sticker step then reports the blank page); FG never stops for it.
-        try:
-            got = set_box_label_qty(w, n, out_dir, log)
-            ok = qty_same(got, str(n)) if got else False
-            res["box_label_qty"] = {"want": n, "shows": got, "ok": ok}
-            log("BoxLabelQty %s typed on line 1 for %s; PACT shows %r" % (n, layout, got))
-        except Stop as e:
-            res["box_label_qty"] = {"want": n, "error": str(e)}
-            log("BoxLabelQty NOT set (%s): posting as before; the %s sticker may be blank" % (e, layout))
-            if D.dialogs(w):
-                raise
     before = doc_state_ocr(w)
     if not (before["no"] and before["badge"]):
         log("fast: Doc No / badge not read by OCR (%s): reading them the old way" % json.dumps(before))
@@ -3628,7 +3600,17 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
         if D.dialogs(w):
             # left from an earlier test run: only Link Info / Search are closed (Esc = cancel, no save)
             t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
-            if re.search(r"Stages|Detailed", t):
+            if re.search(r"Print\s*Qty|Generate\s+Batch", t, re.I):
+                # 2026-12-21 (DASH-FG-550): a sticker look left PACT's Barcode (Print Qty) window open. Pick / sticker
+                # windows only: closed with their Cancel / Close icon, nothing saved
+                log("a Barcode / Generate Batch window was left open: closing it with its Cancel / Close icon")
+                import pact_explore as _PX
+                _PX._close_window(D.dialogs(w)[0], D, log); nap(1.0)
+                if D.dialogs(w):
+                    t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
+                    if re.search(r"Print\s*Qty|Generate\s+Batch", t, re.I):
+                        _PX._close_window(D.dialogs(w)[0], D, log); nap(1.0)
+            if D.dialogs(w) and re.search(r"Stages|Detailed", t):
                 D.keys("{ESC}"); nap(1.5)
             if D.dialogs(w) and re.search(r"Stages|Detailed", t):
                 # 2026-12-19: a Search window left by a look run stayed open after Esc and blocked the next FG.
@@ -4093,7 +4075,12 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
 
         layout = (want or {}).get("layout") or PX.DEFAULT_LAYOUT
         out["layout"] = layout
-        res = one_print(layout, "fg-label.pdf")
+        n = label_count_for(layout, (want or {}).get("small"), (want or {}).get("qty"))
+        if n:
+            out["print_qty"] = n
+            res = sticker_print_qty(w, n, layout, (want or {}).get("code"), out_dir, log)
+        else:
+            res = one_print(layout, "fg-label.pdf")
         if res.get("blank"):
             raise Stop(PX.blank_reason(layout))
         out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"), file="fg-label.pdf")
@@ -4131,6 +4118,66 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
         except Exception:
             pass
     return out
+
+
+def sticker_print_qty(w, n, layout, code, out_dir, log):
+    """Owner 2026-12-21 ("open voucher again and click on qty and enter command Alt+Shift+L, it opens Generate
+    Barcode, close that one, then Print Labels, enter qty and done"): on the posted receipt on screen, click line 1's
+    Qty, Alt+Shift+L, close Generate Batch Numbers with its Close icon (nothing saved), type n in the Barcode window's
+    Print Qty, OK, then PACT's Print window -> `layout` -> PDF, as the Barcode button path. Raises Stop."""
+    import pact_explore as PX
+    R = w.rectangle()
+    pt = PX.qty_cell_point(D.ocr(R.left, R.top + 200, R.right, R.top + int((R.bottom - R.top) * 0.7)))
+    if not pt:
+        raise Stop("line 1 Qty cell not found on the posted receipt; Alt+Shift+L not pressed")
+    D.click(*pt); nap(1.0)
+    log("sticker: Qty cell clicked, Alt+Shift+L (%s, %d sticker(s))" % (layout, n))
+    D.keys("%+l")
+
+    def find(rx):
+        for x in D.dialogs(w):
+            try:
+                lines = D.ocr_rect(x.rectangle())
+            except Exception:
+                continue
+            if re.search(rx, " | ".join(l["text"] for l in lines), re.I):
+                return x, lines
+        return None
+    gb = D.wait_until(lambda: find(r"Generate\s+Batch") or find(r"Print\s*Qty"), 15, 0.8)
+    if gb and re.search(r"Generate\s+Batch", " | ".join(l["text"] for l in gb[1]), re.I):
+        cb = D.find_text(gb[1], r"Close")
+        if not cb:
+            PX._close_window(gb[0], D, log)
+            raise Stop("Generate Batch Numbers opened but its Close was not read; closed, no sticker")
+        D.click(cb["x"] + cb["w"] / 2, cb["y"] - 20)
+        log("sticker: Generate Batch Numbers closed with its Close icon (nothing saved)")
+    pq = D.wait_until(lambda: find(r"Print\s*Qty"), 15, 0.8)
+    if not pq:
+        raise Stop("PACT's Barcode (Print Qty) window did not open after Alt+Shift+L")
+    x, lines = pq
+    D.shot(os.path.join(out_dir, "12a-print-qty.jpg"), x.rectangle())
+    cell = PX.print_qty_cell(lines, code)
+    if not cell:
+        PX._close_window(x, D, log)
+        raise Stop("Print Qty cell for %s not read in PACT's Barcode window; closed, no sticker" % code)
+    D.click(*cell); nap(0.5)
+    D.keys("{F2}"); time.sleep(0.3)
+    paste(str(n)); time.sleep(0.2)
+    D.keys("{TAB}"); nap(1.0)
+    after = D.ocr_rect(x.rectangle())
+    D.shot(os.path.join(out_dir, "12b-print-qty-typed.jpg"), x.rectangle())
+    got = [wd for l in after for wd in l["words"] if wd["text"].strip() in (str(n), "%d.00" % n, "%d.0000" % n)
+           and abs(wd["x"] + wd["w"] / 2 - cell[0]) < 60 and abs(wd["y"] + wd["h"] / 2 - cell[1]) < 14]
+    if not got:
+        PX._close_window(x, D, log)
+        raise Stop("Print Qty did not show %d after typing; closed, no sticker" % n)
+    ok = next((wd for l in after for wd in l["words"] if re.fullmatch(r"[O0]K", wd["text"].strip(), re.I)), None)
+    if not ok:
+        PX._close_window(x, D, log)
+        raise Stop("OK not read in PACT's Barcode window; closed, no sticker")
+    log("sticker: Print Qty %d typed, OK pressed" % n)
+    D.click(ok["x"] + ok["w"] / 2, ok["y"] - 20)
+    return _sticker_window_print(w, layout, "fg-label.pdf", out_dir, log)
 
 
 def _sticker_window_print(w, layout, name, out_dir, log, printer=None, out_file=None):
@@ -4355,7 +4402,7 @@ def save_main(a):
                 posted(r.get("doc"), r.get("note"))
         else:
             err = r.get("error") or "stopped"
-            if NOT_POSTED_ISSUE in err:
+            if NOT_POSTED_ISSUE in err or err.startswith("NOT posted: PACT did not take the packing Ok"):
                 lots = [x for x in r.get("writes", []) if x.startswith("lot ")]
                 note = err + ((" (%s was made in PACT)" % ", ".join(lots)) if lots else "")
             elif "post" in r.get("writes", []):
