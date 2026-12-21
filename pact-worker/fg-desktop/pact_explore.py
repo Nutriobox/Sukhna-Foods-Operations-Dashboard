@@ -604,7 +604,17 @@ def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
         return res
     try:
         combo = next(c for c in pd.descendants(control_type="ComboBox") if c.element_info.automation_id == "1139")
-        if not printer_shown(combo.selected_text(), printer):
+        # owner 2026-12-21 (photo: two blank rows; DASH-FG-575: PACT sent 104.1 x 152.4 mm though the printer is set to
+        # 104.1 x 50): PACT keeps the page of an earlier print. Choosing another printer and then this one again makes
+        # the Windows Print window load this printer's own page. The check below still stops any other printer.
+        try:
+            other = next((t for t in combo.texts() if t and not printer_shown(t, printer)), None)
+            if other:
+                combo.select(other)
+                time.sleep(1.0)
+        except Exception:
+            other = True
+        if other or not printer_shown(combo.selected_text(), printer):
             combo.select(printer)
             time.sleep(1.0)
         shown = combo.selected_text()
