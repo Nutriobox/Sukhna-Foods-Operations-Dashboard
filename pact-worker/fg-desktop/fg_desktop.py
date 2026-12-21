@@ -4264,7 +4264,7 @@ def _sticker_window_print(w, layout, name, out_dir, log, printer=None, out_file=
     if printer:
         try:
             import label_paper
-            label_paper.set_paper(printer, layout, log)
+            printer = label_paper.printer_for(printer, layout, log)   # own Windows printer per sticker size (see label_paper.py)
         except Exception as e:
             log("label page size not set: %r" % (e,))
     import pact_explore as PX
