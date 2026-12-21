@@ -8,6 +8,8 @@ set_paper   before PACT prints, sets this Windows user's default page of the pri
 calibrate   sends the printer's own gap calibration (TSPL) through the screen, for 50 x 50 or 100 x 100 labels.
 """
 import socket
+import threading
+import time
 
 SMALL_MM = (100.0, 50.0)     # page of the small layouts: two 50 x 50 mm stickers in one row
 BIG_MM = (100.0, 100.0)      # page of the big layouts: one 100 x 100 mm sticker
@@ -34,12 +36,50 @@ def page_tenths(layout, width_now=0):
     return wt, int(round(h * 10))
 
 
+def watch_job(printer, log, seconds=75):
+    """Owner 2026-12-21 (second photo: still two blank rows after the page was set): records the page size of the
+    next job PACT really puts in this printer's Windows queue. Only reads the queue; runs beside the print."""
+    def run():
+        try:
+            import win32print
+            h = win32print.OpenPrinter(printer)
+            try:
+                t0 = time.time()
+                while time.time() - t0 < seconds:
+                    for j in win32print.EnumJobs(h, 0, 5, 2):
+                        dm = j.get("pDevMode")
+                        if dm is not None:
+                            log("label page job: PACT sent %.1f x %.1f mm (paper code %s, orientation %s, extra %s)"
+                                % (dm.PaperWidth / 10.0, dm.PaperLength / 10.0, dm.PaperSize, dm.Orientation,
+                                   dm.DriverExtra))
+                            return
+                    time.sleep(0.12)
+                log("label page job: no job seen in the Windows queue in %d s" % seconds)
+            finally:
+                win32print.ClosePrinter(h)
+        except Exception as e:
+            log("label page job: not read (%s)" % str(e)[:120])
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t
+
+
 def set_paper(printer, layout, log):
     """Returns None when the page is set (or already right), else a short reason. Never raises."""
     try:
         import win32print
+        watch_job(printer, log)
         h = win32print.OpenPrinter(printer, {"DesiredAccess": win32print.PRINTER_ACCESS_USE})
         try:
+            try:
+                i2 = win32print.GetPrinter(h, 2)
+                g = i2.get("pDevMode")
+                log("label page printer: driver %s, port %s, printer default %s" % (
+                    i2.get("pDriverName"), i2.get("pPortName"),
+                    "%.1f x %.1f mm code %s" % (g.PaperWidth / 10.0, g.PaperLength / 10.0, g.PaperSize)
+                    if g is not None else "not read"))
+            except Exception as e:
+                log("label page printer: not read (%s)" % str(e)[:100])
             dm = None
             try:
                 dm = win32print.GetPrinter(h, 9).get("pDevMode")

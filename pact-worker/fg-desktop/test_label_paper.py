@@ -31,8 +31,7 @@ class Paper(unittest.TestCase):
     def test_set_paper_never_raises(self):
         seen = []
         self.assertTrue(L.set_paper("no such printer here", "Sticker_Small", seen.append))
-        self.assertEqual(len(seen), 1)
-        self.assertIn("not set", seen[0])
+        self.assertTrue(any("not set" in x for x in seen))
 
 
 class Calibrate(unittest.TestCase):
