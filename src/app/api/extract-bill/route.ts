@@ -183,7 +183,7 @@ export async function POST(req: Request) {
     '  "invoiceDate": string,       // ISO date yyyy-mm-dd\n' +
     '  "buyer": string,             // billed-to / consignee name\n' +
     '  "buyerGst": string,          // billed-to GSTIN or ""\n' +
-    '  "roundOff": number,          // rounding adjustment, 0 if none\n' +
+    '  "roundOff": number,          // ONLY the printed Round Off amount (e.g. (-)0.40 -> -0.4), never derived from totals; 0 if none\n' +
     '  "items": [\n' +
     '    { "name": string, "hsn": string, "qty": number, "uom": string, "price": number, "rate": number }\n' +
     "    // one per line item. price = UNIT price before GST (line Amount divided by qty; NOT the line Amount).\n" +
@@ -191,7 +191,7 @@ export async function POST(req: Request) {
     "  ],\n" +
     '  "otherCharges": [ { "label": string, "amount": number } ]  // only freight/packing/handling; NEVER IGST/CGST/SGST lines (tax comes from item rates); [] if none\n' +
     "}\n\n" +
-    "If a field is not present, use \"\" for strings, 0 for numbers, or [] for arrays. Do not invent values.";
+    "Copy vendor and party names exactly as printed in the letterhead (check each letter). Do not invent values.";
 
   // DeepSeek first (images only; PDFs fall through to Gemini when a Gemini key exists).
   let text = "";
