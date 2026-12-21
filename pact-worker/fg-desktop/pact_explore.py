@@ -587,7 +587,7 @@ def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
         res["error"] = "OK button not found in the Print window"
         return res
     before_win = set(_top_windows())
-    before = file_sig(out_file)
+    before = file_sig(out_file) if out_file else None
     _press(btns[i], D)
 
     def print_dialog():
