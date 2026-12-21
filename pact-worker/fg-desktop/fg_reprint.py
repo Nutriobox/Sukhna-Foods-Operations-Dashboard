@@ -60,10 +60,20 @@ def direct_done(rep):
     return isinstance(st, dict) and st.get("ok") is True and st.get("printed_direct") is True
 
 
+def page_note(res):
+    """Pure, tested. The label page line of a reprint run's log (what the printer driver was set to), else ''."""
+    for line in reversed(res.get("log") or [] if isinstance(res, dict) else []):
+        if "label page" in str(line):
+            return str(line)[9:229]   # without the HH:MM:SS prefix
+    return ""
+
+
 def result_body(res, now):
     """Pure, tested. Result of a reprint run -> the fg_print_jobs fields to write."""
     if isinstance(res, dict) and res.get("ok"):
-        return {"status": "printed", "note": REPRINTED_NOTE, "printed_at": now, "updated_at": now}
+        page = page_note(res)
+        return {"status": "printed", "note": (REPRINTED_NOTE + ("; " + page if page else ""))[:400],
+                "printed_at": now, "updated_at": now}
     why = str((res or {}).get("error") or "no reason given") if isinstance(res, dict) else "no result"
     return {"status": "failed", "note": ("reprint from PACT failed: " + why)[:400], "updated_at": now}
 
