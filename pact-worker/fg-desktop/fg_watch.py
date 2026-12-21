@@ -415,6 +415,11 @@ def receipt_now(ref):
 def after_run(ref):
     """Auto-fix: a screen-reading slip before any lot was made -> back to pending (at most AUTO_MAX times)."""
     row = (sb("GET", "%s?select=status,note,pact_doc&ref=eq.%s" % (QUEUE, ref)) or [{}])[0]
+    try:
+        import fg_reprint
+        fg_reprint.after_post(sys.modules[__name__], ref, row)
+    except Exception as e:
+        log("%s: print status not updated: %r" % (ref, e))
     STATE["last_job"] = {"ref": ref, "status": row.get("status"), "doc": row.get("pact_doc"), "at": now_iso()}
     if row.get("status") == "done" and row.get("pact_doc"):
         receipt_now(ref)
@@ -733,6 +738,14 @@ def main():
             if not row and pick(pend) and not STATE.get("held_said"):
                 log("pending challan waits: its job + batch has a saved receipt whose number is not confirmed yet")
                 STATE["held_said"] = True
+            if not row and RA.MODULE == "fg" and time.time() - STATE.get("reprint_at", 0) > 15:
+                STATE["reprint_at"] = time.time()
+                try:
+                    import fg_reprint
+                    if fg_reprint.watch_step(sys.modules[__name__]):
+                        continue
+                except Exception as e:
+                    log("reprint check error: %r" % (e,))
             if not row and RA.MODULE == "fg" and time.time() - STATE.get("self_at", 0) > SELF_EVERY:
                 STATE["self_at"] = time.time()
                 try:
