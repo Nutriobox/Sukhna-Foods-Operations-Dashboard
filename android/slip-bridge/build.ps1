@@ -10,7 +10,12 @@ $env:JAVA_HOME = Split-Path $jdk; $env:PATH = "$jdk;$env:PATH"   # d8/apksigner 
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$out\classes" | Out-Null
 
-& "$bt\aapt2.exe" link -I $jar --manifest "$here\AndroidManifest.xml" --min-sdk-version 21 --target-sdk-version 28 -o "$out\base.apk"; if ($LASTEXITCODE) { throw 'aapt2 link' }
+$res = @()
+if (Test-Path "$here\res") {   # 2026-12-21: res/xml/usb_printers.xml (USB device filter)
+  & "$bt\aapt2.exe" compile --dir "$here\res" -o "$out\res.zip"; if ($LASTEXITCODE) { throw 'aapt2 compile' }
+  $res = @("$out\res.zip")
+}
+& "$bt\aapt2.exe" link -I $jar --manifest "$here\AndroidManifest.xml" --min-sdk-version 21 --target-sdk-version 28 -o "$out\base.apk" @res; if ($LASTEXITCODE) { throw 'aapt2 link' }
 $srcs = @(Get-ChildItem "$here\src" -Recurse -Filter *.java | ForEach-Object FullName)
 & "$jdk\javac.exe" -nowarn -source 8 -target 8 -bootclasspath $jar -d "$out\classes" @srcs; if ($LASTEXITCODE) { throw 'javac' }
 $cls = @(Get-ChildItem "$out\classes" -Recurse -Filter *.class | ForEach-Object FullName)

@@ -40,6 +40,9 @@ public class MainActivity extends Activity {
 
     /** adb shell am start -n com.sukhnafoods.slipbridge/.MainActivity --ez main9100 true|false */
     private void readSwitch(Intent i) {
+        if (i != null && i.hasExtra(SlipService.KEY_ALLOW)) {   // adb ... --es tsallow "100.91.209.73,100.x.y.z"
+            SlipService.setAllow(this, String.valueOf(i.getStringExtra(SlipService.KEY_ALLOW)));
+        }
         if (i != null && i.hasExtra(SlipService.KEY_MAIN)) {
             SlipService.setMain(this, i.getBooleanExtra(SlipService.KEY_MAIN, false));
             if (main != null) main.setChecked(SlipService.mainOn(this));

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Printers this app may use without asking again after a reboot or replug (2026-12-21). -->
+<resources>
+    <usb-device vendor-id="4611" />   <!-- 0x1203 TSC label printer -->
+    <usb-device vendor-id="10927" />  <!-- 0x2AAF TVS-E slip printer -->
+</resources>

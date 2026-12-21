@@ -30,12 +30,26 @@ final class Usb {
     private static final Object[] LOCK = {new Object(), new Object()};   // one job at a time per printer
     private static final long[] asked = {0, 0};
     static volatile String last = "No job yet";
+    private static final java.util.LinkedList<String> recent = new java.util.LinkedList<String>();
 
     private Usb() {}
 
     static void log(String s) {
         last = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date()) + "  " + s;
+        synchronized (recent) {
+            recent.addFirst(last);
+            while (recent.size() > 12) recent.removeLast();
+        }
         Log.i(TAG, s);
+    }
+
+    /** Null when the printer for this kind of job is on USB and this app may use it, else the reason. */
+    static String notReady(Context c, int kind) {
+        UsbManager m = (UsbManager) c.getSystemService(Context.USB_SERVICE);
+        Object[] p = find(m, kind);
+        if (p == null) return NAME[kind] + " not found on USB";
+        if (!m.hasPermission((UsbDevice) p[0])) { askIfNeeded(c); return "no USB permission for the " + NAME[kind]; }
+        return null;
     }
 
     /** ESC/POS jobs start with a control byte (ESC, GS, FS, DLE); TSPL label jobs start with text such as SIZE or CLS. */
@@ -159,7 +173,10 @@ final class Usb {
             else s.append(((UsbDevice) p[0]).getDeviceName())
                     .append(m.hasPermission((UsbDevice) p[0]) ? "  (allowed)" : "  (NOT allowed yet: tap OK on the box)").append('\n');
         }
-        return s.append(SlipService.doors()).append("\nLast: ").append(last).toString();
+        s.append(SlipService.doors()).append("Robot box allowed (Tailscale): ").append(SlipService.allowList(c)).append("\n\nLast jobs:\n");
+        synchronized (recent) { for (String r : recent) s.append(r).append('\n'); }
+        if (recent.isEmpty()) s.append(last).append('\n');
+        return s.toString();
     }
 
     /** A short ESC/POS test slip (80 mm receipt printers), cut at the end. */
