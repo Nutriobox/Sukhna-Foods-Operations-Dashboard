@@ -1669,7 +1669,7 @@ def set_warehouse(w, FD, D, row, out_dir, log):
         log("Warehouse column not found on the screen: left as PACT has it")
         return {"ok": False, "why": "column not found"}
     x, y = int(at[1]), int(at[2])
-    if row.get("keep_warehouse"):
+    if row.get("keep_warehouse") or STAFF_22DEC:
         # 2026-12-19: staff leave the Warehouse PACT fills (SSP 4535: B2B Cold Room 2) and Post saves at once; both
         # watched runs with "Ante cold room" typed here ended in PACT's Packing Material Consumptions window
         # ("Batch Number not defined at row 1"). Job-test steps 7 / 8: the cell is only read, never touched.
@@ -1732,6 +1732,9 @@ def staff_fill(w, form_el, FD, D, row, plan, out, out_dir, log, tick):
             R = steady_rect(dlg[0], FD)
             D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), R)
             close_lot_window(w, D, R, out_dir, log)
+            if STAFF_22DEC:   # staff got no lot window on 22 Dec: a new answer from PACT, never posted past
+                raise Stop("PACT opened its lot window when Qty %s was typed (staff get none): closed unsaved, "
+                           "nothing saved, NOT posted" % plan["Qty"])
             out["qty_step"] = "typed %s; PACT's lot window closed without saving (staff never use it)" % plan["Qty"]
         else:
             out["qty_step"] = "typed %s; no lot window" % plan["Qty"]
@@ -1764,6 +1767,13 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
     out["dates"] = [plan["Mfg.Date"], plan["Exp.Date"]]
     log("FG rules (owner 2026-12-16): qty %s, Mfg %s, Exp %s, lot expected %s"
         % (plan["Qty"], plan["Mfg.Date"], plan["Exp.Date"], want_lot))
+    if STAFF_22DEC:   # staff 22 Dec: Batch Allocation first, before ManualBatch and Qty
+        try:
+            FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
+        except Exception as e:
+            raise Stop("Batch Allocation Batch %s not chosen (%s): nothing typed on the line, nothing saved" % (row["batch"], e))
+        out["batch_allocation"] = "Batch %d chosen" % int(row["batch"])
+        tick("Batch Allocation (first, as staff)")
     mb = (row.get("_row1_at") or {}).get("manual")
     if not mb:
         raise Stop("ManualBatch column not found on the screen: no lot typed, nothing saved")
@@ -1998,15 +2008,18 @@ def finish_fill(w, FD, D, row, plan, out, out_dir, log, tick):
     tick("Warehouse")
     shown = (row1_from_ocr(D.ocr_rect(w.rectangle())).get("qty") or [None])[0]
     out["cells"]["Qty"] = {"typed": plan["Qty"], "shown": shown, "ok": cell_shows("Qty", shown, plan["Qty"])}
-    try:
+    if STAFF_22DEC and str(out.get("batch_allocation") or "").endswith("chosen"):
+        pass   # chosen first, as staff do; not chosen a second time
+    else:
+      try:
         FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
         out["batch_allocation"] = "Batch %d chosen" % int(row["batch"])
-    except Exception as e:
+      except Exception as e:
         out["batch_allocation"] = "not chosen: %s" % e
         log("Batch Allocation: %s" % e)
         if row.get("really"):
             raise Stop("Batch Allocation Batch %s not chosen (%s): stopped before Post" % (row["batch"], e))
-    tick("Batch Allocation")
+      tick("Batch Allocation")
     D.shot(os.path.join(out_dir, "3f-draft-filled.jpg"), w.rectangle())
     got = row1_from_ocr(D.ocr_rect(w.rectangle()))   # one screen read (the UIA read took 135 s)
     out["lines"] = [{"Qty": (got.get("qty") or [None])[0]}]
@@ -2102,6 +2115,8 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
 
     R = pk.rectangle()
     D.shot(os.path.join(out_dir, "11b-consumption-window.jpg"), R)
+    if STAFF_22DEC:   # staff on dev-2 get no consumption window (SSP 4589): never filled by the robot
+        cancel("PACT opened its Packing Material Consumptions window after Post (staff get none)")
     if CONSUMED:   # the consumption voucher is saved: never a second consumption for the same cartons
         cancel("PACT asked for the consumption again although %s is saved for these cartons" % CONSUMED[-1])
     lab = pmc_label(split_lines(D.ocr_rect(R)), R.top, R.bottom)
@@ -2800,6 +2815,12 @@ class DuplicateLot(Stop):
 # existing FG lot. Every Save & Add in the lot window got "Duplicate". (Production Order is a list of JOBS and PACT
 # already has the job there: the "Carton Secondary" seen in the recording was the end of the Aloo Sabji job's name.)
 STAFF_WAY = True
+# Staff recording 22 Dec 17:48 on dev-2 (SSP-26-27/4589, Corn and Cheese Stick 21-12, 2 cartons, saved with NO
+# consumption window): job picked, Link Info left as PACT brings it (the job's remaining 11 cartons), Batch Allocation
+# "Batch 1" FIRST, ManualBatch = the FG lot, Warehouse left as PACT has it (B2B Cold Room 2), then the line's Qty typed
+# 11 -> 2 (no lot window), Post -> saved. No consumption voucher before it. The robot (7th-9th tries) typed the cartons
+# into Link Info's Yield/Received and chose Batch Allocation last: PACT opened its consumption window every time.
+STAFF_22DEC = True
 
 RUN_T0 = None
 SAVE_LATEST = 230   # s from the run's start: the box stops a run at 420 s (fg_watch RUN_TIMEOUT); 17 Dec 04:56 a slow
@@ -2999,7 +3020,7 @@ def run_pact(row, out_dir, log, line=False):
         D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
         tick("PACT ready")
         CONSUMED[:] = []
-        if key == SSP_FORM and line and row.get("fill"):   # staff's order: the consumption voucher first (22 Dec)
+        if key == SSP_FORM and line and row.get("fill") and not STAFF_22DEC:   # 22 Dec 11:00 idea, dropped at 17:48
             res["consumption"] = consume_first(w, FD, D, row, out_dir, log, tick, bool(row.get("really")))
             if D.dialogs(w):
                 raise Stop("a PACT pop-up is open after the consumption voucher; carton voucher not started")
@@ -3023,7 +3044,7 @@ def run_pact(row, out_dir, log, line=False):
             FD.link_info_used_up = used_up_reader(w, D, line, log)
         try:
             try:
-                li = (link_info_ssp(w, dlg, FD, D, out_dir, log, line, qty=(row.get("qty") if line else None))
+                li = (link_info_ssp(w, dlg, FD, D, out_dir, log, line, qty=(row.get("qty") if line and not STAFF_22DEC else None))
                       if key == SSP_FORM
                       else FD.link_info(w, dlg, out_dir, log))
             except Stop as e:
