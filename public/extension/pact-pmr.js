@@ -2,9 +2,8 @@
  * robot; one PMR in about 40 s; the dashboard updated job by job). Loaded into a PACT window opened by
  * /pmr/ (same site), like /extension/pact-filler.js. See pact-worker/PMR-WEB-NOTES.md for the screens.
  *
- *   window.sukhnaPmrJob({ bomName, docName, batches, prodDate:"dd/mm/yyyy" })
- *       -> { ok, jobNo, template, error }       Job made by cloning the newest job of the same BOM (PACT's web page
- *                                                cannot save a job typed from scratch: its Output tab crashes).
+ *   window.sukhnaPmrJob({ bomCode, bomName, docName, batches, prodDate:"dd/mm/yyyy", folder, outputs:[{stage,code,name,uom}] })
+ *       -> { ok, jobNo, error }                  A new job in that Jobs folder (the folder is made if missing).
  *   window.sukhnaPmrPost({ jobNo, docName, batchNo, batchQty, docDate:"dd/mm/yyyy" })
  *       -> { ok, pmrNo, lines, error }           PMR through PACT's Link (all BOM lines at once), then Post.
  *
@@ -117,57 +116,206 @@
   };
   var cellText = function (r, c) { var x = r.querySelector('.slick-cell.l' + c); return x ? (x.innerText || '').trim() : ''; };
 
+  // The job is made on PACT's own Add page: folder picked in Group, and one Output line per stage of the BOM (by BOM
+  // code) with this job's size. It used to be a copy (Clone) of the last job of the BOM, which was wrong twice (22-12
+  // test): the copy keeps the old job's Output size, and PACT's Link loads material for THAT size (a job for 6 cartons
+  // copied from one of 8 asked for 8), and it stays in the old job's folder for good ("Auto Code Enabled, Cannot move").
+  // PACT saves a typed Output line only when every cell has a value, Remarks and Status too.
+  var outCell = function (i, col) {
+    var rows = qa('.slick-row').filter(function (r) { return !r.closest('modal-container') && r.querySelector('.slick-cell.l1'); }).sort(function (x, y) { return parseFloat(x.style.top) - parseFloat(y.style.top); });
+    return rows[i] ? rows[i].querySelector('.slick-cell.l' + col) : null;
+  };
+  var openCell = async function (i, col, tag) {
+    for (var t = 0; t < 3; t++) {
+      var c = await until(function () { return outCell(i, col); }, 5000, 'Output line ' + (i + 1));
+      realClick(c);
+      var ed = await until(function () { var x = outCell(i, col); return x && x.querySelector(tag); }, 1500, 'x').catch(function () { return null; });
+      if (ed) return ed;
+    }
+    fail('Output line ' + (i + 1) + ' column ' + col + ' did not open');
+  };
+  // type in a PACT list box and pick the entry with exactly this text (its code column counts too)
+  var pickIn = async function (ed, text, what, firstCol) {
+    ed.focus(); setVal(ed, text); ed.dispatchEvent(new KeyboardEvent('keyup', { key: text.slice(-1), bubbles: true }));
+    var h = await until(function () {
+      return sugs().find(function (e) {
+        if (norm(e.innerText) !== norm(text)) return false;
+        // the unit list shows "Bottle | ML" (unit | its base unit): only the first column is the unit itself
+        return !firstCol || (e.closest('.suggestions__item') || e.parentElement).querySelector('.suggestions__list-name') === e;
+      });
+    }, 8000, what);
+    h.click(); await sleep(250);
+  };
+  var outText = async function (i, col, text) {
+    var ed = await openCell(i, col, 'input');
+    ed.focus(); setVal(ed, text); ed.dispatchEvent(new KeyboardEvent('keyup', { key: text.slice(-1), bubbles: true })); ed.dispatchEvent(new Event('change', { bubbles: true }));
+    keyEv(ed, 'keydown', 'Tab'); keyEv(ed, 'keyup', 'Tab'); await sleep(200);
+  };
+  var outSelect = async function (i, col, re) {
+    var se = await openCell(i, col, 'select');
+    var k = Array.prototype.findIndex.call(se.options, function (o) { return re.test(o.text); });
+    if (k < 0) fail('no choice ' + re + ' on Output line ' + (i + 1));
+    se.selectedIndex = k; se.dispatchEvent(new Event('change', { bubbles: true })); await sleep(120);
+    keyEv(se, 'keydown', 'Tab'); keyEv(se, 'keyup', 'Tab'); await sleep(200);
+  };
+  var saidSaved = null;   // PACT's "Saved as 'A004202'" banner
+  new MutationObserver(function (ms) { ms.forEach(function (m) { m.addedNodes.forEach(function (n) { var t = /Saved\s+as\s+'?([A-Z]\d{5,7})/i.exec(n.innerText || ''); if (t) saidSaved = t[1]; }); }); }).observe(document.body, { childList: true, subtree: true });
+
+  // a side form left open by a stopped run covers the page
+  var closeForms = async function () {
+    for (var t = 0; t < 4 && modals().length; t++) {
+      var m = modals().pop(), x = byText('button', /^(Close|Cancel)$/i, m) || qa('button', m).find(function (b) { return !(b.innerText || '').trim(); });
+      if (!x) break; x.click(); await sleep(400);
+    }
+  };
+  // the folder's row in the Jobs tree (folders cannot be found with the search box); null when there is no such folder
+  var folderRow = async function (folder) {
+    await closeForms();
+    await openTile('Jobs', /^Jobs$/i);
+    var rootRow = function () { return gridRows().find(function (r) { return cellText(r, 0) === 'Production Order'; }); };
+    realClick(await until(function () { return headerBtn(/^Reset$/); }, 15000, 'Reset on Jobs'));
+    await sleep(500);
+    await until(function () { return rootRow() && gridRows().length > 3; }, 20000, 'the Jobs folders');
+    var vp = qa('.slick-viewport').filter(function (e) { return !e.closest('modal-container') && e.scrollHeight > e.clientHeight; })[0], w = norm(folder);
+    var find = function () { return gridRows().find(function (r) { return norm(cellText(r, 1)) === w && !/^[A-Z]\d{5,}$/.test(cellText(r, 0)); }); };
+    if (vp) vp.scrollTop = 0;
+    for (var y = 0; ; y += 300) {
+      if (vp) { vp.scrollTop = y; await sleep(90); }
+      var r = find(); if (r) return r;
+      if (!vp || vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2 || y > 15000) return null;
+    }
+  };
+  // Add with the folder selected: PACT fills Group itself. (Typing in Group switches off PACT's own numbering and the job
+  // is saved as "004209" instead of "A004209"; 22-12 test.)
+  var addPage = async function (folder) {
+    var row = await folderRow(folder); if (!row) return false;
+    await selectRow(row, 'folder ' + folder);
+    realClick(await until(function () { return headerBtn(/^Add$/); }, 5000, 'Add on Jobs'));
+    var m = await until(function () { return modal(/Add Jobs(?!\s*Group)/); }, 10000, 'the new job form');
+    (await until(function () { return byText('button', /^Details$/, m); }, 5000, 'Details')).click();
+    await until(function () { return tabTitle('Add Jobs') && q('#Name') && q('#ccAlpha50') && q('#IsGroup'); }, 20000, 'the job page');
+    await until(function () { return norm(q('#IsGroup').value) === norm(folder); }, 8000, 'Group ' + folder);
+    await until(function () { return shownCode(); }, 8000, 'the job number');
+    return true;
+  };
+
   window.sukhnaPmrJob = async function (job) {
-    var t0 = Date.now();
+    var t0 = Date.now(), made = false;
     try {
-      if (!job || !job.bomName || !job.docName || !job.prodDate) fail('job details missing');
+      if (!job || !job.bomCode || !job.docName || !job.prodDate || !job.folder) fail('job details missing');
+      if (!(job.outputs || []).length) fail('this plan has no BOM output lines: plan it again');
+      var batches = Number(job.batches) || 1;
       for (var nm of ['Add Edit Jobs', 'Edit Jobs', 'Add Jobs']) await closeTab(nm);
-      step('Job: finding the last job of ' + job.bomName);
-      await openTile('Jobs', /^Jobs$/i);
-      var box = await until(function () { return qa('input').find(function (e) { return /Search\.\.\./.test(e.placeholder || ''); }); }, 10000, 'the Jobs search box');
-      box.focus(); setVal(box, job.bomName); key(box, 'Enter');
-      // the funnel button right of the search box applies the filter
-      var bb = box.getBoundingClientRect();
-      var fun = qa('button, span, i, svg, a').filter(function (e) { var r = e.getBoundingClientRect(); return r.left >= bb.right - 2 && r.left < bb.right + 60 && Math.abs((r.top + r.bottom) / 2 - (bb.top + bb.bottom) / 2) < 14; })[0];
-      if (!fun) fail('the Jobs search funnel was not found');
-      (fun.closest('button,a') || fun).dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      var want = norm(job.bomName);
-      var strip = function (s) { return norm(s).replace(/^created by ai - /, '').replace(/^test /, ''); };
-      var row = await until(function () {
-        return gridRows().find(function (r) { var n = strip(cellText(r, 1)); return /^[A-Z]\d{5,}$/.test(cellText(r, 0)) && n.indexOf(want + ' ') === 0; });
-      }, 15000, 'a job of ' + job.bomName + ' in the Jobs list (make one by hand once)');
-      var template = cellText(row, 0);
-      realClick(row.querySelector('.slick-cell.l1') || row.querySelector('.slick-cell'));
-      await until(function () { return /\bactive\b/.test(row.className); }, 3000, 'job ' + template + ' to be selected');
-      step('Job: copying ' + template);
-      realClick(await until(function () { return headerBtn(/^Edit$/); }, 5000, 'Edit'));
-      var det = await until(function () { return qa('button').find(function (b) { return b.innerText.trim() === 'Details'; }); }, 10000, 'the job to open');
-      det.click();
-      var clone = await until(function () { return tabTitle('Edit Jobs') && headerBtn(/^Clone$/); }, 15000, 'the job page');
-      await until(function () { return shownCode() === template; }, 10000, 'job ' + template + ' to load (opened ' + shownCode() + ')');
-      realClick(clone);
-      var jobNo = await until(function () { var c = shownCode(); return c && c !== template ? c : null; }, 15000, 'the copy');
-      // Output tab must carry this BOM (stage 1 and 2)
-      await navTab('Output');
-      await until(function () { return gridRows().some(function (r) { return norm(r.innerText).indexOf(want) >= 0; }); }, 6000, 'BOM ' + job.bomName + ' on the Output tab of ' + template);
-      await navTab('General');
-      var name = q('#Name'), alias = q('#AliasName'), size = q('#ccAlpha50'), pd = q('#ccAlpha49'), link = q('#CCNID35');
+      // resume: a run cut off just after Save may have made this job already - use it, do not make a second one
+      if (job.reuse) {
+        step('Job: checking whether ' + job.docName + ' is already in PACT');
+        var old = await findByName(job.docName);
+        if (old) return { ok: true, jobNo: old, reused: true, ms: Date.now() - t0 };
+      }
+      step('Job: new job for ' + job.bomName);
+      if (!(await addPage(job.folder))) {
+        await closeTab('Add Jobs'); await makeFolder(job.folder, job.prodDate); made = true;
+        if (!(await addPage(job.folder))) fail('folder ' + job.folder + ' is not in PACT\'s Group list');
+      }
+      var name = q('#Name'), alias = q('#AliasName'), size = q('#ccAlpha50'), pd = q('#ccAlpha49');
       if (!name || !size || !pd) fail('job fields not found');
       setVal(name, job.docName); name.dispatchEvent(new Event('change', { bubbles: true }));
       if (alias) { setVal(alias, job.docName); alias.dispatchEvent(new Event('change', { bubbles: true })); }
-      setVal(size, String(job.batches || 1)); size.dispatchEvent(new Event('change', { bubbles: true }));
+      setVal(size, String(batches)); size.dispatchEvent(new Event('change', { bubbles: true })); size.dispatchEvent(new Event('blur'));
       setDate(pd, job.prodDate);
-      if (link) { setVal(link, ''); link.dispatchEvent(new Event('change', { bubbles: true })); link.dispatchEvent(new Event('blur')); }
-      await sleep(200);
-      step('Job: saving ' + jobNo);
+      await navTab('Output'); await sleep(300);
+      // PACT web keeps only whole numbers in Output Size (0.6 becomes 1, even typed by hand; Job Size keeps 0.6). Give it the
+      // next whole number; the PMR lines are set from the plan, so their quantities stay exact.
+      var outSize = Math.ceil(batches - 1e-9);
+      var outs = job.outputs.slice().sort(function (x, y) { return y.stage - x.stage; });   // Stage 2 first, as staff do
+      for (var i = 0; i < outs.length; i++) {
+        var o = outs[i];
+        step('Job: Output Stage ' + o.stage + ' ' + o.name);
+        await pickIn(await openCell(i, 1, 'input'), job.bomCode, 'BOM ' + job.bomCode);
+        await pickIn(await openCell(i, 2, 'input'), 'Stage ' + o.stage, 'Stage ' + o.stage);
+        await pickIn(await openCell(i, 3, 'input'), o.code, 'product ' + o.code);
+        await outText(i, 4, String(outSize));
+        await pickIn(await openCell(i, 6, 'input'), o.uom, 'unit ' + o.uom, true);
+        await outSelect(i, 5, /^BOM$/);
+        await outText(i, 7, 'AI');
+        await outSelect(i, 8, /In.?Progress/i);
+      }
+      outs.forEach(function (o, k) {
+        var tx = [1, 2, 3, 4, 5, 6].map(function (c) { var x = outCell(k, c); return x ? (x.innerText || '').trim() : ''; });
+        if (!tx[0] || norm(tx[1]) !== 'stage ' + o.stage || !tx[2] || Math.abs(numOf(tx[3]) - outSize) > 0.001 || tx[4] !== 'BOM' || norm(tx[5]) !== norm(o.uom)) fail('Output line ' + (k + 1) + ' shows ' + tx.join(' / '));
+      });
+      if (norm(q('#Name').value) !== norm(job.docName) || norm(q('#IsGroup').value) !== norm(job.folder) || Math.abs(numOf(q('#ccAlpha50').value) - batches) > 0.001) fail('the job page does not show what was typed');
+      if (!shownCode()) fail('PACT shows no proper job number (A00....)');
+      if (job.dryRun) { await closeTab('Add Jobs'); return { ok: true, dryRun: true, madeFolder: made, ms: Date.now() - t0 }; }
+      step('Job: saving');
+      saidSaved = null;
       realClick(headerBtn(/^Save$/));
-      await until(function () { var c = shownCode(); return (c && c !== jobNo) || errBox(); }, 20000, 'PACT to save the job');
+      await until(function () { return saidSaved || errBox() || (toast() && /required|mandatory|exist/i.test(toast())); }, 25000, 'PACT to save the job');
       if (errBox()) fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250));
-      await closeTab('Add Edit Jobs');
-      return { ok: true, jobNo: jobNo, template: template, ms: Date.now() - t0 };
+      if (!saidSaved) fail('PACT says: ' + toast().slice(0, 250));
+      var jobNo = saidSaved;   // the number PACT really gave (staff make jobs at the same time)
+      await closeTab('Add Jobs');
+      return { ok: true, jobNo: jobNo, folder: job.folder, madeFolder: made, ms: Date.now() - t0 };
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
     }
+  };
+
+  // PACT's search boxes filter only when the funnel button beside them is pressed (Enter does nothing)
+  var pressFunnel = function (box, root) {
+    var bb = box.getBoundingClientRect();
+    var fun = qa('button, span, i, svg, a', root).filter(function (e) { var r = e.getBoundingClientRect(); return r.left >= bb.right - 2 && r.left < bb.right + 60 && Math.abs((r.top + r.bottom) / 2 - (bb.top + bb.bottom) / 2) < 14; })[0];
+    if (!fun) return false;
+    (fun.closest('button,a') || fun).dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    return true;
+  };
+
+  // ---------- Jobs list ----------
+  var jobSearch = async function (text, ok, what, ms) {
+    await openTile('Jobs', /^Jobs$/i);
+    var box = await until(function () { return qa('input').find(function (e) { return /Search\.\.\./.test(e.placeholder || ''); }); }, 10000, 'the Jobs search box');
+    box.focus(); setVal(box, text); key(box, 'Enter');
+    if (!pressFunnel(box)) fail('the Jobs search funnel was not found');
+    return until(function () { return gridRows().find(ok); }, ms || 15000, what);
+  };
+  // newest job with exactly this name, or '' ; the list is filtered on the server, so wait for it to settle
+  var findByName = async function (name) {
+    var w = norm(name);
+    try {
+      var r = await jobSearch(name, function (x) { return /^[A-Z]\d{5,}$/.test(cellText(x, 0)) && norm(cellText(x, 1)) === w; }, 'x', 6000);
+      return cellText(r, 0);
+    } catch (e) { if (/waiting for x$/.test(String(e.message))) return ''; throw e; }
+  };
+  var selectRow = async function (row, what) {
+    realClick(row.querySelector('.slick-cell.l1') || row.querySelector('.slick-cell'));
+    await until(function () { return /\bactive\b/.test(row.className) || row.querySelector('.active'); }, 3000, what + ' to be selected');
+  };
+  var makeFolder = async function (folder, prodDate, dry) {
+    step('Folder: making ' + folder);
+    var vp = qa('.slick-viewport').filter(function (e) { return !e.closest('modal-container') && e.scrollHeight > e.clientHeight; })[0];
+    if (vp) { vp.scrollTop = 0; await sleep(200); }
+    var root = await until(function () { return gridRows().find(function (r) { return cellText(r, 0) === 'Production Order'; }); }, 1500, 'root').catch(function () { return null; });
+    if (!root) {
+      realClick(headerBtn(/^Reset$/));
+      root = await until(function () { return gridRows().find(function (r) { return cellText(r, 0) === 'Production Order'; }); }, 15000, 'the Production Order folder');
+    }
+    await selectRow(root, 'Production Order');
+    realClick(await until(function () { return headerBtn(/^Group$/); }, 5000, 'Group'));
+    var m = await until(function () { return modal(/Add Jobs Group/); }, 10000, 'the new folder form');
+    var shows = function () { return /Group\s*\*\s*Production Order/i.test(m.innerText || '') || qa('input', m).some(function (e) { return norm(e.value) === 'production order'; }); };
+    await until(shows, 8000, 'the new folder to be under Production Order');
+    var nm = q('#Name', m), pd = q('#ccAlpha49', m);
+    if (!nm || !pd) fail('folder fields not found');
+    setVal(nm, folder); nm.dispatchEvent(new Event('change', { bubbles: true }));
+    setDate(pd, prodDate); await sleep(250);
+    if (nm.value !== folder || !pd.value) fail('the new folder form does not show what was typed');
+    if (dry) { qa('button', m).find(function (b) { return !(b.innerText || '').trim(); }).click(); return; }
+    byText('button', /^Save$/, m).click();
+    await until(function () { return !nm.isConnected || nm.value === '' || errBox(); }, 15000, 'PACT to save the folder');
+    if (errBox()) fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250));
+    var x = modal(/Add Jobs Group/) && qa('button', modal(/Add Jobs Group/)).find(function (b) { return !(b.innerText || '').trim(); });
+    if (x) x.click();
+    await until(function () { return !modal(/Add Jobs Group/); }, 5000, 'the folder form to close');
   };
 
   // ---------- PMR ----------
@@ -179,8 +327,96 @@
     var rows = gridRows().map(function (r) { return { n: cellText(r, 0), code: cellText(r, 3), ref: cellText(r, 14), jq: cellText(r, 15), el: r }; });
     return rows.filter(function (r) { return r.code || r.ref || r.jq; });
   };
+  // every product line, not only the rows in view
+  var countLines = async function () {
+    var vp = qa('.slick-viewport').find(function (e) { return !e.closest('modal-container'); }), seen = {};
+    if (!vp) return 0;
+    for (var y = 0; ; y += Math.max(60, vp.clientHeight - 40)) {
+      vp.scrollTop = y; await sleep(60);
+      gridRows().forEach(function (r) { if (cellText(r, 3)) seen[cellText(r, 0)] = 1; });
+      if (vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2 || !gridRows().some(function (r) { return cellText(r, 3); })) break;
+    }
+    return Object.keys(seen).length;
+  };
+  var numOf = function (t) { return parseFloat(String(t || '').replace(/,/g, '')) || 0; };
+  var pmrView = function () { return qa('.slick-viewport').find(function (e) { return !e.closest('modal-container'); }); };
+  // scroll until line n is drawn, and give its row
+  var rowNo = async function (n) {
+    var find = function () { return gridRows().find(function (r) { return cellText(r, 0) === String(n); }); };
+    var r = find(), vp = pmrView();
+    if (!r && vp) { var h = (gridRows()[0] || {}).offsetHeight || 26; vp.scrollTop = Math.max(0, (n - 3) * h); r = await until(find, 3000, 'line ' + n); }
+    return r;
+  };
+  var readLines = async function () {
+    var vp = pmrView(), out = {};
+    for (var y = 0; ; y += Math.max(60, vp.clientHeight - 60)) {
+      vp.scrollTop = y; await sleep(80);
+      var some = false;
+      gridRows().forEach(function (r) { if (cellText(r, 3)) { some = true; out[cellText(r, 0)] = { n: +cellText(r, 0), code: cellText(r, 3), qty: numOf(cellText(r, 6)) }; } });
+      if (!some || vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2) break;
+    }
+    vp.scrollTop = 0; await sleep(80);
+    return Object.keys(out).map(function (k) { return out[k]; }).sort(function (a, b) { return a.n - b.n; });
+  };
+  var typeQty = async function (n, qty) {
+    var r = await rowNo(n), cell = r.querySelector('.slick-cell.l6');
+    realClick(cell);
+    var ed = await until(function () { var x = r.isConnected ? r : gridRows().find(function (g) { return cellText(g, 0) === String(n); }); var c = x && x.querySelector('.slick-cell.l6'); return c && c.querySelector('input'); }, 2500, 'line ' + n + ' Qty to open');
+    ed.focus(); try { ed.select(); } catch (e) { /* */ }
+    var v = String(+qty.toFixed(3));
+    keyEv(ed, 'keydown', v.slice(-1));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(ed, v);
+    ed.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: v }));
+    keyEv(ed, 'keyup', v.slice(-1)); ed.dispatchEvent(new Event('change', { bubbles: true }));
+    keyEv(ed, 'keydown', 'Tab'); keyEv(ed, 'keyup', 'Tab');
+    await until(function () { var x = gridRows().find(function (g) { return cellText(g, 0) === String(n); }); return x && Math.abs(numOf(cellText(x, 6)) - qty) < 0.02; }, 2500, 'line ' + n + ' to take ' + v);
+  };
+  // PACT web's Link loads material for the job's Output size (or what is left of it after an issue), while a PMR is for
+  // one batch: on 22-12 each PMR of a 2-batch job came out double. Bring every line to this batch with one common
+  // factor taken from the plan (BOM quantity x batch); checkPlan then compares each material and stops if one is off.
+  var planSum = function (plan) {
+    var want = {};
+    (plan || []).forEach(function (l) { if (l.materialCode && Number(l.qty) > 0) want[l.materialCode] = (want[l.materialCode] || 0) + Number(l.qty); });
+    return want;
+  };
+  var scaleToBatch = async function (plan) {
+    var before = await readLines(), have = {}, want = planSum(plan), rs = [];
+    if (!before.length) fail('no PMR lines');
+    if (!Object.keys(want).length) fail('this plan has no materials: plan it again');
+    before.forEach(function (l) { have[l.code] = (have[l.code] || 0) + l.qty; });
+    Object.keys(want).forEach(function (c) { if (have[c] > 0) rs.push(want[c] / have[c]); });
+    if (!rs.length) fail('PACT gives no quantity for this job (its material is already issued). Not posted');
+    var ratio = rs.sort(function (x, y) { return x - y; })[Math.floor(rs.length / 2)];
+    if (Math.abs(ratio - 1) < 1e-3) return { ratio: 1, lines: before.length };
+    for (var i = 0; i < before.length; i++) {
+      if (!before[i].qty) continue;
+      step('PMR: batch quantity, line ' + (i + 1) + ' of ' + before.length);
+      await typeQty(before[i].n, before[i].qty * ratio);
+    }
+    if (document.activeElement) keyEv(document.activeElement, 'keydown', 'Escape');
+    await sleep(200);
+    var after = await readLines();
+    if (after.length !== before.length) fail('the PMR has ' + after.length + ' lines instead of ' + before.length);
+    return { ratio: +ratio.toFixed(4), lines: after.length };
+  };
+  // Last check before Post: every material against the plan (BOM quantity x batch). Catches what scaling cannot see:
+  // once the store has issued part of a job, PACT's Link offers only the balance, which is not one batch.
+  var checkPlan = async function (plan) {
+    var have = {}, want = planSum(plan), bad = [];
+    (await readLines()).forEach(function (l) {
+      if (!l.qty) bad.push(l.code + ' is 0');
+      have[l.code] = (have[l.code] || 0) + l.qty;
+    });
+    Object.keys(want).forEach(function (c) {
+      if (/^B(OM)?\d+$/.test(c)) return;   // the pack job's own product is listed by BOM code in the plan
+      if (have[c] == null) bad.push(c + ' is missing in PACT');
+      else if (Math.abs(have[c] - want[c]) > Math.max(0.05, want[c] * 0.005)) bad.push(c + ' is ' + (+have[c].toFixed(2)) + ' in PACT, plan ' + (+want[c].toFixed(2)));
+    });
+    Object.keys(have).forEach(function (c) { if (want[c] == null) bad.push(c + ' is not in the plan'); });
+    if (bad.length) fail('quantities do not match the plan: ' + bad.slice(0, 4).join('; ') + (bad.length > 4 ? '; +' + (bad.length - 4) + ' more' : '') + '. Not posted. Either material of this job is already issued, or the BOM changed: press Sync from PACT and plan again');
+  };
   window.sukhnaPmrPost = async function (p) {
-    var t0 = Date.now();
+    var t0 = Date.now(), sent = false;
     try {
       if (!p || !p.jobNo || !p.batchNo) fail('PMR details missing');
       step('PMR ' + p.docName + ' batch ' + p.batchNo + ': opening');
@@ -201,10 +437,10 @@
       var link = await until(findPl, 10000, 'Pending List');
       link.click();
       var sm = await until(function () { return modal(/^\s*Search/); }, 15000, 'the job search');
-      var row = await until(function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); }, 6000, 'job ' + p.jobNo).catch(function () { return null; });
+      var row = await until(function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); }, 1500, 'job ' + p.jobNo).catch(function () { return null; });
       if (!row) {
         var sb = qa('input', sm).find(function (e) { return /Search/.test(e.placeholder || ''); });
-        if (sb) { sb.focus(); setVal(sb, p.jobNo); key(sb, 'Enter'); }
+        if (sb) { sb.focus(); setVal(sb, p.jobNo); key(sb, 'Enter'); pressFunnel(sb, sm); }
         row = await until(function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); }, 10000, 'job ' + p.jobNo + ' in Link search');
       }
       var cb = row.querySelector('input[type=checkbox]');
@@ -261,21 +497,26 @@
       if (norm(q('#dcCCNID34').value) !== norm('Batch ' + p.batchNo)) fail('Batch Allocation shows "' + q('#dcCCNID34').value + '"');
       var jobBox = q('#dcCCNID11');
       if (jobBox && p.docName && norm(jobBox.value).indexOf(norm(p.docName).slice(0, 25)) < 0) fail('PMR is on job "' + jobBox.value + '"');
+      var scaled = await scaleToBatch(p.lines);
+      await checkPlan(p.lines);
       // no half lines (a line without a product stops Post)
       var strays = (await tailRows()).filter(function (r) { return !r.code; });
       if (vp0) vp0.scrollTop = 0;
       if (strays.length) fail('a line without a product is in the PMR (row ' + strays[0].n + ') ' + JSON.stringify(probe));
       var pmrNo = vno.value, pre = ((q('select', vno.parentElement.parentElement) || {}).value || '26-27/');
       probe.afterSize = (await tailRows()).filter(function (r) { return !r.code; }).map(function (r) { return r.n; }).join(',');
-      if (p.dryRun) return { ok: true, dryRun: true, probe: probe, pmrNo: 'PMR-' + pre + pmrNo, ms: Date.now() - t0 };
+      if (p.dryRun) return { ok: true, dryRun: true, scaled: scaled, probe: probe, pmrNo: 'PMR-' + pre + pmrNo, ms: Date.now() - t0 };
+      n = await countLines(); if (vp0) vp0.scrollTop = 0;
+      if (p.beforePost) await p.beforePost('PMR-' + pre + pmrNo);   // recorded first, so a cut-off run is never posted twice blindly
       step('PMR: posting ' + pmrNo);
+      sent = true;
       realClick(headerBtn(/^Post$/));
       await until(function () { var v = q('#TxtVoucherNo'); return (v && v.value && v.value !== pmrNo) || errBox() || /not selected|required|error/i.test(toast()); }, 30000, 'PACT to post');
-      if (errBox()) fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250));
-      if (/not selected|required|error/i.test(toast())) fail('PACT says: ' + toast().slice(0, 250));
-      return { ok: true, pmrNo: 'PMR-' + pre + pmrNo, lines: n, ms: Date.now() - t0 };
+      if (errBox()) { sent = false; fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250)); }
+      if (/not selected|required|error/i.test(toast())) { sent = false; fail('PACT says: ' + toast().slice(0, 250)); }
+      return { ok: true, pmrNo: 'PMR-' + pre + pmrNo, lines: n, scaled: scaled, ms: Date.now() - t0 };
     } catch (e) {
-      return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
+      return { ok: false, error: String((e && e.message) || e), unsure: sent, ms: Date.now() - t0 };
     }
   };
 })();
