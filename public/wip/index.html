@@ -1895,6 +1895,8 @@
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         var list = (d && d.devices) || [], cur = fgDevice();
+        // chosen first: the screen this browser prints on (Devices > Print here), else the first screen that is online
+        var pick = (cur && list.filter(function(v){ return v.id === cur.id; })[0]) || list.filter(function(v){ return v.online; })[0] || list[0] || null;
         var el = document.getElementById('fgPrSet'); if (el) el.remove();
         el = document.createElement('div'); el.id = 'fgPrSet';
         var whole = Math.max(1, Math.min(500, Math.round(x.qty) || 1));
@@ -1909,7 +1911,7 @@
               + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div></div>'
             : '')
           + '<label for="rc-dev">Print on</label><select id="rc-dev" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
-          + (list.length ? list.map(function(v){ return '<option value="' + esc(v.id) + '"' + (cur && cur.id === v.id ? ' selected' : '') + '>' + esc(v.name) + (v.online ? '' : ' (offline)') + '</option>'; }).join('')
+          + (list.length ? list.map(function(v){ return '<option value="' + esc(v.id) + '"' + (pick && pick.id === v.id ? ' selected' : '') + '>' + esc(v.name) + (v.online ? '' : ' (offline)') + '</option>'; }).join('')
               : '<option value="">No screen is paired</option>') + '</select>'
           + '<div id="rc-err" style="color:#b91c1c;margin-top:8px"></div>'
           + '<div style="margin-top:12px"><button type="button" class="btn prim" id="rc-go">Print</button> '
