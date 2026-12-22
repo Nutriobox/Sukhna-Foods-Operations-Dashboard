@@ -8,6 +8,7 @@ TVS slip printer (TSPL stickers go to the TSC). One slip per challan, never agai
 
 Built OFF: only screens named in direct-printers.json "_route"."slip_devices" get slips, so nothing changes for
 a screen until the owner names it. WIP is not touched (FG queue only). PACT is not touched.
+Installed by the update after ad52fa0 (the box needs robot_admin.py with fg_slip.py in FILES first).
 """
 import json
 import re
