@@ -10,7 +10,7 @@ batch, item code and quantity. The FG page puts a request file in the private bu
   4. "stickers": prints PACT's own sticker on the screen the person chose (count, type and size from the request),
      "slip": hands the values to the site, which queues the receipt slip on that screen.
 
-It never types into the receipt, never saves and never posts. The request file gets the result
+It never types into the receipt, never saves and never posts (installed by the update after fc93d28). The request file gets the result
 (status done / failed + note), which the FG page shows.
 """
 import json
