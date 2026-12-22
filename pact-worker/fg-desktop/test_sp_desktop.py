@@ -1487,9 +1487,9 @@ class FillRules(unittest.TestCase):
         self.assertFalse(S.lot_row_blank("22/10/2026"))
 
     def test_save_add_by_place(self):   # 22 Dec 13:44, Moong Dal Halwa's lot window (Add Batch open)
-        lines = [{"text": "Batch Number *", "x": 18, "y": 51, "w": 60, "h": 9}, {"text": "Manufactury Date *", "x": 803, "y": 51, "w": 76, "h": 9},
-                 {"text": "Expiry Date *", "x": 18, "y": 81, "w": 50, "h": 9}, {"text": "Expiry Date", "x": 217, "y": 173, "w": 42, "h": 9}]
-        self.assertEqual(S.save_add_by_place(lines), (796.0, 127.0))
+        lines = [{"text": "Batch Number *", "x": 126, "y": 388, "w": 88, "h": 13}, {"text": "Manufactury Date *", "x": 1274.5, "y": 388, "w": 110, "h": 13},
+                 {"text": "Expiry Date *", "x": 126, "y": 421, "w": 72, "h": 13}, {"text": "Expiry Date", "x": 400, "y": 566, "w": 62, "h": 13}]
+        self.assertEqual(S.save_add_by_place(lines), (1264.5, 483.0))   # screen px of the 13:53 run
         self.assertIsNone(S.save_add_by_place(lines[:2]))
 
     def test_warehouse(self):

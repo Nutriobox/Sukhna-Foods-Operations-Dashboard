@@ -2867,7 +2867,8 @@ STAFF_WAY = True
 # Seen by hand on dev-2 the same evening (draft 4590, closed unsaved). Before this the robot closed the lot window
 # unsaved, so Post ended in "Batch Number not defined at row 1".
 STAFF_22DEC = True
-LOT_ROW_DY = 17   # lot window grid: row 1's middle is this far under the header words (PACT at 100 %)
+LOT_ROW_DY = 25   # lot window grid: row 1's middle is this far (screen px) under the middle of the header words. The
+                  # robot's uploaded pictures are shrunk (lot window 2340 px -> 1600): 17 px there = 25 px on the screen
 
 
 def lot_text_is(text, lot):
@@ -2932,6 +2933,40 @@ def lot_grid(dlg, FD):
     return st, num[0], man[0], qh["y"] + qh["h"] / 2.0 + LOT_ROW_DY
 
 
+def highlighted_row_text(D, box, log):
+    """The open list's highlighted row. PACT draws it white on blue and the screen reader skips it (22 Dec 13:44: the
+    lot WAS highlighted, the read missed it). The blue band is cut out, its colours turned over, and read alone."""
+    try:
+        import asyncio
+        from PIL import Image, ImageGrab, ImageOps
+        img = ImageGrab.grab(bbox=tuple(int(v) for v in box), all_screens=True).convert("RGB")
+        W, H = img.size
+        px = img.load()
+        blue = lambda c: c[2] > 170 and c[0] < 90 and c[2] - c[0] > 90
+        rows = [y for y in range(H) if sum(1 for x in range(0, W, 3) if blue(px[x, y])) > (W / 3.0) * 0.2]
+        best, run = [], []
+        for y in rows:
+            run = run + [y] if run and y == run[-1] + 1 else [y]
+            if len(run) > len(best):
+                best = run
+        if len(best) < 8:
+            return ""
+        band = ImageOps.invert(img.crop((0, best[0], W, best[-1] + 1)))
+        canvas = Image.new("RGB", (W + 40, band.height + 40), (255, 255, 255))
+        canvas.paste(band, (20, 20))
+        out = []
+        for sc in (3, 4):
+            big = canvas.resize((canvas.width * sc, canvas.height * sc), Image.LANCZOS)
+
+            async def run_ocr():
+                return await D._ocr_engine().recognize_async(D._to_bitmap(big))
+            out += [ln.text for ln in asyncio.run(run_ocr()).lines]
+        return " | ".join(out)
+    except Exception as e:
+        log("highlighted row not read (%r)" % (e,))
+        return ""
+
+
 def lot_list_try(w, dlg, FD, D, lot, out_dir, log, tag=""):
     """Row 1's Batch Number list opened and the lot typed into it (the list jumps to a lot it has). Nothing is
     chosen yet. -> (window read, row 1's y, lot seen in the open list, the list as read)."""
@@ -2947,8 +2982,10 @@ def lot_list_try(w, dlg, FD, D, lot, out_dir, log, tag=""):
         except Exception as e:
             log("lot list read failed at zoom %s (%r)" % (sc, e))
     D.shot(os.path.join(out_dir, "3e2-lot-list-typed%s.jpg" % tag), W)
-    seen = any(lot_text_is(t, lot) for t in shown)
-    log("lot window: %s. typed in row 1's list; the open list reads %s: %s" % (lot, shown[:40], "lot IN the list" if seen else "lot NOT in the list"))
+    hi = highlighted_row_text(D, (R.left, ry + 9, man["x"] + 60, min(ry + 340, W.bottom - 2)), log)
+    seen = any(lot_text_is(t, lot) for t in shown) or any(lot_text_is(t, lot) for t in hi.split("|"))
+    log("lot window: %s. typed in row 1's list; highlighted row reads %r; the rest of the open list reads %s: %s"
+        % (lot, hi, shown[-14:], "lot IN the list" if seen else "lot NOT in the list"))
     return st, ry, seen, shown
 
 
@@ -3032,8 +3069,9 @@ def lot_new_fill(w, dlg, FD, D, lot, mfg, exp, out_dir, log):
 
 def save_add_by_place(lines):
     """Pure, tested. The lot window with Add Batch open -> where the Save & Add icon is, from the two date labels:
-    25 px under the middle of the Expiry Date box, 7 px left of the "Manufactury Date" label (seen on every picture
-    of this window: box middle y 98 -> icon 123; label x 803 -> icon 796). None when a label is missing."""
+    37 px under the middle of the Expiry Date box (the box middle is 12 px under its label, as FG's date step clicks
+    it), 10 px left of the "Manufactury Date" label. Screen px (the uploaded pictures are shrunk by 1.46: 25 and 7 px
+    there). None when a label is missing."""
     m = [l for l in lines or () if re.match(r"^\s*Manufactury\s*Date", str(l.get("text") or ""), re.I)]
     e = [l for l in lines or () if re.match(r"^\s*Expiry\s*Date\s*\*?\s*$", str(l.get("text") or ""), re.I)]
     if len(m) != 1:
@@ -3041,7 +3079,7 @@ def save_add_by_place(lines):
     e = sorted((l for l in e if l["y"] > m[0]["y"] and l["x"] < m[0]["x"]), key=lambda l: l["y"])   # the box label is the
     if not e:                                                                                        # top one (the grid
         return None                                                                                  # header says it too)
-    return (m[0]["x"] - 7.0, e[0]["y"] + e[0]["h"] + 12.0 + 25.0)
+    return (m[0]["x"] - 10.0, e[0]["y"] + e[0]["h"] + 12.0 + 37.0)
 
 
 def lot_new_save_add(w, dlg, FD, D, lot, mfg, exp, at, out_dir, log):
