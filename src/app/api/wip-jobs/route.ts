@@ -96,10 +96,21 @@ type Punched = { qty: number; docs: number; entries: RfpEntry[] };
 async function punchedByJobBatch(table = "pact_wip_receipts?select=job_name,batch_no,qty,docs,entries&stage=eq.Stage%201"): Promise<Map<string, Punched>> {
   const out = new Map<string, Punched>();
   try {
-    const r = await sb(table);
-    if (r.ok) {
-      type Row = { job_name: string; batch_no: number; qty: number; docs: number; entries: RfpEntry[] | null };
-      for (const p of (await r.json()) as Row[]) {
+    // Supabase returns at most 1000 rows per request; the receipts tables hold more (1175 on 2026-12-22, when the
+    // newest receipts were cut off and the FG page showed "WIP not done"). Read every page, in a fixed order.
+    type Row = { job_name: string; batch_no: number; qty: number; docs: number; entries: RfpEntry[] | null };
+    const rows: Row[] = [];
+    let ok = false;
+    for (let off = 0; off < 50000; off += 1000) {
+      const r = await sb(`${table}&order=job_name,batch_no,product_code&limit=1000&offset=${off}`);
+      if (!r.ok) break;
+      ok = true;
+      const page = (await r.json()) as Row[];
+      rows.push(...page);
+      if (page.length < 1000) break;
+    }
+    if (ok) {
+      for (const p of rows) {
         const k = `${p.job_name.trim().toUpperCase()}|${p.batch_no}`;
         const e = out.get(k) || { qty: 0, docs: 0, entries: [] };
         e.qty += Number(p.qty) || 0;
