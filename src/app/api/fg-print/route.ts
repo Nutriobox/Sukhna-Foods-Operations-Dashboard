@@ -15,6 +15,11 @@
  *   POST { action:"reprint", entry_id }           -> posted challan back to print "pending" (never posts again)
  *   POST { action:"reprint_slip", entry_id, device_id? } -> the receipt slip again, on a screen's slip printer (the screen
  *                                                    named, else the challan's own); stickers are not printed
+ *   POST { action:"reprint_receipt", what:"stickers"|"slip", doc, job_name, batch, device_id, count?, layout?, small? }
+ *                                                 -> a receipt entered by hand in PACT (no challan): a request file for the FG
+ *                                                    robot, which opens the posted receipt by number and prints (never posts)
+ *   GET  ?receipt_print=<id>                      -> that request's status (pending | read | done | failed) and note
+ *   POST { action:"receipt_slip", id }            -> (robot) the slip of a receipt it has read, queued on the request's screen
  *   POST { action:"stickers", entry_id, stickers } -> change the sticker count before it is printed
  *   POST { action:"settings", settings }          -> save printer names / IPs, offsets, net weights, QR text
  *   POST { action:"result", entry_id, ok, error }  (header x-print-agent-key) -> printed | failed, from the print program
@@ -23,7 +28,7 @@
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
-import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip } from "@/lib/fg-print";
+import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip, type Values } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 export const dynamic = "force-dynamic";
@@ -59,6 +64,36 @@ async function takeLease(pc: string): Promise<{ mine: boolean; active: string | 
 
 async function loadSettings(): Promise<PrintSettings> {
   return cleanSettings(await storageJson(SETTINGS_PATH)).settings;
+}
+
+/** Owner 2026-12-22 ("Give Reprint option in all item"): reprint requests for receipts entered by hand in PACT.
+ *  One small file per request; the FG robot (fg_receipt_print.py) runs it and writes the result back. */
+const RECEIPT_DIR = "_robot/fg/receipt-prints";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RECEIPT_LAYOUTS = ["AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small"];
+type ReceiptReq = {
+  id: string; status: string; what: string; doc: string; code: string; product_name: string; qty: number; job_name: string; batch: number;
+  batch_alloc: string; date: string; device_id: string; device_name: string; count?: number; layout?: string; small?: boolean; at: string;
+  note?: string; slip_sent?: boolean;
+  values?: { doc?: string; product?: string; uom?: string; batch_no?: string; qty?: string; batch_alloc?: string; date?: string };
+};
+async function putJson(path: string, doc: unknown): Promise<boolean> {
+  const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, {
+    method: "POST", headers: sh({ "content-type": "application/json", "x-upsert": "true" }), body: JSON.stringify(doc),
+  });
+  return r.ok;
+}
+const docKey = (d: unknown) => String(d || "").trim().toUpperCase().replace(/^FGRN-/, "");
+async function queueSlip(device: string, ref: string, values: Values, note: string, stamp: string): Promise<boolean> {
+  const bytes = slipEscPos(slipLines(values));
+  const path = `_print/jobs/${device}/${ref.replace(/[^A-Za-z0-9_-]/g, "")}-slip-${stamp.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
+  const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, {
+    method: "POST", headers: sh({ "content-type": "application/octet-stream", "x-upsert": "true" }), body: Buffer.from(bytes),
+  });
+  if (!up.ok) return false;
+  const r = await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ device_id: device, kind: "fg", ref: `${ref}-SLIP`, entry_id: null, size: "big", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note }) });
+  return r.ok;
 }
 type Sticker = { ok?: boolean; pages?: number; error?: string } | null;
 async function robotReport(ref: string): Promise<{ slip: RobotSlip; sticker: Sticker }> {
@@ -96,6 +131,14 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   try {
     if (sp.get("settings")) return json({ ok: true, settings: await loadSettings() });
+
+    const rp = sp.get("receipt_print");
+    if (rp !== null) {
+      if (!UUID_RE.test(rp)) return json({ ok: false, error: "bad_input" }, 400);
+      const d = (await storageJson(`${RECEIPT_DIR}/${rp.toLowerCase()}.json`)) as ReceiptReq | null;
+      if (!d) return json({ ok: false, error: "not_found" }, 404);
+      return json({ ok: true, id: d.id, status: d.status, note: d.note || null, what: d.what, doc: d.doc, device: d.device_name });
+    }
 
     if (sp.get("agent") === "jobs") {
       if (!agentOk(req)) return agentDeny();
@@ -210,7 +253,8 @@ type ScreenReq = { id: number; ref: string; device_id: string; status: string; n
 
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
-  let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown };
+  let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown;
+    what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -225,6 +269,61 @@ export async function POST(req: Request) {
       });
       return json({ ok: r.ok, settings });
     }
+    // A receipt entered by hand in PACT (no challan here): the item and quantity are taken from PACT's own FG report,
+    // never from the page, and the FG robot checks them again on the receipt before it prints. Never posts.
+    if (body?.action === "reprint_receipt") {
+      const what = body.what === "slip" ? "slip" : body.what === "stickers" ? "stickers" : "";
+      const jobName = typeof body.job_name === "string" ? body.job_name.trim().slice(0, 300) : "";
+      const batch = Number(body.batch);
+      const device = typeof body.device_id === "string" && UUID_RE.test(body.device_id) ? body.device_id.toLowerCase() : "";
+      if (!what || !jobName || !Number.isInteger(batch) || batch < 1 || !/^(FGRN-)?\d{2}-\d{2}\/\d{1,7}$/i.test(String(body.doc || "").trim())) return json({ ok: false, error: "bad_input" }, 400);
+      if (!device) return json({ ok: false, error: "no_screen" }, 409);
+      const [dev] = (await rows<{ id: string; name: string }>(`print_devices?select=id,name&id=eq.${device}`)) || [];
+      if (!dev) return json({ ok: false, error: "no_screen" }, 409);
+      const recs = (await rows<{ product_code: string; product_name: string; entries: { doc?: string; qty?: number; date?: string }[] | null }>(
+        `pact_fg_receipts?select=product_code,product_name,entries&job_name=eq.${encodeURIComponent(jobName)}&batch_no=eq.${batch}`)) || [];
+      let hit: { code: string; name: string; qty: number; date: string; doc: string } | null = null;
+      for (const r of recs) for (const e of r.entries || []) {
+        if (docKey(e.doc) === docKey(body.doc) && Number(e.qty) > 0) hit = { code: r.product_code, name: r.product_name, qty: Number(e.qty), date: String(e.date || ""), doc: String(e.doc) };
+      }
+      if (!hit) return json({ ok: false, error: "not_found" }, 404);
+      const mine = (await rows<{ ref: string }>(`${FG_QUEUE}?select=ref&status=eq.done&pact_doc=like.*${encodeURIComponent(docKey(hit.doc))}&limit=1`)) || [];
+      if (mine.length) return json({ ok: false, error: "has_challan", ref: mine[0].ref }, 409);
+      const reqDoc: ReceiptReq = {
+        id: crypto.randomUUID(), status: "pending", what, doc: hit.doc, code: hit.code, product_name: hit.name, qty: hit.qty,
+        job_name: jobName, batch, batch_alloc: `Batch ${batch}`, date: hit.date, device_id: device, device_name: dev.name, at: now,
+      };
+      if (what === "stickers") {
+        const count = Number(body.count);
+        const layout = typeof body.layout === "string" && RECEIPT_LAYOUTS.includes(body.layout) ? body.layout : "FG Label";
+        if (!Number.isInteger(count) || count < 1 || count > 500) return json({ ok: false, error: "bad_count" }, 400);
+        Object.assign(reqDoc, { count, layout, small: body.small === true });
+      }
+      const ok = await putJson(`${RECEIPT_DIR}/${reqDoc.id}.json`, reqDoc);
+      return json({ ok, id: reqDoc.id, device: dev.name, qty: hit.qty });
+    }
+
+    // From the FG robot, after it has read the receipt: the slip is built here (one slip format) and queued once.
+    if (body?.action === "receipt_slip") {
+      const id = typeof body.id === "string" && UUID_RE.test(body.id) ? body.id.toLowerCase() : "";
+      if (!id) return json({ ok: false, error: "bad_input" }, 400);
+      const path = `${RECEIPT_DIR}/${id}.json`;
+      const d = (await storageJson(path)) as ReceiptReq | null;
+      if (!d || d.what !== "slip" || d.status !== "read" || !d.values || !d.values.product) return json({ ok: false, error: "not_ready" }, 409);
+      if (d.slip_sent) return json({ ok: true, unchanged: true, device: d.device_name });
+      const v = d.values;
+      const dm = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d.date || ""));
+      const q = Number(String(v.qty || "").replace(/,/g, ""));
+      const values: Values = {
+        fgrn: d.doc.toUpperCase().startsWith("FGRN-") ? d.doc : `FGRN-${d.doc}`, product: String(v.product), batch_alloc: d.batch_alloc,
+        batch_no: String(v.batch_no || ""), qty: Number.isFinite(q) ? q.toFixed(3) : String(v.qty || ""), uom: String(v.uom || ""),
+        date_time: dm ? `${dm[3]}/${dm[2]}/${dm[1]}` : "", mfg: "", exp: "", mfg_iso: "", exp_iso: "", net_weight: "", qr: "",
+      };
+      if (!(await putJson(path, { ...d, slip_sent: true }))) return json({ ok: false, error: "unavailable" });
+      const ok = await queueSlip(d.device_id, values.fgrn, values, "slip of a receipt entered in PACT, asked on the FG page", now);
+      return json({ ok, device: d.device_name });
+    }
+
     if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
 
     if (body?.action === "result") {

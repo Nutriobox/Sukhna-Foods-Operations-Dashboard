@@ -1876,6 +1876,89 @@
         wipLockShow('ok', 'Slip reprint queued', (d.unchanged ? 'A slip for this challan is already waiting at ' + where + '.' : 'The slip prints on ' + where + ' in a few seconds.') + ' PACT is not touched.', true);
       });
   }
+  /* ---- Reprint for a receipt entered in PACT by hand (owner 2026-12-22 "Give Reprint option in all item") ----
+     No challan of ours = no print record, so a small box asks what the robot needs: which screen, and for stickers
+     how many, which Type and Size. The FG robot then opens the POSTED receipt by its number, checks the item and
+     quantity and prints. It never posts and never changes the receipt. */
+  var fgRcpt = [], fgRcptIdx = {};
+  function fgRcptButtons(r, c){
+    var key = c.doc + '|' + r.name + '|' + r.batch, i = fgRcptIdx[key];   // the page redraws often: one entry per receipt
+    if (i === undefined) i = fgRcptIdx[key] = fgRcpt.length;
+    fgRcpt[i] = { doc: c.doc, qty: Number(c.qty) || 0, job: r.name, batch: parseInt(String(r.batch).replace(/\D+/g, ''), 10) || 1, unit: r.unit || '' };
+    return ' <button type="button" class="qbtn" onclick="fgRcptOpen(' + i + ',\'stickers\')" title="Print PACT\'s sticker of this receipt again (the robot opens it in PACT; nothing is posted)">Reprint stickers</button>'
+      + ' <button type="button" class="qbtn" onclick="fgRcptOpen(' + i + ',\'slip\')" title="Print the slip of this receipt (the robot reads it in PACT; nothing is posted)">Reprint slip</button>';
+  }
+  function fgRcptOpen(i, what){
+    var x = fgRcpt[i]; if (!x || wipLockBusy) return;
+    var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    fetch('/api/print-devices?devices=1', { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        var list = (d && d.devices) || [], cur = fgDevice();
+        var el = document.getElementById('fgPrSet'); if (el) el.remove();
+        el = document.createElement('div'); el.id = 'fgPrSet';
+        var whole = Math.max(1, Math.min(500, Math.round(x.qty) || 1));
+        el.innerHTML = '<div class="box" style="width:min(420px,94vw)"><h3 style="margin:0 0 4px">' + (what === 'slip' ? 'Reprint slip' : 'Reprint stickers') + '</h3>'
+          + '<div class="hint">' + esc(wipRfpShort(x.doc)) + ' &middot; ' + esc(x.qty) + ' ' + esc(x.unit) + ' &middot; ' + esc(x.job) + ' &middot; Batch ' + esc(x.batch)
+          + '<br>This receipt was entered in PACT by hand. The robot opens it in PACT and prints; nothing is posted or changed.</div>'
+          + (what === 'stickers'
+            ? '<label for="rc-count">How many stickers (1 to 500)</label><input id="rc-count" type="number" min="1" max="500" step="1" value="' + whole + '">'
+              + '<div class="row2"><div><label for="rc-type">Type</label><select id="rc-type" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
+              + FG_TYPES.map(function(t){ return '<option' + (t === 'FG Label' ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') + '</select></div>'
+              + '<div><label for="rc-size">Size</label><select id="rc-size" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
+              + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div></div>'
+            : '')
+          + '<label for="rc-dev">Print on</label><select id="rc-dev" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
+          + (list.length ? list.map(function(v){ return '<option value="' + esc(v.id) + '"' + (cur && cur.id === v.id ? ' selected' : '') + '>' + esc(v.name) + (v.online ? '' : ' (offline)') + '</option>'; }).join('')
+              : '<option value="">No screen is paired</option>') + '</select>'
+          + '<div id="rc-err" style="color:#b91c1c;margin-top:8px"></div>'
+          + '<div style="margin-top:12px"><button type="button" class="btn prim" id="rc-go">Print</button> '
+          + '<button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Cancel</button></div></div>';
+        document.body.appendChild(el);
+        document.getElementById('rc-go').onclick = function(){ fgRcptSend(x, what); };
+      });
+  }
+  function fgRcptSend(x, what){
+    var err = document.getElementById('rc-err'), dev = (document.getElementById('rc-dev') || {}).value || '';
+    var body = { action: 'reprint_receipt', what: what, doc: x.doc, job_name: x.job, batch: Number(x.batch), device_id: dev };
+    if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
+    if (what === 'stickers'){
+      var n = Number((document.getElementById('rc-count') || {}).value);
+      if (!Number.isInteger(n) || n < 1 || n > 500){ err.textContent = 'Enter how many stickers, 1 to 500.'; return; }
+      body.count = n; body.layout = document.getElementById('rc-type').value; body.small = document.getElementById('rc-size').value === 'small';
+    }
+    var go = document.getElementById('rc-go'); go.disabled = true; err.textContent = '';
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (!(d && d.ok && d.id)){
+          go.disabled = false;
+          err.textContent = d && d.error === 'no_screen' ? 'That screen is not paired any more. Choose another.'
+            : d && d.error === 'not_found' ? 'PACT\'s report does not show this receipt any more. Press Sync from PACT and try again.'
+            : d && d.error === 'has_challan' ? 'This receipt belongs to a challan here: use the Reprint buttons on that challan.'
+            : 'The server did not take the request; try again. PACT is not touched.';
+          return;
+        }
+        var box = document.getElementById('fgPrSet'); if (box) box.remove();
+        var name = wipRfpShort(x.doc), where = String(d.device || 'the screen').replace(/[&<>"]/g, '');
+        wipLockShow('ok', 'Reprint queued', 'The robot opens ' + name + ' in PACT and prints ' + (what === 'slip' ? 'its slip' : 'its stickers') + ' on ' + where + ' (about 2 minutes). Nothing is posted.', true);
+        fgRcptWatch(d.id, name, 0);
+      });
+  }
+  // Asks every 10 s (up to ~6 min) how the request went and says it once.
+  function fgRcptWatch(id, name, n){
+    if (n > 36) return;
+    setTimeout(function(){
+      fetch('/api/fg-print?receipt_print=' + encodeURIComponent(id), { cache: 'no-store' })
+        .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+        .then(function(d){
+          if (wipLockBusy || document.getElementById('wipLock')){ fgRcptWatch(id, name, n + 1); return; }   // never over another message
+          if (d && d.ok && d.status === 'done'){ wipLockShow('ok', name + ': printed', String(d.note || 'Sent to the screen.').replace(/[&<>"]/g, '') + ' Nothing was posted.', true); return; }
+          if (d && d.ok && d.status === 'failed'){ wipLockShow('err', name + ': not printed', String(d.note || 'no reason given').replace(/[&<>"]/g, '') + ' Nothing was posted or changed in PACT.', true); return; }
+          fgRcptWatch(id, name, n + 1);
+        });
+    }, 10000);
+  }
   // Print settings (printer names / IPs etc. are settings, not code: owner 2026-12-11)
   function fgPrintSettings(){
     fetch('/api/fg-print?settings=1', { cache: 'no-store' })
@@ -2463,7 +2546,10 @@
       else rest.push({ e: e, n: n });
     });
     var tail = function(doc){ return (byDoc[wipDocKey(doc)] || []).map(function(x){ return ' &middot; ' + wipChallanMeta(x.e, x.n, true); }).join(''); };
-    var lines = (r.rfps || []).map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') + wipRfpTime(c) + tail(c.doc) }; })
+    // Owner 2026-12-22 ("Give Reprint option in all item"): a receipt entered in PACT by hand (no challan of ours on
+    // its line) gets the same two Reprint buttons; the robot opens it by number and prints, never posts.
+    var hand = function(c){ return (WK === 'fg' && wipQueueOn() && c && c.doc && !(byDoc[wipDocKey(c.doc)] || []).length) ? fgRcptButtons(r, c) : ''; };
+    var lines = (r.rfps || []).map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') + wipRfpTime(c) + tail(c.doc) + hand(c) }; })
       .concat(robo.map(function(x){ return { qty: x.qty, note: wipRfpShort(x.doc) + ' &middot; <span title="Saved in PACT by the robot; PACT report not synced yet">just posted</span>' + tail(x.doc) }; }));
     var restHtml = rest.length ? '<div class="chl' + (lines.length ? ' unlist' : '') + '">' + rest.map(function(x){
       var counted = !wkPactOnly() && wipEntryCounts(r, x.e);
