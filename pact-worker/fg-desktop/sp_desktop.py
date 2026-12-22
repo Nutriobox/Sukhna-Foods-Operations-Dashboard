@@ -2870,24 +2870,30 @@ STAFF_22DEC = True
 LOT_ROW_DY = 17   # lot window grid: row 1's middle is this far under the header words (PACT at 100 %)
 
 
-def lot_row_ok(text, lot, mfg, exp):
-    """Pure, tested. The lot window's row 1 (screen read) shows the carton lot (the FG lot; PACT adds ".") and the lot
-    dates by the FG rules. The list holds one product's lots only, so the part after "/" (date + number) tells them
-    apart: it must be exact, and so must both dates. The letters before "/" are often misread ("F1B038" came back as
+def lot_text_is(text, lot):
+    """Pure, tested. A screen read shows this lot (the FG lot; PACT adds "."). A product's lots differ in the part
+    after "/" (date + number): it must be exact. The letters before "/" are often misread ("F1B038" came back as
     "Fl 3038" on 22 Dec): only their last three characters are compared (O/0, I/L/1 alike)."""
-    t = str(text or "")
     fix = str.maketrans("OCDQIL|", "0000111")
-    m = re.search(r"([A-Z0-9| ]{3,14})/\s*([0-9OCDQIL|]{6,10})", t.upper())
+    m = re.search(r"([A-Z0-9| ]{3,14})/\s*([0-9OCDQIL|]{6,10})", str(text or "").upper())
     w = re.fullmatch(r"([A-Z0-9]+)/([0-9]+)", str(lot or "").strip().upper())
     if not m or not w:
         return False
     if m.group(2).translate(fix) != w.group(2):
         return False
-    head = re.sub(r"\s+", "", m.group(1)).translate(fix)
-    if head[-3:] != w.group(1).translate(fix)[-3:]:
-        return False
-    dates = re.findall(r"\d{2}/\d{2}/\d{4}", t)
-    return bool(mfg) and bool(exp) and mfg in dates and exp in dates
+    return re.sub(r"\s+", "", m.group(1)).translate(fix)[-3:] == w.group(1).translate(fix)[-3:]
+
+
+def lot_row_ok(text, lot, mfg, exp):
+    """Pure, tested. The lot window's row 1 shows the carton lot AND the lot dates by the FG rules."""
+    dates = re.findall(r"\d{2}/\d{2}/\d{4}", str(text or ""))
+    return lot_text_is(text, lot) and bool(mfg) and bool(exp) and mfg in dates and exp in dates
+
+
+def lot_row_blank(text):
+    """Pure, tested. The lot window's row 1 holds no lot and no date."""
+    t = str(text or "")
+    return not re.search(r"/\s*[0-9OCDQIL|]{6}", t.upper()) and not re.search(r"\d{2}/\d{2}/\d{4}", t)
 
 
 def qty_text(n):
@@ -2911,11 +2917,9 @@ def lot_row1_text(dlg, D, st, ry):
     return " ".join(l["text"] for l in sorted(near, key=lambda l: l["x"]))
 
 
-def lot_pick_existing(w, dlg, FD, D, lot, mfg, exp, out_dir, log):
-    """The lot window, staff's way for a carton lot PACT already has: row 1's Batch Number list opened, the lot typed
-    (the list jumps to it), Enter. Screen changes only. -> (found, row 1 as read, row 1's y, the window read)."""
-    if not re.fullmatch(r"[A-Z0-9]+/[0-9]+", str(lot or "")):
-        raise Stop("lot window: %r is not a lot number the robot types; nothing saved" % lot)
+def lot_grid(dlg, FD):
+    """The lot window's grid as read now: (window read, the header words "Number" and "Manufactu..", row 1's y).
+    The grid moves down when Add Batch is open, so this is read again after every change."""
     st = FD.lot_read(dlg)
     qh = st["qty_header"]
     words = [wd for l in st["lines"] for wd in l["words"]]
@@ -2925,19 +2929,130 @@ def lot_pick_existing(w, dlg, FD, D, lot, mfg, exp, out_dir, log):
     if len(num) != 1 or len(man) != 1:
         raise Stop("lot window: the grid headers 'Batch Number' / 'Manufactu..' were not read (%d / %d); nothing chosen, "
                    "nothing saved" % (len(num), len(man)))
-    ry = qh["y"] + qh["h"] / 2.0 + LOT_ROW_DY
-    D.click(num[0]["x"], ry); FD.nap(0.7)                                           # the cell: its list arrow shows
-    D.click((num[0]["x"] + num[0]["w"] + man[0]["x"]) / 2.0, ry); FD.nap(1.2)       # the arrow: the list opens
-    D.shot(os.path.join(out_dir, "3e1-lot-list.jpg"), w.rectangle())
+    return st, num[0], man[0], qh["y"] + qh["h"] / 2.0 + LOT_ROW_DY
+
+
+def lot_list_try(w, dlg, FD, D, lot, out_dir, log, tag=""):
+    """Row 1's Batch Number list opened and the lot typed into it (the list jumps to a lot it has). Nothing is
+    chosen yet. -> (window read, row 1's y, lot seen in the open list, the list as read)."""
+    st, num, man, ry = lot_grid(dlg, FD)
+    D.click(num["x"], ry); FD.nap(0.7)                                        # the cell: its list arrow shows
+    D.click((num["x"] + num["w"] + man["x"]) / 2.0, ry); FD.nap(1.2)          # the arrow: the list opens
     D.keys(lot + "."); FD.nap(0.9)
-    D.shot(os.path.join(out_dir, "3e2-lot-list-typed.jpg"), w.rectangle())
+    R, W = dlg.rectangle(), w.rectangle()
+    shown = []
+    for sc in (2, 3):
+        try:
+            shown += [l["text"] for l in D.ocr(int(R.left), int(ry + 9), int(man["x"] + 60), int(min(ry + 340, W.bottom - 2)), scale=sc)]
+        except Exception as e:
+            log("lot list read failed at zoom %s (%r)" % (sc, e))
+    D.shot(os.path.join(out_dir, "3e2-lot-list-typed%s.jpg" % tag), W)
+    seen = any(lot_text_is(t, lot) for t in shown)
+    log("lot window: %s. typed in row 1's list; the open list reads %s: %s" % (lot, shown[:40], "lot IN the list" if seen else "lot NOT in the list"))
+    return st, ry, seen, shown
+
+
+def lot_enter_check(w, dlg, FD, D, lot, mfg, exp, st, ry, out_dir, log):
+    """Enter on the open list, then row 1 must show exactly the lot and its dates (else stop: never another lot)."""
     D.keys("{ENTER}"); FD.nap(1.3)
     text = lot_row1_text(dlg, D, st, ry)
-    ok = lot_row_ok(text, lot, mfg, exp)
     D.shot(os.path.join(out_dir, "3e3-lot-row.jpg"), dlg.rectangle())
-    log("lot window: %s. typed in row 1's list; row 1 reads %r (want dates %s / %s): %s"
-        % (lot, text, mfg, exp, "OK" if ok else "NOT THE LOT"))
-    return ok, text, ry, st
+    ok = lot_row_ok(text, lot, mfg, exp)
+    log("lot window: row 1 reads %r (want %s. with dates %s / %s): %s" % (text, lot, mfg, exp, "OK" if ok else "NOT AS WANTED"))
+    if not ok:
+        raise Stop("lot window: row 1 reads %r, not the carton lot %s. with dates %s / %s; nothing saved, NOT posted"
+                   % (text, lot, mfg, exp))
+
+
+def lot_new_fill(w, dlg, FD, D, lot, mfg, exp, out_dir, log):
+    """A NEW carton lot (not in the list): Add Batch opened, its greyed Batch Number box must show the lot (PACT copies
+    ManualBatch and adds "."), Manufactury / Expiry Date by the FG rules. Screen changes only; Save & Add is located,
+    not pressed. -> where Save & Add is (None when not read)."""
+    R = steady_rect(dlg, FD)
+    lines = split_lines(D.ocr_rect(R))
+    if not lot_dates_open(lines):
+        ab = D.find_text(lines, r"Add\s*Batch")
+        if not ab:
+            raise Stop("lot window: 'Add Batch' not read; nothing saved")
+        x, y = D.center(ab)
+        D.click(ab["x"] - 10, y); FD.nap(0.6)          # the fold icon left of the words
+        R = steady_rect(dlg, FD)
+        lines = split_lines(D.ocr_rect(R))
+        if not lot_dates_open(lines):
+            D.click(x, y); FD.nap(0.6)
+            R = steady_rect(dlg, FD)
+            lines = split_lines(D.ocr_rect(R))
+        for sc in (2, 3):
+            if lot_dates_open(lines):
+                break
+            lines = split_lines(D.ocr_rect(R, scale=sc))
+    if not lot_dates_open(lines):
+        raise Stop("lot window: 'Add Batch' did not open its date boxes; nothing saved")
+    box = batch_box_label(lines)
+    if box is None:
+        raise Stop("lot window: the 'Batch Number *' box of Add Batch was not read; nothing saved")
+    bx, by = box["x"], box["y"] + box["h"]
+    strip = " ".join(l["text"] for l in lines if bx - 6 <= l["x"] <= bx + 500 and by - 2 <= l["y"] <= by + 26)
+    if not lot_box_shows(strip, lot):
+        for sc in (3, 2):   # the grey text is faint
+            strip = " ".join(l["text"] for l in D.ocr(int(bx) - 6, int(by) - 2, int(bx) + 500, int(by) + 26, scale=sc))
+            if lot_box_shows(strip, lot):
+                break
+    if not lot_box_shows(strip, lot):
+        raise Stop("lot window: Add Batch's Batch Number box shows %r, not %s.; nothing saved" % (strip, lot))
+    have = set(re.findall(r"\d{2}/\d{2}/\d{4}", " ".join(l["text"] for l in lines)))
+    if have != {mfg, exp}:
+        FD.fill_lot_dates(dlg, lines, (mfg, exp), out_dir, log)
+        lines = split_lines(D.ocr_rect(dlg.rectangle()))
+        have = set(re.findall(r"\d{2}/\d{2}/\d{4}", " ".join(l["text"] for l in lines)))
+        if not {mfg, exp} <= have:
+            for sc in (2, 3):
+                have |= set(re.findall(r"\d{2}/\d{2}/\d{4}", " ".join(l["text"] for l in D.ocr_rect(dlg.rectangle(), scale=sc))))
+    if have != {mfg, exp}:
+        raise Stop("lot window: Add Batch's dates read %s, not %s / %s; nothing saved" % (sorted(have), mfg, exp))
+    D.click(dlg.rectangle().left + 120, dlg.rectangle().top + 18); FD.nap(0.6)   # focus off Save & Add: its label reads
+    st = FD.lot_read(dlg)
+    at = st.get("save_add") or save_add_from_lines(st.get("lines"))
+    D.shot(os.path.join(out_dir, "3e5-lot-add-batch.jpg"), dlg.rectangle())
+    log("lot window: NEW lot %s.: Add Batch box shows %r, dates %s / %s, Save & Add at %s (not pressed here)" % (lot, strip, mfg, exp, at))
+    return at
+
+
+def lot_new_save_add(w, dlg, FD, D, lot, mfg, exp, at, out_dir, log):
+    """Real run only. Save & Add once (PACT makes the lot record) -> ("added", window read, row 1's y) when the lot is
+    listed with its dates, ("duplicate", None, None) when PACT says the lot exists (nothing made)."""
+    if not at:
+        raise Stop("lot window: Save & Add was not read: not pressed, nothing saved, NOT posted")
+    FD.press(at[0], at[1], label="Save & Add")
+    WRITES_SP.append("lot %s." % lot)
+    log("lot window: Save & Add pressed for the new lot %s." % lot)
+    for _ in range(30):
+        FD.nap(0.5)
+        ds = D.dialogs(w)
+        if not ds:
+            raise Stop("PACT closed the lot window by itself after Save & Add for %s.: NOT posted, a person checks" % lot)
+        if len(ds) > 1:
+            FD.answer_message(w, log, out_dir, "3e6-lot-added-message.jpg")
+            continue
+        text = " | ".join(l["text"] for l in D.ocr_rect(dlg.rectangle()))
+        if re.search(r"Duplicate\s*batch", text, re.I):
+            D.shot(os.path.join(out_dir, "3e6-duplicate.jpg"), dlg.rectangle())
+            WRITES_SP.pop()
+            log("lot window: PACT says 'Duplicate batch number': the lot %s. exists already (nothing made)" % lot)
+            return "duplicate", None, None
+        try:
+            st, _, _, ry = lot_grid(dlg, FD)
+        except (Stop, FD.Stop):
+            continue
+        rowt = lot_row1_text(dlg, D, st, ry)
+        if lot_text_is(rowt, lot):
+            D.shot(os.path.join(out_dir, "3e6-lot-added.jpg"), dlg.rectangle())
+            if not lot_row_ok(rowt, lot, mfg, exp):
+                raise Stop("the new lot %s. is listed but its row reads %r (dates wanted %s / %s): NOT posted, a person "
+                           "checks the lot" % (lot, rowt, mfg, exp))
+            log("lot window: new lot listed: %r" % rowt)
+            return "added", st, ry
+    raise Stop("after Save & Add the lot %s. was not seen in the lot window: NOT posted, a person checks" % lot)
 
 
 def lot_existing_qty(w, dlg, FD, D, ry, st, out_dir, log):
@@ -2963,49 +3078,75 @@ def lot_existing_qty(w, dlg, FD, D, ry, st, out_dir, log):
 
 
 def lot_existing(w, dlg, FD, D, row, plan, out, out_dir, log):
-    """The whole lot-window step. A real run presses the window's Save (the lot goes on the draft line); a test closes
-    the window without it. Anything not read as wanted: the window closed unsaved, stop."""
-    lot = plan["ManualBatch"]
+    """The whole lot-window step, both ways. The carton lot (FG lot + PACT's ".") is looked up in row 1's list first:
+    in the list -> chosen (staff's way for a lot PACT has). Not in the list -> a NEW lot: Add Batch, dates by the FG
+    rules, Save & Add (real run only; "Duplicate batch number" = it exists after all -> chosen from the list). Then
+    row 1's Quantity (grams) and the window's Save (real run). A test presses no saving button and closes the window.
+    Anything not read as wanted: the window closed unsaved, stop."""
+    lot, mfg, exp = plan["ManualBatch"], plan["Mfg.Date"], plan["Exp.Date"]
+    really = bool(row.get("really"))
+    if not re.fullmatch(r"[A-Z0-9]+/[0-9]+", str(lot or "")):
+        raise Stop("lot window: %r is not a lot number the robot types; nothing saved" % lot)
     D.shot(os.path.join(out_dir, "3e-lot-window.jpg"), steady_rect(dlg, FD))
+    save = None
     try:
-        ok, text, ry, st = lot_pick_existing(w, dlg, FD, D, lot, plan["Mfg.Date"], plan["Exp.Date"], out_dir, log)
-        out["lot_pick"] = {"wanted": lot + ".", "row": text, "ok": ok}
-        if not ok:
-            raise Stop("lot window: the carton lot %s. was not found in PACT's list as wanted (row 1 reads %r). If this "
-                       "is the first carton entry of this lot, a person makes it once; nothing saved, NOT posted" % (lot, text))
-        out["lot_qty"] = lot_existing_qty(w, dlg, FD, D, ry, st, out_dir, log)
-        if row.get("really"):
+        st, ry, seen, shown = lot_list_try(w, dlg, FD, D, lot, out_dir, log)
+        if seen:
+            mode = "existing"
+            lot_enter_check(w, dlg, FD, D, lot, mfg, exp, st, ry, out_dir, log)
+        else:
+            D.keys("{ESC}"); FD.nap(0.8)          # the list closed, nothing chosen
+            if not D.dialogs(w):
+                raise Stop("the lot window closed when its list was left (nothing saved); NOT posted")
+            text = lot_row1_text(dlg, D, st, ry)
+            if not lot_row_blank(text):
+                raise Stop("lot window: %s. is not in PACT's list and row 1 did not stay empty (reads %r); nothing "
+                           "saved, NOT posted" % (lot, text))
+            mode = "new"
+            at = lot_new_fill(w, dlg, FD, D, lot, mfg, exp, out_dir, log)
+            if really:
+                if too_late_to_save():
+                    raise Stop("PACT is slow today: %.0f s gone before the lot is made; nothing saved, try again"
+                               % (time.time() - RUN_T0))
+                how, st, ry = lot_new_save_add(w, dlg, FD, D, lot, mfg, exp, at, out_dir, log)
+                if how == "duplicate":
+                    mode = "existing (PACT said Duplicate)"
+                    st, ry, seen, shown = lot_list_try(w, dlg, FD, D, lot, out_dir, log, tag="-2")
+                    lot_enter_check(w, dlg, FD, D, lot, mfg, exp, st, ry, out_dir, log)
+        out["lot_pick"] = {"wanted": lot + ".", "mode": mode}
+        if really or mode == "existing":
+            out["lot_qty"] = lot_existing_qty(w, dlg, FD, D, ry, st, out_dir, log)
+        if really:
             if too_late_to_save():
-                raise Stop("PACT is slow today: %.0f s gone before the lot window's Save; nothing saved, try again"
-                           % (time.time() - RUN_T0))
+                raise Stop("PACT is slow today: %.0f s gone before the lot window's Save; try again (a new lot made "
+                           "in this run stays in PACT and is reused)" % (time.time() - RUN_T0))
             save = FD.lot_read(dlg)["save"] or st["save"]
             if not save:
-                raise Stop("lot window: its Save was not read after the Quantity; nothing saved, NOT posted")
+                raise Stop("lot window: its Save was not read after the Quantity; NOT posted")
     except (Stop, FD.Stop):
         if D.dialogs(w):
             close_lot_window(w, D, dlg.rectangle(), out_dir, log)
         raise
-    if not row.get("really"):
+    if not really:
         close_lot_window(w, D, dlg.rectangle(), out_dir, log)
+        if mode == "new":
+            return "typed %s; NEW lot %s.: Add Batch filled (dates %s / %s), nothing pressed; window closed (test)" % (
+                plan["Qty"], lot, mfg, exp)
         return "typed %s; lot %s. chosen in the lot window, quantity %s set; window closed WITHOUT its Save (test)" % (
             plan["Qty"], lot, qty_text(out["lot_qty"]))
-    FD.press(*save, label="Save")
-    log("lot window Save pressed (lot %s. on the draft line; PACT writes nothing before Post)" % lot)
+    FD.press(save[0], save[1], label="Save")
+    log("lot window Save pressed (lot %s. on the draft line, %s)" % (lot, mode))
     for _ in range(40):
         FD.nap(0.5)
         ds = D.dialogs(w)
         if not ds:
             break
         if len(ds) > 1:
-            FD.answer_message(w, log, out_dir, "3e5-lot-save-message.jpg")
+            FD.answer_message(w, log, out_dir, "3e7-lot-save-message.jpg")
     if D.dialogs(w):
         raise Stop("lot window still open after its Save: NOT posted")
     out["lot_as_rule"] = True
-    return "typed %s; lot %s. chosen in the lot window, quantity %s, its Save pressed" % (plan["Qty"], lot, qty_text(out["lot_qty"]))
-
-RUN_T0 = None
-SAVE_LATEST = 230   # s from the run's start: the box stops a run at 420 s (fg_watch RUN_TIMEOUT); 17 Dec 04:56 a slow
-                    # PACT (Search 124 s) ran into it. No Save & Add is started this late, so a save is never cut off.
+    return "typed %s; lot %s. (%s) in the lot window, quantity %s, its Save pressed" % (plan["Qty"], lot, mode, qty_text(out["lot_qty"]))
 
 
 def too_late_to_save():

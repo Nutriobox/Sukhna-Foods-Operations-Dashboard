@@ -1476,6 +1476,16 @@ class FillRules(unittest.TestCase):
         self.assertEqual(S.qty_text(1000000.0), "1000000")
         self.assertEqual(S.qty_text(7680.5), "7680.5")
 
+    def test_lot_text_and_blank(self):   # 22 Dec: the open list / row 1, new-lot step
+        self.assertTrue(S.lot_text_is("F1B038/21122601.", "F1B038/21122601"))
+        self.assertTrue(S.lot_text_is("Fl 3038/21122601.", "F1B038/21122601"))
+        self.assertFalse(S.lot_text_is("F1B038/22102601.", "F1B038/22122601"))   # the list jumps to a near lot: not ours
+        self.assertFalse(S.lot_text_is("Batch Number", "F1B038/21122601"))
+        self.assertTrue(S.lot_row_blank("1"))
+        self.assertTrue(S.lot_row_blank("1 0.00 0.00 0.00"))
+        self.assertFalse(S.lot_row_blank("1 F1B038/22102601. 22/10/2026 21/10/2027"))
+        self.assertFalse(S.lot_row_blank("22/10/2026"))
+
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]
         self.assertEqual(S.warehouse_hit(lines)["text"], "Ante cold room warehouse")
