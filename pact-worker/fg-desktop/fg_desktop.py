@@ -454,7 +454,10 @@ def name_like(job, shown):
     if want and want[:10] == got[:10]:
         return 1.0
     n = min(len(want), len(got), 24)
-    if n < 8 or want[:4] != got[:4]:
+    # the first 4 letters must agree, letters the reader mixes up counted as one (2026-12-22: "GAJAR
+    # HALWA" read as "CAJAR HALWA" stopped the run); the 85% likeness below still has to hold
+    look = str.maketrans("CDQB", "G008")
+    if n < 8 or want[:4].translate(look) != got[:4].translate(look):
         return 0.0
     return round(difflib.SequenceMatcher(None, want[:n], got[:n]).ratio(), 3)
 

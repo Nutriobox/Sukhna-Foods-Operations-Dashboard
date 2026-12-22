@@ -85,6 +85,12 @@ class SearchHit(unittest.TestCase):
                          "ALOO SABJI - APNI MANDI (1 KG) 15-12-2026 3-batch", 150)       # another product: still a stop
         self.assertEqual(F.search_hit([self.row(200, "A003933", "ALOO SABA - APNI MANDI (1 KG)... 15/Dec/202i")], "A003933",
                                       "ALOO SABJI - APNI MANDI (1 KG) 15-12-2026 3-batch", 150)["text"], "A003933")  # DASH-FG-318
+        gajar = "GAJAR HALWA - APNI MANDI (1 KG) 22-12-2026 Batch - 2"
+        self.assertEqual(F.search_hit([self.row(200, "A004173", "CAJAR HALWA - APNI MANDI (1... 22/Dec/202i")], "A004173",
+                                      gajar, 150)["text"], "A004173")                   # 2026-12-22: G read as C
+        for other in ("CARROT CAKE - APNI MANDI (1 KG)", "GAJAR PAK - APNI MANDI (500 GMS)", "CHILLI PANEER - APNI MANDI"):
+            with self.assertRaises(F.Stop, msg=other):
+                F.search_hit([self.row(200, "A004173", other)], "A004173", gajar, 150)
         with self.assertRaises(F.Stop):
             F.search_hit([self.row(200, "A003711", "PIZZA BASE")], "A003711", "SHAHI PANEER GRAVY", 150)
         with self.assertRaises(F.Stop):
