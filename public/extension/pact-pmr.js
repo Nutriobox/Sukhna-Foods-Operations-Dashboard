@@ -91,9 +91,23 @@
       .map(function (e) { return e.innerText.trim(); }).slice(0, 1).join(' | ');
   };
   var sugs = function () { return qa('.suggestions__list-name'); };
+  // "Batch 13." / "batch =23" / "21." -> 13 / 23 / 21; anything else -> NaN
+  var batchNoOf = function (t) { var m = /^\s*(?:batch)?\s*=?\s*(\d+)\s*\.?\s*$/i.exec(String(t || '')); return m ? Number(m[1]) : NaN; };
+  // PACT shows the list it already had at once and draws it again when the server answers; a click on the first drawing
+  // is lost (23-12: the Output product was not kept, so its unit list stayed empty: "unit Pcs / Pkt is not in the list").
+  // Give back the entry only when it has stayed the same for a moment.
+  var settled = async function (match, h) {
+    for (var same = 0, n = 0; same < 5 && n < 50; n++) {
+      await sleep(100);
+      var h2 = match();
+      if (h2 && h2 === h) same++; else { same = 0; if (h2) h = h2; }
+    }
+    return h && h.isConnected ? h : null;
+  };
   var pick = async function (text, ms) {
-    var w = norm(text);
-    var h = await until(function () { return sugs().find(function (e) { return norm(e.innerText) === w; }); }, ms || 8000, '"' + text + '" in PACT\'s list');
+    var w = norm(text), match = function () { return sugs().find(function (e) { return norm(e.innerText) === w; }); };
+    var h = await until(match, ms || 8000, '"' + text + '" in PACT\'s list');
+    h = (await settled(match, h)) || (await until(match, 3000, '"' + text + '" in PACT\'s list'));
     h.click(); await sleep(150);
   };
   window.confirm = function () { return true; };   // PACT asks "New Document?" / "discard changes?" with confirm()
@@ -122,6 +136,24 @@
       .sort(function (a, b) { return parseFloat(a.style.top) - parseFloat(b.style.top); });
   };
   var cellText = function (r, c) { var x = r.querySelector('.slick-cell.l' + c); return x ? (x.innerText || '').trim() : ''; };
+  // Scroll a PACT grid and wait until it has drawn the rows of that place. The grid draws a moment after the scroll,
+  // later on a slower computer: reading at once saw the old rows, so lines were missed (23-12: a PMR of 17 lines read as
+  // 9 / 14 / 17 on the same page).
+  var scrollGrid = async function (vp, y) {
+    vp.scrollTop = y;
+    await sleep(60);
+    var top = vp.scrollTop, bot = Math.min(top + vp.clientHeight, vp.scrollHeight);
+    await until(function () {
+      var rs = qa('.slick-row', vp), rh = (rs[0] && rs[0].offsetHeight) || 28;
+      var tops = rs.map(function (r) { return parseFloat(r.style.top); }).filter(function (t) { return !isNaN(t); });
+      if (!tops.length) return true;
+      // drawn = every row place between the top and the bottom of what is shown has its row
+      var have = {}; tops.forEach(function (t) { have[Math.round(t / rh)] = 1; });
+      for (var k = Math.ceil(top / rh); k * rh <= bot - rh + 2; k++) if (!have[k]) return false;
+      return true;
+    }, 2500, 'x').catch(function () { /* read what is there */ });
+    await sleep(40);
+  };
 
   // The job is made on PACT's own Add page: folder picked in Group, and one Output line per stage of the BOM (by BOM
   // code) with this job's size. It used to be a copy (Clone) of the last job of the BOM, which was wrong twice (22-12
@@ -155,14 +187,27 @@
       if (t) { keyEv(ed, 'keydown', 'Escape'); await sleep(250); if (reopen) ed = await reopen(); }
       ed.focus(); ed.click(); setVal(ed, text); ed.dispatchEvent(new KeyboardEvent('keyup', { key: text.slice(-1), bubbles: true }));
       var h = await until(match, 3500, 'x').catch(function () { return null; });
-      if (h) { h.click(); await sleep(250); return; }
+      if (h) h = await settled(match, h);
+      if (h) { h.click(); await sleep(300); return; }
     }
     var seen = sugs().map(function (e) { return e.innerText.trim(); }).filter(Boolean).slice(0, 8).join(', ');
     fail('PACT: ' + what + ' is not in PACT\'s list' + (seen ? ' (it shows: ' + seen + ')' : ' (the list did not open)'));
   };
+  // Pick, leave the box, and read the line: an empty cell means PACT did not take the choice, so pick again.
   var pickCell = async function (i, col, text, what, firstCol) {
     var open = function () { return openCell(i, col, 'input'); };
-    await pickIn(await open(), text, what, firstCol, open);
+    for (var t = 0; ; t++) {
+      await pickIn(await open(), text, what, firstCol, open);
+      var c = outCell(i, col), ed = c && c.querySelector('input');
+      if (ed) { keyEv(ed, 'keydown', 'Tab'); keyEv(ed, 'keyup', 'Tab'); }
+      await sleep(300);
+      c = outCell(i, col);
+      if (c && !c.querySelector('input') && (c.innerText || '').trim()) return;
+      if (c && c.querySelector('input') && t < 3) { realClick(outCell(i, col === 1 ? 2 : 1)); await sleep(300); c = outCell(i, col); if (c && !c.querySelector('input') && (c.innerText || '').trim()) return; }
+      if (t >= 3) fail('PACT: ' + what + ' was not kept on Output line ' + (i + 1));
+      step('Job: ' + what + ' again (PACT did not keep it)');
+      await sleep(500 * (t + 1));
+    }
   };
   var outText = async function (i, col, text) {
     var ed = await openCell(i, col, 'input');
@@ -191,14 +236,18 @@
     await closeForms();
     await openTile('Jobs', /^Jobs$/i);
     var rootRow = function () { return gridRows().find(function (r) { return cellText(r, 0) === 'Production Order'; }); };
+    // A search left in the box (the "is this job already in PACT" check of a continued run) keeps the list empty and
+    // Reset does not clear it (23-12: "timed out waiting for the Jobs folders"): empty the box and search again first.
+    var box = qa('input').find(function (e) { return /Search\.\.\./.test(e.placeholder || ''); });
+    if (box && box.value) { box.focus(); setVal(box, ''); key(box, 'Enter'); pressFunnel(box); await sleep(600); }
     realClick(await until(function () { return headerBtn(/^Reset$/); }, 15000, 'Reset on Jobs'));
     await sleep(500);
-    await until(function () { return rootRow() && gridRows().length > 3; }, 20000, 'the Jobs folders');
+    await until(function () { return rootRow() && gridRows().length > 3; }, 60000, 'the Jobs folders');   // the first list after login can take over 20 s
     var vp = qa('.slick-viewport').filter(function (e) { return !e.closest('modal-container') && e.scrollHeight > e.clientHeight; })[0], w = norm(folder);
     var find = function () { return gridRows().find(function (r) { return norm(cellText(r, 1)) === w && !/^[A-Z]\d{5,}$/.test(cellText(r, 0)); }); };
     if (vp) vp.scrollTop = 0;
     for (var y = 0; ; y += 300) {
-      if (vp) { vp.scrollTop = y; await sleep(90); }
+      if (vp) await scrollGrid(vp, y);
       var r = find(); if (r) return r;
       if (!vp || vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2 || y > 15000) return null;
     }
@@ -379,7 +428,7 @@
   var tailRows = async function () {
     var vp = qa('.slick-viewport').find(function (e) { return !e.closest('modal-container'); });
     if (!vp) return [];
-    vp.scrollTop = vp.scrollHeight; await sleep(250);
+    await scrollGrid(vp, vp.scrollHeight); await sleep(150);
     var rows = gridRows().map(function (r) { return { n: cellText(r, 0), code: cellText(r, 3), ref: cellText(r, 14), jq: cellText(r, 15), el: r }; });
     return rows.filter(function (r) { return r.code || r.ref || r.jq; });
   };
@@ -388,7 +437,7 @@
     var vp = qa('.slick-viewport').find(function (e) { return !e.closest('modal-container'); }), seen = {};
     if (!vp) return 0;
     for (var y = 0; ; y += Math.max(60, vp.clientHeight - 40)) {
-      vp.scrollTop = y; await sleep(60);
+      await scrollGrid(vp, y);
       gridRows().forEach(function (r) { if (cellText(r, 3)) seen[cellText(r, 0)] = 1; });
       if (vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2 || !gridRows().some(function (r) { return cellText(r, 3); })) break;
     }
@@ -406,12 +455,12 @@
   var readLines = async function () {
     var vp = pmrView(), out = {};
     for (var y = 0; ; y += Math.max(60, vp.clientHeight - 60)) {
-      vp.scrollTop = y; await sleep(80);
+      await scrollGrid(vp, y);
       var some = false;
       gridRows().forEach(function (r) { if (cellText(r, 3)) { some = true; out[cellText(r, 0)] = { n: +cellText(r, 0), code: cellText(r, 3), qty: numOf(cellText(r, 6)) }; } });
       if (!some || vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2) break;
     }
-    vp.scrollTop = 0; await sleep(80);
+    await scrollGrid(vp, 0);
     return Object.keys(out).map(function (k) { return out[k]; }).sort(function (a, b) { return a.n - b.n; });
   };
   var typeQty = async function (n, qty) {
@@ -430,13 +479,23 @@
   // PACT web's Link loads material for the job's Output size (or what is left of it after an issue), while a PMR is for
   // one batch: on 22-12 each PMR of a 2-batch job came out double. Bring every line to this batch with one common
   // factor taken from the plan (BOM quantity x batch); checkPlan then compares each material and stops if one is off.
+  // PACT redraws the lines while it works out a quantity: a read at that moment can miss a line. Read again (up to 4
+  // times) until `ok` accepts the read; the last read is given back either way and the caller's own check decides.
+  var readLinesUntil = async function (ok) {
+    for (var t = 0, ls; ; t++) {
+      ls = await readLines();
+      if (t >= 3 || ok(ls)) return ls;
+      await sleep(500);
+    }
+  };
   var planSum = function (plan) {
     var want = {};
     (plan || []).forEach(function (l) { if (l.materialCode && Number(l.qty) > 0) want[l.materialCode] = (want[l.materialCode] || 0) + Number(l.qty); });
     return want;
   };
   var scaleToBatch = async function (plan) {
-    var before = await readLines(), have = {}, want = planSum(plan), rs = [];
+    var want = planSum(plan), have = {}, rs = [];
+    var before = await readLinesUntil(function (ls) { var g = {}; ls.forEach(function (l) { g[l.code] = 1; }); return Object.keys(want).every(function (c) { return g[c] || /^B(OM)?\d+$/.test(c); }); });
     if (!before.length) fail('no PMR lines');
     if (!Object.keys(want).length) fail('this plan has no materials: plan it again');
     before.forEach(function (l) { have[l.code] = (have[l.code] || 0) + l.qty; });
@@ -451,24 +510,29 @@
     }
     if (document.activeElement) keyEv(document.activeElement, 'keydown', 'Escape');
     await sleep(200);
-    var after = await readLines();
+    var after = await readLinesUntil(function (ls) { return ls.length === before.length; });
     if (after.length !== before.length) fail('the PMR has ' + after.length + ' lines instead of ' + before.length);
     return { ratio: +ratio.toFixed(4), lines: after.length };
   };
   // Last check before Post: every material against the plan (BOM quantity x batch). Catches what scaling cannot see:
   // once the store has issued part of a job, PACT's Link offers only the balance, which is not one batch.
   var checkPlan = async function (plan) {
-    var have = {}, want = planSum(plan), bad = [];
-    (await readLines()).forEach(function (l) {
-      if (!l.qty) bad.push(l.code + ' is 0');
-      have[l.code] = (have[l.code] || 0) + l.qty;
-    });
-    Object.keys(want).forEach(function (c) {
-      if (/^B(OM)?\d+$/.test(c)) return;   // the pack job's own product is listed by BOM code in the plan
-      if (have[c] == null) bad.push(c + ' is missing in PACT');
-      else if (Math.abs(have[c] - want[c]) > Math.max(0.05, want[c] * 0.005)) bad.push(c + ' is ' + (+have[c].toFixed(2)) + ' in PACT, plan ' + (+want[c].toFixed(2)));
-    });
-    Object.keys(have).forEach(function (c) { if (want[c] == null) bad.push(c + ' is not in the plan'); });
+    var want = planSum(plan), bad = [];
+    var judge = function (ls) {
+      var have = {}, b = [];
+      ls.forEach(function (l) {
+        if (!l.qty) b.push(l.code + ' is 0');
+        have[l.code] = (have[l.code] || 0) + l.qty;
+      });
+      Object.keys(want).forEach(function (c) {
+        if (/^B(OM)?\d+$/.test(c)) return;   // the pack job's own product is listed by BOM code in the plan
+        if (have[c] == null) b.push(c + ' is missing in PACT');
+        else if (Math.abs(have[c] - want[c]) > Math.max(0.05, want[c] * 0.005)) b.push(c + ' is ' + (+have[c].toFixed(2)) + ' in PACT, plan ' + (+want[c].toFixed(2)));
+      });
+      Object.keys(have).forEach(function (c) { if (want[c] == null) b.push(c + ' is not in the plan'); });
+      return b;
+    };
+    await readLinesUntil(function (ls) { bad = judge(ls); return !bad.length; });   // it is posted only when one full read agrees with the plan
     if (bad.length) fail('quantities do not match the plan: ' + bad.slice(0, 4).join('; ') + (bad.length > 4 ? '; +' + (bad.length - 4) + ' more' : '') + '. Not posted. Either material of this job is already issued, or the BOM changed: press Sync from PACT and plan again');
   };
   window.sukhnaPmrPost = async function (p) {
@@ -513,7 +577,16 @@
       await until(function () { return !modal(/Link Info/); }, 30000, 'the lines to load');
       var filled = function () { return gridRows().filter(function (r) { return cellText(r, 3); }); };
       var n = await until(function () { var f = filled(); return f.length ? f.length : 0; }, 20000, 'the PMR lines');
-      await sleep(400); n = filled().length;
+      // PACT puts the linked lines in one after another; on a slower computer a read right away saw 9 of 17 lines
+      // (23-12: "the PMR has 17 lines instead of 9"). Wait until every planned material is there, or the count stops growing.
+      var wantCodes = Object.keys(planSum(p.lines));
+      for (var lastN = -1, sameN = 0, tw = 0; tw < 60; tw++) {
+        var got = {}, ls = await readLines(); ls.forEach(function (l) { got[l.code] = 1; });
+        if (ls.length === lastN) sameN++; else { sameN = 0; lastN = ls.length; }
+        if ((wantCodes.length && wantCodes.every(function (c) { return got[c]; })) || sameN >= 6) break;
+        await sleep(400);
+      }
+      n = filled().length;
       // PACT's Link adds one empty line holding only the job and Job Qty; a line without a product stops Post
       // ("Product not selected at row no.22"). Empty its cells like a person would: select, Delete, Tab.
       for (var guard = 0; guard < 3; guard++) {
@@ -541,16 +614,28 @@
       // header after the lines (typing it before made a stray line; 19-12 test)
       step('PMR: lines loaded, batch ' + p.batchNo);
       var ba = q('#dcCCNID34'), wantBa = 'Batch ' + p.batchNo;
-      if (norm(ba.value) !== norm(wantBa)) {
-        // the whole text in one go: typing letter by letter let PACT's list fill in "Batch 3" and run on ("Batch 3atch 1")
-        ba.focus(); setVal(ba, wantBa); ba.dispatchEvent(new KeyboardEvent('keyup', { key: String(p.batchNo).slice(-1), bubbles: true }));
-        await pick(wantBa);
+      if (batchNoOf(ba.value) !== Number(p.batchNo)) {
+        // PACT's own batch names are not all "Batch N": 13 is "Batch 13." and there are "21." and "batch =23" (23-12: posting
+        // stopped at batch 13). Pick the name whose number is this batch; the name column only (the code column has numbers too).
+        var baMatch = function () {
+          return sugs().find(function (e) { return (e.closest('.suggestions__item') || e.parentElement).querySelector('.suggestions__list-name') === e && batchNoOf(e.innerText) === Number(p.batchNo); });
+        };
+        var bh = null;
+        for (var bt of [wantBa, String(p.batchNo)]) {
+          // the whole text in one go: typing letter by letter let PACT's list fill in "Batch 3" and run on ("Batch 3atch 1")
+          ba.focus(); setVal(ba, bt); ba.dispatchEvent(new KeyboardEvent('keyup', { key: String(p.batchNo).slice(-1), bubbles: true }));
+          bh = await until(baMatch, 6000, 'x').catch(function () { return null; });
+          if (bh) bh = await settled(baMatch, bh);
+          if (bh) break;
+        }
+        if (!bh) fail('PACT: batch ' + p.batchNo + ' is not in PACT\'s Batch Allocation list');
+        bh.click(); await sleep(250);
       }
       probe.afterAlloc = (await tailRows()).filter(function (r) { return !r.code; }).map(function (r) { return r.n; }).join(',');
       var aj = q('#dcAlpha19');
       aj.focus(); setVal(aj, String(p.batchQty || 1)); aj.dispatchEvent(new Event('change', { bubbles: true })); aj.dispatchEvent(new Event('blur'));
       await sleep(300);
-      if (norm(q('#dcCCNID34').value) !== norm('Batch ' + p.batchNo)) fail('Batch Allocation shows "' + q('#dcCCNID34').value + '"');
+      if (batchNoOf(q('#dcCCNID34').value) !== Number(p.batchNo)) fail('Batch Allocation shows "' + q('#dcCCNID34').value + '"');
       var jobBox = q('#dcCCNID11');
       if (jobBox && p.docName && norm(jobBox.value).indexOf(norm(p.docName).slice(0, 25)) < 0) fail('PMR is on job "' + jobBox.value + '"');
       var scaled = await scaleToBatch(p.lines);
@@ -629,7 +714,7 @@
       step('Finding the folders of ' + p.date.split('-').reverse().join('-'));
       var vp = qa('.slick-viewport').filter(function (e) { return !e.closest('modal-container') && e.scrollHeight > e.clientHeight; })[0], folders = {}, used = [];
       for (var y = 0; ; y += 250) {
-        if (vp) { vp.scrollTop = y; await sleep(90); }
+        if (vp) await scrollGrid(vp, y);
         gridRows().forEach(function (r) {
           var code = cellText(r, 0), nm = cellText(r, 1), d = isoOf(cellText(r, 2));
           if (d && nm && !/^[A-Z]\d{4,}$/.test(code) && !folders[code]) folders[code] = { name: nm, date: d, code: code, y: y };   // A004.. / V2.. = a single job, not a folder
@@ -641,7 +726,7 @@
       var hit = Object.keys(folders).map(function (k) { return folders[k]; }).filter(function (f) { return f.date === p.date; });
       for (var f of hit) {
         var find = function () { return gridRows().find(function (r) { return cellText(r, 0) === f.code; }); }, fr = null;
-        for (var t = Math.max(0, f.y - 250); !fr && t < f.y + 6000; t += 250) { if (vp) { vp.scrollTop = t; await sleep(120); } fr = find(); }
+        for (var t = Math.max(0, f.y - 250); !fr && t < f.y + 6000; t += 250) { if (vp) await scrollGrid(vp, t); fr = find(); }
         if (!fr) fail('folder ' + f.name + ' was not found again');
         var n0 = ticked();
         dbl(fr.querySelector('.slick-cell.l1') || fr.querySelector('.slick-cell'));
