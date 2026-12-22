@@ -1748,5 +1748,63 @@ class SecondOk(unittest.TestCase):
         self.assertEqual(pressed, [])
 
 
+def _w(t, x, y, w=None):
+    return {"text": t, "x": x, "y": y, "w": w or max(8, 6 * len(t)), "h": 10}
+
+
+class ConsumeFirst(unittest.TestCase):
+    """22 Dec: the consumption voucher (ISP2) first, as staff do; Link Info read as PACT showed it for A003969."""
+    HEAD = [("#", 488), ("Product", 520), ("Code", 562), ("Product", 610), ("Name", 652), ("QOH", 702), ("Qty", 752),
+            ("Wastage", 790), ("Net", 840), ("Qty", 862), ("Issued", 888), ("Balance", 935), ("Yield/Iss...", 980), ("Units", 1040)]
+    ROWS = [("FG0618", ["0.000000", "360,000.00000", "0", "360,000.00000", "16000", "344,000.0000", "16000"]),
+            ("RM0270", ["31,255.95990", "90.000000", "0", "90.000000", "4", "86.000000", "4"]),
+            ("RM0443", ["3,187.050000", "45.000000", "0", "45.000000", "2", "43.000000", "2"]),
+            ("RM0135", ["665.802500", "2.250000", "0", "2.250000", "0.1", "2.150000", "0.1"])]
+    XS = [688, 738, 787, 828, 878, 925, 975]
+
+    def words(self, yields=None):
+        ws = [_w(t, x, 293) for t, x in self.HEAD]
+        for i, (code, vals) in enumerate(self.ROWS):
+            y = 309 + 15 * i
+            ws.append(_w(code, 516, y))
+            vals = list(vals)
+            if yields:
+                vals[-1] = yields[i]
+            ws += [_w(v, x, y) for v, x in zip(vals, self.XS)]
+        return ws
+
+    def test_rows(self):
+        rows = S.pmc_link_rows(self.words())
+        self.assertEqual([(r["code"], r["qty"], r["issued"], r["yield"]) for r in rows],
+                         [("FG0618", 360000.0, 16000.0, 16000.0), ("RM0270", 90.0, 4.0, 4.0),
+                          ("RM0443", 45.0, 2.0, 2.0), ("RM0135", 2.25, 0.1, 0.1)])
+
+    def test_check(self):
+        rows = S.pmc_link_rows(self.words())
+        self.assertIsNone(S.pmc_link_check(rows, 45, 2))
+        self.assertIn("RM0443", S.pmc_link_check(rows, 45, 3))
+        self.assertIn("Quantity", S.pmc_link_check(rows, None, 2))
+        self.assertIn("not read", S.pmc_link_check([], 45, 2))
+        bad = S.pmc_link_rows(self.words(["16000", "4", "43", "0.1"]))
+        self.assertIn("RM0443 43", S.pmc_link_check(bad, 45, 2))
+
+    def test_no_header(self):
+        self.assertEqual(S.pmc_link_rows([w for w in self.words() if w["text"] != "Issued"]), [])
+
+    def test_form_ready(self):
+        t = "Packing Material Consumptions | Warehouse * | Ante cold room warehouse | Batch 1"
+        rows = [("FG0618", 852000.0), ("RM0270", 564.0), ("RM0443", 5133.0), ("RM0135", 330.95)]
+        self.assertIsNone(S.pmc_form_ready(t, rows, 4))
+        self.assertIn("Warehouse", S.pmc_form_ready(t.replace("Ante cold room", "De-Canting Area"), rows, 4))
+        self.assertIn("3 rows", S.pmc_form_ready(t, rows[:3], 4))
+        self.assertIn("no stock", S.pmc_form_ready(t, rows[:3] + [("RM0135", -1.0)], 4))
+
+    def test_consumed_file(self):
+        d = tempfile.mkdtemp()
+        self.assertIsNone(S.consumed_doc("DASH-SP-98003969010002", d))
+        S.note_consumed("DASH-SP-98003969010002", "ISP2-26-27/9950", d)
+        self.assertEqual(S.consumed_doc("DASH-SP-98003969010002", d), "ISP2-26-27/9950")
+
+
 if __name__ == "__main__":
     unittest.main()

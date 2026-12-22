@@ -2102,6 +2102,8 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
 
     R = pk.rectangle()
     D.shot(os.path.join(out_dir, "11b-consumption-window.jpg"), R)
+    if CONSUMED:   # the consumption voucher is saved: never a second consumption for the same cartons
+        cancel("PACT asked for the consumption again although %s is saved for these cartons" % CONSUMED[-1])
     lab = pmc_label(split_lines(D.ocr_rect(R)), R.top, R.bottom)
     if not lab:
         cancel("the consumption window's Warehouse label was not read")
@@ -2340,6 +2342,288 @@ def pmc_refused_cleanup(w, FD, D, err, log):
     PMC_CANCELLED.append("refused after Ok")
     log("PACT kept its consumption window open after Ok (not accepted): Cancel pressed, draft closed without saving")
     return "NOT posted: PACT did not accept the consumption window (%s); Cancel pressed, draft closed, nothing saved" % text[:160]
+
+
+# ---------------------------------------------------------------- consumption voucher first (staff's order)
+# 22 Dec 2026 (owner: "fix it, make it work like FG"): PACT's Process Flow shows every carton job of the staff with its own
+# Packing Material Consumptions voucher (ISP2-26-27/9834 for the 19-12 Aloo Sabji job: packs, boxes, labels, tape) next to
+# the Stock Secondary Packing voucher (SSP-26-27/4564); the staff's recording of SSP 4535 shows Post -> "Saving
+# Document" -> saved, no consumption window. Without that voucher PACT opens the consumption window inside the carton
+# Post and the carton voucher then fails "Batch Number not defined at row 1" (7 tries, 19-22 Dec). So the robot posts the
+# consumption voucher FIRST: Packing Material Consumptions, Pending List -> the carton job, Link Info "Remaining Qty" =
+# the challan's cartons (PACT works out packs / boxes / labels / tape: 2 cartons -> 16000 g, 4, 2, 0.1, seen 22 Dec),
+# Select All, Add Rows, Ok, Warehouse Ante cold room, Batch Allocation, Post. Then the carton voucher as before.
+PMC_FORM = {"title": "Packing Material Consumptions", "menu": "Packing Material Consumptions"}
+CONSUMED_DIR = os.path.join(HERE, "sp-consumed")   # one file per challan whose consumption voucher PACT saved
+CONSUMED = []   # this run: the consumption voucher saved for the challan (PACT must not ask for it again)
+
+
+def consumed_doc(ref, folder=None):
+    """The consumption voucher saved earlier for this challan (a retry must not consume twice), else None."""
+    try:
+        with open(os.path.join(folder or CONSUMED_DIR, re.sub(r"[^A-Za-z0-9_-]", "_", str(ref)) + ".txt"), encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def note_consumed(ref, doc, folder=None):
+    d = folder or CONSUMED_DIR
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, re.sub(r"[^A-Za-z0-9_-]", "_", str(ref)) + ".txt"), "w", encoding="utf-8") as f:
+        f.write(str(doc))
+
+
+PMC_LINK_COLS = ["QOH", "Qty", "Wastage", "NetQty", "Issued", "Balance", "Yield"]   # Link Info's number columns, in order
+
+
+def pmc_link_rows(words, code_re=None):
+    """Pure, tested. OCR words of the consumption form's Link Info -> [{code, qty, issued, yield}] of the upper grid.
+    Every row shows the 7 number columns QOH, Qty, Wastage, Net Qty, Issued, Balance, Yield/Iss (0 is written as 0):
+    the row's last 7 numbers right of its code are taken in that order (a number read in the product name comes
+    before them); fewer than 7 -> the row's values are None (not guessed). [] when the 'Issued' header is not read."""
+    code_re = code_re or re.compile(r"[A-Z]{2}[0-9O]{3,5}")
+    ws = list(words or ())
+    iss = [wd for wd in ws if re.fullmatch(r"Issued", wd["text"].strip(), re.I)]
+    if len(iss) != 1:
+        return []
+    hy = iss[0]["y"] + iss[0]["h"] / 2.0
+    rows = []
+    for c in sorted((wd for wd in ws if code_re.fullmatch(wd["text"].strip()) and wd["y"] > hy + 6), key=lambda wd: wd["y"]):
+        if rows and abs(c["y"] - rows[-1]["_y"]) < 6:
+            continue
+        cy = c["y"] + c["h"] / 2.0
+        nums = [pmc_num(wd["text"]) for wd in sorted(ws, key=lambda x: x["x"])
+                if abs(wd["y"] + wd["h"] / 2.0 - cy) <= 8 and wd["x"] > c["x"] + c["w"] and pmc_num(wd["text"]) is not None]
+        vals = dict(zip(PMC_LINK_COLS, nums[-7:])) if len(nums) >= 7 else {}
+        rows.append({"code": c["text"].strip(), "qty": vals.get("Qty"), "issued": vals.get("Issued"),
+                     "yield": vals.get("Yield"), "_y": c["y"]})
+    return rows
+
+
+def pmc_link_check(rows, quantity, cartons):
+    """Pure, tested. Link Info after "Remaining Qty" = the challan's cartons -> None when every row's Yield/Iss is its
+    job Qty x cartons / job Quantity (PACT's own proportion), else the reason."""
+    if not rows:
+        return "Link Info rows were not read"
+    if not quantity or quantity <= 0:
+        return "Link Info's job Quantity was not read"
+    bad = []
+    for r in rows:
+        if r.get("qty") is None or r.get("yield") is None:
+            bad.append("%s not read" % r.get("code"))
+            continue
+        want = r["qty"] * float(cartons) / float(quantity)
+        if abs(r["yield"] - want) > max(0.011, abs(want) * 0.002):
+            bad.append("%s %g (wanted %g)" % (r["code"], r["yield"], want))
+    return ("Link Info does not show the challan's %g cartons: %s" % (cartons, "; ".join(bad))) if bad else None
+
+
+def pmc_form_ready(text, rows, n_link):
+    """Pure, tested. The consumption form before Post (whole OCR text, FG's VarQty rows) -> None, else the reason."""
+    if not warehouse_shows(text, PMC_WAREHOUSE):
+        return "the consumption form's Warehouse is not %s" % PMC_WAREHOUSE
+    if len(rows) != n_link:
+        return "the consumption form shows %d rows, Link Info had %d" % (len(rows), n_link)
+    return pmc_ready(rows)
+
+
+def open_flow_form(w, FD, D, title, log):
+    """A form from PACT's Flows screen: click the tile whose label ends the title (one click opens it, 22 Dec)."""
+    last = title.split()[-1]
+    first = title.split()[0]
+    for t, tt, sel in D.screen_tabs(w):
+        if tt == title:   # one left from an earlier run: closed ("No" to saving) so only the new draft is open
+            FD.close_fg_tabs(w)
+            break
+    for t, tt, sel in D.screen_tabs(w):
+        if tt.strip().lower() == "flows" and not sel:
+            t.select(); FD.nap(1.5)
+    R = w.rectangle()
+    words = [wd for l in D.ocr_rect(R) for wd in l["words"]]
+    ends = [wd for wd in words if wd["text"].strip().lower() == last.lower()]
+    hits = [e for e in ends if any(wd["text"].strip().lower() == first.lower() and abs(wd["x"] + wd["w"] / 2 - (e["x"] + e["w"] / 2)) < 40
+                                   and 0 < e["y"] - wd["y"] < 50 for wd in words)]
+    if len(hits) != 1:
+        raise Stop("'%s' not found once on the Flows screen (%d)" % (title, len(hits)))
+    e = hits[0]
+    top = min(wd["y"] for wd in words if wd["text"].strip().lower() == first.lower()
+              and abs(wd["x"] + wd["w"] / 2 - (e["x"] + e["w"] / 2)) < 40 and 0 < e["y"] - wd["y"] < 50)
+    D.click(e["x"] + e["w"] / 2, top + 5)
+    form = D.wait_until(lambda: next((t for t, tt, sel in D.screen_tabs(w) if tt == title and sel), None), 30)
+    if not form:
+        raise Stop("%s form did not open" % title)
+    FD.nap(2.0)
+    log("%s draft open" % title)
+    return form
+
+
+def pmc_header_warehouse(FD, D, R, out_dir, log, tag):
+    """Header Warehouse of the consumption form / window -> Ante cold room (as sp_packing_ok). Reason or None."""
+    lab = pmc_label(split_lines(D.ocr_rect(R)), R.top, R.bottom)
+    if not lab:
+        return "the consumption Warehouse label was not read"
+    combo = FD.combo_at(lab["x"] + 80, lab["y"] + lab["h"] + 12)
+    if combo is None:
+        return "the consumption Warehouse box was not found under its label"
+    cl, ct, cr, cb = FD._rect(combo)
+    D.click(cl + 40, (ct + cb) / 2); FD.nap(0.5)
+    from pywinauto.uia_defines import IUIA
+    dll = IUIA().UIA_dll
+    try:
+        combo.element_info.element.GetCurrentPattern(dll.UIA_ExpandCollapsePatternId).QueryInterface(
+            dll.IUIAutomationExpandCollapsePattern).Expand()
+    except Exception as e:
+        log("consumption Warehouse: Expand failed (%s), clicking the arrow" % e)
+        D.click(cr - 8, (ct + cb) / 2)
+    FD.nap(1.5)
+    how = FD.paste_once(PMC_WAREHOUSE); FD.nap(1.2)
+    pop = split_lines(D.ocr(int(cl), int(cb + 2), int(cl + 430), int(cb + 240)))
+    D.shot(os.path.join(out_dir, "%s-warehouse-list.jpg" % tag), R)
+    hit = warehouse_hit(pop, PMC_WAREHOUSE)
+    log("consumption Warehouse: %r %s; list reads %s" % (PMC_WAREHOUSE, how, [l["text"] for l in pop][:12]))
+    if hit:
+        D.click(hit["x"] + 20, hit["y"] + hit["h"] / 2); FD.nap(1.2)
+    D.keys("{TAB}"); FD.nap(4.0)
+    return None
+
+
+def pmc_link_info(w, dlg, FD, D, cartons, out_dir, log):
+    """The consumption form's Link Info for the carton job: Remaining Qty = cartons, checked, Select All, Add Rows, Ok."""
+    R = dlg.rectangle()
+    words = [wd for l in D.ocr_rect(R) for wd in l["words"]]
+    D.shot(os.path.join(out_dir, "c2-link-info.jpg"), R)
+    rem = [wd for wd in words if re.fullmatch(r"Remaining", wd["text"].strip(), re.I)]
+    qh = [wd for wd in words if re.fullmatch(r"Quantity", wd["text"].strip(), re.I)]
+    if len(rem) != 1 or len(qh) != 1:
+        raise Stop("consumption Link Info: 'Quantity' / 'Remaining Qty' not read once")
+    q, r = qh[0], rem[0]
+    band = D.ocr(int(q["x"] - 20), int(q["y"] + q["h"] + 1), int(r["x"] - 4), int(q["y"] + q["h"] + 24), scale=3)
+    nums = [pmc_num(wd["text"]) for l in band for wd in l["words"] if pmc_num(wd["text"]) is not None]
+    quantity = nums[-1] if nums else None
+    D.click(r["x"] + 30, r["y"] + r["h"] + 12); FD.nap(0.4)
+    D.keys("^a"); FD.nap(0.2)
+    how = FD.paste_once("%g" % float(cartons)); FD.nap(0.4)
+    D.keys("{TAB}"); FD.nap(3.0)
+    words = [wd for l in D.ocr_rect(R) for wd in l["words"]]
+    rows = pmc_link_rows(words, FD.PACK_CODE_RE)
+    D.shot(os.path.join(out_dir, "c3-link-info-cartons.jpg"), R)
+    log("consumption Link Info: job Quantity %s, Remaining Qty = %g (%s); rows %s"
+        % (quantity, float(cartons), how, [(x["code"], x["qty"], x["issued"], x["yield"]) for x in rows]))
+    why = pmc_link_check(rows, quantity, cartons)
+    if why:
+        raise Stop("consumption voucher not started: %s (nothing saved)" % why)
+    sel = [wd for wd in words if re.fullmatch(r"Select", wd["text"].strip(), re.I)
+           and any(re.fullmatch(r"All", x["text"].strip(), re.I) and 0 < x["x"] - wd["x"] < 70 and abs(x["y"] - wd["y"]) < 6 for x in words)]
+    sel = [wd for wd in sel if wd["y"] < rows[0]["_y"]]
+    if len(sel) != 1:
+        raise Stop("consumption Link Info: 'Select All' not read once (%d)" % len(sel))
+    D.click(sel[0]["x"] - 9, sel[0]["y"] + sel[0]["h"] / 2); FD.nap(1.0)
+    add = [wd for wd in words if re.fullmatch(r"Add", wd["text"].strip(), re.I)]
+    if len(add) != 1:
+        raise Stop("consumption Link Info: 'Add Rows' not read once (%d)" % len(add))
+    D.click(add[0]["x"] + 20, add[0]["y"] - 16); FD.nap(2.0)
+    low_top = max(x["_y"] for x in rows) + 20
+    low = [wd for l in D.ocr(R.left, int(low_top), R.right, R.bottom - 50) for wd in l["words"]]
+    got = sum(1 for wd in low if FD.PACK_CODE_RE.fullmatch(wd["text"].strip()))
+    D.shot(os.path.join(out_dir, "c4-link-info-rows-added.jpg"), R)
+    if got < len(rows):
+        raise Stop("consumption Link Info: %d of %d rows in the lower grid after Select All + Add Rows (nothing saved)" % (got, len(rows)))
+    ok = next((wd for l in D.ocr(R.left, R.bottom - 80, R.right, R.bottom) for wd in l["words"]
+               if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
+    if not ok:
+        raise Stop("consumption Link Info: Ok not read")
+    D.click(ok["x"] + ok["w"] / 2, ok["y"] - 20)
+    if not D.wait_until(lambda: not D.dialogs(w), 20):
+        raise Stop("consumption Link Info still open after Ok")
+    FD.nap(2.0)
+    return rows
+
+
+def consume_first(w, FD, D, row, out_dir, log, tick, really):
+    """Staff's first voucher for a carton challan: Packing Material Consumptions for the challan's cartons, from Ante cold
+    room, Batch N, posted (really) or checked and closed unsaved. Returns {doc | checked | skipped}."""
+    ref = row.get("ref")
+    done = consumed_doc(ref)
+    if done:
+        CONSUMED.append(done)
+        log("consumption voucher %s already saved for %s: not made again" % (done, ref))
+        return {"doc": done, "skipped": True}
+    cartons = float(row.get("qty") or 0)
+    if cartons <= 0:
+        raise Stop("challan has no cartons")
+    keep = FD.FORM
+    FD.FORM = dict(PMC_FORM)
+    posted = False
+    try:
+        form_el = open_flow_form(w, FD, D, PMC_FORM["title"], log)
+        D.shot(os.path.join(out_dir, "c1-consumption-draft.jpg"), w.rectangle())
+        tick("consumption form open")
+        code = FD.job_code(row["job_name"])
+        dlg = FD.open_pending_search(w, form_el, log)
+        dlg = FD.search_pick_job(w, dlg, code, row["job_name"], out_dir, log)
+        tick("consumption: job picked")
+        rows = pmc_link_info(w, dlg, FD, D, cartons, out_dir, log)
+        tick("consumption: Link Info done")
+        R = w.rectangle()
+        why = pmc_header_warehouse(FD, D, R, out_dir, log, "c5")
+        if why:
+            raise Stop("consumption voucher not posted: %s (nothing saved)" % why)
+        FD.set_batch_allocation(w, row.get("batch") or 1, out_dir, log)
+        FD.nap(3.0)
+        lines = D.ocr_rect(R)
+        text = " | ".join(l["text"] for l in lines)
+        frows = FD.packing_var_rows([wd for l in lines for wd in l["words"]])
+        D.shot(os.path.join(out_dir, "c6-consumption-filled.jpg"), R)
+        log("consumption form filled: VarQty %s; %s" % (frows, text[:300]))
+        why = pmc_form_ready(text, frows, len(rows))
+        if why:
+            raise Stop("consumption voucher not posted: %s (nothing saved)" % why)
+        if not really:
+            log("consumption voucher checked (no save): %d rows, Ante cold room, Batch %s; closing it unsaved"
+                % (len(rows), row.get("batch") or 1))
+            return {"checked": True, "rows": [(x["code"], x["yield"]) for x in rows]}
+        FD.ALLOWED["post"] = FD.ALLOWED.get("post", 0) + 1
+        how, x, y = FD.post_button(w)
+        log("consumption voucher: Post (%s at %d,%d)" % (how, x, y))
+        FD.press(x, y, label="Post")
+        posted = True
+        WRITES_SP.append("consumption post")
+        doc, t0 = None, time.time()
+        while time.time() - t0 < 90 and not doc:
+            FD.nap(2.0)
+            try:
+                ds = D.dialogs(w)
+            except Exception:
+                continue
+            if ds:
+                t = " | ".join(l["text"] for l in D.ocr_rect(ds[-1].rectangle()))
+                D.shot(os.path.join(out_dir, "c7-after-post-message.jpg"), ds[-1].rectangle())
+                doc = FD.saved_doc(t)
+                if not doc:
+                    raise Stop("POSTED? check PACT: the consumption voucher's Post showed %s; carton voucher not started" % t[:300])
+                break
+            band = " | ".join(l["text"] for l in D.ocr(R.left, R.top, R.right, R.top + int((R.bottom - R.top) * 0.4)))
+            doc = FD.saved_doc(band)
+        D.shot(os.path.join(out_dir, "c7-after-post.jpg"), R)
+        if not doc:
+            raise Stop("POSTED? check PACT: no consumption voucher number read after Post; carton voucher not started")
+        note_consumed(ref, doc)
+        CONSUMED.append(doc)
+        log("consumption voucher saved: %s" % doc)
+        tick("consumption posted")
+        return {"doc": doc}
+    finally:
+        try:
+            if not D.dialogs(w):
+                FD.close_fg_tabs(w)   # the saved voucher's next blank draft / the unsaved checked one ("No" to saving)
+            elif not posted:
+                close_popups(w, D, log)
+                if not D.dialogs(w):
+                    FD.close_fg_tabs(w)
+        except Exception as e:
+            log("closing the consumption form: %s" % e)
+        FD.FORM = keep
 
 
 def post_step(w, FD, D, row, out_dir, log, tick):
@@ -2649,6 +2933,11 @@ def run_pact(row, out_dir, log, line=False):
         FD.close_fg_tabs(w)
         D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
         tick("PACT ready")
+        CONSUMED[:] = []
+        if key == SSP_FORM and line and row.get("fill"):   # staff's order: the consumption voucher first (22 Dec)
+            res["consumption"] = consume_first(w, FD, D, row, out_dir, log, tick, bool(row.get("really")))
+            if D.dialogs(w):
+                raise Stop("a PACT pop-up is open after the consumption voucher; carton voucher not started")
         form_el, lst = FD.open_fg_receipt(w, log)
         D.shot(os.path.join(out_dir, "1-sp-draft.jpg"), w.rectangle())
         tick("form open")
