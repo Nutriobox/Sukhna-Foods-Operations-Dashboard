@@ -3010,12 +3010,38 @@ def lot_new_fill(w, dlg, FD, D, lot, mfg, exp, out_dir, log):
                 have |= set(re.findall(r"\d{2}/\d{2}/\d{4}", " ".join(l["text"] for l in D.ocr_rect(dlg.rectangle(), scale=sc))))
     if have != {mfg, exp}:
         raise Stop("lot window: Add Batch's dates read %s, not %s / %s; nothing saved" % (sorted(have), mfg, exp))
-    D.click(dlg.rectangle().left + 120, dlg.rectangle().top + 18); FD.nap(0.6)   # focus off Save & Add: its label reads
+    # After the Expiry date's Tab the focus sits ON Save & Add: its dotted frame hides the small label from the screen
+    # read (22 Dec 13:44: not found). Shift+Tab puts the focus back in the Expiry box (changes nothing); if the label
+    # still is not read, the button is taken by its place (under the right end of the Expiry box, just left of the
+    # "Manufactury Date" label), confirmed by a zoomed read of the words under it when they can be read.
+    D.keys("+{TAB}"); FD.nap(0.6)
     st = FD.lot_read(dlg)
-    at = st.get("save_add") or save_add_from_lines(st.get("lines"))
+    at, how = st.get("save_add") or save_add_from_lines(st.get("lines")), "label read"
+    if not at:
+        lines = split_lines(D.ocr_rect(dlg.rectangle()))
+        at = save_add_by_place(lines)
+        how = "by its place"
+        if at:
+            zoom = " ".join(l["text"] for sc in (3, 4) for l in D.ocr(int(at[0]) - 60, int(at[1]) + 4, int(at[0]) + 60, int(at[1]) + 30, scale=sc))
+            if re.search(r"Save|Add", zoom, re.I):
+                how = "by its place, words under it read %r" % zoom[:40]
     D.shot(os.path.join(out_dir, "3e5-lot-add-batch.jpg"), dlg.rectangle())
-    log("lot window: NEW lot %s.: Add Batch box shows %r, dates %s / %s, Save & Add at %s (not pressed here)" % (lot, strip, mfg, exp, at))
+    log("lot window: NEW lot %s.: Add Batch box shows %r, dates %s / %s, Save & Add at %s (%s; not pressed here)" % (lot, strip, mfg, exp, at, how))
     return at
+
+
+def save_add_by_place(lines):
+    """Pure, tested. The lot window with Add Batch open -> where the Save & Add icon is, from the two date labels:
+    25 px under the middle of the Expiry Date box, 7 px left of the "Manufactury Date" label (seen on every picture
+    of this window: box middle y 98 -> icon 123; label x 803 -> icon 796). None when a label is missing."""
+    m = [l for l in lines or () if re.match(r"^\s*Manufactury\s*Date", str(l.get("text") or ""), re.I)]
+    e = [l for l in lines or () if re.match(r"^\s*Expiry\s*Date\s*\*?\s*$", str(l.get("text") or ""), re.I)]
+    if len(m) != 1:
+        return None
+    e = sorted((l for l in e if l["y"] > m[0]["y"] and l["x"] < m[0]["x"]), key=lambda l: l["y"])   # the box label is the
+    if not e:                                                                                        # top one (the grid
+        return None                                                                                  # header says it too)
+    return (m[0]["x"] - 7.0, e[0]["y"] + e[0]["h"] + 12.0 + 25.0)
 
 
 def lot_new_save_add(w, dlg, FD, D, lot, mfg, exp, at, out_dir, log):
