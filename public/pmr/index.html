@@ -209,7 +209,7 @@ function transformBomIdeal(rows) {
       const m = String(get(r, col.bomlabel)).match(/Qty:\s*([\d.,]+)\s*Units?:\s*([A-Za-z]+)/i);
       const uom = m ? m[2] : '';
       cur = { bomCode: clean(get(r, col.bomcode)) || k, name, category: '', uom, sizeType: m ? m[2] : '', batchSize: m ? num(m[1]) : 0, batchUom: uom,
-              stage1: [], stage2: [], hasSecondaryPackaging: false, secondaryBomCode: undefined,
+              stage1: [], stage2: [], outputs: [], hasSecondaryPackaging: false, secondaryBomCode: undefined,
               active: norm(get(r, col.status)) !== 'inactive', _out: [], _labelQty: m ? num(m[1]) : 0, _labelUom: m ? m[2] : '' };
       byKey[k] = cur; boms.push(cur);
     }
@@ -220,6 +220,7 @@ function transformBomIdeal(rows) {
       (/2/.test(stage) ? cur.stage2 : cur.stage1).push(line);
     } else {
       cur._out.push(clean(get(r, col.code)));
+      if (clean(get(r, col.code))) cur.outputs.push({ stage: /2/.test(stage) ? 2 : 1, code: clean(get(r, col.code)), name: clean(get(r, col.name)), uom: unit });
       const op = num(get(r, col.op));
       if (op && !cur.batchSize) { cur.batchSize = op; cur.batchUom = unit; cur.uom = unit; cur.sizeType = unit; }
       if (op) { const out = { qty: op, uom: unit }; if (/2/.test(stage)) cur.stage2Out = out; else cur.stage1Out = out; }
@@ -245,7 +246,7 @@ function transformBomIdeal(rows) {
       if (owner && owner !== s.bomCode) {
         const parent = boms.find((x) => x.bomCode === owner);
         if (parent && same(parent.name, s.name)) {
-          parent.hasSecondaryPackaging = true; parent.secondaryBomCode = s.bomCode;
+          parent.hasSecondaryPackaging = true; parent.secondaryBomCode = s.bomCode; s.isPackBom = true;
           parent.secondaryInputQty = line.qtyPerBatch; parent.secondaryInputUom = line.uom;
         }
       }
@@ -311,7 +312,7 @@ function expandSecondaryRows(rows, bomsByCode) {
     const perCarton = inBase && ps ? inBase / secOutPerBatch : undefined;
     out.push({ bomCode: sec.bomCode, bomName: sec.name, category: sec.category, stage1Qty: cartons, stage1Uom: secUom,
                stage1DefUom: perCarton && ps ? (ps.base === 'g' ? 'KG' : 'L') : undefined, stage1DefPer: perCarton,
-               stage2Qty: 0, stage2Uom: secUom, bomSizeType: sec.sizeType, batches, secondaryPackaging: false,
+               stage2Qty: 0, stage2Uom: secUom, bomSizeType: sec.sizeType, batches, secondaryPackaging: false, packUnits: +(cartons / secOutPerBatch).toFixed(3),
                autoFromSecondaryOf: bom.bomCode, packInputQty: primaryTotal, packInputUom: fin.uom });
     present.add(sec.bomCode);
   }
@@ -331,18 +332,18 @@ function buildVouchers(productionDate, rows, byCode) {
   const jobs = [], pmrs = [];
   for (const row of expanded) {
     const bom = byCode[row.bomCode];
-    const batches = batchCount(row.batches);
-    jobs.push({ bomCode: row.bomCode, bomName: row.bomName, docName: row.bomName + ' ' + ddmmyyyy(productionDate) + ' ' + fmtQty(batches) + 'BATCH', batches, isPack: !!row.autoFromSecondaryOf, parentBomCode: row.autoFromSecondaryOf });
+    // Pack jobs are sized in cartons, one PMR for all of them, like the staff's "76-carton secondary" jobs. (They were
+    // sized in production batches, so a 5-batch product asked for 5 cartons' packing instead of 76; found 2026-12-22.)
+    const pack = !!row.autoFromSecondaryOf || !!(bom && bom.isPackBom);   // a carton pack added by itself: its Batches are cartons
+    if (row.autoFromSecondaryOf && !(row.packUnits > 0)) throw new Error(row.bomName + ': the batches planned do not fill one carton. Set Sec Pack to NO or plan more batches.');
+    const batches = row.autoFromSecondaryOf ? row.packUnits : batchCount(row.batches);
+    jobs.push({ bomCode: row.bomCode, bomName: row.bomName, docName: row.bomName + ' ' + ddmmyyyy(productionDate) + ' ' + fmtQty(batches) + (pack ? '-CARTON SECONDARY' : 'BATCH'), batches, isPack: pack, parentBomCode: row.autoFromSecondaryOf, outputs: (bom && bom.outputs) || [] });
     const lines = [];
     if (bom) {
       for (const l of bom.stage1) lines.push({ materialCode: l.materialCode, materialName: l.materialName, qty: l.qtyPerBatch, uom: l.uom, stage: 1 });
-      if (row.autoFromSecondaryOf) {
-        const inQty = row.packInputQty || 0;
-        lines.unshift({ materialCode: row.autoFromSecondaryOf, materialName: row.bomName + ' output', qty: +(inQty / batches).toFixed(3), uom: row.packInputUom || row.stage1Uom, stage: 1 });
-      }
       for (const l of bom.stage2) lines.push({ materialCode: l.materialCode, materialName: l.materialName, qty: l.qtyPerBatch, uom: l.uom, stage: 2 });
     }
-    batchSizes(batches).forEach((q, i) => pmrs.push({ jobBomCode: row.bomCode, batchNo: i + 1, batchQty: q, bomCode: row.bomCode, bomName: row.bomName,
+    (pack ? [batches] : batchSizes(batches)).forEach((q, i) => pmrs.push({ jobBomCode: row.bomCode, batchNo: i + 1, batchQty: q, bomCode: row.bomCode, bomName: row.bomName,
       lines: q === 1 ? lines : lines.map((l) => Object.assign({}, l, { qty: +(l.qty * q).toFixed(3) })) }));
   }
   return { jobs, pmrs };
@@ -370,6 +371,7 @@ function shiftDate(n) { setDate(addDays(state.date, n)); }
 
 async function fetchBomFeed() {
   const res = await fetch('/api/costing/bom?t=' + Date.now(), { cache: 'no-store' });
+  if (res.status === 401) { const e = new Error('Sign in needed'); e.signIn = true; throw e; }
   if (!res.ok) throw new Error('BOM feed ' + res.status);
   const j = await res.json();
   if (!j || !Array.isArray(j.data)) throw new Error('BOM feed returned no data');
@@ -395,24 +397,30 @@ async function syncFromPact() {
     while (Date.now() - t0 < 5 * 60 * 1000) {
       await new Promise((res) => setTimeout(res, 10000));
       $('syncTxt').textContent = 'Syncing from PACT… ' + Math.round((Date.now() - t0) / 1000) + ' s (usually 1–3 min)';
-      const j = await fetchBomFeed().catch(() => null);
+      const j = await fetchBomFeed().catch((e) => { if (e.signIn) throw e; return null; });
       if (j && j.synced_at && j.synced_at !== before) { state.syncing = false; applyFeed(j); renderPlan(); alert('BOMs updated: ' + state.boms.length + ' BOMs from PACT.'); return; }
       const la = j && j.last_attempt;
       if (la && la.synced_at && la.synced_at > (before || '')) throw new Error('PACT sync failed: ' + (la.error || la.status || 'no data'));
     }
     throw new Error('PACT sync is taking longer than 5 minutes; the list updates on its own, reload the page later.');
-  } catch (e) { $('planErr').textContent = String(e.message || e); }
+  } catch (e) { if (e.signIn) askSignIn(); else $('planErr').textContent = String(e.message || e); }
   finally {
     state.syncing = false; $('syncBtn').disabled = false;
     $('syncTxt').textContent = state.syncedAt ? 'BOMs synced from PACT ' + new Date(state.syncedAt).toLocaleString() + ' · auto-sync daily 4:00 AM' : 'BOM list not synced yet';
   }
+}
+// The product list sits behind the same e-mail-code sign-in as Costing (12 h). Without it the page only said
+// "BOM feed 401" and nobody could plan (owner 2026-12-22), so say what to do and come back here afterwards.
+function askSignIn() {
+  $('planErr').innerHTML = 'The product list needs your e-mail code sign-in (lasts 12 hours). <a href="/tools-login?next=' + encodeURIComponent('/pmr/index.html') + '" style="font-weight:700;text-decoration:underline">Sign in</a>';
+  if (!state.syncing) $('syncTxt').textContent = 'BOM list not loaded: sign in first';
 }
 async function loadBoms() {
   state.loading = true; $('planErr').textContent = ''; $('bomCount').textContent = 'Loading BOMs…'; renderPlan();
   try {
     const j = await fetchBomFeed();
     applyFeed(j);
-  } catch (e) { $('planErr').textContent = String(e.message || e); $('bomCount').textContent = ''; }
+  } catch (e) { if (e.signIn) askSignIn(); else $('planErr').textContent = String(e.message || e); $('bomCount').textContent = ''; }
   finally { state.loading = false; renderPlan(); }
 }
 
@@ -446,10 +454,10 @@ function renderPlan() {
         tot(r.stage1Qty) + uomCell(auto ? r.stage1Qty : r.stage1Qty * b, r.stage1Uom, r.stage1DefUom, r.bomName, r.stage1DefPer) +
         tot(r.stage2Qty) + uomCell(auto ? r.stage2Qty : r.stage2Qty * b, r.stage2Uom, r.stage2DefUom, r.bomName) +
         (auto ? '<td class="muted">—</td>' : '<td><button class="pill' + (r.secondaryPackaging ? ' yes' : '') + '" onclick="toggleSec(\'' + c + '\')">' + (r.secondaryPackaging ? 'YES' : 'NO') + '</button></td>') +
-        (auto ? '<td>' + fmtQty(b) + '</td>' : '<td style="white-space:nowrap"><button class="bt" title="0.5 less" onclick="if(' + b + '>0.5)setBatches(\'' + c + '\',Math.max(0.5,' + b + '-0.5))">−</button><input class="bi" type="number" step="0.5" min="0.5" value="' + fmtQty(b) + '" onchange="setBatches(\'' + c + '\',Number(this.value))"><button class="bt" title="0.5 more" onclick="setBatches(\'' + c + '\',' + b + '+0.5)">+</button></td>') +
+        (auto ? '<td title="One pack job for all cartons">' + fmtQty(r.packUnits) + ' ctn</td>' : '<td style="white-space:nowrap"><button class="bt" title="0.5 less" onclick="if(' + b + '>0.5)setBatches(\'' + c + '\',Math.max(0.5,' + b + '-0.5))">−</button><input class="bi" type="number" step="0.5" min="0.5" value="' + fmtQty(b) + '" onchange="setBatches(\'' + c + '\',Number(this.value))"><button class="bt" title="0.5 more" onclick="setBatches(\'' + c + '\',' + b + '+0.5)">+</button></td>') +
         '<td>' + (auto ? '' : '<button class="rm" title="Remove" onclick="removeRow(\'' + c + '\')">✕</button>') + '</td></tr>';
     });
-    const nPmr = rows.reduce((n, r) => n + pmrCount(r.batches), 0);
+    const nPmr = rows.reduce((n, r) => n + (r.autoFromSecondaryOf || (state.byCode[r.bomCode] || {}).isPackBom ? 1 : pmrCount(r.batches)), 0);
     h += '</tbody></table></div><div class="summary">Will create ' + rows.length + ' job' + (rows.length !== 1 ? 's' : '') + ' and ' + nPmr + ' PMR' + (nPmr !== 1 ? 's' : '') + '.</div>' +
       '<div class="bar"><button class="btn" onclick="state.rows=[];renderPlan()">Clear</button><button class="btn prim" id="submitBtn" onclick="submitPlan()"' + (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Submitting…' : 'Submit to PACT') + '</button></div>';
   }
@@ -468,10 +476,12 @@ async function submitPlan() {
   if (!state.date) { alert('Pick a production date.'); return; }
   // Owner 2026-12-19: post in this Chrome, not on AWS (much faster). PACT is opened now, inside the click, or Chrome
   // blocks the window.
+  let plan;
+  try { plan = buildVouchers(state.date, state.rows, state.byCode); } catch (e) { $('planErr').textContent = String(e.message || e); alert(String(e.message || e)); return; }
   const w = openPactForPmr();
   state.busy = true; $('planErr').textContent = ''; renderPlan();
   try {
-    const { jobs, pmrs } = buildVouchers(state.date, state.rows, state.byCode);
+    const { jobs, pmrs } = plan;
     const res = await fetch('/api/pmr-inbox', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ productionDate: state.date, createdBy: state.operator || 'web', jobs, pmrs, dedupeKey: dedupeKey(state.date, state.rows), via: w ? 'chrome' : undefined }) });
     const j = await res.json().catch(() => ({}));
@@ -597,6 +607,15 @@ async function progress(id, body) {
   return j;
 }
 function ddmmSlash(iso) { return ddmmyyyy(iso).replace(/-/g, '/'); }
+// A voucher that is in PACT must be saved here too, or a later "continue" would make it again: keep trying ~1 min.
+async function progressSure(id, body) {
+  for (let i = 0; ; i++) {
+    try { return await progress(id, body); }
+    catch (e) { if (i >= 6 || /not in progress/.test(String(e.message))) throw e; await new Promise((r) => setTimeout(r, 1000 * Math.min(15, 2 ** i))); }
+  }
+}
+// PACT folder for the day's jobs (made if missing)
+function jobFolder(iso) { return ddmmyyyy(iso) + ' Created by AI'; }
 async function postInChrome(id, w0, resume) {
   if (state.running) { alert('PACT is already posting a submission in this Chrome.'); if (w0) w0.close(); return; }
   const w = w0 || openPactForPmr(); if (!w) return;
@@ -610,6 +629,14 @@ async function postInChrome(id, w0, resume) {
     const jobs = p.jobs || [], pmrs = p.pmrs || [], prodDate = ddmmSlash(row.production_date || p.group.productionDate), docDate = ddmmSlash(todayIso());
     const jobNo = Object.fromEntries((rs.jobs || []).filter((j) => j.jobNo).map((j) => [j.bomCode, j.jobNo]));
     const done = new Set((rs.pmrs || []).filter((x) => x.pmrNo && !String(x.pmrNo).startsWith('unconfirmed')).map((x) => x.jobBomCode + '#' + x.batchNo));
+    // Post had been pressed but the number was never confirmed: ask, never post it twice blindly
+    for (const x of (rs.pmrs || []).filter((x) => String(x.pmrNo || '').startsWith('unconfirmed'))) {
+      const nm = (jobs.find((j) => j.bomCode === x.jobBomCode) || {}).bomName || x.jobBomCode, no = String(x.pmrNo).replace(/^unconfirmed\s*/, '');
+      if (confirm('The last run stopped while posting ' + (no || 'a PMR') + '\n' + nm + ', batch ' + x.batchNo + '\n\nLook in PACT. Is this PMR there?\n\nOK = yes, do not post it again\nCancel = no, post it now')) {
+        await progressSure(id, { op: 'pmr', bomCode: x.jobBomCode, batchNo: x.batchNo, pmrNo: no || 'in PACT', note: (no || 'PMR') + ' confirmed in PACT by ' + (state.operator || 'web') });
+        done.add(x.jobBomCode + '#' + x.batchNo);
+      }
+    }
     const total = jobs.length + pmrs.length; let n = Object.keys(jobNo).length + done.size;
     const pct = () => Math.max(2, Math.round(n / total * 100));
     step('Opening PACT in this Chrome…');
@@ -623,20 +650,23 @@ async function postInChrome(id, w0, resume) {
     for (const j of jobs) {
       if (jobNo[j.bomCode]) continue;
       step('Job ' + (Object.keys(jobNo).length + 1) + '/' + jobs.length + ': ' + j.bomName);
-      const r = await guard(w.sukhnaPmrJob({ bomName: j.bomName, docName: j.docName, batches: j.batches, prodDate }));
+      const r = await guard(w.sukhnaPmrJob({ bomCode: j.bomCode, bomName: j.bomName, docName: j.docName, batches: j.batches, prodDate, folder: jobFolder(row.production_date || p.group.productionDate),
+        outputs: (j.outputs && j.outputs.length ? j.outputs : (state.byCode[j.bomCode] || {}).outputs) || [], reuse: (row.attempts || 0) > 1 }));
       if (!r || !r.ok) throw new Error('Job ' + j.bomName + ': ' + ((r && r.error) || 'PACT stopped'));
       jobNo[j.bomCode] = r.jobNo; n++;
-      await progress(id, { op: 'job', bomCode: j.bomCode, jobNo: r.jobNo, note: 'progress:' + pct() + '|Job ' + r.jobNo + ' made for ' + j.bomName });
+      await progressSure(id, { op: 'job', bomCode: j.bomCode, jobNo: r.jobNo, note: 'progress:' + pct() + '|Job ' + r.jobNo + ' made for ' + j.bomName });
       loadSubmitted();
     }
     for (const j of jobs) {
       for (const b of pmrs.filter((x) => x.jobBomCode === j.bomCode).sort((a, c) => a.batchNo - c.batchNo)) {
         if (done.has(j.bomCode + '#' + b.batchNo)) continue;
         step('PMR ' + j.bomName + ' batch ' + b.batchNo);
-        const r = await guard(w.sukhnaPmrPost({ jobNo: jobNo[j.bomCode], docName: j.docName, batchNo: b.batchNo, batchQty: b.batchQty || 1, docDate }));
+        const r = await guard(w.sukhnaPmrPost({ jobNo: jobNo[j.bomCode], docName: j.docName, batchNo: b.batchNo, batchQty: b.batchQty || 1, docDate, lines: b.lines || [],
+          beforePost: (no) => progressSure(id, { op: 'pmr', bomCode: j.bomCode, batchNo: b.batchNo, pmrNo: 'unconfirmed ' + no }) }));
+        if (r && !r.ok && r.unsure === false) await progressSure(id, { op: 'pmr', bomCode: j.bomCode, batchNo: b.batchNo, pmrNo: '' }).catch(() => {});   // PACT refused it: nothing was posted
         if (!r || !r.ok) throw new Error('PMR ' + j.bomName + ' batch ' + b.batchNo + ': ' + ((r && r.error) || 'PACT stopped'));
         done.add(j.bomCode + '#' + b.batchNo); n++;
-        await progress(id, { op: 'pmr', bomCode: j.bomCode, batchNo: b.batchNo, pmrNo: r.pmrNo, note: 'progress:' + pct() + '|' + r.pmrNo + ' posted (' + j.bomName + ' batch ' + b.batchNo + ')' });
+        await progressSure(id, { op: 'pmr', bomCode: j.bomCode, batchNo: b.batchNo, pmrNo: r.pmrNo, note: 'progress:' + pct() + '|' + r.pmrNo + ' posted (' + j.bomName + ' batch ' + b.batchNo + ')' });
         loadSubmitted();
       }
     }
