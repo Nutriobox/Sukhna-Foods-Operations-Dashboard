@@ -297,6 +297,93 @@ def tcp_port(name):
         return None
 
 
+# ---- Delivery through the screen's own app (owner 2026-12-22) -------------------------------------------------------
+# "if I change any screen or printer I again need to change the print setting ... from any screen I make the print
+# command ... even if I change screen or printer it needs to work smoothly" and "I don't need the PDF method or a
+# Tailscale address". Every screen runs the Sukhna Print app: it is paired with the dashboard, reports its printers and
+# prints the jobs waiting for it (table print_requests, file in the bucket under _print/jobs/<screen id>/). So the
+# corrected job is put in the queue of the screen the challan came from, instead of being sent to a fixed address.
+# Built OFF: it is used only for what "_route" in direct-printers.json names, so live printing does not change
+# until the owner has tested and approved it:
+#   "_route": {"queue_refs": ["DASH-FG-566"], "queue_devices": ["<screen id>"], "queue_all": false,
+#              "printer": "SF-Landi-Label"}
+ROUTE = {}            # set by route_conf for the sticker being printed in this run: {"device", "ref"} when queued
+JOBS_BUCKET = "fg-robot"
+
+
+def route_of(conf):
+    """Pure, tested. The "_route" settings of direct-printers.json, cleaned."""
+    r = conf.get("_route") if isinstance(conf, dict) else None
+    r = r if isinstance(r, dict) else {}
+    lst = lambda v: [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
+    return {"queue_all": r.get("queue_all") is True, "queue_devices": lst(r.get("queue_devices")),
+            "queue_refs": lst(r.get("queue_refs")), "printer": str(r.get("printer") or "").strip()}
+
+
+def queue_applies(conf, device, ref):
+    """Pure, tested. True when this challan's sticker goes to its screen's app queue (needs a screen id)."""
+    r = route_of(conf)
+    return bool(device) and (r["queue_all"] or str(device) in r["queue_devices"] or str(ref or "") in r["queue_refs"])
+
+
+def base_printer(conf):
+    """Pure, tested. The Windows printer PACT prints to when a job is queued: "_route".printer, else the printer of
+    any screen already in direct-printers.json."""
+    p = route_of(conf)["printer"]
+    if p:
+        return p
+    for k, v in (conf.items() if isinstance(conf, dict) else []):
+        if not str(k).startswith("_") and isinstance(v, dict):
+            for size in SIZES:
+                name = str((v.get(size) or {}).get("printer") or "").strip() if isinstance(v.get(size), dict) else ""
+                if name:
+                    return name
+    return ""
+
+
+def route_conf(conf, device, size, ref, direct, log):
+    """Called by fg_desktop.direct_printer_for with what it found (`direct`, may be None). Queue route named for this
+    challan -> {"printer", "queue": True, ...}; else `direct` unchanged (and the queue is off for this run)."""
+    ROUTE.clear()
+    if not queue_applies(conf, device, ref):
+        return direct
+    printer = base_printer(conf)
+    if not printer:
+        log("sticker: queue route asked for %s but no Windows printer is named: route as before" % ref)
+        return direct
+    ROUTE.update(device=str(device), ref=str(ref), size=size)
+    log("sticker: %s goes to the print queue of screen %s (its own app prints it; no address needed)" % (ref, str(device)[:8]))
+    return {"printer": printer, "host": "queue", "port": 0, "queue": True}
+
+
+def job_row(device, ref, size, path, nbytes):
+    """Pure, tested. The print_requests row for a job put in a screen's queue."""
+    m = re.search(r"(\d+)$", str(ref or ""))
+    return {"device_id": device, "kind": "fg", "ref": ref, "entry_id": int(m.group(1)) if m else None,
+            "size": size if size in SIZES else "big", "file_path": path, "bytes": int(nbytes), "copies": 1,
+            "status": "queued"}
+
+
+def job_path(device, ref, size, stamp):
+    """Pure, tested. Where a queued job's file lives in the bucket (same place the screen app's other jobs live)."""
+    return "_print/jobs/%s/%s-%s-%s.prn" % (device, re.sub(r"[^A-Za-z0-9_-]", "", str(ref or "job")), size, stamp)
+
+
+def queue_job(data, device, ref, size, log):
+    """Puts the printer job in the queue of one screen: the file, then its print_requests row. Raises on failure."""
+    import urllib.request
+    import jobs_sync as js
+    path = job_path(device, ref, size, time.strftime("%Y%m%d-%H%M%S"))
+    req = urllib.request.Request(
+        "%s/storage/v1/object/%s/%s" % (js.SB_URL, JOBS_BUCKET, path), data=data, method="POST",
+        headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY,
+                 "Content-Type": "application/octet-stream", "x-upsert": "true"})
+    urllib.request.urlopen(req, timeout=40).read()
+    js.sb("POST", "print_requests", job_row(device, ref, size, path, len(data)))
+    log("label relay: %d bytes put in the print queue of screen %s (%s)" % (len(data), str(device)[:8], path))
+    return path
+
+
 def _serve(srv, target, layout, log):
     try:
         srv.settimeout(100)
@@ -315,6 +402,10 @@ def _serve(srv, target, layout, log):
         data = b"".join(chunks)
         out, what = fit_job(data, layout)
         log("label relay: job start: %s" % job_head(data))
+        if ROUTE.get("device"):
+            log("label relay: %d bytes from PACT, %s" % (len(data), what))
+            queue_job(out, ROUTE["device"], ROUTE.get("ref"), "small" if is_small(layout) else "big", log)
+            return
         with socket.create_connection(target, timeout=12) as s:
             s.sendall(out)
         log("label relay: %d bytes from PACT, %s; sent to the screen %s:%s" % (len(data), what, target[0], target[1]))
@@ -341,7 +432,7 @@ def start_relay(base, name, layout, log):
             target = tcp_port(win32print.GetPrinter(hb, 2).get("pPortName"))
         finally:
             win32print.ClosePrinter(hb)
-        if not target or target[0].startswith("127."):
+        if not ROUTE.get("device") and (not target or target[0].startswith("127.")):
             log("label relay: screen address of %s not read: printing without the relay" % base)
             return False
         if not tcp_port(RELAY_PORT_NAME):
@@ -470,7 +561,7 @@ def calibrate(host, port, size, timeout=8):
 def target_for(conf, device, size):
     """Pure, tested. (host, port) of the screen's printer for this size from direct-printers.json, or None. With no
     device given and exactly one screen in the file, that screen is used."""
-    conf = conf if isinstance(conf, dict) else {}
+    conf = {k: v for k, v in conf.items() if not str(k).startswith("_")} if isinstance(conf, dict) else {}
     if not device and len(conf) == 1:
         device = next(iter(conf))
     d = (conf.get(device) or {}).get(size) or {}

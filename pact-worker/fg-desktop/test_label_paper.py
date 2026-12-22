@@ -118,6 +118,53 @@ class Relay(unittest.TestCase):
         self.assertTrue(any("without the relay" in x for x in seen))
 
 
+class Route(unittest.TestCase):
+    OFF = dict(CONF)
+    ON = dict(CONF, _route={"queue_refs": ["DASH-FG-566"], "queue_devices": ["new-screen"], "printer": "SF-Landi-Label"})
+
+    def test_off_by_default(self):
+        self.assertFalse(L.queue_applies(self.OFF, SCREEN, "DASH-FG-566"))
+        self.assertFalse(L.queue_applies(None, SCREEN, "DASH-FG-566"))
+        self.assertFalse(L.queue_applies({"_route": "yes"}, SCREEN, "DASH-FG-566"))
+        self.assertFalse(L.queue_applies({"_route": {"queue_all": "true"}}, SCREEN, "DASH-FG-1"))   # only a real true
+
+    def test_named_only(self):
+        self.assertTrue(L.queue_applies(self.ON, SCREEN, "DASH-FG-566"))       # the test challan
+        self.assertFalse(L.queue_applies(self.ON, SCREEN, "DASH-FG-567"))      # live challans of that screen: as before
+        self.assertTrue(L.queue_applies(self.ON, "new-screen", "DASH-FG-900"))
+        self.assertFalse(L.queue_applies(self.ON, None, "DASH-FG-566"))        # no screen = nowhere to queue
+        self.assertTrue(L.queue_applies({"_route": {"queue_all": True}}, "any-screen", "DASH-FG-1"))
+
+    def test_base_printer(self):
+        self.assertEqual(L.base_printer(self.ON), "SF-Landi-Label")
+        self.assertEqual(L.base_printer(dict(CONF, _route={"queue_all": True})), "SF-Landi-Label")   # from a screen
+        self.assertEqual(L.base_printer({"_route": {"queue_all": True}}), "")
+
+    def test_route_conf(self):
+        seen, direct = [], {"printer": "SF-Landi-Label", "host": "100.77.208.84", "port": 9102}
+        self.assertIs(L.route_conf(self.ON, SCREEN, "small", "DASH-FG-567", direct, seen.append), direct)
+        self.assertEqual(L.ROUTE, {})
+        c = L.route_conf(self.ON, "new-screen", "small", "DASH-FG-900", None, seen.append)
+        self.assertEqual(c, {"printer": "SF-Landi-Label", "host": "queue", "port": 0, "queue": True})
+        self.assertEqual(L.ROUTE, {"device": "new-screen", "ref": "DASH-FG-900", "size": "small"})
+        self.assertIsNone(L.route_conf({"_route": {"queue_all": True}}, "x", "big", "DASH-FG-1", None, seen.append))
+        self.assertEqual(L.ROUTE, {})                                          # no printer named: nothing queued
+        L.route_conf(self.OFF, SCREEN, "small", "DASH-FG-566", direct, seen.append)
+        self.assertEqual(L.ROUTE, {})
+
+    def test_job_row_and_path(self):
+        p = L.job_path(SCREEN, "DASH-FG-566", "small", "20261222-110500")
+        self.assertEqual(p, "_print/jobs/%s/DASH-FG-566-small-20261222-110500.prn" % SCREEN)
+        self.assertEqual(L.job_row(SCREEN, "DASH-FG-566", "small", p, 5312), {
+            "device_id": SCREEN, "kind": "fg", "ref": "DASH-FG-566", "entry_id": 566, "size": "small", "file_path": p,
+            "bytes": 5312, "copies": 1, "status": "queued"})
+        self.assertEqual(L.job_row(SCREEN, "DASH-FG-9", "odd", p, 1)["size"], "big")
+        self.assertNotIn("/", L.job_path(SCREEN, "../x", "big", "s").split("/", 3)[3].replace(".prn", "").replace("x-big-s", ""))
+
+    def test_target_ignores_route(self):
+        self.assertEqual(L.target_for(self.ON, None, "big"), ("100.77.208.84", 9102))
+
+
 class Calibrate(unittest.TestCase):
     def test_bytes(self):
         s = L.calibrate_bytes("small")

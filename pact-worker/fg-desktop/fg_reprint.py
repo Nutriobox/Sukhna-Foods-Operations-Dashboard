@@ -54,6 +54,18 @@ def has_direct(conf, device, small):
     return isinstance(e, dict) and bool(str(e.get("printer") or "").strip()) and bool(str(e.get("host") or "").strip())
 
 
+QUEUED_NOTE = "reprint sent to the screen's print queue"
+
+
+def queued_route(conf, job):
+    """True when this challan's stickers go to its screen's app queue (label_paper "_route")."""
+    try:
+        import label_paper
+        return label_paper.queue_applies(conf, (job or {}).get("device_id"), (job or {}).get("ref"))
+    except Exception:
+        return False
+
+
 def direct_done(rep):
     """Pure, tested. A challan's robot report -> True when PACT printed its sticker straight to the screen."""
     st = (rep or {}).get("sticker") if isinstance(rep, dict) else None
@@ -101,10 +113,16 @@ def watch_step(W):
     conf = W.RA.get_json(DIRECT_CONF)
     for job in jobs:
         ref = job["ref"]
-        if not has_direct(conf, job.get("device_id"), int(job.get("small_stickers") or 0)):
-            continue  # no direct printer for this screen and size: the print program's job, as before
         if W.sb("GET", "print_requests?select=id&ref=eq.%s&status=neq.cancelled&limit=1" % ref):
-            continue  # its stickers went to the screen's own app: the FG page reprints it there
+            # its stickers went to the screen's own app: the FG page has already put the same job in that screen's
+            # queue again (owner 2026-12-22: queue route), so this reprint is done as far as the robot goes
+            now = W.now_iso()
+            W.sb("PATCH", "%s?ref=eq.%s&status=eq.pending" % (JOBS, ref),
+                 {"status": "printed", "note": QUEUED_NOTE, "printed_at": now, "updated_at": now})
+            W.log("%s: reprint is in its screen's print queue (the screen's app prints it)" % ref)
+            continue
+        if not (has_direct(conf, job.get("device_id"), int(job.get("small_stickers") or 0)) or queued_route(conf, job)):
+            continue  # no direct printer for this screen and size: the print program's job, as before
         W.STATE["busy_ref"], W.STATE["busy_since"] = ref + " (reprinting its sticker)", W.now_iso()
         W.log("%s: reprint through PACT (opens the posted receipt by its number, never posts)" % ref)
         res = {}
