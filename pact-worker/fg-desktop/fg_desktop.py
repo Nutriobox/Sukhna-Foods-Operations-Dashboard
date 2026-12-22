@@ -4061,6 +4061,11 @@ def direct_printer_for(ref, small, log):
     except Exception:
         return None
     c = PX.direct_conf(conf, device, "small" if small else "big")
+    try:   # owner 2026-12-22: a challan named in "_route" goes to its screen's own print queue (label_paper.py)
+        import label_paper
+        c = label_paper.route_conf(conf, device, "small" if small else "big", ref, c, log)
+    except Exception as e:
+        log("sticker: queue route not read (%s): route as before" % str(e)[:80])
     if c:
         c["device"] = device
         log("sticker: screen %s has a direct printer %s (%s:%s)" % (device[:8], c["printer"], c["host"], c["port"]))
@@ -4125,7 +4130,7 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
         n = label_count_for(layout, (want or {}).get("small"), (want or {}).get("qty"))
         direct = direct_printer_for(row_ref(want), int((want or {}).get("small") or 0), log)
         if direct:
-            why = PX.probe_screen(direct["host"], direct["port"])
+            why = None if direct.get("queue") else PX.probe_screen(direct["host"], direct["port"])
             if why:
                 log("sticker: direct print to %s not used (%s): PDF path as before" % (direct["printer"], why))
                 out["direct_skipped"] = why
