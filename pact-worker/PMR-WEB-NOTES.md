@@ -76,3 +76,20 @@ BOM B000196 has no wastage, so wastage on Link is still unproven on a BOM that h
 - Stored by `/api/job-allocation` in `costing_snapshots` as report `ja:YYYY-MM-DD` and `ja:folders` (latest copy only). Tools sign-in needed to read and write.
 - `/pmr/production.js`: one batch = one job + batch name (several PMRs are added up). Batch size = the PMR/BOM ratio most materials agree on (`factorOf`). Used = Qty x (1 - wastage/100). Orange = PMR is not BOM x batch. Jobs named "Created by AI - TEST" are left out. Excel: Production Schedule, Consolidated RM, then one RM sheet per product.
 - Checked: 21-12 and 18-12 against Process Flow, 1,887 of 1,899 lines equal; the 12 others are one Pesto Sauce job kept in another date folder.
+
+## Real posting of #67 on a second, slower Chrome (2026-12-22, owner: "full fledged test") - 5 faults found and fixed
+Posted for real: jobs A004227-A004230 in "23-12-2026 Created by AI", PMR-26-27/11476 and 11478-11507 (31). PACT's Job Batch
+Allocation report afterwards: 31 of 31 PMRs equal to the plan, each on its own batch.
+- List boxes (Output BOM / Stage / Product / Unit, Batch Allocation): PACT shows the list it already had at once and draws it
+  again when the server answers. A click on the first drawing is lost: the Output product was not kept, so its unit list stayed
+  empty ("unit Pcs / Pkt is not in the list" - this, not a frozen page, stopped the owner's own run). Now: click only when the
+  entry has stayed the same for 0.5 s (`settled`), then leave the box and read the cell; empty = pick again (`pickCell`).
+- Continued run: the "is this job already in PACT" search stays in the Jobs search box, the tree stays empty and Reset does not
+  clear it ("timed out waiting for the Jobs folders"). Now the box is emptied and searched before Reset. Folder wait 60 s.
+- SlickGrid draws 0.2-0.8 s after a scroll on that computer; reading 80 ms after the scroll saw old rows (a 17-line PMR read
+  as 9 / 14 / 17). `scrollGrid` waits until every row place of the shown part has its row. Used by every reader.
+- A read while PACT recalculates can still miss a line: `readLinesUntil` reads again (max 4) before a check fails. Nothing is
+  posted unless one full read equals the plan.
+- PACT's batch names are not all "Batch N": 13 is "Batch 13.", also "21." and "batch =23". Batch is now matched by its number
+  in the name column (`batchNoOf`).
+Speed there: job ~30 s, PMR 35-60 s (17 lines).
