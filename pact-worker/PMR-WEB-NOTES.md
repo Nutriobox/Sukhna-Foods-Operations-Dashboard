@@ -54,3 +54,18 @@ Actual Job Size 1, Post (~4 s). Posted lines = staff PMR-26-27/11286 for the sam
 Gotcha: typing Actual Job Size + Tab left a stray grid row (row 22: only ProductionLinkRef + Job Qty) and Post
 said "Product not selected at row no.22"; clear that row (or fill the header before Link).
 BOM B000196 has no wastage, so wastage on Link is still unproven on a BOM that has some.
+
+## Full test 2026-12-22 (owner asked: 21-12 data, folder "21-12-26 TEST CHECK CREATED BY AI") - what changed and why
+- Job is made on Add (folder row selected in the Jobs tree > Add > Details), NOT by Clone any more:
+  - Clone keeps the old job's Output Size; Link loads material for the OUTPUT size, not Job Size.
+  - A saved job cannot change folder: Move answers "Auto Code Enabled. Cannot move to Other Group" (not shown on screen).
+  - A typed job DOES save if every Output cell is filled: BOM (by code), Stage, Product, Size, UOM, Unit=BOM, Remarks, Status.
+  - Never type in Group on the Add page: PACT drops its auto number and saves "004209" instead of "A004209".
+  - Unit list shows "unit | base unit": match the first column only.
+  - Output Size keeps whole numbers only on the web (0.6 -> 1; Job Size keeps 0.6), so part batches use the next whole number.
+- PMR: Link gives the whole job, or the balance once material is issued. Each line is set to plan (BOM x batch) and every
+  material is compared with the plan before Post; any difference stops it. Wastage on Link works (Aloo Tikki 13/5/24 %).
+- PACT does not refuse a second PMR for the same batch. The number is saved as "unconfirmed PMR-..." before Post is pressed,
+  and a continued run asks instead of posting again.
+- Secondary pack jobs are sized in cartons with one PMR, as staff do.
+- Plan logic compared with 296 staff PMRs of 17-22 Dec: 269 the same; the rest were hand edits or two BOMs with one name.
