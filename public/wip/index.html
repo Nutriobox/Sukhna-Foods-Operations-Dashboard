@@ -1779,6 +1779,17 @@
     } catch(e){}
   })();
   function fgDevice(){ try { var d = JSON.parse(localStorage.getItem(FG_DEVICE_LS) || 'null'); return d && d.id ? d : null; } catch(e){ return null; } }
+  /* (owner 2026-12-22: "we need same from chrome and mobile app also"): a plain browser or a phone has no
+     printer of its own, so the person chooses the paired screen whose printer should print. The choice is kept in
+     this browser exactly where our app keeps its own screen, so the challan carries it the same way. */
+  function fgUseDevice(id, name){
+    try {
+      if (id && /^[0-9a-f-]{36}$/i.test(id)) localStorage.setItem(FG_DEVICE_LS, JSON.stringify({ id: String(id).toLowerCase(), name: String(name || '').slice(0, 40) }));
+      else localStorage.removeItem(FG_DEVICE_LS);
+    } catch(e){}
+    try { fgPrintsOn(); } catch(e){}
+    fgDevices();
+  }
   /* FG sticker type + size (owner 2026-12-19), for the whole challan. Type = one of PACT's own Print Layouts, in
      PACT's order. Size = 100 x 100 or 50 x 50 mm roll (50 x 50 is saved as small_stickers = the challan qty). */
   var FG_TYPES = ['AllSure Label', 'FG Label', 'Manufacture For', 'Small Label', 'Sticker_Small'];
@@ -1881,6 +1892,7 @@
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         var list = (d && d.devices) || [];
+        var cur = fgDevice();   // the screen this browser / phone sends its FG stickers to (owner 2026-12-22)
         var el = document.getElementById('fgPrSet'); if (el) el.remove();
         el = document.createElement('div'); el.id = 'fgPrSet';
         el.innerHTML = '<div class="box"><h3 style="margin:0 0 4px">Devices (Sukhna Print app)</h3>'
@@ -1890,8 +1902,14 @@
               var pr = (x.printers || []).filter(function(p){ return /TSC|TVS/i.test(p.maker || p.name); });
               return '<tr style="border-top:1px solid #eee"><td style="padding:6px 4px"><b>' + esc(x.name) + '</b><br><span style="color:#6b7280">' + esc(x.kind) + ' &middot; ' + esc(x.app_version || '') + '</span></td>'
                 + '<td style="padding:6px 4px;color:' + (x.online ? '#15803d' : '#b91c1c') + '">' + (x.online ? 'Online' : 'Offline') + '<br><span style="color:#6b7280">seen ' + esc(tm(x.last_seen)) + '</span></td>'
-                + '<td style="padding:6px 4px">' + (pr.length ? pr.map(function(p){ return esc(p.name) + ' <b style="color:' + (p.connected ? '#15803d' : '#b91c1c') + '">' + (p.connected ? 'connected' : 'not connected') + '</b>'; }).join('<br>') : '<span style="color:#6b7280">no label printer</span>') + '</td></tr>';
+                + '<td style="padding:6px 4px">' + (pr.length ? pr.map(function(p){ return esc(p.name) + ' <b style="color:' + (p.connected ? '#15803d' : '#b91c1c') + '">' + (p.connected ? 'connected' : 'not connected') + '</b>'; }).join('<br>') : '<span style="color:#6b7280">no label printer</span>') + '</td>'
+                + '<td style="padding:6px 4px;text-align:right"><button type="button" class="btn' + (cur && cur.id === x.id ? ' prim' : '') + '" '
+                + 'onclick="fgUseDevice(\'' + esc(x.id) + '\',\'' + esc(String(x.name || '').replace(/[\\\']/g, '')) + '\')" title="FG stickers you submit from this browser or phone print at this screen, on its own printer">'
+                + (cur && cur.id === x.id ? 'Printing here' : 'Print here') + '</button></td></tr>';
             }).join('') + '</table>' : '<p style="color:#6b7280">No device paired yet.</p>')
+          + '<div class="hint" style="margin:0 0 10px">' + (cur ? 'This browser sends its FG stickers to: <b>' + esc(cur.name || 'a screen') + '</b>. '
+              + '<button type="button" class="btn" onclick="fgUseDevice(\'\',\'\')">Stop sending to a screen</button>'
+            : 'This browser has no screen chosen: press <b>Print here</b> on the screen whose printer should print your FG stickers (works from Chrome and from a phone).') + '</div>'
           + '<label for="dv-name">Pair a new device: its name</label><input id="dv-name" placeholder="e.g. Lenovo laptop, Packing screen">'
           + '<div style="margin-top:10px"><button type="button" class="btn prim" onclick="fgDeviceCode()">Make pairing code</button> '
           + '<button type="button" class="btn" onclick="fgAppDownload()" title="Sukhna Print for Windows: run it on the laptop that has the label printer">Download Windows app</button> '
