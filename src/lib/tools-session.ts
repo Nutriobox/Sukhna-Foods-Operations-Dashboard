@@ -89,6 +89,7 @@ export function isToolsProtectedPath(path: string): boolean {
   const costingReport = path.match(/^\/api\/costing\/([^/?]+)$/);
   if (costingReport) return costingReport[1] !== "pm";
   if (path === "/api/costing-overrides") return true;
+  if (path === "/api/job-allocation") return true; // PMR > Production: read and write
   if (path === "/api/salary-data") return true;
   return false;
 }
