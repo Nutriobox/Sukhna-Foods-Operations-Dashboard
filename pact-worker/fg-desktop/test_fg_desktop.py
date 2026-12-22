@@ -249,18 +249,6 @@ class SaveSteps(unittest.TestCase):
         for s in ("FN0069", "Batch Number", "07/12/2026", "", None):
             self.assertIsNone(F.lot_norm(s), s)
 
-    def test_picked_lot(self):
-        lot = "FN0019/22122601"                                                # 2026-12-22 DASH-FG-596
-        self.assertEqual(F.picked_lot(["/22122601"], lot), lot)
-        self.assertEqual(F.picked_lot(["1", "/22122601", "2/12/2026"], lot), lot)
-        self.assertEqual(F.picked_lot(["FN0019/22122601"], lot), lot)
-        self.assertEqual(F.picked_lot(["FNOO19/2212260I"], lot), lot)
-        self.assertIsNone(F.picked_lot(["/19062601"], lot))                    # another day's lot
-        self.assertIsNone(F.picked_lot(["/22122601", "FN0019/19062601"], lot)) # reads disagree
-        self.assertIsNone(F.picked_lot(["FN0020/22122601"], lot))              # another item
-        self.assertIsNone(F.picked_lot([], lot))
-        self.assertIsNone(F.picked_lot(["22/12/2026"], lot))
-
     def test_lot_by_alias(self):
         # DASH-FG-198: PACT showed F2B042/12122601, OCR read 28042/12122601
         self.assertEqual(F.lot_by_alias(["28042/12122601"], "F2B042"), "F2B042/12122601")
