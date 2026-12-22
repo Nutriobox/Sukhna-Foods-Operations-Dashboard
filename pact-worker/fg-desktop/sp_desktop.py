@@ -2248,9 +2248,25 @@ def pmc_repost(w, FD, D, out_dir, log, cancel):
     st = FD.doc_state(w, badge_only=True)
     if not (st.get("badge") or "").startswith("Draft"):
         return
+    before2 = FD.doc_state(w)
     how, x, y = FD.post_button(w)
-    log("Secondary: form still Draft after the consumption Ok: Post pressed again (%s at %d,%d)" % (how, x, y))
+    log("Secondary: form still Draft after the consumption Ok: Post pressed again (%s at %d,%d); form %s" % (how, x, y, before2))
     FD.press(x, y, label="Post")
+
+    def saved_now():
+        # 22 Dec 13:20 UTC (SSP-26-27/4591): this 2nd Post SAVED the voucher; PACT cleared the form to the next number
+        # (a new Draft). FG's loop then saw "Draft" and wanted a 3rd Post (refused by the press limit).
+        try:
+            now = FD.doc_state(w)
+            if FD.new_draft_after_post(before2, now, FD.line_one_empty(w)):
+                SAVED_SEEN.append(dict(before2))
+                log("2nd Post: PACT saved the voucher (form moved on from %s to %s, line 1 blank): no more Post"
+                    % (before2.get("no"), now.get("no")))
+                return True
+        except Exception as e:
+            log("2nd Post: saved check not read (%r)" % (e,))
+        return False
+
     pk2, t0 = None, time.time()
     while time.time() - t0 < 30:
         FD.nap(2.0)
@@ -2265,6 +2281,8 @@ def pmc_repost(w, FD, D, out_dir, log, cancel):
         st = FD.doc_state(w, badge_only=True)
         if not (st.get("badge") or "").startswith("Draft"):
             log("2nd Post: form now %r" % st.get("badge"))
+            return
+        if saved_now():
             return
     if pk2 is None:
         return
@@ -2298,6 +2316,7 @@ def pmc_repost(w, FD, D, out_dir, log, cancel):
         st = FD.doc_state(w)
         log("after the 2nd consumption Ok: form %s" % (st,))
         D.shot(os.path.join(out_dir, "11g-after-second-ok.jpg"), w.rectangle())
+        saved_now()
 
 
 PMC_OK_WAIT = 45.0     # s the consumption window may stay open after Ok before the robot cancels it
@@ -2382,6 +2401,7 @@ def pmc_refused_cleanup(w, FD, D, err, log):
 # Select All, Add Rows, Ok, Warehouse Ante cold room, Batch Allocation, Post. Then the carton voucher as before.
 PMC_FORM = {"title": "Packing Material Consumptions", "menu": "Packing Material Consumptions"}
 CONSUMED_DIR = os.path.join(HERE, "sp-consumed")   # one file per challan whose consumption voucher PACT saved
+SAVED_SEEN = []   # this run: the carton form's state before the 2nd Post, once PACT is seen to have saved the voucher
 CONSUMED = []   # this run: the consumption voucher saved for the challan (PACT must not ask for it again)
 
 
@@ -2732,13 +2752,23 @@ def post_step(w, FD, D, row, out_dir, log, tick):
         out["narration"] = "not typed: %s" % e
     tick("narration")
     orig = FD.packing_ok   # FG's file is not changed: only this Secondary run sees the Secondary consumption step
+    real_press = FD.press
+    SAVED_SEEN[:] = []
     if row.get("really"):
         FD.packing_ok = lambda w_, pk, b_, od, lg: sp_packing_ok(FD, D, orig, w_, pk, b_, od, lg)
+
+        def press_unless_saved(x, y, label):
+            if SAVED_SEEN and re.sub(r"\s+", " ", str(label or "")).strip().lower() == "post":
+                log("Post NOT pressed again: PACT already saved this voucher (the form shows the next number)")
+                return
+            return real_press(x, y, label=label)
+        FD.press = press_unless_saved
     try:
         try:
             p = FD.post_receipt(w, out_dir, log, bool(row.get("really")), batch=int(row["batch"]))
         finally:
             FD.packing_ok = orig
+            FD.press = real_press
     except Exception as e:
         if row.get("really"):
             why = None
