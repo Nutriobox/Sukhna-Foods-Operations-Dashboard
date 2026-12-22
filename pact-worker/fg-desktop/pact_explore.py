@@ -1009,7 +1009,7 @@ def print_qty_cell(lines, code):
     for i, w in enumerate(words):
         if w["text"].strip() == "Print":
             nxt = [o for o in words if o is not w and o["text"].strip() == "Qty" and abs(o["y"] - w["y"]) <= 6
-                   and 0 <= o["x"] - (w["x"] + w["w"]) < 20]
+                   and -8 <= o["x"] - (w["x"] + w["w"]) < 20]
             if nxt:
                 q = nxt[0]
                 head = (w["x"], q["x"] + q["w"], w["y"], w["h"])
@@ -1022,9 +1022,41 @@ def print_qty_cell(lines, code):
     want = digits(code)
     rows = [w for w in words if w["y"] > head[2] + 6 and re.fullmatch(r"F[GN]O?[\dIl|]{3,}", w["text"].strip(), re.I)
             and (not want or digits(w["text"]) == want)]
-    if not rows:
+    if rows:
+        r = min(rows, key=lambda w: w["y"])
+        return (int((head[0] + head[1]) / 2), int(r["y"] + r["h"] / 2))
+    # 2026-12-22 DASH-FG-587: the reader gave FGO1297 as two words "GOI" "297" (F dropped). Then read the code from
+    # the Product Code column: the words under that header on line 1, joined, leading F/G/N dropped, O->0, I/l/|->1.
+    col = None
+    for w in words:
+        if w["text"].strip().lower() == "code" and abs(w["y"] - head[2]) <= 6:
+            prod = [p for p in words if p["text"].strip().lower() == "product" and abs(p["y"] - w["y"]) <= 6
+                    and -8 <= w["x"] - (p["x"] + p["w"]) < 20]
+            ends = [p["x"] for p in words if p["text"].strip().lower() == "product" and abs(p["y"] - w["y"]) <= 6
+                    and p["x"] > w["x"]]
+            if prod and ends:
+                col = (prod[0]["x"] - 25, min(ends) - 5)
+                break
+    if not col or not want:
         return None
-    r = min(rows, key=lambda w: w["y"])
+    below = sorted((w for w in words if w["y"] > head[2] + 6 and col[0] <= w["x"] < col[1]), key=lambda w: w["y"])
+    if not below:
+        return None
+    y0 = below[0]["y"]
+    line = []   # the code's pieces: letters F G N O I L | and digits only, side by side (the name starts after a gap)
+    for w in sorted((w for w in below if abs(w["y"] - y0) <= 6), key=lambda w: w["x"]):
+        if not re.fullmatch(r"[FGNOIL|\d]+", w["text"].strip().upper()):
+            break
+        if line and w["x"] - (line[-1]["x"] + line[-1]["w"]) > 20:
+            break
+        line.append(w)
+    if not line:
+        return None
+    text = "".join(w["text"].strip() for w in line).upper()
+    got = re.sub(r"\D", "", re.sub(r"^[FGN]+", "", text).translate(str.maketrans("OIL|", "0111")))
+    if got != want:
+        return None
+    r = line[0]
     return (int((head[0] + head[1]) / 2), int(r["y"] + r["h"] / 2))
 
 

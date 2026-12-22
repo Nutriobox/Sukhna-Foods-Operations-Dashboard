@@ -228,6 +228,25 @@ class PrintQtyWindow(unittest.TestCase):
         self.assertIsNone(X.print_qty_cell([{"text": "", "words": head + [self.w("FG01298", 40, 89)]}], "FGO1297"))
         self.assertIsNone(X.print_qty_cell([{"text": "", "words": head}], "FGO1297"))   # row not filled yet
 
+    def test_cell_code_split_in_two_words(self):
+        # the robot's own read on the box, 2026-12-22 07:28 (DASH-FG-587 reprint): "FGO1297" came back as "GOI" "297"
+        seen = ("Barcode@151,452; 0@225,459; Summary@242,459; Detail@318,459; 0K@2327,466; Cancel@2357,465; "
+                "Search@728,499; Filter@772,499; Copy@805,498; Qty@836,498; Full@154,501; Text@175,501; "
+                "Contains@359,501; Product@199,528; Code@245,528; Product@397,528; Name@443,528; Quantity@602,528; "
+                "Print@682,528; Qty@711,528; 1@155,551; GOI@190,551; 297@219,551; Gajar@289,551; Halwa@321,552; "
+                "-@356,556; Apni@364,551; Mandi@392,552; (1@429,551; Kg)@443,551; 3@655,551")
+        ws = []
+        for part in seen.split("; "):
+            t, xy = part.rsplit("@", 1)
+            x, y = (int(v) for v in xy.split(","))
+            ws.append(self.w(t, x, y, 7 * len(t), 12))
+        lines = [{"text": "", "words": ws}]
+        x, y = X.print_qty_cell(lines, "FGO1297")
+        self.assertTrue(682 <= x <= 732, x)
+        self.assertEqual(y, 557)
+        self.assertIsNone(X.print_qty_cell(lines, "FGO1298"))       # another item's code: no cell
+        self.assertIsNone(X.print_qty_cell(lines, "FG0709"))
+
 
 class DirectPrinters(unittest.TestCase):
     """2026-12-21 step 5: which Windows printer prints straight to the screen a challan came from."""
