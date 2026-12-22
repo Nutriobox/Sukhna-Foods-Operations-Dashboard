@@ -272,11 +272,14 @@
       if (!job || !job.bomCode || !job.docName || !job.prodDate || !job.folder) fail('job details missing');
       if (!(job.outputs || []).length) fail('this plan has no BOM output lines: plan it again');
       var batches = Number(job.batches) || 1;
+      // Owner 2026-12-22: "in job name you also need to mention Created by AI" - same name the AWS robot gave; the WIP, FG
+      // and Production pages already read past this prefix.
+      var jobName = /^\s*created by ai\b/i.test(job.docName) ? job.docName : 'Created by AI - ' + job.docName;
       for (var nm of ['Add Edit Jobs', 'Edit Jobs', 'Add Jobs']) await closeTab(nm);
       // resume: a run cut off just after Save may have made this job already - use it, do not make a second one
       if (job.reuse) {
         step('Job: checking whether ' + job.docName + ' is already in PACT');
-        var old = await findByName(job.docName);
+        var old = (await findByName(jobName)) || (await findByName(job.docName));   // with or without "Created by AI - "
         if (old) return { ok: true, jobNo: old, reused: true, ms: Date.now() - t0 };
       }
       // Nothing is saved until every box has been read back, so a form that went wrong is simply opened afresh.
@@ -289,8 +292,8 @@
           }
           var name = q('#Name'), alias = q('#AliasName'), size = q('#ccAlpha50'), pd = q('#ccAlpha49');
           if (!name || !size || !pd) fail('job fields not found');
-          setVal(name, job.docName); name.dispatchEvent(new Event('change', { bubbles: true }));
-          if (alias) { setVal(alias, job.docName); alias.dispatchEvent(new Event('change', { bubbles: true })); }
+          setVal(name, jobName); name.dispatchEvent(new Event('change', { bubbles: true }));
+          if (alias) { setVal(alias, jobName); alias.dispatchEvent(new Event('change', { bubbles: true })); }
           setVal(size, String(batches)); size.dispatchEvent(new Event('change', { bubbles: true })); size.dispatchEvent(new Event('blur'));
           setDate(pd, job.prodDate);
           await navTab('Output'); await sleep(300);
@@ -325,7 +328,7 @@
             var tx = [1, 2, 3, 4, 5, 6].map(function (c) { var x = outCell(k, c); return x ? (x.innerText || '').trim() : ''; });
             if (!tx[0] || norm(tx[1]) !== 'stage ' + o.stage || !tx[2] || Math.abs(numOf(tx[3]) - outSize) > 0.001 || tx[4] !== 'BOM' || norm(tx[5]) !== norm(o.uom)) fail('Output line ' + (k + 1) + ' shows ' + tx.join(' / '));
           });
-          if (norm(q('#Name').value) !== norm(job.docName) || norm(q('#IsGroup').value) !== norm(job.folder) || Math.abs(numOf(q('#ccAlpha50').value) - batches) > 0.001) fail('the job page does not show what was typed');
+          if (norm(q('#Name').value) !== norm(jobName) || norm(q('#IsGroup').value) !== norm(job.folder) || Math.abs(numOf(q('#ccAlpha50').value) - batches) > 0.001) fail('the job page does not show what was typed');
           if (!shownCode()) fail('PACT shows no proper job number (A00....)');
           break;
         } catch (e) {
