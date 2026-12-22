@@ -3,12 +3,15 @@ export const dynamic = "force-dynamic";
 // 2026-12-22: "sync job allocation report from PACT Chrome"). The page reads the report in the operator's own PACT
 // (/extension/pact-alloc.js) and stores it here so every screen sees it.
 //   GET               -> { ok, folders:{synced_at,data}, dates:[{date,synced_at,rows}] }
-//   GET ?date=Y-M-D   -> { ok, date, synced_at, data }          data: [[header],[row],...]
-//   POST { date, data } | { folders }                           replaces that date / the folder list
-// Kept in costing_snapshots (report "ja:Y-M-D" / "ja:folders"), one row each. Signed-in only: see isToolsProtectedPath.
+//   GET ?date=Y-M-D   -> { ok, date, synced_at, data, club, club_synced_at }   data / club: [[header],[row],...]
+//   POST { date, data } | { date, club } | { folders }          replaces that date's report / the folder list
+// club = PACT's "Club RM Report" of the date (owner 2026-12-22: total material for tomorrow + dairy order): one row per
+// PMR line with requested, PACT stock and issued quantity.
+// Kept in costing_snapshots (report "ja:Y-M-D" / "club:Y-M-D" / "ja:folders"), one row each. Signed-in only: see isToolsProtectedPath.
 const SUPABASE_URL = process.env.SUPABASE_URL!;
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY!;
 const HEAD = ["PMR No", "Doc Date", "Job", "Batch", "BOM", "Stage", "Warehouse", "Line", "Product Code", "Product Name", "Units", "Wastage", "Qty"];
+const CLUB_HEAD = ["Product Name", "Requested Qty", "Available Qty", "Issued Qty", "Request No", "Issue No", "Warehouse", "Production Order", "Production Date"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -27,8 +30,11 @@ export async function GET(req: Request) {
     const date = new URL(req.url).searchParams.get("date") || "";
     if (date) {
       if (!DATE.test(date)) return json({ ok: false, error: "date must be YYYY-MM-DD" }, 400);
-      const rows = await read(`costing_snapshots?report=eq.ja:${date}&select=id,synced_at,row_count,data&order=synced_at.desc&limit=1`);
-      return json({ ok: true, date, synced_at: rows[0]?.synced_at || null, data: rows[0]?.data || [] });
+      const [rows, club] = await Promise.all([
+        read(`costing_snapshots?report=eq.ja:${date}&select=id,synced_at,row_count,data&order=synced_at.desc&limit=1`),
+        read(`costing_snapshots?report=eq.club:${date}&select=id,synced_at,row_count,data&order=synced_at.desc&limit=1`),
+      ]);
+      return json({ ok: true, date, synced_at: rows[0]?.synced_at || null, data: rows[0]?.data || [], club: club[0]?.data || null, club_synced_at: club[0]?.synced_at || null });
     }
     const [f, d] = await Promise.all([
       read("costing_snapshots?report=eq.ja:folders&select=id,synced_at,data&order=synced_at.desc&limit=1"),
@@ -51,13 +57,17 @@ async function replace(report: string, data: unknown[], count: number) {
 }
 export async function POST(req: Request) {
   try {
-    const b = (await req.json()) as { date?: string; data?: unknown[][]; folders?: { name?: unknown; date?: unknown; code?: unknown }[] };
+    const b = (await req.json()) as { date?: string; data?: unknown[][]; club?: unknown[][]; folders?: { name?: unknown; date?: unknown; code?: unknown }[] };
     if (Array.isArray(b.folders)) {
       const folders = b.folders.filter((x) => DATE.test(String(x.date || "")) && x.name).slice(0, 3000).map((x) => ({ name: String(x.name).slice(0, 200), date: String(x.date), code: String(x.code || "").slice(0, 40) }));
       if (!folders.length) return json({ ok: false, error: "no folders" }, 400);
       return json({ ok: true, synced_at: await replace("ja:folders", folders, folders.length) });
     }
     const date = String(b.date || "");
+    if (DATE.test(date) && Array.isArray(b.club)) {
+      if (JSON.stringify(b.club[0]) !== JSON.stringify(CLUB_HEAD) || b.club.length > 20000 || b.club.some((r) => !Array.isArray(r) || r.length !== CLUB_HEAD.length)) return json({ ok: false, error: "unexpected Club RM columns" }, 400);
+      return json({ ok: true, date, synced_at: await replace(`club:${date}`, b.club, b.club.length - 1) });
+    }
     if (!DATE.test(date) || !Array.isArray(b.data)) return json({ ok: false, error: "date and data are required" }, 400);
     if (JSON.stringify(b.data[0]) !== JSON.stringify(HEAD) || b.data.length > 20000 || b.data.some((r) => !Array.isArray(r) || r.length !== HEAD.length)) return json({ ok: false, error: "unexpected report columns" }, 400);
     return json({ ok: true, date, synced_at: await replace(`ja:${date}`, b.data, b.data.length - 1) });
