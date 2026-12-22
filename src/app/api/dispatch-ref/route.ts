@@ -8,8 +8,15 @@ import { NextResponse } from "next/server";
  * used, and so the whole team sees the same latest file.
  *
  *   GET  /api/dispatch-ref         -> { ok, payload, updated_at }
- *   POST /api/dispatch-ref  body=payload JSON  -> { ok, updated_at }
+ *   GET  /api/dispatch-ref?history=ideal|schedule|master -> { ok, versions:[{id,kind,ts,archived,from,name,src,note}] }
+ *   GET  /api/dispatch-ref?version=<id>                  -> { ok, version:{...meta, b64} }
+ *   POST /api/dispatch-ref  body=payload JSON  -> { ok, updated_at, archived:[kinds] }
  *   OPTIONS                        -> 204 (CORS pre-flight)
+ *
+ * History (owner 2026-12-22: "when changes are made the schedule is updated and the old version is saved"):
+ * every POST that changes or drops the Ideal Inventory, the Dispatch Schedule or the Product Master first keeps the
+ * copy it replaces as its own row, id "hist:<kind>:<ms>", payload { meta:{...}, b64 }. The newest 40 / 40 / 6 are kept.
+ * payload.notes.<kind> (what the app says replaced it) is used for the history line and is not stored in the main row.
  *
  * Payload shape (owned by the HTML, not interpreted here):
  *   { ref: { master?: {name,b64,when}, ideal?: {...}, schedule?: {...}, ... },
@@ -53,13 +60,52 @@ function sbCreds() {
 
 type Row = { payload?: unknown; updated_at?: string };
 
-export async function GET() {
+const KINDS = ["ideal", "schedule", "master"] as const;
+const KEEP: Record<string, number> = { ideal: 40, schedule: 40, master: 6 };
+type RefFile = { name?: string; b64?: string; when?: string; managed?: boolean; src?: string };
+type Meta = { id: string; kind: string; ts: number; archived: string; from: string; name: string; src: string; note: string };
+
+function sbHeaders(key: string, extra: Record<string, string> = {}) {
+  return { apikey: key, Authorization: `Bearer ${key}`, Accept: "application/json", ...extra };
+}
+/** "22-Dec-2026 18:45" in India time, the form the app itself writes. */
+function stampIST(ms: number) {
+  const d = new Date(ms + 5.5 * 3600 * 1000);
+  const mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()];
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getUTCDate())}-${mon}-${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+}
+
+export async function GET(req: Request) {
   const { url, key } = sbCreds();
   if (!url || !key) {
     return NextResponse.json(
       { ok: false, error: "Supabase not configured on the server." },
       { status: 500, headers: CORS },
     );
+  }
+  const base = url.replace(/\/$/, "");
+  const sp = new URL(req.url).searchParams;
+  const hist = sp.get("history");
+  const ver = sp.get("version");
+  if (hist || ver) {
+    try {
+      if (hist) {
+        if (!(KINDS as readonly string[]).includes(hist)) return NextResponse.json({ ok: false, error: "unknown kind" }, { status: 400, headers: CORS });
+        const r = await fetch(`${base}/rest/v1/dispatch_ref?id=like.hist:${hist}:*&select=id,meta:payload->meta&order=id.desc&limit=60`, { headers: sbHeaders(key), cache: "no-store" });
+        if (!r.ok) return NextResponse.json({ ok: true, versions: [] }, { headers: CORS });
+        const rows = (await r.json()) as { id: string; meta?: Meta }[];
+        return NextResponse.json({ ok: true, versions: rows.filter((x) => x.meta).map((x) => ({ ...x.meta, id: x.id })) }, { headers: CORS });
+      }
+      if (!/^hist:(ideal|schedule|master):\d+$/.test(ver || "")) return NextResponse.json({ ok: false, error: "unknown version" }, { status: 400, headers: CORS });
+      const r = await fetch(`${base}/rest/v1/dispatch_ref?id=eq.${encodeURIComponent(ver as string)}&select=id,payload&limit=1`, { headers: sbHeaders(key), cache: "no-store" });
+      const rows = r.ok ? ((await r.json()) as { id: string; payload?: { meta?: Meta; b64?: string } }[]) : [];
+      const row = rows[0];
+      if (!row || !row.payload || !row.payload.b64) return NextResponse.json({ ok: false, error: "version not found" }, { status: 404, headers: CORS });
+      return NextResponse.json({ ok: true, version: { ...(row.payload.meta || {}), id: row.id, b64: row.payload.b64 } }, { headers: CORS });
+    } catch (e) {
+      return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, { status: 500, headers: CORS });
+    }
   }
   try {
     const q =
@@ -126,9 +172,44 @@ export async function POST(req: Request) {
   }
 
   const now = new Date().toISOString();
-  const body = JSON.stringify([{ id: ROW_ID, payload, updated_at: now }]);
+  const base = url.replace(/\/$/, "");
+  // Keep the copies this save replaces. A failure here never blocks the save itself.
+  const archived: string[] = [];
+  const p = (payload && typeof payload === "object" ? payload : {}) as { ref?: Record<string, RefFile>; notes?: Record<string, string> };
+  const notes = p.notes && typeof p.notes === "object" ? p.notes : {};
+  delete p.notes;
   try {
-    const q = `${url.replace(/\/$/, "")}/rest/v1/dispatch_ref?on_conflict=id`;
+    const cur = await fetch(`${base}/rest/v1/dispatch_ref?id=eq.${ROW_ID}&select=payload&limit=1`, { headers: sbHeaders(key), cache: "no-store" });
+    const old = cur.ok ? ((((await cur.json()) as { payload?: { ref?: Record<string, RefFile> } }[])[0] || {}).payload || {}).ref || {} : {};
+    const neu = p.ref && typeof p.ref === "object" ? p.ref : {};
+    let ts = Date.now();
+    for (const k of KINDS) {
+      const o = old[k];
+      if (!o || !o.b64 || (neu[k] && neu[k].b64 === o.b64)) continue;
+      let saved = false;
+      for (let tries = 0; tries < 4 && !saved; tries++) {   // two saves in the same millisecond would share an id
+        const id = `hist:${k}:${ts}`;
+        const meta: Meta = {
+          id, kind: k, ts, archived: stampIST(ts), from: String(o.when || ""), name: String(o.name || ""),
+          src: o.managed === false ? "loaded file" : "saved in app",
+          note: String(notes[k] || (neu[k] ? "replaced by " + (neu[k].src || "a newer save") : "replaced by the copy built into the app")).slice(0, 300),
+        };
+        const ins = await fetch(`${base}/rest/v1/dispatch_ref`, {
+          method: "POST", headers: sbHeaders(key, { "Content-Type": "application/json", Prefer: "return=minimal" }),
+          body: JSON.stringify([{ id, payload: { meta, b64: o.b64 }, updated_at: now }]),
+        });
+        saved = ins.ok; ts++;
+      }
+      if (!saved) continue;
+      archived.push(k);
+      const ids = await fetch(`${base}/rest/v1/dispatch_ref?id=like.hist:${k}:*&select=id&order=id.desc&offset=${KEEP[k]}&limit=200`, { headers: sbHeaders(key), cache: "no-store" });
+      const extra = ids.ok ? ((await ids.json()) as { id: string }[]).map((x) => x.id) : [];
+      if (extra.length) await fetch(`${base}/rest/v1/dispatch_ref?id=in.(${extra.map((x) => `"${x}"`).join(",")})`, { method: "DELETE", headers: sbHeaders(key) });
+    }
+  } catch { /* history is best effort */ }
+  const body = JSON.stringify([{ id: ROW_ID, payload: p, updated_at: now }]);
+  try {
+    const q = `${base}/rest/v1/dispatch_ref?on_conflict=id`;
     const r = await fetch(q, {
       method: "POST",
       headers: {
@@ -146,7 +227,7 @@ export async function POST(req: Request) {
         { status: 502, headers: CORS },
       );
     }
-    return NextResponse.json({ ok: true, updated_at: now }, { headers: CORS });
+    return NextResponse.json({ ok: true, updated_at: now, archived }, { headers: CORS });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     return NextResponse.json({ ok: false, error: msg }, { status: 500, headers: CORS });
