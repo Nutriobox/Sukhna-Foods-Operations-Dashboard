@@ -1817,7 +1817,9 @@
     var prev = ' <a href="/api/fg-print?file=sticker&guide=1&entry_id=' + id + '" target="_blank" rel="noopener" title="Stickers as PDF (layout check)">Preview stickers</a>'
       + ' <a href="/api/fg-print?file=slip&guide=1&entry_id=' + id + '" target="_blank" rel="noopener" title="Receipt slip as PDF (layout check)">slip</a>';
     var n = p && p.count ? ' &middot; ' + (p.small_stickers ? (p.small_stickers >= p.count ? p.count + ' small' : (p.count - p.small_stickers) + ' big + ' + p.small_stickers + ' small') : p.count + ' sticker' + (p.count === 1 ? '' : 's')) + (p.sticker_layout ? ' &middot; ' + esc(p.sticker_layout) : '') : '';
-    var reprint = ' <button type="button" class="qbtn" onclick="fgReprint(' + id + ')" title="Print the same stickers and slip again (PACT is not touched)">Reprint</button>';
+    // Owner 2026-12-22 ("Reprint option slip and sticker both"): one button each; neither posts again.
+    var reprint = ' <button type="button" class="qbtn" onclick="fgReprint(' + id + ')" title="Print the same stickers again on the screen this challan came from (PACT is not touched, nothing is posted again)">Reprint stickers</button>'
+      + ' <button type="button" class="qbtn" onclick="fgReprintSlip(' + id + ')" title="Print the receipt slip again on a screen\'s slip printer (PACT is not touched, nothing is posted again)">Reprint slip</button>';
     var why = p && p.problems && p.problems.length ? '<span class="why">' + esc(p.problems.join('; ')) + '</span>' : '';
     if (!p || !p.status) return '<span class="pst"><span class="qs qn" title="No print job for this challan (submitted before printing was set up)">Print: none</span>' + prev + reprint + why + '</span>';
     if (p.screen) return fgScreenBadge(p, n, prev, reprint, esc);
@@ -1828,7 +1830,7 @@
     // (After 10 min without them the print program marks it Print failed.)
     var waiting = p.problems && p.problems.length && p.problems.every(function(t){ return /report\.json\) is missing|waiting for the robot to post|confirming its receipt number/.test(String(t)); });
     if (waiting) return '<span class="pst"><span class="qs qp" title="The robot is reading the receipt back from PACT and making its sticker (about 2 minutes after posting); then the stickers and slip print by themselves">Printing soon' + n + '</span>' + prev + '<span class="why" style="color:#555">waiting for the robot\'s PACT sticker (about 2 min after posting)</span></span>';
-    return '<span class="pst"><span class="qs ' + (why ? 'qf' : 'qp') + '" title="' + esc(p.note) + '">' + (why ? 'Print: blocked' : 'Print pending') + n + '</span>' + prev + why + '</span>';
+    return '<span class="pst"><span class="qs ' + (why ? 'qf' : 'qp') + '" title="' + esc(p.note) + '">' + (why ? 'Print: blocked' : 'Print pending') + n + '</span>' + prev + (p.posted ? reprint : '') + why + '</span>';
   }
   /* Owner 2026-12-18 "show clear reasons": stickers print on a screen's own Sukhna Print app, the slip at the office.
      One line says where the stickers went and why they wait, and what the slip did. */
@@ -1852,8 +1854,26 @@
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok)){ wipLockShow('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the reprint; try again. PACT is not touched.', true); return; }
-        wipLockShow('ok', 'Reprint queued', (d.screen ? 'The stickers print again on the same screen and the slip at the office.' : 'The stickers and the slip will print again (stickers first, slip last).') + ' PACT is not touched.', true);
+        wipLockShow('ok', 'Sticker reprint queued', (d.unchanged ? 'A sticker print for this challan is already waiting.' : 'The stickers print again on the screen this challan came from (about 2 minutes).') + ' PACT is not touched.', true);
         fgPrintLoad(date, wipJobRefreshLists);
+      });
+  }
+  // Owner 2026-12-22: the slip alone, on the screen this browser prints on (Devices > Print here), else the
+  // screen the challan came from. Never posts.
+  function fgReprintSlip(id){
+    if (wipLockBusy) return;
+    var dev = fgDevice();
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint_slip', entry_id: id, device_id: dev ? dev.id : null }) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (!(d && d.ok)){
+          wipLockShow('err', 'Slip reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so there is no slip.'
+            : d && d.error === 'no_screen' ? 'No screen is known for this slip. Open Settings > Devices, press Print here on the screen with the slip printer, then press Reprint slip again.'
+            : 'The server did not take the slip reprint; try again. PACT is not touched.', true);
+          return;
+        }
+        var where = String(d.device || 'the screen').replace(/[&<>"]/g, '');
+        wipLockShow('ok', 'Slip reprint queued', (d.unchanged ? 'A slip for this challan is already waiting at ' + where + '.' : 'The slip prints on ' + where + ' in a few seconds.') + ' PACT is not touched.', true);
       });
   }
   // Print settings (printer names / IPs etc. are settings, not code: owner 2026-12-11)

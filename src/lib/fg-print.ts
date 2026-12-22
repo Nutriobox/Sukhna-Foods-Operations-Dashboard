@@ -311,6 +311,19 @@ export function slipLines(v: Values): SlipLine[] {
   return L;
 }
 
+/** Owner 2026-12-22 ("Reprint option slip and sticker both"): the slip lines as ESC/POS bytes for an 80 mm
+ *  receipt printer (the screen's Print Bridge sends ESC/POS to the TVS). Same bytes the FG robot sends (fg_slip.py). */
+export function slipEscPos(lines: SlipLine[]): Uint8Array {
+  const out: number[] = [0x1b, 0x40];
+  for (const ln of lines) {
+    out.push(0x1b, 0x61, ln.center ? 1 : 0, 0x1b, 0x45, ln.bold ? 1 : 0, 0x1d, 0x21, ln.big ? 0x11 : 0);
+    for (const ch of String(ln.text || "")) { const c = ch.charCodeAt(0); out.push(c >= 32 && c < 127 ? c : 63); }
+    out.push(10);
+  }
+  out.push(0x1b, 0x61, 0, 0x1b, 0x45, 0, 0x1d, 0x21, 0, 10, 10, 10, 10, 0x1d, 0x56, 0x42, 0);
+  return Uint8Array.from(out);
+}
+
 /** Print status shown on the dashboard. */
 export type PrintStatus = "pending" | "printed" | "failed";
 export const PRINT_STATUSES: PrintStatus[] = ["pending", "printed", "failed"];

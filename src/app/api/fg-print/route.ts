@@ -13,6 +13,8 @@
  *   (?agent=jobs&pc=NAME: only one PC prints; another PC gets standby until the first has been silent 90 s)
  *   GET  ?agent=label&entry_id=N (agent key)        -> PACT's own sticker PDF (FG Label) the robot saved after the post
  *   POST { action:"reprint", entry_id }           -> posted challan back to print "pending" (never posts again)
+ *   POST { action:"reprint_slip", entry_id, device_id? } -> the receipt slip again, on a screen's slip printer (the screen
+ *                                                    named, else the challan's own); stickers are not printed
  *   POST { action:"stickers", entry_id, stickers } -> change the sticker count before it is printed
  *   POST { action:"settings", settings }          -> save printer names / IPs, offsets, net weights, QR text
  *   POST { action:"result", entry_id, ok, error }  (header x-print-agent-key) -> printed | failed, from the print program
@@ -21,7 +23,7 @@
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
-import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip } from "@/lib/fg-print";
+import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 export const dynamic = "force-dynamic";
@@ -30,7 +32,7 @@ const JOBS = "fg_print_jobs";
 const BUCKET = "fg-robot";
 const SETTINGS_PATH = "_print/settings.json";
 const QCOLS = "ref,entry_id,production_date,job_key,job_name,batch,qty,status,pact_doc,finished_at,note";
-type Job = { entry_id: number; ref: string; stickers: number | null; status: string; note: string | null; attempts: number; reprints: number; printed_at: string | null; small_stickers?: number | null; sticker_layout?: string | null };
+type Job = { entry_id: number; ref: string; stickers: number | null; status: string; note: string | null; attempts: number; reprints: number; printed_at: string | null; small_stickers?: number | null; sticker_layout?: string | null; device_id?: string | null };
 
 const sh = (extra: Record<string, string> = {}) => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra });
 async function storageJson(path: string): Promise<unknown> {
@@ -208,7 +210,7 @@ type ScreenReq = { id: number; ref: string; device_id: string; status: string; n
 
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
-  let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown };
+  let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -254,9 +256,39 @@ export async function POST(req: Request) {
       return json({ ok: r.ok, stickers: n });
     }
 
+    // Owner 2026-12-22 ("Reprint option slip and sticker both"): the slip alone, on a screen's slip printer. The
+    // screen is the one this browser prints on (Devices > Print here) when given, else the one the challan came
+    // from. Nothing in PACT, fg_pact_queue or fg_print_jobs is touched; a slip still waiting is not sent twice.
+    if (body?.action === "reprint_slip") {
+      if (q.status !== "done" || !q.pact_doc) return json({ ok: false, error: "not_posted" }, 409);
+      const asked = typeof body.device_id === "string" && /^[0-9a-f-]{36}$/i.test(body.device_id) ? body.device_id.toLowerCase() : "";
+      const device = asked || (job?.device_id || "");
+      if (!device) return json({ ok: false, error: "no_screen" }, 409);
+      const [dev] = (await rows<{ id: string; name: string }>(`print_devices?select=id,name&id=eq.${device}`)) || [];
+      if (!dev) return json({ ok: false, error: "no_screen" }, 409);
+      const d = await dataFor(entryId, await loadSettings());
+      if (!d || !d.data.posted) return json({ ok: false, error: "not_posted", problems: d ? d.data.problems : [] }, 409);
+      const slipRef = `${q.ref}-SLIP`;
+      const waiting = (await rows<{ id: number }>(`print_requests?select=id&ref=eq.${encodeURIComponent(slipRef)}&device_id=eq.${device}&status=in.(queued,sending)&limit=1`)) || [];
+      if (waiting.length) return json({ ok: true, unchanged: true, device: dev.name });
+      const bytes = slipEscPos(slipLines(d.data.values));
+      const path = `_print/jobs/${device}/${q.ref}-slip-${now.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
+      const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, {
+        method: "POST", headers: sh({ "content-type": "application/octet-stream", "x-upsert": "true" }), body: Buffer.from(bytes),
+      });
+      if (!up.ok) return json({ ok: false, error: "unavailable" });
+      const r = await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ device_id: device, kind: "fg", ref: slipRef, entry_id: null, size: "big", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note: "slip reprint requested on the FG page" }) });
+      return json({ ok: r.ok, device: dev.name });
+    }
+
     if (body?.action === "reprint") {
       if (q.status !== "done" || !q.pact_doc) return json({ ok: false, error: "not_posted" }, 409);
-      if (job && job.status === "pending") return json({ ok: true, status: "pending", unchanged: true });
+      // 2026-12-22: a job still "pending" that nothing will print (the office print program is off; the robot only
+      // takes jobs marked "reprint requested") can be asked again, once the post is more than 3 minutes old.
+      const stuck = !!job && job.status === "pending" && !/^reprint/i.test(job.note || "")
+        && !!q.finished_at && Date.now() - Date.parse(q.finished_at) > 3 * 60 * 1000;
+      if (job && job.status === "pending" && !stuck) return json({ ok: true, status: "pending", unchanged: true });
       const r = job
         ? await sb(`${JOBS}?entry_id=eq.${entryId}&status=eq.${job.status}`, {
             method: "PATCH", headers: { Prefer: "return=minimal" },
