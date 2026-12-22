@@ -459,7 +459,21 @@ def name_like(job, shown):
     look = str.maketrans("CDQB", "G008")
     if n < 8 or want[:4].translate(look) != got[:4].translate(look):
         return 0.0
-    return round(difflib.SequenceMatcher(None, want[:n], got[:n]).ratio(), 3)
+    score = round(difflib.SequenceMatcher(None, want[:n], got[:n]).ratio(), 3)
+    # 2026-12-22 DASH-FG (Dal Tadka): the first 24 letters ran past a short name into text that always differs
+    # (job "... 22-12-2026 Batch - 1" vs Search row "... 22-12-2026 22/Dec/2026"), so one misread letter
+    # ("DAL TAD" for "DAL TADKA") gave 75%. Also compare the product name part alone (up to its date); when the
+    # row's name is cut off by PACT ("..."), only as far as the row shows it.
+    date = re.compile(r"\d{1,2}\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{2,4}|\d{1,2}\s*/\s*[A-Za-z]{3}\s*/")
+    raw = str(shown or "")
+    cut = bool(re.search(r"\.{2,}|\u2026", raw))
+    wn = key(date.split(str(job or ""))[0])
+    gn = key(date.split(re.split(r"\.{2,}|\u2026", raw)[0])[0])
+    if cut:
+        wn = wn[:len(gn)]
+    if len(wn) >= 6 and len(gn) >= 6:
+        score = max(score, round(difflib.SequenceMatcher(None, wn, gn).ratio(), 3))
+    return score
 
 
 def search_hit(lines, code, job, header_y):
