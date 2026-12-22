@@ -43,6 +43,9 @@ Lists the scanner's PDFs and images of the last 30 days, to pick one by hand. It
    must be the same as in the script properties.
 4. Restart the app.
 
+On the live site "Fetch Email" needs the same email-code sign-in as Costing and Salary (src/lib/tools-session.ts), because it
+reads a mailbox.
+
 After changing the script: **Deploy > Manage deployments > Edit > New version**.
 
 ## What the Gmail labels mean
