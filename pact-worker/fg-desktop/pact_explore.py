@@ -1016,11 +1016,11 @@ def print_qty_cell(lines, code):
                 break
     if not head:
         return None
-    def digits(t):
+    def digits(t):   # OCR mix-ups in the number part: O->0, I/l/|->1
         t = str(t or "").strip().upper()
-        return re.sub(r"\D", "", t[2:].replace("O", "0") if t[:2] in ("FG", "FN") else t)
+        return re.sub(r"\D", "", t[2:].translate(str.maketrans("OIL|", "0111")) if t[:2] in ("FG", "FN") else t)
     want = digits(code)
-    rows = [w for w in words if w["y"] > head[2] + 6 and re.fullmatch(r"F[GN]O?\d{3,}", w["text"].strip(), re.I)
+    rows = [w for w in words if w["y"] > head[2] + 6 and re.fullmatch(r"F[GN]O?[\dIl|]{3,}", w["text"].strip(), re.I)
             and (not want or digits(w["text"]) == want)]
     if not rows:
         return None

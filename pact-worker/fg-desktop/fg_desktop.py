@@ -4228,9 +4228,20 @@ def sticker_print_qty(w, n, layout, code, out_dir, log, printer=None):
     if not pq:
         raise Stop("PACT's Barcode (Print Qty) window did not open after Alt+Shift+L")
     x, lines = pq
-    D.shot(os.path.join(out_dir, "12a-print-qty.jpg"), x.rectangle())
     cell = PX.print_qty_cell(lines, code)
+    # 2026-12-22 DASH-FG-587 (FGO1297): the window's headers were read before PACT filled its product row, so
+    # the row was not seen; the screenshot taken later shows it. Read the window again for up to ~8 s.
+    t_end = time.time() + 8
+    while not cell and time.time() < t_end:
+        time.sleep(0.8)
+        try:
+            lines = D.ocr_rect(x.rectangle())
+        except Exception:
+            continue
+        cell = PX.print_qty_cell(lines, code)
+    D.shot(os.path.join(out_dir, "12a-print-qty.jpg"), x.rectangle())
     if not cell:
+        log("sticker: Barcode window read: %s" % " | ".join(l["text"] for l in lines)[:300])
         PX._close_window(x, D, log)
         raise Stop("Print Qty cell for %s not read in PACT's Barcode window; closed, no sticker" % code)
     D.click(*cell); nap(0.5)

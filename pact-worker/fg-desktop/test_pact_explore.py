@@ -219,6 +219,15 @@ class PrintQtyWindow(unittest.TestCase):
         self.assertIsNone(X.print_qty_cell(self.lines(), "FG0013"))
         self.assertIsNone(X.print_qty_cell([{"text": "", "words": [self.w("Quantity", 393, 86)]}], "FG0709"))
 
+    def test_cell_letter_o_code_and_misread_one(self):
+        # 2026-12-22 DASH-FG-587: item FGO1297; the reader may give the 1 as I, l or |
+        head = [self.w("Print", 386, 73, 19), self.w("Qty", 407, 73, 15)]
+        for seen in ("FG01297", "FGO1297", "FGOI297", "FG0l297", "FGO|297"):
+            got = X.print_qty_cell([{"text": "", "words": head + [self.w(seen, 40, 89)]}], "FGO1297")
+            self.assertEqual(got, (404, 95), seen)
+        self.assertIsNone(X.print_qty_cell([{"text": "", "words": head + [self.w("FG01298", 40, 89)]}], "FGO1297"))
+        self.assertIsNone(X.print_qty_cell([{"text": "", "words": head}], "FGO1297"))   # row not filled yet
+
 
 class DirectPrinters(unittest.TestCase):
     """2026-12-21 step 5: which Windows printer prints straight to the screen a challan came from."""
