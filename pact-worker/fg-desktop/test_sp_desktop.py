@@ -1783,10 +1783,20 @@ class ConsumeFirst(unittest.TestCase):
         rows = S.pmc_link_rows(self.words())
         self.assertIsNone(S.pmc_link_check(rows, 45, 2))
         self.assertIn("RM0443", S.pmc_link_check(rows, 45, 3))
-        self.assertIn("Quantity", S.pmc_link_check(rows, None, 2))
+        self.assertIsNone(S.pmc_link_check(rows, None, 2))   # 45 worked out from the rows
+        self.assertIsNone(S.pmc_link_check(rows, None, 2, "ALOO SABJI (8 PKT/CARTON) 15-12-2026 45 Carton Secondary"))
+        self.assertIn("job name says 44", S.pmc_link_check(rows, None, 2, "X 19-12-2026 44-carton secondary"))
         self.assertIn("not read", S.pmc_link_check([], 45, 2))
         bad = S.pmc_link_rows(self.words(["16000", "4", "43", "0.1"]))
         self.assertIn("RM0443 43", S.pmc_link_check(bad, 45, 2))
+
+    def test_cut_cells(self):
+        self.assertEqual(S.cell_num("360,000.0000("), 360000.0)
+        self.assertEqual(S.cell_num("344,000.0000I"), 344000.0)
+        self.assertEqual(S.cell_num("16000"), 16000.0)
+        self.assertIsNone(S.cell_num("400*300*170"))
+        self.assertIsNone(S.cell_num("Kg)"))
+        self.assertIsNone(S.cell_num("(Green)"))
 
     def test_no_header(self):
         self.assertEqual(S.pmc_link_rows([w for w in self.words() if w["text"] != "Issued"]), [])
