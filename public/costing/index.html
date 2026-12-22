@@ -1551,8 +1551,14 @@ function exportOne(t){return buildAndSave([t],true);}
 // the Excel parser consumes. On load we pull Product Master and BOM live so the
 // dashboard shows current PACT data with no manual upload. Call window.liveSyncPull()
 // to refresh, or window.liveSyncOne('pm'|'bom'|'si'|'pf') for one report.
+// The e-mail-code sign-in lasts 12 h. When it ran out the page got nothing and said nothing, so it only looked
+// "not synced" (owner 2026-12-22). Say it, with a link that comes back here.
+function askSignIn(){const el=document.getElementById('syncstat');if(!el||document.getElementById('signInAgain'))return;
+ const d=document.createElement('div');d.id='signInAgain';d.style.cssText='margin:6px 0;padding:8px 12px;border-radius:8px;background:#fee2e2;color:#991b1b;font-weight:700;font-size:13px';
+ d.innerHTML='Reports are not syncing: your sign-in has expired (12 hours). <a style="color:#991b1b;text-decoration:underline" href="/tools-login?next='+encodeURIComponent('/costing/index.html')+'">Sign in again</a>';
+ el.parentNode.insertBefore(d,el);}
 async function liveSyncOne(k){
- let j;try{const res=await fetch('/api/costing/'+k,{cache:'no-store'});j=await res.json();}catch(e){return{ok:false,reason:'fetch failed'};}
+ let j;try{const res=await fetch('/api/costing/'+k,{cache:'no-store'});if(res.status===401){askSignIn();return{ok:false,reason:'sign in needed'};}j=await res.json();}catch(e){return{ok:false,reason:'fetch failed'};}
  if(!j||!j.ok||j.status!=='ok'||!Array.isArray(j.data)||j.data.length<2)return{ok:false,reason:(j&&j.status)||'no data'};
  const stamp=String(j.synced_at||'')+'|'+(j.row_count||j.data.length);let seen={};try{seen=JSON.parse(localStorage.getItem('live_seen')||'{}');}catch(e){}
  if(seen[k]===stamp)return{ok:true,skipped:true,at:j.synced_at};
@@ -1610,7 +1616,7 @@ async function liveSyncNow(k){
  tick();const iv=setInterval(tick,1000);
  const done=(h,render)=>{clearInterval(iv);if(render){try{renderCards();}catch(e){}}setLive(h);LIVEBUSY[k]=false;};
  try{
-  let base=null;try{base=(await (await fetch('/api/costing/'+k,{cache:'no-store'})).json()).synced_at||null;}catch(e){}
+  let base=null;try{const r0=await fetch('/api/costing/'+k,{cache:'no-store'});if(r0.status===401){askSignIn();done('<span class="bad">✖ Your sign-in has expired. <a href="/tools-login?next=%2Fcosting%2Findex.html">Sign in again</a>, then sync.</span>',false);return;}base=(await r0.json()).synced_at||null;}catch(e){}
   let q;try{q=await (await fetch('/api/sync-costing?report='+k,{cache:'no-store'})).json();}catch(e){q=null;}
   if(!q||!q.ok){done('<span class="bad">✖ Could not queue the sync — '+esc((q&&q.error)||'network error')+'</span>',false);return;}
   const jobId=(Array.isArray(q.queued)&&q.queued[0]&&q.queued[0].jobId)?q.queued[0].jobId:null;
