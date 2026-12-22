@@ -2860,8 +2860,19 @@ def qty_text(n):
 
 
 def lot_row1_text(dlg, D, st, ry):
+    """Row 1 of the lot window's grid as the screen shows it, up to the Quantity column. 22 Dec 13:05: an 18 px
+    strip came back empty although the row was filled; a taller strip at a few zooms, then the whole window's lines."""
     R, qh = dlg.rectangle(), st["qty_header"]
-    return " ".join(l["text"] for l in D.ocr(int(R.left), int(ry - 9), int(qh["x"] + qh["w"] + 40), int(ry + 9), scale=3))
+    right = int(qh["x"] + qh["w"] + 40)
+    for half, sc in ((14, 3), (14, 2), (18, 4), (22, 2)):
+        try:
+            t = " ".join(l["text"] for l in D.ocr(int(R.left), int(ry - half), right, int(ry + half), scale=sc)).strip()
+        except Exception:
+            t = ""
+        if re.search(r"/\s*\d{6}", t):
+            return t
+    near = [l for l in D.ocr_rect(R) if abs(l["y"] + l.get("h", 0) / 2.0 - ry) < 10 and l["x"] < right]
+    return " ".join(l["text"] for l in sorted(near, key=lambda l: l["x"]))
 
 
 def lot_pick_existing(w, dlg, FD, D, lot, mfg, exp, out_dir, log):
