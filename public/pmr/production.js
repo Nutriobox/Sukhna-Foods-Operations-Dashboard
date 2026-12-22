@@ -376,12 +376,15 @@
   };
 
   // ---------- sync: PACT's report, read in this Chrome ----------
-  P.sync = async function (dates) {
-    if (state.running) { alert('PACT is busy in this Chrome (posting or reading). Wait until it has finished.'); return false; }
-    var w = null, onMsg = null, ok = false;
-    try { w = window.SukhnaPactPanel.begin('Reading PACT production reports'); } catch (e) { /* below */ }
-    if (!w) { try { w = window.SukhnaPactLabels.openWindow('Reading PACT production reports'); } catch (e) { /* below */ } }
-    if (!w) { alert('Chrome blocked the PACT window. Allow pop-ups for this site and try again.'); return false; }
+  // quiet = the hourly auto-sync: no message boxes (nobody may be there to close them); the reason is kept in P.syncErr
+  P.sync = async function (dates, quiet) {
+    P.syncErr = '';
+    var say = function (t) { P.syncErr = t; if (!quiet) alert(t); };
+    if (state.running) { say('PACT is busy in this Chrome (posting or reading). Wait until it has finished.'); return false; }
+    var w = null, onMsg = null, ok = false, ttl = quiet ? 'Hourly auto-sync: reading PACT production reports' : 'Reading PACT production reports';
+    try { w = window.SukhnaPactPanel.begin(ttl); } catch (e) { /* below */ }
+    if (!w && !quiet) { try { w = window.SukhnaPactLabels.openWindow(ttl); } catch (e) { /* below */ } }
+    if (!w) { say('Chrome blocked the PACT window. Allow pop-ups for this site and try again.'); return false; }
     var head = '', step = function (t) { try { if (w.__isPanel) w.__panelStep(head + t); } catch (e) { /* closed */ } };
     var title0 = document.title, onVis = function () { document.title = document.hidden ? '\u23f8 Open this tab - PACT is waiting' : title0; };
     document.addEventListener('visibilitychange', onVis);
@@ -399,7 +402,7 @@
         var r = await Promise.race([w.sukhnaAllocation({ date: dates[i] }), closed]);
         if (!r || !r.ok) throw new Error((r && r.error) || 'PACT stopped');
         if (r.folders && r.folders.length && i === 0) await post({ folders: r.folders });
-        if (!r.data) { if (dates.length === 1) alert('PACT has no job folder for ' + dates[i].split('-').reverse().join('-') + '.'); continue; }
+        if (!r.data) { if (dates.length === 1 && !quiet) alert('PACT has no job folder for ' + dates[i].split('-').reverse().join('-') + '.'); continue; }
         await post({ date: dates[i], data: r.data });
         // the Club RM Report of the same date: total material with PACT's stock, and the dairy order
         if (typeof w.sukhnaClub === 'function') {
@@ -409,7 +412,7 @@
         }
       }
       ok = true;
-    } catch (e) { alert('Sync stopped: ' + (e.message || e)); }
+    } catch (e) { say('Sync stopped: ' + (e.message || e)); }
     finally {
       if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
       try { if (w.__isPanel) w.__keep(ok); w.close(); } catch (e) { /* closed */ }
@@ -425,6 +428,58 @@
     if (!r.ok || !j.ok) throw new Error('could not save the report: ' + (j.error || 'HTTP ' + r.status));
   };
   P.syncOne = function (d) { P.open = d; return P.sync([d]); };
+
+  // ---------- auto-sync every hour (owner 2026-12-22: "add report autosync every hour") ----------
+  // The reports are read in the operator's own Chrome, so this runs while this page is open and in front: every minute
+  // it looks whether today's or tomorrow's reports are an hour old (whichever Chrome read them last) and reads them again.
+  // It waits while someone is posting, typing or clicking, and it never opens a message box.
+  var AUTO_KEY = 'pmr:autosync', HOUR = 60 * 60000, lastAct = Date.now(), armed = false, autoBusy = false, autoHold = 0;
+  P.autoTried = {}; P.autoAt = null; P.autoMsg = '';
+  P.autoOn = function () { try { return localStorage.getItem(AUTO_KEY) !== '0'; } catch (e) { return true; } };
+  P.setAuto = function (on) { try { localStorage.setItem(AUTO_KEY, on ? '1' : '0'); } catch (e) { /* no storage */ } P.autoMsg = ''; autoHold = 0; armed = true; P.autoInfo(); };
+  P._idle = function (ms) { lastAct = Date.now() - ms; armed = true; };   // for the page tests
+  ['pointerdown', 'keydown', 'wheel', 'touchstart', 'mousemove'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      lastAct = Date.now();
+      // starts only once the page itself has been used (it is open and unlocked)
+      if (!armed && ev !== 'mousemove' && e.target && e.target.closest && e.target.closest('#main')) armed = true;
+    }, { passive: true, capture: true });
+  });
+  P.autoDates = function () { var t = todayIso(); return [t, addDays(t, 1)]; };
+  var hhmm = function (ms) { return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
+  P.autoInfo = function () {
+    var cb = $('prodAutoCb'), tx = $('prodAutoTx'); if (!cb || !tx) return;
+    cb.checked = P.autoOn();
+    if (!P.autoOn()) { tx.textContent = 'off'; return; }
+    if (autoBusy && state.running === 'ja') { tx.textContent = 'reading now…'; return; }
+    if (P.autoMsg) { tx.textContent = 'last try: ' + P.autoMsg + (autoHold > Date.now() ? ' · next try ' + hhmm(autoHold) : ''); return; }
+    var at = P.autoAt || {}, last = P.autoDates().map(function (d) { var x = dayOf2(d); return Math.max(at[d] || 0, x && x.synced ? +new Date(x.synced) : 0, P.autoTried[d] || 0); });
+    var next = Math.min.apply(null, last) + HOUR;
+    tx.textContent = !Math.min.apply(null, last) || next <= Date.now() ? 'due: starts when this tab is in front and nobody is working on it' : 'next about ' + hhmm(next);
+  };
+  var dayOf2 = function (d) { return P.days ? dayOf(d) : null; };
+  P.autoTick = async function () {
+    if (autoBusy || !P.autoOn() || !armed || !state.operator || state.running || P.loading || document.hidden || Date.now() < autoHold || Date.now() - lastAct < 20000) return;
+    autoBusy = true;
+    try {
+      if (!P.days) { await P.load(); if (P.err) throw new Error(P.err === 'SIGNIN' ? 'sign-in needed (e-mail code)' : P.err); }
+      var ja = await getJson('/api/job-allocation'), at = {}, now = Date.now();
+      (ja.dates || []).forEach(function (x) { at[x.date] = +new Date(x.synced_at); });
+      P.autoAt = at;
+      var due = P.autoDates().filter(function (d) { return now - Math.max(at[d] || 0, P.autoTried[d] || 0) >= HOUR; });
+      if (!due.length || state.running) return;
+      due.forEach(function (d) { P.autoTried[d] = now; });
+      var ok = await P.sync(due, true);
+      if (!ok) throw new Error(String(P.syncErr || 'stopped').replace(/^Sync stopped: /, ''));
+      P.autoMsg = '';
+    } catch (e) {
+      P.autoMsg = e && e.signIn ? 'sign-in needed (e-mail code)' : String((e && e.message) || e).slice(0, 140);
+      autoHold = Date.now() + 15 * 60000;   // try again in 15 minutes
+    } finally { autoBusy = false; P.autoInfo(); }
+  };
+  setInterval(function () { P.autoTick(); }, 60000);
+  setInterval(function () { if (!autoBusy) P.autoInfo(); }, 20000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) setTimeout(function () { P.autoTick(); }, 25000); });
   P.syncRecent = function () {
     var t = todayIso(), l = P.days.filter(function (d) { return d.date <= addDays(t, 1); }).slice(0, 7).map(function (d) { return d.date; });
     if (confirm('Read ' + l.length + ' dates from PACT now (' + l[l.length - 1].split('-').reverse().join('-') + ' to ' + l[0].split('-').reverse().join('-') + ')?\n\nKeep this tab in front until it finishes.')) P.sync(l);
@@ -472,6 +527,7 @@
   };
   P.render = function () {
     var el = $('prodList'); if (!el) return;
+    P.autoInfo();
     $('prodInfo').textContent = P.loading ? 'Loading…' : (P.days ? P.days.filter(function (d) { return d.synced; }).length + ' of ' + P.days.length + ' dates synced from PACT\u2019s Job Batch Allocation report' : '');
     if (P.err) { el.innerHTML = '<p class="err">' + (P.err === 'SIGNIN' ? 'This needs your e-mail code sign-in (lasts 12 hours). <a style="font-weight:700;text-decoration:underline" href="/tools-login?next=' + encodeURIComponent('/pmr/index.html') + '">Sign in</a>' : esc(P.err)) + '</p>'; return; }
     if (!P.days) { el.innerHTML = '<p class="empty">Loading…</p>'; return; }
