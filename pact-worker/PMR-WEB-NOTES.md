@@ -69,3 +69,10 @@ BOM B000196 has no wastage, so wastage on Link is still unproven on a BOM that h
   and a continued run asks instead of posting again.
 - Secondary pack jobs are sized in cartons with one PMR, as staff do.
 - Plan logic compared with 296 staff PMRs of 17-22 Dec: 269 the same; the rest were hand edits or two BOMs with one name.
+
+## Production tab – Job Batch Allocation (2026-12-22)
+- Source: PACT BI > List of Reports > "Job Batch Allocation - Report", read by `window.sukhnaAllocation({date})` in `/extension/pact-pmr.js` in the operator's own Chrome. Double-click on a date folder ticks its jobs ("CLEAR SELECTION (n)"); a second double-click unticks. The rows come from the `Report/ReportDataSet` reply (`Tables[0]`, 14 columns in fixed order).
+- Every folder whose name starts with the date is read (incl. "... Created by AI"). No folder = `data:null`. About 13 s per date.
+- Stored by `/api/job-allocation` in `costing_snapshots` as report `ja:YYYY-MM-DD` and `ja:folders` (latest copy only). Tools sign-in needed to read and write.
+- `/pmr/production.js`: one batch = one job + batch name (several PMRs are added up). Batch size = the PMR/BOM ratio most materials agree on (`factorOf`). Used = Qty x (1 - wastage/100). Orange = PMR is not BOM x batch. Jobs named "Created by AI - TEST" are left out. Excel: Production Schedule, Consolidated RM, then one RM sheet per product.
+- Checked: 21-12 and 18-12 against Process Flow, 1,887 of 1,899 lines equal; the 12 others are one Pesto Sauce job kept in another date folder.
