@@ -1455,6 +1455,11 @@ class FillRules(unittest.TestCase):
         self.assertIsNone(S.pre_post_problem_sp(good, plan))   # no lot window, no lot dates: as staff
         self.assertIn("Warehouse", S.pre_post_problem_sp(dict(good, warehouse={"ok": False}), plan))
 
+    def test_used_up_lost_dot(self):   # 22 Dec: Balance 9.0000 read as 90000
+        self.assertIsNone(S.sp_used_up({"Qty": 81.0, "Recieved": 72.0, "Balance": 90000.0}))
+        with self.assertRaises(S.Stop):
+            S.sp_used_up({"Qty": 81.0, "Recieved": 72.0, "Balance": 80000.0})
+
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]
         self.assertEqual(S.warehouse_hit(lines)["text"], "Ante cold room warehouse")
