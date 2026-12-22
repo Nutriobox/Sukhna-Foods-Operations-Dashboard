@@ -2950,13 +2950,17 @@ def highlighted_row_text(D, box, log):
             if len(run) > len(best):
                 best = run
         if len(best) < 8:
+            log("highlighted row: no blue band found in the open list (%d rows)" % len(best))
             return ""
-        band = ImageOps.invert(img.crop((0, best[0], W, best[-1] + 1)))
-        canvas = Image.new("RGB", (W + 40, band.height + 40), (255, 255, 255))
-        canvas.paste(band, (20, 20))
+        xs = [x for x in range(W) if blue(px[x, (best[0] + best[-1]) // 2])]
+        band = ImageOps.invert(img.crop((min(xs), best[0], max(xs) + 1, best[-1] + 1)))
+        canvas = Image.new("RGB", (band.width + 60, band.height + 40), (255, 255, 255))
+        canvas.paste(band, (30, 20))
         out = []
-        for sc in (3, 4):
+        for sc in (3, 4, 2):
             big = canvas.resize((canvas.width * sc, canvas.height * sc), Image.LANCZOS)
+            if sc != 2:   # black letters on white: the turned-over blue is a mid grey, the letters are near black
+                big = big.convert("L").point(lambda v: 0 if v < 90 else 255).convert("RGB")
 
             async def run_ocr():
                 return await D._ocr_engine().recognize_async(D._to_bitmap(big))
@@ -2978,11 +2982,11 @@ def lot_list_try(w, dlg, FD, D, lot, out_dir, log, tag=""):
     shown = []
     for sc in (2, 3):
         try:
-            shown += [l["text"] for l in D.ocr(int(R.left), int(ry + 9), int(man["x"] + 60), int(min(ry + 340, W.bottom - 2)), scale=sc)]
+            shown += [l["text"] for l in D.ocr(int(R.left), int(ry + 9), int(man["x"] + 60), int(min(ry + 430, W.bottom - 2)), scale=sc)]
         except Exception as e:
             log("lot list read failed at zoom %s (%r)" % (sc, e))
     D.shot(os.path.join(out_dir, "3e2-lot-list-typed%s.jpg" % tag), W)
-    hi = highlighted_row_text(D, (R.left, ry + 9, man["x"] + 60, min(ry + 340, W.bottom - 2)), log)
+    hi = highlighted_row_text(D, (R.left, ry + 9, man["x"] + 60, min(ry + 430, W.bottom - 2)), log)
     seen = any(lot_text_is(t, lot) for t in shown) or any(lot_text_is(t, lot) for t in hi.split("|"))
     log("lot window: %s. typed in row 1's list; highlighted row reads %r; the rest of the open list reads %s: %s"
         % (lot, hi, shown[-14:], "lot IN the list" if seen else "lot NOT in the list"))
