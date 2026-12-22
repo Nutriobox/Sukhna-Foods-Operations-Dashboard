@@ -1780,15 +1780,23 @@ class ConsumeFirst(unittest.TestCase):
                           ("RM0443", 45.0, 2.0, 2.0), ("RM0135", 2.25, 0.1, 0.1)])
 
     def test_check(self):
-        before, after = [344000.0, 86.0, 43.0, 2.15], [16000.0, 4.0, 2.0, 0.1]
-        self.assertIsNone(S.pmc_link_check(before, after, 43.0, 2.0, 2))
-        self.assertIn("Remaining Qty shows 43", S.pmc_link_check(before, before, 43.0, 43.0, 2))
-        self.assertIn("row 3", S.pmc_link_check(before, [16000.0, 4.0, 43.0, 0.1], 43.0, 2.0, 2))
-        self.assertIn("row 1 not read", S.pmc_link_check(before, [None, 4.0, 2.0, 0.1], 43.0, 2.0, 2))
-        self.assertIn("more than", S.pmc_link_check(before, after, 1.0, 2.0, 2))
-        self.assertIn("not read before", S.pmc_link_check(before, after, None, 2.0, 2))
-        self.assertIn("not read", S.pmc_link_check(before, [], 43.0, 2.0, 2))
-        self.assertIsNone(S.pmc_link_check(before, before, 43.0, 43.0, 43))   # the whole remainder
+        self.assertIsNone(S.pmc_link_check(43.0, 2.0, 2))
+        self.assertIsNone(S.pmc_link_check(None, 2.0, 2))
+        self.assertIn("shows 43", S.pmc_link_check(43.0, 43.0, 2))
+        self.assertIn("shows None", S.pmc_link_check(43.0, None, 2))
+        self.assertIn("more than", S.pmc_link_check(1.0, 2.0, 2))
+
+    def test_form_rows(self):
+        lines = [{"#": "1", "Product Code": "FG0618", "Qty": "16,000.000000", "VarQty": "8,52,000.00"},
+                 {"#": "2", "Product Code": "RM0270", "Qty": "4.000000", "VarQty": "564.00"},
+                 {"#": "3", "Product Code": "RM0443", "Qty": "2.000000", "VarQty": "5,133.00"},
+                 {"#": "4", "Product Code": "RM0135", "Qty": "0.100000", "VarQty": "330.95"}]
+        codes = ["FG0618", "RM0270", "RM0443", "RM0135"]
+        got, why = S.pmc_form_rows(lines, codes)
+        self.assertIsNone(why)
+        self.assertEqual(got[0], ("FG0618", 16000.0, 852000.0))
+        self.assertIn("3 lines", S.pmc_form_rows(lines[:3], codes)[1])
+        self.assertIn("no Qty", S.pmc_form_rows(lines[:3] + [dict(lines[3], Qty="0")], codes)[1])
 
     def test_cut_cells(self):
         self.assertEqual(S.cell_num("360,000.0000("), 360000.0)

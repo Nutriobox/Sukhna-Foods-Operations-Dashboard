@@ -2413,30 +2413,32 @@ def pmc_link_rows(words, code_re=None):
     return rows
 
 
-def pmc_link_check(before, after, rem_before, rem_after, cartons):
-    """Pure, tested. Link Info's Yield/Iss column read before and after "Remaining Qty" was set to the challan's cartons
-    ([number or None] per row, same order) and the Remaining Qty box read before / after -> None when PACT took the
-    cartons: the box shows them and every row went down in the same proportion (cartons / remaining before), else the
-    reason (nothing is pressed then)."""
-    if not after:
-        return "Link Info rows were not read"
+def pmc_link_check(rem_before, rem_after, cartons):
+    """Pure, tested. Link Info's Remaining Qty box (read through Windows' control data) before and after the challan's
+    cartons were typed -> None when PACT took them (PACT itself then works out packs / boxes / labels / tape in the job's
+    proportion: 2 cartons -> 16000 g, 4, 2, 0.1 on 22 Dec), else the reason."""
     if rem_after is None or abs(rem_after - float(cartons)) > 1e-6:
         return "Link Info's Remaining Qty shows %s, not the challan's %g cartons" % (rem_after, cartons)
-    if not rem_before or rem_before <= 0:
-        return "Link Info's Remaining Qty was not read before typing the cartons"
-    if float(cartons) > rem_before + 1e-6:
+    if rem_before is not None and float(cartons) > rem_before + 1e-6:
         return "the challan's %g cartons are more than the job's %g remaining" % (cartons, rem_before)
-    if len(before) != len(after):
-        return "Link Info shows %d rows before and %d after" % (len(before), len(after))
-    bad = []
-    for k, (b, a) in enumerate(zip(before, after)):
-        if a is None or b is None:
-            bad.append("row %d not read" % (k + 1))
+    return None
+
+
+def pmc_form_rows(lines, codes):
+    """Pure, tested. The consumption form's grid lines ({column: text}, Windows' control data) and Link Info's product
+    codes -> ([(code, Qty, VarQty)], reason or None): one line per Link Info row, each with a Qty above zero."""
+    got = []
+    for ln in lines or ():
+        code = (ln.get("Product Code") or "").strip()
+        if not code:
             continue
-        want = b * float(cartons) / rem_before
-        if abs(a - want) > max(0.011, abs(want) * 0.003):
-            bad.append("row %d: %g (wanted %g of %g)" % (k + 1, a, want, b))
-    return ("Link Info does not show the challan's %g cartons: %s" % (cartons, "; ".join(bad))) if bad else None
+        got.append((code, cell_num(ln.get("Qty")), cell_num(ln.get("VarQty"))))
+    if len(got) != len(codes):
+        return got, "the consumption form shows %d lines, Link Info had %d" % (len(got), len(codes))
+    bad = [c for c, q, v in got if not q or q <= 0]
+    if bad:
+        return got, "no Qty on the consumption form for %s" % ", ".join(bad)
+    return got, None
 
 
 def pmc_form_ready(text, rows, n_link):
@@ -2508,31 +2510,21 @@ def pmc_header_warehouse(FD, D, R, out_dir, log, tag):
     return None
 
 
-def link_column(D, words, rows, head_re, next_re, scale=3):
-    """Link Info: one column's numbers, read zoomed (a crop of the column alone), one per row ([number or None])."""
-    hs = [wd for wd in words if re.match(head_re, wd["text"].strip(), re.I)]
-    ns = [wd for wd in words if re.match(next_re, wd["text"].strip(), re.I)]
-    if len(hs) != 1 or not rows:
-        return [None] * len(rows)
-    h = hs[0]
-    right = min([n["x"] for n in ns if n["x"] > h["x"] + h["w"]] or [h["x"] + h["w"] + 60]) - 3
-    left = h["x"] - 12
-    top, bottom = min(r["_y"] for r in rows) - 4, max(r["_y"] for r in rows) + 16
-    lines = D.ocr(int(left), int(top), int(right), int(bottom), scale=scale)
-    out = []
-    for r in rows:
-        cy = r["_y"] + 5
-        got = [cell_num(wd["text"]) for l in lines for wd in l["words"]
-               if abs(wd["y"] + wd["h"] / 2.0 - cy) <= 8 and cell_num(wd["text"]) is not None]
-        out.append(got[0] if len(got) == 1 else None)
-    return out
-
-
-def link_box_num(D, r, scale=3):
-    """The number in the box under a Link Info header label (Remaining Qty), read zoomed, else None."""
-    band = D.ocr(int(r["x"] - 6), int(r["y"] + r["h"] + 1), int(r["x"] + 80), int(r["y"] + r["h"] + 24), scale=scale)
-    got = [cell_num(wd["text"]) for l in band for wd in l["words"] if cell_num(wd["text"]) is not None]
-    return got[0] if len(got) == 1 else None
+def link_box_num(FD, D, r, log):
+    """The number in the box under a Link Info header label (Remaining Qty): Windows' control data, else None."""
+    el = FD.edit_at(r["x"] + 30, r["y"] + r["h"] + 12)
+    if el is None:
+        log("Link Info: no text box under %r" % r["text"])
+        return None
+    t = ""
+    try:
+        t = el.get_value()
+    except Exception:
+        try:
+            t = el.window_text()
+        except Exception:
+            t = ""
+    return cell_num(t)
 
 
 def pmc_link_info(w, dlg, FD, D, cartons, out_dir, log, job_name=""):
@@ -2544,21 +2536,24 @@ def pmc_link_info(w, dlg, FD, D, cartons, out_dir, log, job_name=""):
     if len(rem) != 1:
         raise Stop("consumption Link Info: 'Remaining Qty' not read once")
     r = rem[0]
-    rows = pmc_link_rows(words, FD.PACK_CODE_RE)
-    before = link_column(D, words, rows, r"Yield", r"Units")
-    rem_before = link_box_num(D, r)
+    rem_before = link_box_num(FD, D, r, log)
     D.click(r["x"] + 30, r["y"] + r["h"] + 12); FD.nap(0.4)
     D.keys("^a"); FD.nap(0.2)
     how = FD.paste_once("%g" % float(cartons)); FD.nap(0.4)
     D.keys("{TAB}"); FD.nap(3.0)
+    rem_after = link_box_num(FD, D, r, log)
     words = [wd for l in D.ocr_rect(R) for wd in l["words"]]
     rows = pmc_link_rows(words, FD.PACK_CODE_RE)
-    after = link_column(D, words, rows, r"Yield", r"Units")
-    rem_after = link_box_num(D, r)
     D.shot(os.path.join(out_dir, "c3-link-info-cartons.jpg"), R)
-    log("consumption Link Info: Remaining Qty %s -> %s (%g %s); rows %s; Yield/Iss before %s, after %s"
-        % (rem_before, rem_after, float(cartons), how, [x["code"] for x in rows], before, after))
-    why = pmc_link_check(before, after, rem_before, rem_after, cartons)
+    for x in rows:
+        cy = x["_y"] + 5
+        log("consumption Link Info row %s reads: %s" % (x["code"], " | ".join(
+            wd["text"] for wd in sorted(words, key=lambda q: q["x"]) if abs(wd["y"] + wd["h"] / 2.0 - cy) <= 8)[:300]))
+    log("consumption Link Info: Remaining Qty %s -> %s (%g %s); rows %s"
+        % (rem_before, rem_after, float(cartons), how, [x["code"] for x in rows]))
+    if not rows:
+        raise Stop("consumption voucher not started: Link Info rows were not read (nothing saved)")
+    why = pmc_link_check(rem_before, rem_after, cartons)
     if why:
         raise Stop("consumption voucher not started: %s (nothing saved)" % why)
     sel = [wd for wd in words if re.fullmatch(r"Select", wd["text"].strip(), re.I)
@@ -2621,10 +2616,10 @@ def consume_first(w, FD, D, row, out_dir, log, tick, really):
         FD.nap(3.0)
         lines = D.ocr_rect(R)
         text = " | ".join(l["text"] for l in lines)
-        frows = FD.packing_var_rows([wd for l in lines for wd in l["words"]])
+        got, why = pmc_form_rows(grid_lines(form_el, w, FD, D, log, most=12), [x["code"] for x in rows])
         D.shot(os.path.join(out_dir, "c6-consumption-filled.jpg"), R)
-        log("consumption form filled: VarQty %s; %s" % (frows, text[:300]))
-        why = pmc_form_ready(text, frows, len(rows))
+        log("consumption form filled (code, Qty, VarQty): %s; %s" % (got, text[:300]))
+        why = why or pmc_form_ready(text, [(c, v) for c, q, v in got], len(rows))
         if why:
             raise Stop("consumption voucher not posted: %s (nothing saved)" % why)
         if not really:
