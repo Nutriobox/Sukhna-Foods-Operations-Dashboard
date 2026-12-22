@@ -1,0 +1,57 @@
+# Bills by email
+
+The scanner emails each scan (from `allsure159`) to mayank@nutriobox.com. `bill-mailer.gs` runs inside that
+mailbox every 5 minutes and sends new PDFs to the dashboard, where every page is read as a separate bill and
+appears in **Bills entered here** marked **From email**. Nothing is posted to PACT automatically.
+
+## 1. Dashboard (once)
+
+1. Load the purchase history into Supabase: run `sql/stock_inward_history.sql` in the SQL Editor, then
+   `node scripts/import-stock-history.js "<Excel file>" --supabase`.
+2. Make a secret: `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`
+3. In Vercel > Settings > Environment Variables, set `INGEST_SECRET` (the value from step 2), `SUPABASE_SERVICE_KEY`
+   and `DEEPSEEK_API_KEY`.
+4. Deploy.
+
+## 2. Mailbox (once, signed in as mayank@nutriobox.com)
+
+1. Open https://script.google.com > **New project**, and name it "Bill mailer".
+2. Replace everything in the editor with the contents of `bill-mailer.gs`, and save.
+3. **Project Settings** (gear) > **Script properties**, add:
+   - `DASHBOARD_URL`: the live dashboard address, starting with https://
+   - `INGEST_SECRET`: the same value as in Vercel
+4. Back in the editor, choose the function **setup**, press **Run**, and allow access when Google asks.
+
+Bills received from that day onwards are sent. Older emails are left alone.
+
+## 3. "Fetch Email" in the Add a bill form
+
+Simplest: create an app password at https://myaccount.google.com/apppasswords (signed in to the mailbox, 2-Step
+Verification on) and set `GMAIL_USER` and `GMAIL_APP_PASSWORD` in `.env.local`, and in Vercel for the live site.
+An app password opens the whole mailbox, so never put it in code or chat; delete it on the same page to cut access.
+
+The Google script below is the alternative when app passwords are not allowed.
+
+Lists the scanner's PDFs and images of the last 30 days, to pick one by hand. It needs no live site, so it also works on
+`localhost`. In mayank@'s "Bill mailer" project (steps 1 to 3 above; for this part only `INGEST_SECRET` is needed):
+
+1. **Deploy > New deployment** > gear > **Web app**.
+2. **Execute as: Me**, **Who has access: Anyone**. Press **Deploy**, allow access, and copy the **Web app URL** (ends in `/exec`).
+   "Anyone" is needed for the dashboard to reach it; without the secret it answers nothing. If "Anyone" is missing, the
+   Google Workspace admin has to allow it.
+3. Put it in `.env.local` (and in Vercel for the live site) as `GMAIL_SCRIPT_URL=<Web app URL>`. The `INGEST_SECRET` there
+   must be the same as in the script properties.
+4. Restart the app.
+
+After changing the script: **Deploy > Manage deployments > Edit > New version**.
+
+## What the Gmail labels mean
+
+- **Bill sent**: every page is in the dashboard.
+- **Bill - check by hand**: a page was not a bill, or could not be read after about an hour of trying. Open the PDF
+  and add that page with **Add bill** if needed.
+
+No label after 10 minutes: open the project > **Executions** to see the reason. While the dashboard is down the script
+keeps trying, and sends the bills when it is back.
+
+To stop it: the project > **Triggers** > delete the trigger.

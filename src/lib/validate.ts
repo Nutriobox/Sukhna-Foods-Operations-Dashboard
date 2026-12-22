@@ -1,5 +1,6 @@
 import type { Bill, Validation, CheckResult } from "./types";
 import { inr } from "./format";
+import { isOurName } from "./buyer";
 
 // The buyer this dashboard reconciles every bill against.
 export const BUYER_GST =
@@ -54,7 +55,7 @@ export function validate(b: Bill): Validation {
   // ---- Check 2: buyer ----
   const buyerOk =
     b.buyerGst.trim().toUpperCase() === BUYER_GST.toUpperCase() &&
-    /allsure/i.test(b.buyer);
+    isOurName(b.buyer);
   checks.push(
     buyerOk
       ? {
@@ -73,7 +74,7 @@ export function validate(b: Bill): Validation {
 
   // ---- Check 3: totals reconcile ----
   const sumNet = b.items.reduce((s, i) => s + i.net, 0);
-  const sumGst = b.items.reduce((s, i) => s + i.gst, 0);
+  const sumGst = b.items.reduce((s, i) => s + i.gst, 0) + (b.otherCharges || []).reduce((s, c) => s + (c.gst || 0), 0);
   const okNet = near(sumNet, b.taxable, 1);
   const okGst = near(sumGst, b.gstTotal, 1);
   const okGrand = near(b.taxable + b.gstTotal + b.roundOff, b.grandTotal, 1);

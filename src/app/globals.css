@@ -596,9 +596,10 @@
   .beir input:focus{border-color:#0284c7;box-shadow:0 0 0 3px rgba(2,132,199,.12)}
   .beir input:nth-child(3),.beir input:nth-child(5),.beir input:nth-child(6){text-align:right}
   .benet{text-align:right;font-size:12.5px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;padding-right:2px}
-  .becr{display:grid;grid-template-columns:minmax(0,1fr) 160px 34px;gap:8px;align-items:center}
+  .becr{display:grid;grid-template-columns:minmax(0,1fr) 160px 120px 34px;gap:8px;align-items:center}
   .becr input{border:1px solid var(--border);border-radius:8px;padding:8px 9px;font-size:12.5px;font-family:inherit;background:#fff;outline:none;width:100%}
-  .becr input:nth-child(2){text-align:right}
+  .becr input:nth-child(2),.becr .becg input{text-align:right}
+  .becr .becg{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-2);white-space:nowrap}
   .bex{border:1px solid var(--border);background:#fff;border-radius:8px;height:34px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;color:var(--muted)}
   .bex:hover:not(:disabled){background:#fee2e2;border-color:#fca5a5;color:#dc2626}
   .bex:disabled{opacity:.35;cursor:not-allowed}
@@ -873,3 +874,32 @@
 .sicard b{font-size:16px;color:#101828}
 .sicard.big{padding:26px}.sicard.big b{font-size:20px}
 .sicard-ic{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:12px;background:#eef6ef;color:#1E4221;margin-bottom:6px}
+
+/* Add a bill: the PACT product matched from past purchases, under each line */
+.behist{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:2px 0 10px;padding:7px 10px;border-radius:9px;font-size:12.5px;background:#ecfdf3;color:#067647}
+.behist.review{background:#fffaeb;color:#93370d}
+.behist>svg{flex:none}
+.behist-t{min-width:0;flex:0 1 auto;max-width:calc(100% - 22px)}
+.behist-p{flex:1 1 260px;max-width:380px;min-width:0}
+.behist-s{border:1px solid #fedf89;background:#fff;color:#93370d;border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer}
+.behist-s:hover{background:#fef0c7}
+.vmail{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;color:#b54708}
+
+/* Add a bill > Fetch Email */
+.bemodes{flex-wrap:wrap}
+.mailbox{border:1px solid var(--border);border-radius:12px;background:#fff;padding:12px 14px;margin-bottom:14px}
+.mailbox-h{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;margin-bottom:8px}
+.mailbox-h .beadd{margin:0}
+.mailbox-e{display:flex;align-items:center;gap:10px;padding:14px 4px;font-size:13px;color:var(--muted)}
+.mailbox-l{max-height:290px;overflow:auto}
+.mailbox-l button{display:flex;align-items:center;gap:10px;width:100%;padding:10px 8px;border:0;border-top:1px solid var(--border);background:none;font:inherit;font-size:13px;color:var(--ink-2);text-align:left;cursor:pointer}
+.mailbox-l button:hover:not(:disabled){background:#f0f9ff}
+.mailbox-l button:disabled{cursor:default;opacity:.6}
+.mailbox-l svg{flex:none}
+.mailbox-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.mailbox-a{display:inline-flex;align-items:center;gap:4px;color:#067647;font-size:12px;white-space:nowrap}
+.mailbox-d{color:var(--muted);font-size:12px;white-space:nowrap}
+.behist-q{flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-left:22px}
+.behist-q select{border:1px solid var(--border);border-radius:8px;background:#fff;padding:4px 6px;font:inherit;font-size:12.5px;color:var(--ink-2)}
+.behist-q input{width:80px;border:1px solid var(--border);border-radius:8px;background:#fff;padding:4px 8px;font:inherit;font-size:12.5px;text-align:right}
+.behist-q.ask{color:#93370d;font-weight:600}

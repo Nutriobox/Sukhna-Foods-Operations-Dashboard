@@ -10,8 +10,11 @@ export type Item = {
   gross: number;
   uploaded: boolean;
   pactProduct?: string; // product chosen in the Upload-to-PACT modal (overrides auto-match)
-  pactUnit?: string;    // purchase unit chosen in the Upload-to-PACT modal (overrides auto-match)
+  pactUnit?: string;    // purchase unit chosen in the Upload-to-PACT modal (overrides auto-match); "" = pick the pack before posting
   pactCode?: string;    // PACT product code chosen with "Add bill" (names are not unique in PACT)
+  pactQty?: number;     // quantity in pactUnit, counted by hand, when the bill gives only a weight
+  autoPick?: boolean;   // product picked by the automatic check, not known from past purchases
+  review?: boolean;     // read from a scan and not found in the purchase history: pick the product before posting
   mfg?: string;         // manufactured date (YYYY-MM-DD) entered with "Add bill"
   pactDocNo?: string;
   pactBatch?: string;   // PACT batch number made at posting (for the 50 x 50 stickers)
@@ -19,7 +22,7 @@ export type Item = {
   pactExp?: string;     // DD/MM/YYYY   // PACT Stock Inward voucher this line was posted in
 };
 
-export type Charge = { label: string; amount: number };
+export type Charge = { label: string; amount: number; gst?: number }; // gst: tax on the charge, part of the bill's gstTotal
 
 export type Bill = {
   id: number;

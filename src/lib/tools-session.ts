@@ -91,5 +91,6 @@ export function isToolsProtectedPath(path: string): boolean {
   if (path === "/api/costing-overrides") return true;
   if (path === "/api/job-allocation") return true; // PMR > Production: read and write
   if (path === "/api/salary-data") return true;
+  if (path === "/api/email-inbox") return true; // reads the scanner mailbox: never open to the internet
   return false;
 }

@@ -1,17 +1,18 @@
 import { NextResponse } from "next/server";
+import { scanSections, pdfPageImage, SECTIONS_NOTE, type ScanImage } from "@/lib/scanSections";
 
 /**
- * Stamp verification (Phase-2 vision helper) — Google Gemini.
+ * Stamp verification (Phase-2 vision helper) — DeepSeek (Gemini optional fallback).
  * POSTs { imageUrl } — the scanned bill image — and reports whether the inward
  * "Gate No." stamp and the "Store Checked" stamp are present. The UI uses this
  * to auto-tick the stamp gate.
  *
- * Resilient to transient model overload (HTTP 503 "high demand" / 429): it tries
- * several current flash models newest-first and retries with backoff, so a busy
- * model never silently fails the check.
+ * Uses DeepSeek when DEEPSEEK_API_KEY is set (same key as /api/extract-bill).
+ * Optional DEEPSEEK_VISION_MODEL pins a model (default deepseek-flash).
  *
- * Requires GEMINI_API_KEY (or GOOGLE_API_KEY). Optional GEMINI_VISION_MODEL pins
- * a specific model.
+ * Gemini is used only if GEMINI_API_KEY (or GOOGLE_API_KEY) is also set: as a
+ * fallback when DeepSeek fails, and for PDF scans (DeepSeek reads images only).
+ * Transient overload (HTTP 429 / 5xx) is retried with backoff on both.
  */
 
 export const runtime = "nodejs";
@@ -104,9 +105,62 @@ function mediaType(url: string, ct: string | null): string {
   return "image/jpeg";
 }
 
+// DeepSeek vision (OpenAI-compatible). Preferred when DEEPSEEK_API_KEY is set.
+// Thinking is switched off: the prompt already asks for step-by-step reasoning
+// in the reply, and thinking mode ignores temperature and slows the check.
+async function deepseekRead(dsKey: string, images: ScanImage[], prompt: string): Promise<{ ok: boolean; text?: string; model?: string; detail?: string }> {
+  const model = process.env.DEEPSEEK_VISION_MODEL || "deepseek-flash";
+  let detail = "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let r: Response;
+    try {
+      r = await fetch("https://api.deepseek.com/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + dsKey },
+        signal: AbortSignal.timeout(20000), // a stalled connection is retried
+        body: JSON.stringify({
+          model,
+          temperature: 0,
+          max_tokens: 1024,
+          thinking: { type: "disabled" },
+          messages: [
+            {
+              role: "user",
+              content: [
+                ...images.map((im) => ({ type: "image_url", image_url: { url: "data:" + im.mt + ";base64," + im.b64 } })),
+                { type: "text", text: prompt },
+              ],
+            },
+          ],
+        }),
+      });
+    } catch (e) {
+      // Dropped connection: try again before giving up.
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      detail = "fetch " + String(e).slice(0, 120) + " " + String((e as any)?.cause?.code || "");
+      await sleep(500 * Math.pow(2, attempt));
+      continue;
+    }
+    if (r.ok) {
+      const d = await r.json();
+      const text: string = d?.choices?.[0]?.message?.content || "";
+      return { ok: true, text, model };
+    }
+    detail = "model=" + model + " HTTP " + r.status + " " + (await r.text().catch(() => "")).slice(0, 160);
+    if (r.status === 429 || r.status >= 500) {
+      await sleep(500 * Math.pow(2, attempt));
+      continue;
+    }
+    break;
+  }
+  return { ok: false, detail };
+}
+
 export async function POST(req: Request) {
+  // Same key names as /api/extract-bill (the Vercel variable was saved as 'deepseekapikey').
+  const dsKey = process.env.DEEPSEEK_API_KEY || process.env.deepseekapikey || process.env.DEEPSEEK_KEY;
   const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (!key) return NextResponse.json({ ok: false, reason: "not_configured" });
+  if (!dsKey && !key) return NextResponse.json({ ok: false, reason: "not_configured" });
 
   const body = await req.json().catch(() => null);
   const imageUrl: string | undefined = body?.imageUrl;
@@ -125,12 +179,12 @@ export async function POST(req: Request) {
     if (!imgRes.ok) return NextResponse.json({ ok: false, reason: "scan_fetch_failed", detail: "HTTP " + imgRes.status + " for " + abs });
     const buf = Buffer.from(await imgRes.arrayBuffer());
     b64 = buf.toString("base64");
-    mt = mediaType(abs, imgRes.headers.get("content-type"));
+    mt = mediaType(abs.split("#")[0], imgRes.headers.get("content-type"));
+    // A bill from a multi-page PDF is saved with its page in the link: file.pdf#page=3
+    if (mt === "application/pdf") ({ b64, mt } = await pdfPageImage(b64, Number(abs.match(/#page=(\d+)/)?.[1]) || 1));
   } catch (e) {
     return NextResponse.json({ ok: false, reason: "scan_fetch_failed", detail: String(e).slice(0, 200) });
   }
-
-  const models = await candidateModels(key);
 
   const prompt =
     'This is a scanned Indian purchase / tax invoice. It usually carries hand-applied rubber INK STAMPS — ' +
@@ -154,26 +208,47 @@ export async function POST(req: Request) {
     'After your reasoning, end your reply with a single final line in EXACTLY this form:\n' +
     'FINAL {"gateNo": true|false, "storeChecked": true|false}';
 
-  const res = await generate(
-    key,
-    models,
-    [{ inline_data: { mime_type: mt, data: b64 } }, { text: prompt }],
-    { temperature: 0, maxOutputTokens: 1024 }
-  );
-  if (!res.ok) return NextResponse.json({ ok: false, reason: "vision_error", detail: (res.detail || "").slice(0, 300) });
+  // DeepSeek first, Gemini as the fallback when a Gemini key exists.
+  let text = "";
+  let usedModel = "";
+  let dsDetail = "";
+  if (dsKey) {
+    const [images] = await scanSections(b64, mt, [[3, 1]]);
+    const ds = await deepseekRead(dsKey, images, prompt + SECTIONS_NOTE);
+    if (ds.ok && ds.text) {
+      text = ds.text;
+      usedModel = ds.model || "";
+    } else {
+      dsDetail = ds.detail || "empty reply from DeepSeek";
+      if (!key) return NextResponse.json({ ok: false, reason: "vision_error", detail: dsDetail.slice(0, 300) });
+    }
+  }
+  if (!text) {
+    const models = await candidateModels(key as string);
+    const res = await generate(
+      key as string,
+      models,
+      [{ inline_data: { mime_type: mt, data: b64 } }, { text: prompt }],
+      { temperature: 0, maxOutputTokens: 1024 }
+    );
+    if (!res.ok) {
+      const combined = [dsDetail, res.detail].filter(Boolean).join(" | ");
+      return NextResponse.json({ ok: false, reason: "vision_error", detail: combined.slice(0, 300) });
+    }
+    usedModel = res.model || "";
+    const parts = res.data?.candidates?.[0]?.content?.parts || [];
+    text = parts.map((p: { text?: string }) => p?.text || "").join("");
+  }
 
   try {
-    const data = res.data;
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text: string = parts.map((p: { text?: string }) => p?.text || "").join("");
     const idx = text.lastIndexOf("FINAL");
     const tail = idx >= 0 ? text.slice(idx) : text;
     const m = tail.match(/\{[\s\S]*\}/);
     const parsed = m ? JSON.parse(m[0]) : {};
     const gateNo = !!parsed.gateNo;
     const storeChecked = !!parsed.storeChecked;
-    return NextResponse.json({ ok: true, model: res.model, gateNo, storeChecked, verified: gateNo && storeChecked });
+    return NextResponse.json({ ok: true, model: usedModel, gateNo, storeChecked, verified: gateNo && storeChecked });
   } catch (e) {
-    return NextResponse.json({ ok: false, reason: "parse_failed", model: res.model, detail: String(e).slice(0, 300) });
+    return NextResponse.json({ ok: false, reason: "parse_failed", model: usedModel, detail: String(e).slice(0, 300) });
   }
 }

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
+    "imapflow": "^2.15.1",
     "mupdf": "^1.28.6",
     "next": "^14.2.35",
     "pdf-lib": "^1.17.1",

@@ -3,10 +3,17 @@
 import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bill, Item } from "@/lib/types";
 import { validate, allUploaded, canUpload, BUYER_GST, BUYER_NAME } from "@/lib/validate";
+import type { BillHistory } from "@/lib/stockHistory";
+import type { LineMatch } from "@/lib/historyMatch";
 import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, idealWarehouse, type PactLine } from "@/lib/pact";
+import { chargeGstRate } from "@/lib/charges";
+import { vendorGstin } from "@/lib/buyer";
+import { sameBill } from "@/lib/sameBill";
+import { convFactor, lineFactor, needsCount, pactPack, type LevelMap } from "@/lib/units";
 import { inr, inrShort } from "@/lib/format";
 import { supabase } from "@/lib/supabaseClient";
 import { rowToBill, billToRow } from "@/lib/data";
+import { DUPLICATE_NOTE, isEmailBill } from "@/lib/emailBill";
 import { Icon } from "./icons";
 import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
@@ -54,6 +61,8 @@ function billText(b: Bill): string {
 
 export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [bills, setBills] = useState<Bill[]>(initialBills);
+  const billsRef = useRef<Bill[]>([]);
+  billsRef.current = bills;
   const [filter, setFilter] = useState<"all" | "ok" | "err" | "up">("all");
   const [search, setSearch] = useState("");
   const [modalId, setModalId] = useState<number | null>(null);
@@ -151,7 +160,25 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       const { data, error } = await supabase.from("bills").select("*").order("id", { ascending: false });
       if (!error && data && data.length) setBills(data.map(rowToBill));
     })();
+    // Bills that arrive by email show up without reloading the page.
+    const t = window.setInterval(() => { if (!document.hidden) fetchNewBills(); }, 60000);
+    return () => window.clearInterval(t);
   }, []);
+
+  // Adds bills saved since the page opened. Bills already on screen are left alone, so nothing being edited changes.
+  async function fetchNewBills(): Promise<number | null> {
+    if (!supabase) return null;
+    const { data, error } = await supabase.from("bills").select("*").order("id", { ascending: false }).limit(200);
+    if (error || !data) return null;
+    const have = new Set(billsRef.current.map((b) => b.id));
+    const fresh = data.map(rowToBill).filter((b) => !have.has(b.id));
+    if (fresh.length) setBills((prev) => [...fresh.filter((b) => !prev.some((p) => p.id === b.id)), ...prev]);
+    return fresh.length;
+  }
+  async function refreshBills() {
+    const n = await fetchNewBills();
+    ping(n == null ? "Could not check for new bills." : n ? `${n} new bill${n > 1 ? "s" : ""}` : "No new bills");
+  }
 
   function ping(msg: string) {
     setToast({ msg, show: true });
@@ -183,14 +210,26 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
 
   // Manually add a bill to the dashboard (same shape as the seed bills), so it
   // lands in the Invoice Inbox and flows through verify -> Upload to PACT -> Print.
-  async function addBill(nb: Bill) {
+  async function addBill(nb: Bill, keepOpen = false) {
     setBills((prev) => [nb, ...prev]);
-    setBillOpen(false);
+    if (!keepOpen) setBillOpen(false);
     ping(`Bill added — ${nb.vendor} · ${nb.invoice}.`);
     if (!supabase) return;
     try {
-      const { error } = await supabase.from("bills").upsert(billToRow(nb));
+      // insert, never overwrite: if the number was taken meanwhile (a bill by email, or someone else adding one),
+      // this bill moves to the next free number.
+      let id = nb.id;
+      let { error } = await supabase.from("bills").insert(billToRow(nb));
+      for (let i = 0; error?.code === "23505" && i < 5; i++) {
+        const { data } = await supabase.from("bills").select("id").order("id", { ascending: false }).limit(1);
+        id = (data?.[0]?.id ?? id) + 1;
+        ({ error } = await supabase.from("bills").insert(billToRow({ ...nb, id })));
+      }
       if (error) ping("Saved on this device only — database rejected it: " + error.message);
+      else if (id !== nb.id) {
+        setBills((prev) => prev.map((b) => (b.id === nb.id ? { ...b, id } : b)));
+        setPactId((p) => (p === nb.id ? id : p));
+      }
     } catch { ping("Added on this device (couldn't reach Supabase)."); }
   }
 
@@ -254,6 +293,38 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
         return nb;
       })
     );
+  }
+
+  // Swap a bill's photo for a new one (the bill was stamped after the first photo). The new photo must be of the
+  // same bill. The old photo stays in storage. Returns what went wrong, or "".
+  async function replaceScan(b: Bill, file: File): Promise<string> {
+    if (!supabase) return "The database isn't connected, so the photo can't be saved.";
+    try {
+      const path = `bills/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+      const up = await supabase.storage.from("scans").upload(path, file, { contentType: file.type || undefined });
+      if (up.error) return "The photo wasn't saved: " + up.error.message;
+      const url = supabase.storage.from("scans").getPublicUrl(path).data.publicUrl;
+      const j = await (await fetch("/api/extract-bill", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fileUrl: url }) })).json().catch(() => null);
+      if (!j?.ok) return "The new photo couldn't be read, so the old one is kept. Take a clear, straight photo and try again.";
+      if (!sameBill(b, j.bill)) return `This looks like a different bill (${j.bill?.vendor || "vendor not read"}, invoice ${j.bill?.invoice || "not read"}). The old photo is kept.`;
+      return await attachScan(b, url);
+    } catch (e) { return "Couldn't add the photo: " + String(e).slice(0, 120); }
+  }
+
+  // Put an uploaded photo, already known to be of this bill, on the bill if it carries both stamps.
+  async function attachScan(b: { id: number; vendor: string; invoice: string }, url: string): Promise<string> {
+    if (!supabase) return "The database isn't connected, so the photo can't be saved.";
+    try {
+      const stamp = await fetchStamp(url);
+      if (!stamp.ok) return "The stamps on the new photo couldn't be checked just now, so the old photo is kept. Try again in a minute.";
+      if (!stamp.verified) return `${missingStamps(stamp)} not found on the new photo either. The old photo is kept.`;
+      const { data, error } = await supabase.from("bills").update({ scan_url: url }).eq("id", b.id).select("id");
+      if (error || !data?.length) return "The new photo wasn't saved on the bill" + (error ? ": " + error.message : ".");
+      setStampVer((m) => ({ ...m, [url]: { ...stamp, status: "done" } }));
+      setBills((prev) => prev.map((x) => (x.id === b.id ? { ...x, scanUrl: url } : x)));
+      ping(`${b.vendor} · ${b.invoice} — both stamps found on the new photo`);
+      return "";
+    } catch (e) { return "Couldn't add the photo: " + String(e).slice(0, 120); }
   }
 
   function downloadTxt(id: number) {
@@ -453,7 +524,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                   </button>
                 ))}
               </div>
-              <div className="ghost" onClick={() => ping("Mailbox synced — no new bills")}><Icon n="refresh" size={15} /> Refresh</div>
+              <div className="ghost" onClick={refreshBills}><Icon n="refresh" size={15} /> Refresh</div>
             </div>
             <div className="thead">
               <span className="c-date">Date</span>
@@ -477,6 +548,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                       <span className="mono" style={{ background: MC[(b.id - 1) % MC.length] }}>{initials(b.vendor)}</span>
                       <span className="vmeta">
                         <span className="vname">{b.vendor}</span>
+                        {isEmailBill(b.scanUrl) && !up && !b.voided && <span className="vmail"><Icon n="mail" size={11} />{(b.note || "").startsWith(DUPLICATE_NOTE) ? "From email, possible duplicate" : "From email, check it"}</span>}
                         <span className="vsub">{b.items[0]?.name ?? "No line items"}{b.items.length > 1 ? ` · +${b.items.length - 1} more` : ""}</span>
                       </span>
                     </span>
@@ -532,7 +604,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       </div>
 
       {/* Modal */}
-      {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} downloadTxt={downloadTxt} />}
+      {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} downloadTxt={downloadTxt} replaceScan={replaceScan} />}
 
       {/* PACT upload form */}
       {pactActive && <PactUpload b={pactActive} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} onConfirm={() => { uploadAll(pactActive.id); setPactId(null); }} />}
@@ -590,7 +662,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
         </div>
       )}
       {pactListOpen && <PactSiListView bills={bills} onClose={() => setPactListOpen(false)} />}
-      {billOpen && <BillEntry startMode={billOpen === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ vendor: x.vendor, invoice: x.invoice }))} onClose={() => setBillOpen(false)} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />}
+      {billOpen && <BillEntry startMode={billOpen === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} onAttach={attachScan} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ id: x.id, vendor: x.vendor, vendorGst: x.vendorGst, invoice: x.invoice, open: !x.voided && !x.items.some((it) => it.uploaded) }))} scans={bills.map((x) => x.scanUrl || "")} onClose={() => setBillOpen(false)} onSave={(nb, openPact, keepOpen) => { addBill(nb, keepOpen); if (openPact) setPactId(nb.id); }} />}
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
       {/* Manual sales order entry */}
@@ -607,7 +679,11 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   function openModal(id: number) { setModalTab("scan"); setModalId(id); }
 }
 
-function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, downloadTxt }: {
+const missingStamps = (s: { gateNo: boolean; storeChecked: boolean }) =>
+  [!s.gateNo && "Gate No.", !s.storeChecked && "Store Checked"].filter(Boolean).join(" and ") + (s.gateNo || s.storeChecked ? " stamp" : " stamps");
+
+function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, downloadTxt, replaceScan }: {
+  replaceScan: (b: Bill, file: File) => Promise<string>;
   b: Bill; tab: "scan" | "data"; setTab: (t: "scan" | "data") => void; onClose: () => void;
   uploadItem: (id: number, i: number) => void; openPact: (id: number) => void; voidBill: (id: number) => void; downloadTxt: (id: number) => void;
 }) {
@@ -615,7 +691,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
   const up = allUploaded(b);
   const upDone = b.items.filter((i) => i.uploaded).length;
   const scanUrl = (b as unknown as { scanUrl?: string }).scanUrl;
-  const isPdf = /\.pdf(\?|$)/i.test(scanUrl || "");
+  const isPdf = /\.pdf([?#]|$)/i.test(scanUrl || "");
   const [scanBroken, setScanBroken] = useState(false);
   const [dstamp, setDstamp] = useState<(StampCheck & { status: "checking" | "done" }) | null>(null);
   useEffect(() => {
@@ -625,6 +701,16 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
   }, [scanUrl, b]);
   const stampDone = !!dstamp && dstamp.status === "done";
   const stampAbsent = stampDone && dstamp!.ok && !dstamp!.verified;   // vision ran, a stamp is missing
+  const stampMissing = stampAbsent ? missingStamps(dstamp!) : "";
+  const photoRef = useRef<HTMLInputElement>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoErr, setPhotoErr] = useState("");
+  async function newPhoto(file?: File) {
+    if (!file) return;
+    setPhotoErr(""); setPhotoBusy(true);
+    setPhotoErr(await replaceScan(b, file));
+    setPhotoBusy(false);
+  }
   const stampUnavailable = stampDone && !dstamp!.ok;                  // vision could not run (transient)
   // Cleared to push once the 3 hard checks pass and stamps are done AND not
   // definitively absent — a transient auto-check failure never blocks (the
@@ -647,7 +733,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
           <div><h2>{b.vendor}</h2><div className="sub">Invoice {b.invoice} · {b.dateFull} · GSTIN {b.vendorGst}</div></div>
           {b.voided
             ? <span className="pill void" style={{ marginLeft: "auto", fontSize: 11.5, padding: "5px 11px" }}><Icon n="lock" size={12} />{up ? "Uploaded" : "Voided"}</span>
-            : <span className={"pill " + (v.status === "OK" ? "ok" : "err")} style={{ marginLeft: "auto", fontSize: 11.5, padding: "5px 11px" }}>{v.status === "OK" ? <><Icon n="check" size={12} />Verified</> : <><Icon n="alert" size={12} />Needs review</>}</span>}
+            : <span className={"pill " + (v.status === "OK" && !stampAbsent ? "ok" : "err")} style={{ marginLeft: "auto", fontSize: 11.5, padding: "5px 11px" }}>{v.status === "OK" && !stampAbsent ? <><Icon n="check" size={12} />Verified</> : <><Icon n="alert" size={12} />Needs review</>}</span>}
           <button className="mclose" onClick={onClose}><Icon n="x" size={16} /></button>
         </div>
 
@@ -733,15 +819,19 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
           )}
         </div>
 
-        <div className="mfoot">
-          <span className={"status-big " + (b.voided ? "void" : v.status !== "OK" ? "err" : !stampDone ? "warn" : stampAbsent ? "err" : stampUnavailable ? "warn" : "ok")}>
-            {b.voided ? <><Icon n="lock" size={17} />{up ? "Uploaded to Pact · frozen" : "Voided · frozen"}</> : v.status !== "OK" ? <><Icon n="alert" size={17} />1 check failed — review needed</> : !stampDone ? <><Icon n="shield" size={17} />Verifying bill stamps…</> : stampAbsent ? <><Icon n="alert" size={17} />Stamp check failed — review needed</> : stampUnavailable ? <><Icon n="shield" size={17} />3 checks passed · stamps couldn't be auto-checked — verify the scan, then upload</> : <><Icon n="shield" size={17} />All 5 checks passed</>}
+        <div className="mfoot" style={stampAbsent ? { flexWrap: "wrap", justifyContent: "flex-end" } : undefined}>
+          <span style={stampAbsent ? { flexBasis: "100%" } : undefined} className={"status-big " + (b.voided ? "void" : v.status !== "OK" ? "err" : !stampDone ? "warn" : stampAbsent ? "err" : stampUnavailable ? "warn" : "ok")}>
+            {b.voided ? <><Icon n="lock" size={17} />{up ? "Uploaded to Pact · frozen" : "Voided · frozen"}</> : v.status !== "OK" ? <><Icon n="alert" size={17} />1 check failed — review needed</> : !stampDone ? <><Icon n="shield" size={17} />Verifying bill stamps…</> : stampAbsent ? <><Icon n="alert" size={17} />{photoBusy ? "Checking the new photo…" : photoErr || `${stampMissing} not found on the scan. Stamp the paper bill, then add its photo here`}</> : stampUnavailable ? <><Icon n="shield" size={17} />3 checks passed · stamps couldn't be auto-checked — verify the scan, then upload</> : <><Icon n="shield" size={17} />All 5 checks passed</>}
           </span>
-          <button className="btn btn-void" style={{ padding: "10px 15px" }} disabled={b.voided} onClick={() => voidBill(b.id)}><Icon n="ban" size={14} />Void</button>
+          {stampAbsent && !b.voided && v.status === "OK" && <>
+            <input ref={photoRef} type="file" accept="image/*" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; newPhoto(x); }} />
+            <button className="btn btn-ghost" style={{ padding: "10px 15px" }} disabled={photoBusy} onClick={() => photoRef.current?.click()}><Icon n="image" size={14} />{photoBusy ? "Checking…" : "Add stamped photo"}</button>
+          </>}
+          <button className="btn btn-void" style={{ padding: "10px 15px" }} disabled={b.voided || photoBusy} onClick={() => voidBill(b.id)}><Icon n="ban" size={14} />Void</button>
           {b.voided
             ? <button className="btn btn-done" style={{ padding: "10px 15px" }}><Icon n="check" size={14} />{up ? "Uploaded" : "Voided"}</button>
             : !fiveOkLocal
-              ? <button className="btn btn-primary" disabled style={{ padding: "10px 15px" }} title="All 5 checks must pass"><Icon n="upload" size={14} />Upload all to Pact</button>
+              ? <button className="btn btn-primary" disabled style={{ padding: "10px 15px" }} title={stampAbsent ? stampMissing + " not found on the scan" : "All 5 checks must pass"}><Icon n="upload" size={14} />Upload all to Pact</button>
               : <button className="btn btn-primary" style={{ padding: "10px 15px" }} onClick={() => openPact(b.id)}><Icon n="upload" size={14} />Upload all to Pact</button>}
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button>
         </div>
@@ -752,72 +842,6 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
 
 type Batch = { id: number; mfg: string; qty: number | "" };
 
-// Exact unit conversion (not ML) within a single measurement family.
-const WEIGHT_G: Record<string, number> = { mg: 0.001, g: 1, gm: 1, gms: 1, gram: 1, grams: 1, kg: 1000, kgs: 1000, kilogram: 1000, kilograms: 1000, qtl: 100000, qntl: 100000, quintal: 100000, quintals: 100000, ton: 1000000, tonne: 1000000, tonnes: 1000000, mt: 1000000 };
-const VOLUME_ML: Record<string, number> = { ml: 1, l: 1000, ltr: 1000, ltrs: 1000, litre: 1000, liter: 1000, litres: 1000, liters: 1000, kl: 1000000 };
-function normU(u: string): string {
-  return (u || "").toLowerCase().trim().replace(/\.$/, "");
-}
-function stdGrams(u: string): { g: number; fam: string } | null {
-  const n = normU(u);
-  if (WEIGHT_G[n] != null) return { g: WEIGHT_G[n], fam: "w" };
-  if (VOLUME_ML[n] != null) return { g: VOLUME_ML[n], fam: "v" };
-  return null;
-}
-type LevelMap = Record<string, { u: string; s: number | null }>;
-// Size of one `unit` in the product's base measure (grams/ml). Standard units resolve
-// directly; product-specific packaging units (e.g. "Bags") resolve via the master's
-// packaging level size — e.g. L3 Bags = 30000 base units.
-function unitGrams(prod: { levels: LevelMap }, u: string): { g: number; fam: string } | null {
-  const std = stdGrams(u);
-  if (std) return std;
-  const l1 = prod.levels?.L1;
-  const baseStd = l1 ? stdGrams(l1.u) : null;
-  if (!baseStd) return null;
-  const n = normU(u);
-  for (const k of ["L1", "L2", "L3"]) {
-    const lv = prod.levels?.[k];
-    if (lv && normU(lv.u) === n && lv.s != null) return { g: lv.s * baseStd.g, fam: baseStd.fam };
-  }
-  return null;
-}
-// Generic count-unit synonyms (a single countable item). Used to bridge a bill's
-// count UOM (e.g. "Pcs.", "Nos") to a count-based product's base packaging level.
-// Multipack names (Carton/Box/Bag/Roll) are deliberately excluded — those must come
-// from a named packaging level so their pack size is respected.
-const COUNT_UNITS = new Set(["pc", "pcs", "piece", "pieces", "no", "nos", "number", "numbers", "unit", "units", "ea", "each", "pkt", "pkts", "packet", "packets", "qty", "quantity"]);
-// Size of `u` in the product's L1 base units, via the master's packaging levels
-// (L1/L2/L3). Works for count-based products (no weight/volume). A generic count unit
-// maps to the L1 base only when the product itself is count-based (its L1 is not a
-// weight/volume unit), so pieces never get misread on a Kg/Gms product.
-function levelInBase(prod: { levels: LevelMap }, u: string): number | null {
-  const n = normU(u);
-  const lv = prod.levels || {};
-  for (const k of ["L1", "L2", "L3"]) {
-    const L = lv[k];
-    if (L && normU(L.u) === n) return L.s != null ? L.s : 1;
-  }
-  const L1 = lv.L1;
-  if (L1 && COUNT_UNITS.has(n) && COUNT_UNITS.has(normU(L1.u)) && !stdGrams(L1.u)) return L1.s != null ? L1.s : 1;
-  return null;
-}
-// Multiply an invoice quantity in `from` units by this to get `to` units (rate divides).
-function convFactor(prod: { levels: LevelMap }, from: string, to: string): number | null {
-  const nf = normU(from);
-  const nt = normU(to);
-  if (!nf || !nt) return null;
-  if (nf === nt) return 1;
-  // Weight / volume conversion (standard units) — unchanged.
-  const a = unitGrams(prod, from);
-  const b = unitGrams(prod, to);
-  if (a && b && a.fam === b.fam && b.g) return a.g / b.g;
-  // Count / packaging-level conversion via the product's own pack sizes
-  // (e.g. Pcs. -> Carton where 1 Carton = 1000 Pkt).
-  const la = levelInBase(prod, from);
-  const lb = levelInBase(prod, to);
-  if (la != null && lb != null && lb) return la / lb;
-  return null;
-}
 const fmtQty = (n: number) => Number(n.toFixed(3)).toLocaleString("en-IN");
 
 // Session cache so re-opening the same bill does not re-run the (paid) vision call.
@@ -940,6 +964,8 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
   const sup = useMemo(() => matchSupplier(b.vendorGst, b.vendor), [b]);
   const [ackNoSupplier, setAckNoSupplier] = useState(false);
+  const duplicate = (b.note || "").startsWith(DUPLICATE_NOTE) ? (b.note as string).split(" · ")[0] : "";
+  const [ackDuplicate, setAckDuplicate] = useState(false);
   const [selSupplierName, setSelSupplierName] = useState<string>(sup.supplier ? sup.supplier.name : "");
   const supplierNames = useMemo(() => ALL_SUPPLIERS.map((sp) => sp.name), []);
   const chosenSup = useMemo(() => ALL_SUPPLIERS.find((sp) => sp.name === selSupplierName) || null, [selSupplierName]);
@@ -986,13 +1012,17 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     setBatches((m) => ({ ...m, [i]: m[i].filter((_, k) => k !== bi) }));
   const pickProduct = (i: number, name: string) => {
     setSelProduct((s) => ({ ...s, [i]: name }));
-    patchItem(b.id, i, { pactProduct: name });
+    // Keep the code in step with the product, and a pick settles a line flagged for review.
+    const it = b.items[i];
+    patchItem(b.id, i, { pactProduct: name, pactCode: name === it.pactProduct && it.pactCode ? it.pactCode : productByName(name)?.code || undefined, review: undefined, autoPick: undefined, pactQty: undefined });
     // Reset this item's per-row packaging so it re-derives from the new product.
     setSelLevel((s) => { const c = { ...s }; Object.keys(c).forEach((k) => { if (k.startsWith(`${i}:`)) delete c[k]; }); return c; });
     setPackEdit((s) => { const c = { ...s }; Object.keys(c).forEach((k) => { if (k.startsWith(`${i}:`)) delete c[k]; }); return c; });
   };
 
-  const unmatched = b.items.filter((_, i) => !selUnit[i]).length;
+  // Lines whose number of packs still has to be counted: the bill gives only a weight.
+  const uncounted = b.items.filter((it, i) => { const p = prodFor(i, lines[i].billName); return needsCount(p, it.uom, selUnit[i] || "") && lineFactor(p, it, selUnit[i]) == null; }).length;
+  const unmatched = b.items.filter((_, i) => !selUnit[i]).length + uncounted;
   const datesReady = Object.values(batches).every((arr) => arr.every((bt) => !!bt.mfg));
   const allUp = b.items.every((it) => it.uploaded);
   const qtyAllOK = b.items.every((itm, i2) => {
@@ -1000,13 +1030,14 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     if (bs2.length <= 1) return true;
     const q = lines[i2].qty;
     const prod2 = prodFor(i2, lines[i2].billName);
-    const f2 = convFactor(prod2, itm.uom, selUnit[i2] || "");
+    const f2 = lineFactor(prod2, itm, selUnit[i2] || "");
     const dq = q != null ? q * (f2 ?? 1) : null;
     const sum2 = bs2.reduce((a, x) => a + (typeof x.qty === "number" ? x.qty : 0), 0);
     return dq != null && Math.abs(sum2 - dq) < 0.0001;
   });
   const supplierOk = chosenSup != null || ackNoSupplier;
-  const canConfirm = unmatched === 0 && datesReady && !allUp && qtyAllOK && supplierOk;
+  const toReview = b.items.filter((it) => it.review && !it.uploaded).length;
+  const canConfirm = (!duplicate || ackDuplicate) && toReview === 0 && unmatched === 0 && datesReady && !allUp && qtyAllOK && supplierOk;
 
   // Posting works like WIP (owner 2026-12-16): the bill goes into the PACT queue (/api/si-inbox) and
   // the Stock Inward robot on the PACT PC (pact-worker/si_agent.js, run-si-local.bat) posts it in the
@@ -1032,7 +1063,9 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
       if (bs.length > 1) return `Line ${i + 1}: split batches are not supported by Chrome posting yet. Post one batch per line.`;
       const unit = selUnit[i] || "";
       const l1u = prod.levels.L1 ? prod.levels.L1.u : (prod.units[0] || unit);
-      const purchaseQty = l.qty != null ? l.qty * (convFactor(prod, b.items[i].uom, unit) ?? 1) : 0;
+      const uf = lineFactor(prod, b.items[i], unit);
+      if (uf == null && needsCount(prod, b.items[i].uom, unit)) return `Line ${i + 1}: enter how many ${unit} came. The bill gives only ${b.items[i].qty} ${b.items[i].uom}.`;
+      const purchaseQty = l.qty != null ? l.qty * (uf ?? 1) : 0;
       const packSize = convFactor(prod, unit, l1u);
       const baseQty = Math.round(purchaseQty * (packSize ?? 1) * 1000) / 1000;
       if (!(purchaseQty > 0)) return `Line ${i + 1}: quantity must be more than 0.`;
@@ -1148,12 +1181,13 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
             const unit = selUnit[i] || "";
             const matched = !!unit;
             const unitInMaster = !!unit && prod.units.some((u) => canonUnit(u) === canonUnit(unit));
-            const factor = convFactor(prod, it.uom, unit);
-            const dispQty = l.qty != null ? l.qty * (factor ?? 1) : null;
+            const factor = lineFactor(prod, it, unit);
+            const count = needsCount(prod, it.uom, unit);
+            const dispQty = l.qty != null && (factor != null || !count) ? l.qty * (factor ?? 1) : null;
             const packSize = convFactor(prod, unit, l1Uom);            // L1 base units per purchase unit
             const receiptQty = dispQty != null ? dispQty * (packSize ?? 1) : null;  // Packing Size x Purchase Qty (L1)
             const effQty = dispQty;
-            const dispRate = l.rate != null ? l.rate / (factor ?? 1) : null;
+            const dispRate = l.rate != null && (factor != null || !count) ? l.rate / (factor ?? 1) : null;
             const splitMode = bs.length > 1;
             const batchSum = bs.reduce((a, x) => a + (typeof x.qty === "number" ? x.qty : 0), 0);
             const qtyOK = !splitMode || (effQty != null && Math.abs(batchSum - effQty) < 0.0001);
@@ -1167,7 +1201,9 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
                       {done
                         ? <span className="pmatch ok"><Icon n="check" size={11} />Uploaded to PACT</span>
                         : matched
-                          ? <span className="pmatch ok"><Icon n="check" size={11} />PACT match{l.confidence ? ` · ${l.confidence}%` : ""}</span>
+                          ? b.items[i].review
+                            ? <span className="pmatch bad"><Icon n="alert" size={11} />Best guess, no sure match in past purchases. Pick the product below</span>
+                            : <span className="pmatch ok"><Icon n="check" size={11} />{b.items[i].autoPick ? "Picked automatically, please check" : "PACT match"}{!b.items[i].autoPick && l.confidence && selProduct[i] === l.product ? ` · ${l.confidence}%` : ""}</span>
                           : <span className="pmatch bad"><Icon n="alert" size={11} />Unit not matched</span>}
                     </div>
                     <div className="pfrom">from bill: {l.billName}</div>
@@ -1181,7 +1217,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
                   </div>
                   <div className="pf"><span className="pk">Purchase Unit{unit && !unitInMaster ? <span className="ureview" title="This unit is not one of the product's PACT units (e.g. Gms / Kg / Bags). Click Edit to pick a PACT unit."><Icon n="alert" size={11} />review</span> : ""}</span>
                     {ed
-                      ? <select className={"psel" + (unit && !unitInMaster ? " warn" : "")} value={unit} onChange={(e) => { const v = e.target.value; setSelUnit((s) => ({ ...s, [i]: v })); patchItem(b.id, i, { pactUnit: v }); }}>
+                      ? <select className={"psel" + (unit && !unitInMaster ? " warn" : "")} value={unit} onChange={(e) => { const v = e.target.value; setSelUnit((s) => ({ ...s, [i]: v })); patchItem(b.id, i, { pactUnit: v, pactQty: undefined }); }}>
                           <option value="">— select —</option>
                           {prod.units.map((u) => <option key={u} value={u}>{u}</option>)}
                         </select>
@@ -1189,7 +1225,9 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
                         ? <span className="pv">{unit}</span>
                         : <span className="pv bad"><Icon n="alert" size={11} />Not matched</span>}
                   </div>
-                  <div className="pf"><span className="pk">Purchase Quantity{factor != null && factor !== 1 ? <span className="pedit"> · {it.uom}→{unit}</span> : ""}</span>{dispQty != null ? <span className="pv tnum">{fmtQty(dispQty)}</span> : <span className="pv bad">Requires unit</span>}</div>
+                  <div className="pf"><span className="pk">Purchase Quantity{factor != null && factor !== 1 ? <span className="pedit"> · {it.uom}→{unit}</span> : ""}</span>{count && !done
+                    ? <input type="number" min={0} className="pnuminp tnum" key={unit} defaultValue={it.pactQty ?? ""} placeholder={`How many ${unit}?`} aria-label={`How many ${unit} came`} title={`The bill gives only ${it.qty} ${it.uom}`} onBlur={(e) => { const n = Number(e.target.value); patchItem(b.id, i, { pactUnit: unit, pactQty: n > 0 ? n : undefined }); }} />
+                    : dispQty != null ? <span className="pv tnum">{fmtQty(dispQty)}</span> : <span className="pv bad">Requires unit</span>}</div>
                   <div className="pf"><span className="pk">Receipt Quantity{packSize != null && packSize !== 1 ? <span className="pedit"> · {fmtQty(packSize)}×qty (L1)</span> : <span className="pedit"> · L1</span>}</span>{receiptQty != null ? <span className="pv tnum">{fmtQty(receiptQty)} {l1Uom}</span> : <span className="pv bad">Requires unit</span>}</div>
                   <div className="pf"><span className="pk">Purchase Rate</span><span className="pv tnum">{dispRate != null ? "₹" + inr(dispRate) : "—"}</span></div>
                   <div className="pf"><span className="pk">GST Rate</span><span className="pv">{it.taxRate || "—"}</span></div>
@@ -1259,9 +1297,11 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
         </div>
 
         <div className="pfoot">
-          <span className={"pstatus " + (unmatched > 0 || !qtyAllOK ? "bad" : allUp ? "ok" : !datesReady ? "warn" : !supplierOk ? "warn" : "ok")}>
+          <span className={"pstatus " + (unmatched > 0 || toReview > 0 || !qtyAllOK ? "bad" : allUp ? "ok" : !datesReady ? "warn" : !supplierOk ? "warn" : "ok")}>
             {unmatched > 0
               ? <><Icon n="alert" size={16} />{unmatched} item{unmatched > 1 ? "s" : ""} not matched — upload blocked</>
+              : toReview > 0
+              ? <><Icon n="alert" size={16} />Pick the PACT product for {toReview} item{toReview > 1 ? "s" : ""} — upload blocked</>
               : allUp
                 ? <><Icon n="check" size={16} />All items uploaded</>
                 : !datesReady
@@ -1272,6 +1312,12 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
                       ? <><Icon n="alert" size={16} />Supplier not in PACT master — confirm below to push</>
                       : <><Icon n="shield" size={16} />All items matched · ready to push</>}
           </span>
+          {duplicate && !allUp && (
+            <label className="pstatus warn" style={{ maxWidth: 470, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <input type="checkbox" checked={ackDuplicate} onChange={(e) => setAckDuplicate(e.target.checked)} />
+              <Icon n="alert" size={16} />{duplicate}. Tick only if this is a different delivery.
+            </label>
+          )}
           {!sup.supplier && (
             <label className="pstatus warn" style={{ maxWidth: 470, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>
               <input type="checkbox" checked={ackNoSupplier} onChange={(e) => setAckNoSupplier(e.target.checked)} />
@@ -1318,10 +1364,10 @@ function labelRowFor(it: Item) {
     const masterUnit = unit ? prod.units.find((u) => canonUnit(u) === canonUnit(unit)) : undefined;
     // Blank the row ONLY when the purchase unit isn't a PACT master unit — the exact
     // same REVIEW test the Upload-to-PACT modal uses (no extra conversion conditions).
-    const ok = !!masterUnit && packYnum != null && packYnum > 0;
+    const ok = !!masterUnit && packYnum != null && packYnum > 0 && !(needsCount(prod, it.uom, masterUnit) && lineFactor(prod, it, masterUnit) == null);
     // Purchase qty in the chosen unit (mirror the modal: fall back to x1 when the bill
     // unit can't be converted, e.g. Pcs -> Pkt).
-    const qtyInUnit = ok ? it.qty * (convFactor(prod, it.uom, masterUnit as string) ?? 1) : null;
+    const qtyInUnit = ok ? it.qty * (lineFactor(prod, it, masterUnit as string) ?? 1) : null;
     // Size (in L1 base) of the chosen purchase unit, from its packaging level.
     const unitLvl = masterUnit ? Object.values(prod.levels).find((L) => canonUnit(L.u) === canonUnit(masterUnit as string)) : undefined;
     const unitS = unitLvl && unitLvl.s != null ? unitLvl.s : null;
@@ -2585,11 +2631,95 @@ function SalesOrderStatus({ order, onClose }: { order: SalesOrder; onClose: () =
   );
 }
 
-type DraftItem = { name: string; hsn: string; qty: string; uom: string; price: string; rate: string };
-type DraftCharge = { label: string; amount: string };
+type DraftItem = { name: string; hsn: string; qty: string; uom: string; price: string; rate: string; mfg: string; net?: string; match?: LineMatch; pactCode?: string; pactUnit?: string; count?: string };
+// The PACT unit and quantity of a scanned line: the unit picked by hand, else worked out from the pack sizes.
+// The unit to count in when the bill gives only a weight: the one picked, else the product's single piece.
+function countUnit(it: { uom: string; pactUnit?: string }, prod: { levels: LevelMap }) {
+  const unit = it.pactUnit || prod.levels.L1?.u || "";
+  return needsCount(prod, it.uom, unit) ? unit : "";
+}
+function draftPack(it: { qty: string; uom: string; pactUnit?: string; count?: string }, prod: { levels: LevelMap }) {
+  const qty = parseFlexNum(it.qty), counted = countUnit(it, prod);
+  if (counted) return parseFlexNum(it.count) > 0 ? { unit: counted, qty: parseFlexNum(it.count) } : null;
+  if (!it.pactUnit) return pactPack(prod, qty, it.uom);
+  return { unit: it.pactUnit, qty: qty * (convFactor(prod, it.uom, it.pactUnit) ?? 1) };
+}
+const sizeText = (n: number, base: string) => { const b = canonUnit(base); return n >= 1000 && (b === "gm" || b === "ml") ? `${fmtQty(n / 1000)} ${b === "gm" ? "Kg" : "Ltr"}` : `${fmtQty(n)} ${base}`; };
+type DraftCharge = { label: string; amount: string; rate?: string };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH_NUM: Record<string, string> = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
 
-function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }: { startMode?: "pdf" | "add"; nextId: number; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; existing?: { vendor: string; invoice: string }[] }) {
+function parseFlexNum(v: unknown): number {
+  if (typeof v === "number") return isFinite(v) ? v : 0;
+  const s = String(v ?? "").replace(/\(\s*-\s*\)/g, "-").replace(/[₹,\s%]/g, "").replace(/^rs\.?/i, "");
+  const n = parseFloat(s);
+  return isFinite(n) ? n : 0;
+}
+
+function parseFlexDate(raw: unknown): string {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  const exp = (y: string) => (y.length === 4 ? y : String(parseInt(y, 10) < 70 ? 2000 + parseInt(y, 10) : 1900 + parseInt(y, 10)));
+  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+  if (m && +m[2] >= 1 && +m[2] <= 12 && +m[1] >= 1 && +m[1] <= 31) return `${exp(m[3])}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  m = s.match(/^(\d{1,2})[\s/-]+([A-Za-z]{3,9})[\s,/-]+(\d{2,4})$/);
+  if (m && MONTH_NUM[m[2].slice(0, 3).toLowerCase()]) return `${exp(m[3])}-${MONTH_NUM[m[2].slice(0, 3).toLowerCase()]}-${m[1].padStart(2, "0")}`;
+  return "";
+}
+
+type MailFile = { message: string; file: number; name: string; type: string; size: number; date: number };
+// "Fetch Email": the scanner's recent mails (api/email-inbox). Picking one hands its file to the form, as if uploaded.
+function EmailPicker({ scans, onPick }: { scans: string[]; onPick: (file: File) => void }) {
+  const [files, setFiles] = useState<MailFile[] | null>(null);
+  const [err, setErr] = useState("");
+  const [getting, setGetting] = useState("");
+  async function load() {
+    setErr(""); setFiles(null);
+    try {
+      const d = await (await fetch("/api/email-inbox")).json();
+      if (d.ok) setFiles(d.files);
+      else setErr(d.reason === "not_configured" ? "The mailbox isn’t connected yet. Put its 16-letter Google app password after GMAIL_APP_PASSWORD= in .env.local, save, and press Check again." : d.error || "Could not read the mailbox.");
+    } catch { setErr("Could not read the mailbox. Check the connection and try again."); }
+  }
+  useEffect(() => { load(); }, []);
+  async function pick(m: MailFile) {
+    setErr(""); setGetting(m.message + m.file);
+    try {
+      const r = await fetch(`/api/email-inbox?message=${m.message}&file=${m.file}`);
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || "HTTP " + r.status);
+      onPick(new File([await r.blob()], m.name, { type: m.type }));
+    } catch (e) { setErr("Could not fetch " + m.name + ": " + String((e as Error).message || e)); setGetting(""); }
+  }
+  const added = (m: MailFile) => {
+    const safe = m.name.replace(/[^a-zA-Z0-9._-]/g, "_"); // the name handleScan stores it under
+    return scans.some((u) => { const n = u.split("#")[0]; return n.endsWith("_" + safe) || n.includes("/email_" + m.message + "_"); });
+  };
+  return (
+    <div className="mailbox">
+      <div className="mailbox-h"><b>Bills from the scanner, last 30 days</b><button type="button" className="beadd" disabled={!files && !err} onClick={load}><Icon n="refresh" size={13} />Check again</button></div>
+      {err && <div className="behist review" style={{ margin: "0 0 8px" }}><Icon n="alert" size={14} /><span className="behist-t">{err}</span></div>}
+      {!files && !err && <div className="mailbox-e"><span className="bespin" />Checking the mailbox…</div>}
+      {files && files.length === 0 && <div className="mailbox-e">No PDF or image from the scanner in the last 30 days.</div>}
+      {files && files.length > 0 && (
+        <div className="mailbox-l">
+          {files.map((m) => (
+            <button type="button" key={m.message + m.file} disabled={!!getting} onClick={() => pick(m)}>
+              <Icon n={m.type === "application/pdf" ? "file" : "image"} size={16} />
+              <span className="mailbox-n">{m.name}</span>
+              {added(m) && <span className="mailbox-a"><Icon n="check" size={12} />Already added</span>}
+              <span className="mailbox-d">{getting === m.message + m.file ? "Fetching…" : new Date(m.date).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type InDashboard = { id: number; vendor: string; vendorGst?: string; invoice: string; open: boolean };
+function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [], startMode = "pdf" }: { onAttach: (b: InDashboard, url: string) => Promise<string>; scans?: string[]; startMode?: "pdf" | "add"; nextId: number; onClose: () => void; onSave: (b: Bill, openPact?: boolean, keepOpen?: boolean) => void; existing?: InDashboard[] }) {
   const [vendor, setVendor] = useState("");
   const [vendorGst, setVendorGst] = useState("");
   const [invoice, setInvoice] = useState("");
@@ -2598,85 +2728,215 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
   const [buyerGst, setBuyerGst] = useState(BUYER_GST);
   const [roundOff, setRoundOff] = useState("0");
   const [note, setNote] = useState("");
-  const [items, setItems] = useState<DraftItem[]>([{ name: "", hsn: "", qty: "1", uom: "Nos", price: "", rate: "5" }]);
+  const [items, setItems] = useState<DraftItem[]>([{ name: "", hsn: "", qty: "1", uom: "Nos", price: "", rate: "5", mfg: "" }]);
   const [charges, setCharges] = useState<DraftCharge[]>([]);
+  const [printedTotals, setPrintedTotals] = useState<{ taxable: number | null; gstTotal: number | null; grandTotal: number | null } | null>(null);
   const [err, setErr] = useState("");
-  const [mode, setMode] = useState<"pdf" | "manual" | "add">(startMode);
+  const [mode, setMode] = useState<"pdf" | "manual" | "add" | "email">(startMode);
   const [scanUrl, setScanUrl] = useState("");
   const [scanName, setScanName] = useState("");
   const [busy, setBusy] = useState(false);
+  // Stamps on the uploaded photo, checked as soon as the bill is read (the result is reused by the inbox).
+  const [scanStamp, setScanStamp] = useState<(StampCheck & { url: string }) | null>(null);
+  const [attaching, setAttaching] = useState(false);
+  useEffect(() => {
+    if (busy || !scanUrl) return;
+    let on = true;
+    fetchStamp(scanUrl).then((x) => { if (on) setScanStamp({ ...x, url: scanUrl }); });
+    return () => { on = false; };
+  }, [busy, scanUrl]);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  // One PDF often holds several bills, one per page: the form reads and adds them page by page.
+  const [scanRead, setScanRead] = useState(false);
+  const [scanBody, setScanBody] = useState<Record<string, string> | null>(null);
+  const [scanPage, setScanPage] = useState(1);
+  const [scanPages, setScanPages] = useState(1);
+  const [addedPages, setAddedPages] = useState<number[]>([]);
+  // PACT vouchers that already hold this invoice (from the purchase history)
+  const [posted, setPosted] = useState<{ docNo: string; date: string }[]>([]);
+  const [postedSame, setPostedSame] = useState(false); // found by products and quantities, not by invoice number
+  const pactByLabel = useMemo(() => new Map(CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => [`${p.name} [${p.code}]`, p])), []);
+  const pactLabels = useMemo(() => Array.from(pactByLabel.keys()), [pactByLabel]);
 
   async function onScan(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (file) await handleScan(file);
     if (fileRef.current) fileRef.current.value = "";
   }
+  async function fileToPayload(file: File): Promise<{ fileBase64: string; mimeType: string }> {
+    const rawUrl = await new Promise<string>((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result || ""));
+      fr.onerror = () => reject(fr.error || new Error("read_failed"));
+      fr.readAsDataURL(file);
+    });
+    if (!file.type.startsWith("image/") || file.size < 1_800_000) {
+      return { fileBase64: rawUrl, mimeType: file.type || "image/jpeg" };
+    }
+    // Shrink large phone photos client-side so base64 stays well below the API body limit.
+    return await new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 2000;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = c.getContext("2d");
+        if (!ctx) { resolve({ fileBase64: rawUrl, mimeType: file.type }); return; }
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        resolve({ fileBase64: c.toDataURL("image/jpeg", 0.85), mimeType: "image/jpeg" });
+      };
+      img.onerror = () => resolve({ fileBase64: rawUrl, mimeType: file.type });
+      img.src = rawUrl;
+    });
+  }
   async function handleScan(file: File) {
     setErr(""); setBusy(true); setScanName(file.name);
+    setScanUrl(""); setScanBody(null); setScanPage(1); setScanPages(1); setAddedPages([]);
     try {
-      if (!supabase) { setErr("Supabase isn't connected, so the scan can't be saved. Enter the bill manually instead."); setBusy(false); return; }
-      const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const path = `bills/${Date.now()}_${safe}`;
-      const up = await supabase.storage.from("scans").upload(path, file, { upsert: true, contentType: file.type || undefined });
-      if (up.error) { setErr("Couldn't save the scan (" + up.error.message + "). Run the one-time 'scans' storage setup, or enter the bill manually."); setBusy(false); return; }
-      const url = supabase.storage.from("scans").getPublicUrl(path).data.publicUrl;
-      setScanUrl(url);
-      const r = await fetch("/api/extract-bill", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ fileUrl: url }) });
-      const j = await r.json().catch(() => null);
-      if (!j || !j.ok) {
-        const outOfCredit = j?.reason === "vision_error" && /402|429|quota|credit|RESOURCE_EXHAUSTED|prepayment/i.test(String(j?.detail || ""));
-        setErr(j?.reason === "not_configured"
-          ? "AI reading isn't set up yet (add the Gemini key the stamp-check uses). The scan is saved — fill the fields below and Add."
-          : outOfCredit
-            ? "AI reading is out of credit (Gemini prepayment depleted). Top up billing in Google AI Studio to auto-fill from photos. The scan is saved — fill the fields below and Add."
-            : "Couldn't read the scan automatically. The scan is saved — fill the fields below and Add.");
-        setBusy(false); return;
+      let extractBody: Record<string, string> | null = null;
+      let storageNote = "";
+      if (supabase) {
+        const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+        const path = `bills/${Date.now()}_${safe}`;
+        const up = await supabase.storage.from("scans").upload(path, file, { upsert: true, contentType: file.type || undefined });
+        if (up.error) {
+          storageNote = "Scan wasn't saved to Supabase (" + up.error.message + "), ";
+        } else {
+          const url = supabase.storage.from("scans").getPublicUrl(path).data.publicUrl;
+          setScanUrl(url);
+          extractBody = { fileUrl: url };
+        }
+      } else {
+        storageNote = "Supabase isn't connected so the scan won't be saved to storage, ";
       }
-      applyExtract(j.bill);
+      if (!extractBody) extractBody = await fileToPayload(file);
+      setScanBody(extractBody);
+      await readScan(extractBody, 1, storageNote);
     } catch (e2) {
       setErr("Upload failed: " + String(e2).slice(0, 140));
     } finally {
       setBusy(false);
     }
   }
+  async function readScan(extractBody: Record<string, string>, page: number, storageNote = "") {
+    setErr(""); setBusy(true); setScanPage(page);
+    if (scanRead) applyExtract({}); // never leave the previous bill's details on this page
+    setScanRead(false);
+    try {
+      const r = await fetch("/api/extract-bill", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...extractBody, page }) });
+      const j = await r.json().catch(() => null);
+      if (j?.pages > 1) {
+        setScanPages(j.pages);
+        if (extractBody.fileUrl) setScanUrl(extractBody.fileUrl + "#page=" + page);
+      }
+      if (!j || !j.ok) {
+        const outOfCredit = j?.reason === "vision_error" && /402|429|quota|credit|RESOURCE_EXHAUSTED|prepayment/i.test(String(j?.detail || ""));
+        const detail = j?.detail ? " (" + String(j.detail).slice(0, 160) + ")" : "";
+        setErr(j?.reason === "not_configured"
+          ? storageNote + "AI reading isn't set up yet (add DEEPSEEK_API_KEY in .env.local). Fill the fields below and Add."
+          : outOfCredit
+            ? storageNote + "AI reading is out of credit. Top up the DeepSeek account (platform.deepseek.com) to auto-fill from photos. Fill the fields below and Add."
+            : storageNote + "Couldn't read the scan automatically" + detail + ". Fill the fields below and Add.");
+        setBusy(false); return;
+      }
+      applyExtract(j.bill, j.history);
+      setScanRead(true);
+      const doubts: string[] = Array.isArray(j.warnings) ? j.warnings : [];
+      if (doubts.length) setErr("Check against the paper bill: " + doubts.join("; ") + "." + (storageNote ? " " + storageNote + "but the details were extracted." : ""));
+      else if (storageNote) setErr(storageNote + "but the bill details were extracted — review and Add.");
+    } catch (e2) {
+      setErr("Couldn't read the scan: " + String(e2).slice(0, 140));
+    } finally {
+      setBusy(false);
+    }
+  }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  function applyExtract(x: any) {
+  function applyExtract(x: any, history?: BillHistory | null) {
     if (!x) return;
+    setPosted(history?.posted || []); setPostedSame(!!history?.sameLines);
+    // Reset fields from any previous scan so stale values never leak across bills.
+    setVendor(""); setVendorGst(""); setInvoice(""); setDateStr("");
+    setBuyer(BUYER_NAME); setBuyerGst(BUYER_GST);
+    setRoundOff("0"); setCharges([]); setNote(""); setPrintedTotals(null);
+
     // Prefer the PACT supplier master: a GSTIN match (or close name match) gives the exact, correctly spelled name.
     const sup = matchSupplier(String(x.vendorGst || ""), String(x.vendor || "")).supplier;
     if (sup) {
       setVendor(PRINTED_NAME_BY_GST[normGstKey(sup.gstin)] || sup.name);
-      setVendorGst(sup.gstin || String(x.vendorGst || ""));
-    }
-    else {
+      setVendorGst(vendorGstin(String(x.vendorGst || ""), sup.gstin));
+    } else {
       if (x.vendor) setVendor(String(x.vendor));
       if (x.vendorGst) setVendorGst(String(x.vendorGst));
     }
     if (x.invoice) setInvoice(String(x.invoice));
-    if (x.invoiceDate && /^\d{4}-\d{2}-\d{2}/.test(String(x.invoiceDate))) setDateStr(String(x.invoiceDate).slice(0, 10));
+    const parsedDate = parseFlexDate(x.invoiceDate);
+    if (parsedDate) setDateStr(parsedDate);
     if (x.buyer) setBuyer(String(x.buyer));
     if (x.buyerGst) setBuyerGst(String(x.buyerGst));
-    if (x.roundOff != null && x.roundOff !== "") setRoundOff(String(x.roundOff));
+    if (x.roundOff != null && x.roundOff !== "") setRoundOff(String(parseFlexNum(x.roundOff)));
+    if (x.note) setNote(String(x.note));
+    if (x.taxable != null || x.gstTotal != null || x.grandTotal != null) {
+      setPrintedTotals({
+        taxable: x.taxable != null && x.taxable !== "" ? parseFlexNum(x.taxable) : null,
+        gstTotal: x.gstTotal != null && x.gstTotal !== "" ? parseFlexNum(x.gstTotal) : null,
+        grandTotal: x.grandTotal != null && x.grandTotal !== "" ? parseFlexNum(x.grandTotal) : null,
+      });
+    }
     if (Array.isArray(x.items) && x.items.length) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      setItems(x.items.map((it: any) => ({ name: String(it.name ?? ""), hsn: String(it.hsn ?? ""), qty: String(it.qty ?? 1), uom: String(it.uom ?? "Nos"), price: it.price == null ? "" : String(it.price), rate: String(it.rate ?? 5) })));
+      setItems(x.items.map((it: any, i: number) => ({
+        match: history?.items?.[i],
+        pactCode: history?.items?.[i]?.code,
+        pactUnit: history?.items?.[i]?.pack,
+        name: String(it.name ?? ""),
+        hsn: String(it.hsn || history?.items?.[i]?.hsn || ""), // the bill's own HSN wins; history fills a blank
+        qty: String(it.qty ?? 1),
+        uom: String(history?.items?.[i]?.unit || (it.uom ?? "Nos")),
+        price: it.price == null || it.price === "" ? "" : String(parseFlexNum(it.price)),
+        rate: it.rate == null || it.rate === "" ? String(history?.items?.[i]?.gst ?? "") : String(parseFlexNum(it.rate)),
+        mfg: parseFlexDate(it.mfg),
+        net: it.net == null || it.net === "" ? undefined : String(parseFlexNum(it.net)),
+      })));
+    } else {
+      setItems([{ name: "", hsn: "", qty: "1", uom: "Nos", price: "", rate: "", mfg: "" }]);
     }
     if (Array.isArray(x.otherCharges) && x.otherCharges.length) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      setCharges(x.otherCharges.map((c: any) => ({ label: String(c.label ?? ""), amount: String(c.amount ?? 0) })));
+      const list = x.otherCharges.map((c: any) => ({ label: String(c.label ?? ""), amount: String(parseFlexNum(c.amount)) }));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const lines = (x.items || []).reduce((s: number, it: any, i: number) => {
+        const net = it.price == null || it.price === "" ? parseFlexNum(it.net) : parseFlexNum(it.qty ?? 1) * parseFlexNum(it.price);
+        return s + net * (1 + (it.rate == null || it.rate === "" ? history?.items?.[i]?.gst || 0 : parseFlexNum(it.rate)) / 100);
+      }, 0);
+      const extra = list.reduce((s: number, c: DraftCharge) => s + parseFlexNum(c.amount), 0);
+      const rate = x.grandTotal == null || x.grandTotal === "" ? 0 : chargeGstRate(extra, parseFlexNum(x.grandTotal) - lines - extra - parseFlexNum(x.roundOff));
+      setCharges(list.map((c: DraftCharge) => ({ ...c, rate: String(rate) })));
     }
   }
 
-  const num = (v: string) => { const n = parseFloat(v); return isFinite(n) ? n : 0; };
-  const line = (it: DraftItem) => { const net = num(it.qty) * num(it.price); const gst = net * num(it.rate) / 100; return { net, gst, gross: net + gst }; };
+  const num = (v: string) => parseFlexNum(v);
+  const line = (it: DraftItem) => {
+    const net = it.price === "" && it.net !== undefined ? num(it.net) : num(it.qty) * num(it.price);
+    const gst = net * num(it.rate) / 100;
+    return { net, gst, gross: net + gst };
+  };
   const taxable = items.reduce((s, it) => s + line(it).net, 0);
-  const gstTotal = items.reduce((s, it) => s + line(it).gst, 0);
+  const chargeGst = (c: DraftCharge) => num(c.amount) * num(c.rate || "0") / 100;
+  const gstTotal = items.reduce((s, it) => s + line(it).gst, 0) + charges.reduce((s, c) => s + chargeGst(c), 0);
   const chargeTotal = charges.reduce((s, c) => s + num(c.amount), 0);
   const grandTotal = taxable + gstTotal + num(roundOff) + chargeTotal;
+  const totalMismatch = printedTotals && printedTotals.grandTotal != null && Math.abs(grandTotal - printedTotals.grandTotal) > 1
+    ? `Printed bill total ₹${inr(printedTotals.grandTotal)} ≠ calculated ₹${inr(grandTotal)}`
+    : printedTotals && printedTotals.taxable != null && Math.abs(taxable - printedTotals.taxable) > 1 && Math.abs(taxable + chargeTotal - printedTotals.taxable) > 1
+      ? `Printed taxable ₹${inr(printedTotals.taxable)} ≠ calculated ₹${inr(taxable)}`
+      : printedTotals && printedTotals.gstTotal != null && Math.abs(gstTotal - printedTotals.gstTotal) > 1
+        ? `Printed GST ₹${inr(printedTotals.gstTotal)} ≠ calculated ₹${inr(gstTotal)}`
+        : "";
 
   const setItem = (i: number, patch: Partial<DraftItem>) => setItems((prev) => prev.map((it, j) => (j === i ? { ...it, ...patch } : it)));
-  const addItem = () => setItems((prev) => [...prev, { name: "", hsn: "", qty: "1", uom: "Nos", price: "", rate: "5" }]);
+  const addItem = () => setItems((prev) => [...prev, { name: "", hsn: "", qty: "1", uom: "Nos", price: "", rate: "5", mfg: "" }]);
   const delItem = (i: number) => setItems((prev) => (prev.length > 1 ? prev.filter((_, j) => j !== i) : prev));
   const setCharge = (i: number, patch: Partial<DraftCharge>) => setCharges((prev) => prev.map((c, j) => (j === i ? { ...c, ...patch } : c)));
 
@@ -2698,17 +2958,35 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
       gstTotal: Math.round(gstTotal * 100) / 100,
       roundOff: num(roundOff),
       grandTotal: Math.round(grandTotal * 100) / 100,
-      otherCharges: charges.filter((c) => c.label.trim() || num(c.amount)).map((c) => ({ label: c.label.trim(), amount: num(c.amount) })),
+      otherCharges: charges.filter((c) => c.label.trim() || num(c.amount)).map((c) => ({ label: c.label.trim(), amount: num(c.amount), ...(chargeGst(c) ? { gst: Math.round(chargeGst(c) * 100) / 100 } : {}) })),
       note: note.trim() || undefined,
       scanUrl: scanUrl || undefined,
-      items: items.map((it) => { const l = line(it); return { name: it.name.trim(), hsn: it.hsn.trim(), qty: num(it.qty), uom: it.uom.trim() || "Nos", price: it.price === "" ? null : num(it.price), net: Math.round(l.net * 100) / 100, taxRate: `${num(it.rate)}%`, gst: Math.round(l.gst * 100) / 100, gross: Math.round(l.gross * 100) / 100, uploaded: false }; }),
+      items: items.map((it) => { const l = line(it); return { name: it.name.trim(), hsn: it.hsn.trim(), qty: num(it.qty), uom: it.uom.trim() || "Nos", price: it.price === "" ? null : num(it.price), net: Math.round(l.net * 100) / 100, taxRate: `${num(it.rate)}%`, gst: Math.round(l.gst * 100) / 100, gross: Math.round(l.gross * 100) / 100, uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}), ...(it.pactCode && productByCode(it.pactCode) ? { pactCode: it.pactCode, pactProduct: productByCode(it.pactCode)!.name, pactUnit: draftPack(it, productByCode(it.pactCode)!)?.unit ?? "", ...(countUnit(it, productByCode(it.pactCode)!) && num(it.count || "") > 0 ? { pactQty: num(it.count || "") } : {}), ...(it.match?.auto && it.pactCode === it.match.code ? { autoPick: true } : {}) } : it.match ? { review: true } : {}) }; }),
       voided: false,
     };
   }
 
   const preview = build();
   const check = validate(preview);
-  if (mode === "add") return <AddBill nextId={nextId} existing={existing} onClose={onClose} onSave={onSave} onUpload={() => setMode("pdf")} />;
+  const sameText = (p?: string, q?: string) => !!p?.trim() && p.trim().toLowerCase() === q?.trim().toLowerCase();
+  const same = existing.filter((x) => sameText(x.invoice, invoice) && (sameText(x.vendorGst, vendorGst) || sameText(x.vendor, vendor))).sort((p, q) => q.id - p.id);
+  const inDashboard = same.length > 0;
+  const target = same.find((x) => x.open); // the entry a stamped photo can go on
+  const stamp = scanStamp && scanStamp.url === scanUrl ? scanStamp : null;
+  const noStamp = stamp?.ok && !stamp.verified ? missingStamps(stamp) : "";
+  async function attach() {
+    if (!target) return;
+    setErr(""); setAttaching(true);
+    const problem = await onAttach(target, scanUrl);
+    setAttaching(false);
+    if (problem) setErr(problem); else onClose();
+  }
+  const blank = !vendor.trim() || !invoice.trim() || !items.some((it) => it.name.trim());
+  const toReview = items.filter((it) => it.match && !it.pactCode).length;
+  const pageAdded = scanPages > 1 && addedPages.includes(scanPage);
+  const pageList = Array.from({ length: scanPages }, (_, i) => i + 1);
+  const nextPage = scanPages > 1 ? pageList.find((p) => p > scanPage && !addedPages.includes(p)) ?? pageList.find((p) => p !== scanPage && !addedPages.includes(p)) : undefined;
+  if (mode === "add") return <AddBill nextId={nextId} existing={existing} onClose={onClose} onSave={onSave} onUpload={() => setMode("pdf")} onEmail={() => setMode("email")} />;
 
   function submit() {
     if (!vendor.trim()) { setErr("Enter the vendor name."); return; }
@@ -2716,12 +2994,18 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
     if (!dateStr) { setErr("Pick the invoice date."); return; }
     if (!items.some((it) => it.name.trim())) { setErr("Add at least one line item with a product name."); return; }
     setErr("");
+    if (nextPage && scanBody) {
+      onSave(build(), false, true);
+      setAddedPages((p) => [...p, scanPage]);
+      readScan(scanBody, nextPage);
+      return;
+    }
     onSave(build());
   }
 
   return (
     <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="pmodal" style={{ maxWidth: 1080 }}>
+      <div className="pmodal" style={{ maxWidth: 1180 }}>
         <div className="phead">
           <span className="pbadge" style={{ background: "#0284c7", boxShadow: "0 6px 16px rgba(2,132,199,.35)" }}><Icon n="upload" size={15} /></span>
           <div className="pttl">
@@ -2733,19 +3017,44 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
         <div className="pbody">
           <div className="bemodes">
             <button className={"bemode" + (mode === "pdf" ? " active" : "")} onClick={() => setMode("pdf")}><Icon n="upload" size={14} />Upload bill (PDF / image)</button>
+            <button className={"bemode" + (mode === "email" ? " active" : "")} disabled={busy} onClick={() => setMode("email")}><Icon n="mail" size={14} />Fetch Email (PDF / image)</button>
             <button className="bemode" onClick={() => setMode("add")}><Icon n="plus" size={14} />Add bill (type the items)</button>
            </div>
+          {mode === "email" && <EmailPicker scans={scans} onPick={(file) => { setMode("pdf"); handleScan(file); }} />}
           {mode === "pdf" && (
             <div className={"bedrop" + (busy ? " busy" : "") + (scanUrl && !busy ? " done" : "")} onClick={() => { if (!busy) fileRef.current?.click(); }}>
               <input ref={fileRef} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" style={{ display: "none" }} onChange={onScan} />
               {busy ? (
                 <><span className="bespin" /><b>Reading {scanName}…</b><small>Uploading the scan and extracting the bill with AI — this can take a few seconds.</small></>
               ) : scanUrl ? (
-                <><Icon n="checkCircle" size={26} /><b>Scan attached{scanName ? " · " + scanName : ""}</b><small>The fields below were auto-filled — review &amp; edit them, then Add. Click here to replace the scan.</small></>
+                <><Icon n="checkCircle" size={26} /><b>Scan attached{scanName ? " · " + scanName : ""}</b><small>{scanRead ? "The fields below were auto-filled — review & edit them, then Add." : "The bill could not be read automatically — fill in the fields below."} Click here to replace the scan.</small></>
               ) : (
                 <><Icon n="upload" size={26} /><b>Click to upload the scanned bill</b><small>PDF, JPG or PNG. It&rsquo;s read automatically, saved with the bill, and runs the same checks.</small></>
               )}
             </div>
+          )}
+          {mode === "pdf" && scanPages > 1 && scanBody && (
+            <div style={{ margin: "14px 0 4px" }}>
+              <div style={{ fontSize: 13, marginBottom: 8 }}><b>This PDF has {scanPages} pages.</b> Each page is read as a separate bill: check it, add it, and the next page opens.</div>
+              <div className="bemodes" style={{ flexWrap: "wrap", marginBottom: 0 }}>
+                {pageList.map((p) => (
+                  <button key={p} className={"bemode" + (p === scanPage ? " active" : "")} disabled={busy} onClick={() => readScan(scanBody, p)}>{addedPages.includes(p) && <Icon n="check" size={13} />}Page {p}{addedPages.includes(p) ? " added" : ""}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          {!busy && inDashboard && (
+            <div className="behist review" style={{ margin: "14px 0 0" }}><Icon n="alert" size={14} /><span className="behist-t">Invoice {invoice} from this vendor is already in this dashboard{target && scanUrl ? stamp?.verified ? ". This photo has both stamps, so you can put it on that bill instead of adding the bill again." : noStamp ? `. This photo can't replace the one there: ${noStamp} not found on it.` : "." : ". Adding it again makes a second entry."}</span>
+              {target && stamp?.verified && <button className="btn btn-primary" style={{ padding: "7px 12px" }} disabled={attaching} onClick={attach}><Icon n="image" size={14} />{attaching ? "Saving…" : "Use this photo on the existing bill"}</button>}</div>
+          )}
+          {!busy && scanUrl && scanRead && (
+            <div className={"behist" + (stamp?.verified ? "" : " review")} style={{ margin: "14px 0 0" }}><Icon n={stamp?.verified ? "checkCircle" : stamp ? "alert" : "refresh"} size={14} /><span className="behist-t">{!stamp ? "Checking the stamps on this photo…"
+              : !stamp.ok ? "The stamps couldn't be checked just now. Look at the photo yourself."
+              : stamp.verified ? "Both stamps found: Gate No. and Store Checked."
+              : `${noStamp} not found on this photo${stamp.gateNo ? " (Gate No. stamp found)" : stamp.storeChecked ? " (Store Checked stamp found)" : ""}. The bill can't be posted to PACT until the paper is stamped and photographed again.`}</span></div>
+          )}
+          {posted.length > 0 && (
+            <div className="behist review" style={{ margin: "14px 0 0" }}><Icon n="alert" size={14} /><span className="behist-t">{postedSame ? "A voucher with the same products and quantities is already in PACT, under a different bill number: " : `Invoice ${invoice} from this vendor is already in PACT: `}{posted.slice(0, 4).map((p) => p.docNo + (p.date ? " (" + p.date.split("-").reverse().join("/") + ")" : "")).join(", ")}{posted.length > 4 ? ` and ${posted.length - 4} more` : ""}. Adding it again may post it twice.</span></div>
           )}
           <div className="beform">
             <div className="besec">Bill details</div>
@@ -2760,22 +3069,57 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
 
             <div className="besec">Line items</div>
             <div className="beitems">
-              <div className="beih">
-                <span>Product name</span><span>HSN</span><span>Qty</span><span>Unit</span><span>Price</span><span>GST %</span><span>Net</span><span></span>
+              <div className="beih" style={{ gridTemplateColumns: "minmax(0,1.9fr) .75fr .6fr .75fr .75fr .55fr 1.15fr .75fr 32px" }}>
+                <span style={{ textAlign: "left" }}>Product name</span><span style={{ textAlign: "left" }}>HSN</span><span style={{ textAlign: "right" }}>Qty</span><span style={{ textAlign: "left" }}>Unit</span><span style={{ textAlign: "right" }}>Price</span><span style={{ textAlign: "right" }}>GST %</span><span style={{ textAlign: "left" }}>Mfg date</span><span style={{ textAlign: "right" }}>Net</span><span></span>
               </div>
               {items.map((it, i) => {
                 const l = line(it);
+                const pick = it.pactCode ? productByCode(it.pactCode) : undefined;
+                const pack = pick ? draftPack(it, pick) : null;
+                const counting = pick ? countUnit(it, pick) : "";
+                const packLevel = pack && pick ? Object.values(pick.levels).find((x) => x.u === pack.unit) : undefined;
                 return (
-                  <div className="beir" key={i}>
-                    <input value={it.name} onChange={(e) => setItem(i, { name: e.target.value })} placeholder="Product name" list="be-products" />
-                    <input value={it.hsn} onChange={(e) => setItem(i, { hsn: e.target.value })} placeholder="HSN" />
-                    <input value={it.qty} onChange={(e) => setItem(i, { qty: e.target.value })} inputMode="decimal" />
-                    <input value={it.uom} onChange={(e) => setItem(i, { uom: e.target.value })} list="be-units" />
-                    <input value={it.price} onChange={(e) => setItem(i, { price: e.target.value })} inputMode="decimal" placeholder="0.00" />
-                    <input value={it.rate} onChange={(e) => setItem(i, { rate: e.target.value })} inputMode="decimal" />
+                  <React.Fragment key={i}>
+                  <div className="beir" style={{ gridTemplateColumns: "minmax(0,1.9fr) .75fr .6fr .75fr .75fr .55fr 1.15fr .75fr 32px" }}>
+                    <input value={it.name} onChange={(e) => setItem(i, { name: e.target.value })} placeholder="Product name" list="be-products" style={{ boxSizing: "border-box" }} />
+                    <input value={it.hsn} onChange={(e) => setItem(i, { hsn: e.target.value })} placeholder="HSN" style={{ boxSizing: "border-box" }} />
+                    <input value={it.qty} onChange={(e) => setItem(i, { qty: e.target.value })} inputMode="decimal" style={{ boxSizing: "border-box", textAlign: "right" }} />
+                    <input value={it.uom} onChange={(e) => setItem(i, { uom: e.target.value })} list="be-units" style={{ boxSizing: "border-box" }} />
+                    <input value={it.price} onChange={(e) => setItem(i, { price: e.target.value })} inputMode="decimal" placeholder="0.00" style={{ boxSizing: "border-box", textAlign: "right" }} />
+                    <input value={it.rate} onChange={(e) => setItem(i, { rate: e.target.value })} inputMode="decimal" placeholder="%" style={{ boxSizing: "border-box", textAlign: "right" }} />
+                    <input type="date" value={it.mfg} onChange={(e) => setItem(i, { mfg: e.target.value })} style={{ boxSizing: "border-box" }} />
                     <span className="benet">{inr(l.net)}</span>
                     <button className="bex" title="Remove line" onClick={() => delItem(i)} disabled={items.length === 1}><Icon n="x" size={13} /></button>
                   </div>
+                  {it.match && (
+                    <div className={"behist" + (pick ? "" : " review")}>
+                      <Icon n={pick ? "checkCircle" : "alert"} size={14} />
+                      <span className="behist-t">
+                        {!pick
+                          ? "No sure match in past purchases. Pick the PACT product:"
+                          : it.pactCode !== it.match.code
+                            ? "PACT product, picked by you:"
+                            : it.match.auto ? "PACT product, picked automatically (new wording for this vendor, please check):" : `PACT product, bought ${it.match.times} time${it.match.times === 1 ? "" : "s"} ${it.match.fromVendor ? "from this vendor" : "from other vendors"}${it.match.last ? ", last on " + it.match.last.split("-").reverse().join("/") : ""}:`}
+                      </span>
+                      <div className="behist-p"><Combobox value={pick ? `${pick.name} [${pick.code}]` : ""} options={pactLabels} onChange={(v) => setItem(i, { pactCode: pactByLabel.get(v)?.code || undefined, pactUnit: undefined, count: undefined })} placeholder="Search product or code…" /></div>
+                      {pick && (
+                        <span className={"behist-q" + (pack ? "" : " ask")}>
+                          {counting ? <>The bill gives only {it.qty} {it.uom.replace(/\.$/, "")}. How many {counting} came? <input value={it.count || ""} onChange={(e) => setItem(i, { count: e.target.value })} inputMode="decimal" placeholder="Count" aria-label={`How many ${counting} came`} /></>
+                            : pack ? <>Quantity in PACT: <b>{fmtQty(pack.qty)}</b></> : <>Which pack is &ldquo;{it.uom}&rdquo;?</>}
+                          <select value={counting || pack?.unit || ""} onChange={(e) => setItem(i, { pactUnit: e.target.value || undefined })} aria-label="PACT unit">
+                            {!pack && !counting && <option value="">Pick the pack</option>}
+                            {Object.values(pick.levels).map((x) => <option key={x.u} value={x.u}>{x.u}</option>)}
+                          </select>
+                          {pack && packLevel?.s != null && pick.levels.L1 && packLevel.s > 1 && <>of {sizeText(packLevel.s, pick.levels.L1.u)} = <b>{sizeText(pack.qty * packLevel.s, pick.levels.L1.u)}</b></>}
+                          {pack && pack.qty > 0 && canonUnit(pack.unit) !== canonUnit(it.uom) && parseFlexNum(it.price) > 0 && <> · ₹{inr(parseFlexNum(it.price) * parseFlexNum(it.qty) / pack.qty)} per {pack.unit}</>}
+                        </span>
+                      )}
+                      {!pick && it.match.suggestions.filter((s) => productByCode(s.code)).slice(0, 3).map((s) => (
+                        <button type="button" key={s.code} className="behist-s" title={s.code} onClick={() => setItem(i, { pactCode: s.code, pactUnit: undefined, count: undefined })}>{s.name}</button>
+                      ))}
+                    </div>
+                  )}
+                  </React.Fragment>
                 );
               })}
               <datalist id="be-units">{ALL_UNITS.map((u) => <option key={u} value={u} />)}</datalist>
@@ -2790,7 +3134,8 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
                   {charges.map((c, i) => (
                     <div className="becr" key={i}>
                       <input value={c.label} onChange={(e) => setCharge(i, { label: e.target.value })} placeholder="e.g. Freight" />
-                      <input value={c.amount} onChange={(e) => setCharge(i, { amount: e.target.value })} inputMode="decimal" placeholder="0.00" />
+                      <input value={c.amount} onChange={(e) => setCharge(i, { amount: e.target.value })} inputMode="decimal" placeholder="0.00" aria-label="Amount before GST" />
+                      <label className="becg">GST %<input value={c.rate ?? "0"} onChange={(e) => setCharge(i, { rate: e.target.value })} inputMode="decimal" /></label>
                       <button className="bex" title="Remove charge" onClick={() => setCharges((prev) => prev.filter((_, j) => j !== i))}><Icon n="x" size={13} /></button>
                     </div>
                   ))}
@@ -2812,14 +3157,25 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
             <label className="befield full"><span>Note (optional)</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Anything to flag for review" /></label>
           </div>
         </div>
-        <div className="pfoot">
-          <span className={"pstatus " + (check.status === "OK" ? "ok" : "err")}>
-            <Icon n={check.status === "OK" ? "checkCircle" : "alert"} size={16} />
-            {check.status === "OK" ? "Passes all 3 checks — will show as Verified" : "Will show as Needs review — " + (check.checks.find((c) => c.status === "fail")?.label || "check the totals")}
+        <div className="pfoot" style={{ flexWrap: "wrap", gap: 10 }}>
+          <span className={"pstatus " + (check.status === "OK" && !totalMismatch && !blank && !noStamp ? "ok" : "err")}>
+            <Icon n={check.status === "OK" && !totalMismatch && !blank && !noStamp ? "checkCircle" : "alert"} size={16} />
+            {blank
+              ? busy ? "Reading the bill…" : "Not checked yet — fill in the vendor, invoice number and items"
+              : totalMismatch
+              ? "Check bill totals — " + totalMismatch
+              : check.status === "OK"
+                ? noStamp ? `Details are correct, but the ${noStamp} ${noStamp.endsWith("stamps") ? "are" : "is"} missing — will show as Needs review` : "Passes all 3 checks — will show as Verified"
+                : chargeTotal && Math.abs(preview.taxable + preview.gstTotal + preview.roundOff + chargeTotal - preview.grandTotal) <= 1 && check.checks.every((c) => c.status !== "fail" || c.key === "totals")
+                ? `Totals match the bill. Will show as Needs review because of ₹${inr(chargeTotal)} other charges, which need approval`
+                : "Will show as Needs review — " + (check.checks.find((c) => c.status === "fail")?.label || "check the totals")}
           </span>
-          {err && <span className="pstatus err" style={{ marginLeft: 8 }}><Icon n="alert" size={16} />{err}</span>}
-          <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" style={{ padding: "10px 15px" }} onClick={submit}><Icon n="plus" size={14} />Add bill to dashboard</button>
+          <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+            <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Cancel</button>
+            <button className="btn btn-primary" style={{ padding: "10px 15px" }} onClick={submit} disabled={busy || pageAdded}><Icon n="plus" size={14} />{pageAdded ? "This page is already added" : nextPage ? `Add & read page ${nextPage}` : "Add bill to dashboard"}</button>
+          </div>
+          {!busy && toReview > 0 && <div className="pstatus err" style={{ flexBasis: "100%", marginTop: 2 }}><Icon n="alert" size={16} />{toReview} product{toReview > 1 ? "s" : ""} could not be matched automatically. Pick {toReview > 1 ? "them" : "it"} above, or add the bill now and pick later; it can&rsquo;t be posted to PACT until then.</div>}
+          {err && <div className="pstatus err" style={{ flexBasis: "100%", marginTop: 2 }}><Icon n="alert" size={16} />{err}</div>}
         </div>
       </div>
     </div>
@@ -2831,7 +3187,7 @@ function BillEntry({ nextId, onClose, onSave, existing = [], startMode = "pdf" }
 // unit come from the PACT supplier / product master, so nothing has to be
 // matched later; the bill joins the inbox and opens Upload to PACT ready to post.
 type AddRow = { product: string; level: string; qty: string; price: string; rate: string; mfg: string };
-function AddBill({ nextId, existing, onClose, onSave, onUpload }: { nextId: number; existing: { vendor: string; invoice: string }[]; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; onUpload: () => void }) {
+function AddBill({ nextId, existing, onClose, onSave, onUpload, onEmail }: { onEmail: () => void; nextId: number; existing: { vendor: string; invoice: string }[]; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; onUpload: () => void }) {
   const today = new Date().toISOString().slice(0, 10);
   const [sup, setSup] = useState("");
   const [billNo, setBillNo] = useState("");
@@ -2911,6 +3267,7 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload }: { nextId: numb
         <div className="pbody">
           <div className="bemodes">
             <button className="bemode" onClick={onUpload}><Icon n="upload" size={14} />Upload bill (PDF / image)</button>
+            <button className="bemode" onClick={onEmail}><Icon n="mail" size={14} />Fetch Email (PDF / image)</button>
             <button className="bemode active"><Icon n="plus" size={14} />Add bill (type the items)</button>
           </div>
           <div className="beform">
