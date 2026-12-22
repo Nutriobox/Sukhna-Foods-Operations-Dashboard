@@ -16,9 +16,16 @@
   var norm = function (s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); };
   var step = function (t) { try { window.postMessage({ sukhnaPactStep: { text: t } }, '*'); } catch (e) { /* */ } };
   var fail = function (m) { throw new Error(m); };
+  // Chrome slows a page down (PACT too) while another tab or window covers it, so a wait ran out although nothing was
+  // wrong (22-12: "timed out waiting for unit Pcs"). Only time with this tab in front counts.
   var until = async function (f, ms, what) {
-    var t = Date.now();
-    for (;;) { var v = f(); if (v) return v; if (Date.now() - t > ms) fail('PACT: timed out waiting for ' + what); await sleep(80); }
+    var spent = 0, last = Date.now();
+    for (;;) {
+      var v = f(); if (v) return v;
+      var now = Date.now(); if (!document.hidden) spent += Math.min(now - last, 500); last = now;
+      if (spent > ms) fail('PACT: timed out waiting for ' + what);
+      await sleep(80);
+    }
   };
   var setVal = function (el, v) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, v);
@@ -135,16 +142,27 @@
     fail('Output line ' + (i + 1) + ' column ' + col + ' did not open');
   };
   // type in a PACT list box and pick the entry with exactly this text (its code column counts too)
-  var pickIn = async function (ed, text, what, firstCol) {
-    ed.focus(); setVal(ed, text); ed.dispatchEvent(new KeyboardEvent('keyup', { key: text.slice(-1), bubbles: true }));
-    var h = await until(function () {
+  // `reopen` gives a fresh box: in the hidden PACT panel a list sometimes does not open the first time (22-12: "unit Pcs")
+  var pickIn = async function (ed, text, what, firstCol, reopen) {
+    var match = function () {
       return sugs().find(function (e) {
         if (norm(e.innerText) !== norm(text)) return false;
         // the unit list shows "Bottle | ML" (unit | its base unit): only the first column is the unit itself
         return !firstCol || (e.closest('.suggestions__item') || e.parentElement).querySelector('.suggestions__list-name') === e;
       });
-    }, 8000, what);
-    h.click(); await sleep(250);
+    };
+    for (var t = 0; t < 5; t++) {
+      if (t) { keyEv(ed, 'keydown', 'Escape'); await sleep(250); if (reopen) ed = await reopen(); }
+      ed.focus(); ed.click(); setVal(ed, text); ed.dispatchEvent(new KeyboardEvent('keyup', { key: text.slice(-1), bubbles: true }));
+      var h = await until(match, 3500, 'x').catch(function () { return null; });
+      if (h) { h.click(); await sleep(250); return; }
+    }
+    var seen = sugs().map(function (e) { return e.innerText.trim(); }).filter(Boolean).slice(0, 8).join(', ');
+    fail('PACT: ' + what + ' is not in PACT\'s list' + (seen ? ' (it shows: ' + seen + ')' : ' (the list did not open)'));
+  };
+  var pickCell = async function (i, col, text, what, firstCol) {
+    var open = function () { return openCell(i, col, 'input'); };
+    await pickIn(await open(), text, what, firstCol, open);
   };
   var outText = async function (i, col, text) {
     var ed = await openCell(i, col, 'input');
@@ -212,40 +230,62 @@
         var old = await findByName(job.docName);
         if (old) return { ok: true, jobNo: old, reused: true, ms: Date.now() - t0 };
       }
-      step('Job: new job for ' + job.bomName);
-      if (!(await addPage(job.folder))) {
-        await closeTab('Add Jobs'); await makeFolder(job.folder, job.prodDate); made = true;
-        if (!(await addPage(job.folder))) fail('folder ' + job.folder + ' is not in PACT\'s Group list');
+      // Nothing is saved until every box has been read back, so a form that went wrong is simply opened afresh.
+      for (var form = 0; ; form++) {
+        try {
+          step('Job: new job for ' + job.bomName);
+          if (!(await addPage(job.folder))) {
+            await closeTab('Add Jobs'); await makeFolder(job.folder, job.prodDate); made = true;
+            if (!(await addPage(job.folder))) fail('folder ' + job.folder + ' is not in PACT\'s Group list');
+          }
+          var name = q('#Name'), alias = q('#AliasName'), size = q('#ccAlpha50'), pd = q('#ccAlpha49');
+          if (!name || !size || !pd) fail('job fields not found');
+          setVal(name, job.docName); name.dispatchEvent(new Event('change', { bubbles: true }));
+          if (alias) { setVal(alias, job.docName); alias.dispatchEvent(new Event('change', { bubbles: true })); }
+          setVal(size, String(batches)); size.dispatchEvent(new Event('change', { bubbles: true })); size.dispatchEvent(new Event('blur'));
+          setDate(pd, job.prodDate);
+          await navTab('Output'); await sleep(300);
+          // PACT web keeps only whole numbers in Output Size (0.6 becomes 1, even typed by hand; Job Size keeps 0.6). Give it the
+          // next whole number; the PMR lines are set from the plan, so their quantities stay exact.
+          var outSize = Math.ceil(batches - 1e-9);
+          var outs = job.outputs.slice().sort(function (x, y) { return y.stage - x.stage; });   // Stage 2 first, as staff do
+          for (var i = 0; i < outs.length; i++) {
+            var o = outs[i];
+            step('Job: Output Stage ' + o.stage + ' ' + o.name);
+            // PACT sometimes gives an empty list once (seen with the unit list); filling the line again gets it
+            for (var again = 0; ; again++) {
+              try {
+                await pickCell(i, 1, job.bomCode, 'BOM ' + job.bomCode);
+                await pickCell(i, 2, 'Stage ' + o.stage, 'Stage ' + o.stage);
+                await pickCell(i, 3, o.code, 'product ' + o.code);
+                await outText(i, 4, String(outSize));
+                await pickCell(i, 6, o.uom, 'unit ' + o.uom, true);
+                await outSelect(i, 5, /^BOM$/);
+                await outText(i, 7, 'AI');
+                await outSelect(i, 8, /In.?Progress/i);
+                break;
+              } catch (e) {
+                if (again >= 1) throw e;
+                step('Job: Output Stage ' + o.stage + ' again (' + String(e.message).replace(/^PACT: /, '') + ')');
+                if (document.activeElement) keyEv(document.activeElement, 'keydown', 'Escape');
+                await sleep(1200);
+              }
+            }
+          }
+          outs.forEach(function (o, k) {
+            var tx = [1, 2, 3, 4, 5, 6].map(function (c) { var x = outCell(k, c); return x ? (x.innerText || '').trim() : ''; });
+            if (!tx[0] || norm(tx[1]) !== 'stage ' + o.stage || !tx[2] || Math.abs(numOf(tx[3]) - outSize) > 0.001 || tx[4] !== 'BOM' || norm(tx[5]) !== norm(o.uom)) fail('Output line ' + (k + 1) + ' shows ' + tx.join(' / '));
+          });
+          if (norm(q('#Name').value) !== norm(job.docName) || norm(q('#IsGroup').value) !== norm(job.folder) || Math.abs(numOf(q('#ccAlpha50').value) - batches) > 0.001) fail('the job page does not show what was typed');
+          if (!shownCode()) fail('PACT shows no proper job number (A00....)');
+          break;
+        } catch (e) {
+          if (form >= 2) throw e;
+          step('Job: opening the form again (' + String(e.message).replace(/^PACT: /, '').slice(0, 80) + ')');
+          await closeForms(); await closeTab('Add Jobs').catch(function () { /* next try reports it */ });
+          await sleep(1500);
+        }
       }
-      var name = q('#Name'), alias = q('#AliasName'), size = q('#ccAlpha50'), pd = q('#ccAlpha49');
-      if (!name || !size || !pd) fail('job fields not found');
-      setVal(name, job.docName); name.dispatchEvent(new Event('change', { bubbles: true }));
-      if (alias) { setVal(alias, job.docName); alias.dispatchEvent(new Event('change', { bubbles: true })); }
-      setVal(size, String(batches)); size.dispatchEvent(new Event('change', { bubbles: true })); size.dispatchEvent(new Event('blur'));
-      setDate(pd, job.prodDate);
-      await navTab('Output'); await sleep(300);
-      // PACT web keeps only whole numbers in Output Size (0.6 becomes 1, even typed by hand; Job Size keeps 0.6). Give it the
-      // next whole number; the PMR lines are set from the plan, so their quantities stay exact.
-      var outSize = Math.ceil(batches - 1e-9);
-      var outs = job.outputs.slice().sort(function (x, y) { return y.stage - x.stage; });   // Stage 2 first, as staff do
-      for (var i = 0; i < outs.length; i++) {
-        var o = outs[i];
-        step('Job: Output Stage ' + o.stage + ' ' + o.name);
-        await pickIn(await openCell(i, 1, 'input'), job.bomCode, 'BOM ' + job.bomCode);
-        await pickIn(await openCell(i, 2, 'input'), 'Stage ' + o.stage, 'Stage ' + o.stage);
-        await pickIn(await openCell(i, 3, 'input'), o.code, 'product ' + o.code);
-        await outText(i, 4, String(outSize));
-        await pickIn(await openCell(i, 6, 'input'), o.uom, 'unit ' + o.uom, true);
-        await outSelect(i, 5, /^BOM$/);
-        await outText(i, 7, 'AI');
-        await outSelect(i, 8, /In.?Progress/i);
-      }
-      outs.forEach(function (o, k) {
-        var tx = [1, 2, 3, 4, 5, 6].map(function (c) { var x = outCell(k, c); return x ? (x.innerText || '').trim() : ''; });
-        if (!tx[0] || norm(tx[1]) !== 'stage ' + o.stage || !tx[2] || Math.abs(numOf(tx[3]) - outSize) > 0.001 || tx[4] !== 'BOM' || norm(tx[5]) !== norm(o.uom)) fail('Output line ' + (k + 1) + ' shows ' + tx.join(' / '));
-      });
-      if (norm(q('#Name').value) !== norm(job.docName) || norm(q('#IsGroup').value) !== norm(job.folder) || Math.abs(numOf(q('#ccAlpha50').value) - batches) > 0.001) fail('the job page does not show what was typed');
-      if (!shownCode()) fail('PACT shows no proper job number (A00....)');
       if (job.dryRun) { await closeTab('Add Jobs'); return { ok: true, dryRun: true, madeFolder: made, ms: Date.now() - t0 }; }
       step('Job: saving');
       saidSaved = null;
