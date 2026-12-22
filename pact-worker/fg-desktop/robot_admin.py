@@ -87,6 +87,8 @@ FILES = {
     "test_fg_reprint.py": "pact-worker/fg-desktop/test_fg_reprint.py",
     "label_paper.py": "pact-worker/fg-desktop/label_paper.py",
     "test_label_paper.py": "pact-worker/fg-desktop/test_label_paper.py",
+    "fg_slip.py": "pact-worker/fg-desktop/fg_slip.py",
+    "test_fg_slip.py": "pact-worker/fg-desktop/test_fg_slip.py",
 }
 # module -> extra files only that module's folder gets (2026-12-11: the wip robot uses the office robot's
 # queue rules, so C:\pact-wip gets the current wip_agent.py; the FG box keeps its own copy untouched).

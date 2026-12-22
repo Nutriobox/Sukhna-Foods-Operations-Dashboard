@@ -420,7 +420,13 @@ def after_run(ref):
         fg_reprint.after_post(sys.modules[__name__], ref, row)
     except Exception as e:
         log("%s: print status not updated: %r" % (ref, e))
-    STATE["last_job"] = {"ref": ref, "status": row.get("status"), "doc": row.get("pact_doc"), "at": now_iso()}
+    if RA.MODULE == "fg":
+        try:   # owner 2026-12-22: FG slip on the challan's own screen (off until a screen is named)
+            import fg_slip
+            fg_slip.after_post(sys.modules[__name__], ref, row)
+        except Exception as e:
+            log("%s: FG slip step error: %r" % (ref, e))
+    STATE["last_job"] ={"ref": ref, "status": row.get("status"), "doc": row.get("pact_doc"), "at": now_iso()}
     if row.get("status") == "done" and row.get("pact_doc"):
         receipt_now(ref)
     if row.get("status") != "failed" or not RA.auto_retryable(row.get("note")):
