@@ -155,6 +155,35 @@ def watch_step(W):
     return False
 
 
+def upload_name(ref, stamp, name):
+    """Pure, tested. Where a reprint run's file goes in the robot bucket: next to the challan's report."""
+    return "%s/reprint-%s-%s" % (ref, stamp, re.sub(r"[^A-Za-z0-9_.-]", "", str(name)))
+
+
+def upload_run(ref, out_dir, res):
+    """2026-12-22 (DASH-FG-587: three reprints failed and their log stayed on the box): the run's result with its
+    log and its screen pictures go to the robot bucket under the challan. Never raises; nothing in PACT."""
+    try:
+        import urllib.request
+        os.environ.setdefault("JOBS_SYNC_ENV", os.path.join(HERE, ".env.local"))
+        import jobs_sync as js
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+
+        def put(name, data, ctype):
+            req = urllib.request.Request("%s/storage/v1/object/fg-robot/%s" % (js.SB_URL, upload_name(ref, stamp, name)),
+                                         data=data, method="POST",
+                                         headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY,
+                                                  "Content-Type": ctype, "x-upsert": "true"})
+            urllib.request.urlopen(req, timeout=40).read()
+        put("result.json", json.dumps(res, default=str).encode("utf-8"), "application/json")
+        for n in sorted(os.listdir(out_dir))[:12]:
+            if n.lower().endswith(".jpg"):
+                with open(os.path.join(out_dir, n), "rb") as f:
+                    put(n, f.read(), "image/jpeg")
+    except Exception:
+        pass
+
+
 def reprint_main(ref):
     """One reprint run: nothing typed into a receipt, nothing saved or posted. Prints one JSON line."""
     import fg_desktop as F
@@ -223,6 +252,7 @@ def reprint_main(ref):
             json.dump(res, f, default=str)
     except OSError:
         pass
+    upload_run(ref, out_dir, res)
     print(json.dumps(res, default=str))
     return 0 if res.get("ok") else 1
 

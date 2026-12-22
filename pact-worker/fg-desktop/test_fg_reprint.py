@@ -65,5 +65,12 @@ class Reprint(unittest.TestCase):
 
 
 
+class UploadName(unittest.TestCase):
+    def test_upload_name(self):
+        self.assertEqual(R.upload_name("DASH-FG-587", "20261222-130000", "12a-print-qty.jpg"),
+                         "DASH-FG-587/reprint-20261222-130000-12a-print-qty.jpg")
+        self.assertEqual(R.upload_name("DASH-FG-587", "s", "../x y.json"), "DASH-FG-587/reprint-s-..xy.json")
+
+
 if __name__ == "__main__":
     unittest.main()

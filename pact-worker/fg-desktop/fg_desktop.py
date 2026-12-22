@@ -4242,6 +4242,13 @@ def sticker_print_qty(w, n, layout, code, out_dir, log, printer=None):
     D.shot(os.path.join(out_dir, "12a-print-qty.jpg"), x.rectangle())
     if not cell:
         log("sticker: Barcode window read: %s" % " | ".join(l["text"] for l in lines)[:300])
+        try:
+            r = x.rectangle()
+            log("sticker: Barcode window at %d,%d-%d,%d; words: %s" % (r.left, r.top, r.right, r.bottom, "; ".join(
+                "%s@%d,%d" % (wd["text"], wd["x"], wd["y"]) for l in lines for wd in l["words"])[:600]))
+            D.shot(os.path.join(out_dir, "12c-pact-window.jpg"), w.rectangle())
+        except Exception:
+            pass
         PX._close_window(x, D, log)
         raise Stop("Print Qty cell for %s not read in PACT's Barcode window; closed, no sticker" % code)
     D.click(*cell); nap(0.5)
