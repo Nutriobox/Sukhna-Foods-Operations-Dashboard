@@ -2450,6 +2450,18 @@ def pmc_form_ready(text, rows, n_link):
     return pmc_ready(rows)
 
 
+def consumption_saved(before, now):
+    """Pure, tested. The consumption form's Doc No state before Post and now ({prefix, no, badge}) -> the saved voucher
+    ("ISP2-26-27/9957") when PACT moved on to a new Draft with a higher number, else None."""
+    try:
+        b, n = int(str((before or {}).get("no") or "")), int(str((now or {}).get("no") or ""))
+    except ValueError:
+        return None
+    if n > b and str((now or {}).get("badge") or "").startswith("Draft"):
+        return "ISP2-%s%d" % ((before or {}).get("prefix") or "26-27/", b)
+    return None
+
+
 def open_flow_form(w, FD, D, title, log):
     """A form from PACT's Flows screen: click the tile whose label ends the title (one click opens it, 22 Dec)."""
     last = title.split()[-1]
@@ -2629,6 +2641,8 @@ def consume_first(w, FD, D, row, out_dir, log, tick, really):
                 % (len(rows), row.get("batch") or 1))
             return {"checked": True, "rows": [(x["code"], x["yield"]) for x in rows]}
         FD.ALLOWED["post"] = FD.ALLOWED.get("post", 0) + 1
+        before = FD.doc_state(w)
+        log("consumption voucher before Post: %s" % (before,))
         how, x, y = FD.post_button(w)
         log("consumption voucher: Post (%s at %d,%d)" % (how, x, y))
         FD.press(x, y, label="Post")
@@ -2650,6 +2664,12 @@ def consume_first(w, FD, D, row, out_dir, log, tick, really):
                 break
             band = " | ".join(l["text"] for l in D.ocr(R.left, R.top, R.right, R.top + int((R.bottom - R.top) * 0.4)))
             doc = FD.saved_doc(band)
+            if not doc and time.time() - t0 > 4:
+                # 22 Dec (ISP2-26-27/9957): PACT saved, cleared the form to a new blank draft with the next number,
+                # and its short "Saved as" note was gone before it was read
+                doc = consumption_saved(before, FD.doc_state(w))
+                if doc:
+                    log("consumption form cleared to the next number: saved as %s" % doc)
         D.shot(os.path.join(out_dir, "1c7-after-post.jpg"), R)
         if not doc:
             raise Stop("POSTED? check PACT: no consumption voucher number read after Post; carton voucher not started")

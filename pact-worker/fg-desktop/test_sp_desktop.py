@@ -1817,6 +1817,13 @@ class ConsumeFirst(unittest.TestCase):
         self.assertIn("3 rows", S.pmc_form_ready(t, rows[:3], 4))
         self.assertIn("no stock", S.pmc_form_ready(t, rows[:3] + [("RM0135", -1.0)], 4))
 
+    def test_consumption_saved(self):
+        b = {"prefix": "26-27/", "no": "9957", "badge": "Draft"}
+        self.assertEqual(S.consumption_saved(b, {"prefix": "26-27/", "no": "9958", "badge": "Draft"}), "ISP2-26-27/9957")
+        self.assertIsNone(S.consumption_saved(b, dict(b)))
+        self.assertIsNone(S.consumption_saved(b, {"no": "", "badge": "Draft"}))
+        self.assertIsNone(S.consumption_saved(b, {"no": "9958", "badge": "Posted"}))
+
     def test_consumed_file(self):
         d = tempfile.mkdtemp()
         self.assertIsNone(S.consumed_doc("DASH-SP-98003969010002", d))
