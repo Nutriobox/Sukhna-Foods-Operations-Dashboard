@@ -1780,15 +1780,15 @@ class ConsumeFirst(unittest.TestCase):
                           ("RM0443", 45.0, 2.0, 2.0), ("RM0135", 2.25, 0.1, 0.1)])
 
     def test_check(self):
-        rows = S.pmc_link_rows(self.words())
-        self.assertIsNone(S.pmc_link_check(rows, 45, 2))
-        self.assertIn("RM0443", S.pmc_link_check(rows, 45, 3))
-        self.assertIsNone(S.pmc_link_check(rows, None, 2))   # 45 worked out from the rows
-        self.assertIsNone(S.pmc_link_check(rows, None, 2, "ALOO SABJI (8 PKT/CARTON) 15-12-2026 45 Carton Secondary"))
-        self.assertIn("job name says 44", S.pmc_link_check(rows, None, 2, "X 19-12-2026 44-carton secondary"))
-        self.assertIn("not read", S.pmc_link_check([], 45, 2))
-        bad = S.pmc_link_rows(self.words(["16000", "4", "43", "0.1"]))
-        self.assertIn("RM0443 43", S.pmc_link_check(bad, 45, 2))
+        before, after = [344000.0, 86.0, 43.0, 2.15], [16000.0, 4.0, 2.0, 0.1]
+        self.assertIsNone(S.pmc_link_check(before, after, 43.0, 2.0, 2))
+        self.assertIn("Remaining Qty shows 43", S.pmc_link_check(before, before, 43.0, 43.0, 2))
+        self.assertIn("row 3", S.pmc_link_check(before, [16000.0, 4.0, 43.0, 0.1], 43.0, 2.0, 2))
+        self.assertIn("row 1 not read", S.pmc_link_check(before, [None, 4.0, 2.0, 0.1], 43.0, 2.0, 2))
+        self.assertIn("more than", S.pmc_link_check(before, after, 1.0, 2.0, 2))
+        self.assertIn("not read before", S.pmc_link_check(before, after, None, 2.0, 2))
+        self.assertIn("not read", S.pmc_link_check(before, [], 43.0, 2.0, 2))
+        self.assertIsNone(S.pmc_link_check(before, before, 43.0, 43.0, 43))   # the whole remainder
 
     def test_cut_cells(self):
         self.assertEqual(S.cell_num("360,000.0000("), 360000.0)
