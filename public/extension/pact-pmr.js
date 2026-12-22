@@ -319,6 +319,22 @@
   };
 
   // ---------- PMR ----------
+  // PACT's own answer to Post: { ErrorMessage:"Saved as 'PMR-26-27/11442'[Posted]", VoucherNo:"PMR-26-27/11442" }. The
+  // number on the page before Post is only a guess: staff can take it in the same second (22-12: 11441 became 11442).
+  var postReply = null;
+  (function () {
+    var P = XMLHttpRequest.prototype, open = P.open;
+    P.open = function (m, u) {
+      if (/SetTempInvDocument/i.test(String(u))) {
+        this.addEventListener('load', function () {
+          var t = ''; try { t = String(this.responseText || ''); } catch (e) { return; }
+          var no = /"VoucherNo"\s*:\s*"([^"]+)"/.exec(t), msg = /"ErrorMessage"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(t);
+          postReply = { no: no ? no[1].replace(/\\\//g, '/') : '', msg: msg ? msg[1] : '', saved: !!(msg && /saved\s+as/i.test(msg[1])) };
+        });
+      }
+      return open.apply(this, arguments);
+    };
+  })();
   // the grid only draws the rows in view: scroll to the end to read the last lines
   var tailRows = async function () {
     var vp = qa('.slick-viewport').find(function (e) { return !e.closest('modal-container'); });
@@ -509,12 +525,16 @@
       n = await countLines(); if (vp0) vp0.scrollTop = 0;
       if (p.beforePost) await p.beforePost('PMR-' + pre + pmrNo);   // recorded first, so a cut-off run is never posted twice blindly
       step('PMR: posting ' + pmrNo);
-      sent = true;
+      sent = true; postReply = null;
       realClick(headerBtn(/^Post$/));
-      await until(function () { var v = q('#TxtVoucherNo'); return (v && v.value && v.value !== pmrNo) || errBox() || /not selected|required|error/i.test(toast()); }, 30000, 'PACT to post');
-      if (errBox()) { sent = false; fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250)); }
-      if (/not selected|required|error/i.test(toast())) { sent = false; fail('PACT says: ' + toast().slice(0, 250)); }
-      return { ok: true, pmrNo: 'PMR-' + pre + pmrNo, lines: n, scaled: scaled, ms: Date.now() - t0 };
+      await until(function () { return postReply || errBox() || /not selected|required|error/i.test(toast()); }, 40000, 'PACT to post');
+      if (postReply && !postReply.saved) { sent = false; fail('PACT says: ' + (postReply.msg || 'not posted').slice(0, 250)); }
+      if (!postReply && errBox()) { sent = false; fail('PACT says: ' + errBox().innerText.replace(/\s+/g, ' ').slice(0, 250)); }
+      if (!postReply && /not selected|required|error/i.test(toast())) { sent = false; fail('PACT says: ' + toast().slice(0, 250)); }
+      if (!postReply || !postReply.no) fail('PACT did not give the PMR number');
+      var realNo = postReply.no;
+      await until(function () { var v = q('#TxtVoucherNo'); return v && v.value && v.value !== pmrNo; }, 15000, 'the next PMR').catch(function () { /* posted anyway */ });
+      return { ok: true, pmrNo: realNo, lines: n, scaled: scaled, ms: Date.now() - t0 };
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e), unsure: sent, ms: Date.now() - t0 };
     }
