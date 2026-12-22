@@ -2153,7 +2153,44 @@ def pick_existing_lot(dlg, lot, st, out_dir, log):
     s3 = lot_read(dlg)
     D.shot(os.path.join(out_dir, "8e-existing-lot-picked.jpg"), R)
     log("after picking the last lot of the list: rows %s, %s" % ([r[0] for r in s3["rows"]], s3["counts"]))
+    if not s3["rows"] and seen and all(str(s).startswith(lot.split("/")[0] + "/") for s in seen):
+        # 2026-12-22 DASH-FG-596 (Hot Chocolate): the pick worked (PACT showed it a moment later) but the
+        # whole-window read gave row 1 only as "/22122601". Read row 1's Batch Number cell again, zoomed.
+        for sc in (2, 3, 4):
+            nap(0.6)
+            try:
+                cell = D.ocr(R.left, int(at[1]) - 14, int(arrow[0]) + 30 if arrow else int(at[0]) + 220,
+                             int(at[1]) + 14, scale=sc)
+            except Exception:
+                continue
+            hit = picked_lot([wd["text"] for l in cell for wd in l["words"]] + [l["text"] for l in cell], lot)
+            log("row 1 Batch Number cell read at zoom %s: %s -> %s" % (sc, [l["text"] for l in cell], hit))
+            if hit:
+                wd = {"text": lot, "x": at[0] - 30, "y": at[1] - 8, "w": 120, "h": 16}
+                s3 = lot_read(dlg)
+                if not s3["rows"]:
+                    s3["rows"] = [(lot, wd)]
+                break
     return s3
+
+
+def picked_lot(texts, lot):
+    """Pure, tested. Zoomed reads of the lot grid's row 1 Batch Number cell, after picking the item's last
+    existing lot -> `lot` when every lot-like read is this lot: read whole (lot_norm) or only its date part
+    ("/22122601", the item prefix cut off). None when nothing reads so, or a read shows another lot."""
+    want_pre, want_day = lot.split("/")
+    fix = str.maketrans("OCDQIL|", "0000111")
+    got = set()
+    for t in texts or []:
+        s = re.sub(r"\s+", "", str(t or "").upper())
+        n = lot_norm(s)
+        if n:
+            got.add(n)
+            continue
+        m = re.fullmatch(r"[^/]{0,3}/([0-9OCDQIL|]{8})", s)
+        if m:
+            got.add("%s/%s" % (want_pre, m.group(1).translate(fix)))
+    return lot if got == {lot} else None
 
 
 LOT_REUSE_LISTED = False   # WIP robot: lots already listed -> the latest one is used, no new lot
