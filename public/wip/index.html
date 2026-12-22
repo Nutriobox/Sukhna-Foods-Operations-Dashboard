@@ -1955,7 +1955,15 @@
         .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
         .then(function(d){
           if (wipLockBusy || document.getElementById('wipLock')){ fgRcptWatch(id, name, n + 1); return; }   // never over another message
-          if (d && d.ok && d.status === 'done'){ wipLockShow('ok', name + ': printed', String(d.note || 'Sent to the screen.').replace(/[&<>"]/g, '') + ' Nothing was posted.', true); return; }
+          var cl = function(t){ return String(t || '').replace(/[&<>"]/g, ''); };
+          if (d && d.ok && d.status === 'done'){
+            // the robot has handed it to the screen; the screen's own app then says printed or why not
+            var sc = d.screen, where = cl(d.device || 'the screen');
+            if (sc && sc.status === 'failed'){ wipLockShow('err', name + ': not printed', where + ' did not print it: ' + cl(sc.note || 'no reason given') + '. Check the printer there, then press Reprint again. Nothing was posted.', true); return; }
+            if (sc && sc.status === 'printed'){ wipLockShow('ok', name + ': printed', 'Printed on ' + where + '. Nothing was posted.', true); return; }
+            if (n < 34){ fgRcptWatch(id, name, n + 1); return; }
+            wipLockShow('ok', name + ': sent', cl(d.note || 'Sent to the screen.') + ' ' + where + ' has not confirmed the print yet. Nothing was posted.', true); return;
+          }
           if (d && d.ok && d.status === 'failed'){ wipLockShow('err', name + ': not printed', String(d.note || 'no reason given').replace(/[&<>"]/g, '') + ' Nothing was posted or changed in PACT.', true); return; }
           fgRcptWatch(id, name, n + 1);
         });

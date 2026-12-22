@@ -137,7 +137,16 @@ export async function GET(req: Request) {
       if (!UUID_RE.test(rp)) return json({ ok: false, error: "bad_input" }, 400);
       const d = (await storageJson(`${RECEIPT_DIR}/${rp.toLowerCase()}.json`)) as ReceiptReq | null;
       if (!d) return json({ ok: false, error: "not_found" }, 404);
-      return json({ ok: true, id: d.id, status: d.status, note: d.note || null, what: d.what, doc: d.doc, device: d.device_name });
+      // "done" only means the robot handed the job to the screen: what the screen's own app did with it is said too
+      let screen: { status: string; note: string | null } | null = null;
+      if (d.status === "done") {
+        const no = (/(\d+)\s*$/.exec(d.doc) || [])[1] || "";
+        const ref = d.what === "slip" ? `${d.doc.toUpperCase().startsWith("FGRN-") ? d.doc : `FGRN-${d.doc}`}-SLIP` : `FGRN-${no}`;
+        const [pr] = (await rows<{ status: string; note: string | null }>(
+          `print_requests?select=status,note&ref=eq.${encodeURIComponent(ref)}&device_id=eq.${d.device_id}&created_at=gte.${encodeURIComponent(d.at)}&order=id.desc&limit=1`)) || [];
+        screen = pr ? { status: pr.status, note: pr.note } : null;
+      }
+      return json({ ok: true, id: d.id, status: d.status, note: d.note || null, what: d.what, doc: d.doc, device: d.device_name, screen });
     }
 
     if (sp.get("agent") === "jobs") {
