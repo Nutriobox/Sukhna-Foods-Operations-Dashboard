@@ -2841,14 +2841,20 @@ LOT_ROW_DY = 17   # lot window grid: row 1's middle is this far under the header
 
 
 def lot_row_ok(text, lot, mfg, exp):
-    """Pure, tested. The lot window's row 1 (screen read) shows exactly the carton lot (the FG lot; PACT adds ".") and
-    the lot dates by the FG rules. O/0 and I/1 look alike on screen; any other difference is another lot."""
+    """Pure, tested. The lot window's row 1 (screen read) shows the carton lot (the FG lot; PACT adds ".") and the lot
+    dates by the FG rules. The list holds one product's lots only, so the part after "/" (date + number) tells them
+    apart: it must be exact, and so must both dates. The letters before "/" are often misread ("F1B038" came back as
+    "Fl 3038" on 22 Dec): only their last three characters are compared (O/0, I/L/1 alike)."""
     t = str(text or "")
-    m = re.search(r"([A-Z0-9|]{3,10}\s*/\s*[0-9OCDQIL|]{6,10})", t.upper())
-    if not m or not lot:
+    fix = str.maketrans("OCDQIL|", "0000111")
+    m = re.search(r"([A-Z0-9| ]{3,14})/\s*([0-9OCDQIL|]{6,10})", t.upper())
+    w = re.fullmatch(r"([A-Z0-9]+)/([0-9]+)", str(lot or "").strip().upper())
+    if not m or not w:
         return False
-    look = lambda v: re.sub(r"[\s.]+", "", str(v).upper().translate(str.maketrans("O0IL|CDQ", "00111000")))
-    if look(m.group(1)) != look(lot):
+    if m.group(2).translate(fix) != w.group(2):
+        return False
+    head = re.sub(r"\s+", "", m.group(1)).translate(fix)
+    if head[-3:] != w.group(1).translate(fix)[-3:]:
         return False
     dates = re.findall(r"\d{2}/\d{2}/\d{4}", t)
     return bool(mfg) and bool(exp) and mfg in dates and exp in dates

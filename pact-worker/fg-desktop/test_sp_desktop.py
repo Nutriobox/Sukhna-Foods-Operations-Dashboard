@@ -1468,6 +1468,10 @@ class FillRules(unittest.TestCase):
         self.assertFalse(S.lot_row_ok("1 F1B038/14102601. 14/10/2026 13/10/2027", "F1B038/21122601", "21/12/2026", "20/12/2027"))
         self.assertFalse(S.lot_row_ok(row, "F1B038/21122601", "22/12/2026", "21/12/2027"))   # dates not by the FG rules
         self.assertFalse(S.lot_row_ok("1", "F1B038/21122601", "21/12/2026", "20/12/2027"))
+        self.assertTrue(S.lot_row_ok("Fl 3038/21122601. 21/12/2026 20/12/2027", "F1B038/21122601", "21/12/2026", "20/12/2027"))   # 13:10 read
+        self.assertFalse(S.lot_row_ok("Fl 3038/19122601. 19/12/2026 18/12/2027", "F1B038/21122601", "21/12/2026", "20/12/2027"))
+        self.assertFalse(S.lot_row_ok("FN0613/21122601. 21/12/2026 20/12/2027", "F1B038/21122601", "21/12/2026", "20/12/2027"))
+        self.assertTrue(S.lot_row_ok("1 FNO618/15122601. 15/12/2026 14/12/2027", "FNO618/15122601", "15/12/2026", "14/12/2027"))
         self.assertEqual(S.qty_text(34560.0), "34560")
         self.assertEqual(S.qty_text(1000000.0), "1000000")
         self.assertEqual(S.qty_text(7680.5), "7680.5")
