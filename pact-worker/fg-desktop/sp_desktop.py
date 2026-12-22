@@ -1731,8 +1731,15 @@ def staff_fill(w, form_el, FD, D, row, plan, out, out_dir, log, tick):
         D.click(at[1], at[2]); FD.nap(0.3)
         D.keys("{F2}"); time.sleep(0.2)
         D.keys("^a"); time.sleep(0.1)
-        FD.paste(plan["Qty"]); time.sleep(0.2)
-        D.keys("{TAB}")
+        pn = (row.get("_row1_at") or {}).get("name")
+        if STAFF_22DEC and pn and re.fullmatch(r"\d+", plan["Qty"]):
+            # staff 22 Dec (3 frames a second): the number typed, then a click on the line's Product Name (another,
+            # read-only cell) ends the edit; no Tab. The robot's paste + Tab opened PACT's lot window both times.
+            D.keys(plan["Qty"]); time.sleep(0.4)
+            D.click(pn[1], pn[2]); FD.nap(0.6)
+        else:
+            FD.paste(plan["Qty"]); time.sleep(0.2)
+            D.keys("{TAB}")
         dlg = D.wait_until(lambda: D.dialogs(w), 8)
         if dlg:
             R = steady_rect(dlg[0], FD)
