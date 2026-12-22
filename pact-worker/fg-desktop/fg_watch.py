@@ -757,6 +757,12 @@ def main():
                         continue
                 except Exception as e:
                     log("reprint check error: %r" % (e,))
+                try:   # owner 2026-12-22: Reprint for a receipt entered by hand in PACT (print only, never posts)
+                    import fg_receipt_print
+                    if fg_receipt_print.watch_step(sys.modules[__name__]):
+                        continue
+                except Exception as e:
+                    log("receipt print check error: %r" % (e,))
             if not row and RA.MODULE == "fg" and time.time() - STATE.get("self_at", 0) > SELF_EVERY:
                 STATE["self_at"] = time.time()
                 try:

@@ -161,6 +161,14 @@ def own_receipt_problem(line, want):
     # PACT writes some codes with the letter O ("FGO668", DASH-FG-315): compared as lots are (O = 0, I/L = 1)
     if not code or lot_key(code) != lot_key(want.get("code")):
         return "item is %r, not %s" % (code, want.get("code"))
+    if want.get("any_lot"):
+        # owner 2026-12-22 (Reprint for a receipt entered by hand in PACT): its lot is not known to the dashboard,
+        # so the receipt is matched by its number (never walked past), its item and its quantity
+        try:
+            q = float(str((line or {}).get("Qty") or "").replace(",", ""))
+        except ValueError:
+            return "line 1 Qty %r is not a number" % (line or {}).get("Qty")
+        return None if abs(q - float(want.get("qty"))) <= 1e-6 else "line 1 Qty is %g, not %g" % (q, float(want.get("qty")))
     return lot_on_line(line, want.get("lot"), want.get("qty"))
 
 
@@ -4058,7 +4066,7 @@ def small_stickers_for(ref, qty, log):
     return n
 
 
-def direct_printer_for(ref, small, log):
+def direct_printer_for(ref, small, log, device=None):
     """Step 5 (owner 2026-12-21 "Yes, build step 5"): the Windows printer on this box that prints straight to the screen
     the challan came from (fg_print_jobs.device_id), from the private bucket _robot/fg/direct-printers.json.
     No file / no entry for that screen and size / unreadable = None = today's PDF path, unchanged."""
@@ -4067,8 +4075,9 @@ def direct_printer_for(ref, small, log):
         return None
     try:
         import jobs_sync as js
-        rows = js.sb("GET", "fg_print_jobs?select=device_id&ref=eq.%s" % ref) or []
-        device = (rows[0] or {}).get("device_id") if rows else None
+        if not device:   # device given = a receipt with no challan (fg_receipt_print.py): the screen the person chose
+            rows = js.sb("GET", "fg_print_jobs?select=device_id&ref=eq.%s" % ref) or []
+            device = (rows[0] or {}).get("device_id") if rows else None
         if not device:
             return None
         import urllib.request
@@ -4145,7 +4154,9 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
         layout = (want or {}).get("layout") or PX.DEFAULT_LAYOUT
         out["layout"] = layout
         n = label_count_for(layout, (want or {}).get("small"), (want or {}).get("qty"))
-        direct = direct_printer_for(row_ref(want), int((want or {}).get("small") or 0), log)
+        if (want or {}).get("count") is not None:   # fg_receipt_print.py: the count the person asked for
+            n = int(want["count"])
+        direct = direct_printer_for(row_ref(want), int((want or {}).get("small") or 0), log, device=(want or {}).get("device"))
         if direct:
             why = None if direct.get("queue") else PX.probe_screen(direct["host"], direct["port"])
             if why:
