@@ -2,7 +2,8 @@
  * with its batch-wise RM job allocation, and an Excel in the owner's own format ("RM Job Allocation"):
  *   Production Schedule | Consolidated RM | one sheet per product (Issue Qty / Used Qty for every batch, TOTAL, OUTPUT).
  * Jobs: /api/wip-jobs (PACT jobs by production date) + jobs this page made. Quantities: Stage Wise BOM x batch size;
- * Issue = Raw Qty (with wastage), Used = Usage Qty. Warehouse: the one PACT uses in the Process Flow report. */
+ * Issue = Raw Qty (with wastage), Used = Usage Qty. Warehouse: the one PACT uses in the Process Flow report.
+ * Also per date: total material required and the dairy order (Dahi, Milk, Paneer Soft) from PACT's Club RM Report. */
 (function () {
   var P = window.PmrProduction = { days: null, wh: {}, open: '', openP: {}, loading: false, err: '' };
 
@@ -124,6 +125,49 @@
     return M;
   };
 
+  // ---------- total material of the day + dairy order (owner 2026-12-22) ----------
+  // From PACT's Club RM Report when it is synced (requested / issued / PACT stock per material), else added up from the
+  // Job Batch Allocation rows, else from the plan. Code and unit come from the allocation rows (Club RM has only names).
+  var BIG = { gms: ['kg', 1000], gm: ['kg', 1000], g: ['kg', 1000], ml: ['L', 1000] };
+  P.big = function (q, uom) { var b = BIG[String(uom || '').toLowerCase()]; return b ? { q: q / b[1], u: b[0] } : { q: q, u: uom || '' }; };
+  // the dairy vendor's daily order: Dahi, Milk, Paneer Soft
+  P.isDairy = function (m) { return /(curd|dahi|\bmilk\b|paneer\s*soft)/i.test(m.name) && !/(coconut|powder|kebab|\bwip\b|masala|cake)/i.test(m.name) && (!m.wh || m.wh === '-' || /dairy/i.test(m.wh)); };
+  P.totals = function (M, alloc, club, boms) {
+    var info = {}, by = {}, list, src;
+    (alloc || []).slice(1).forEach(function (r) { var k = nz(r[9]); if (k && !info[k]) info[k] = { code: r[8], uom: r[10], wh: r[6] }; });
+    // a material whose PMR came after the allocation report was read: code and unit from the BOM master
+    (boms || []).forEach(function (b) { b.stage1.concat(b.stage2).forEach(function (l) { var k = nz(l.materialName); if (k && !info[k]) info[k] = { code: l.materialCode, uom: l.uom, wh: '' }; }); });
+    if (club && club.length > 1) {
+      src = 'club';
+      club.slice(1).forEach(function (r) {
+        if (P.isTest(r[7])) return;
+        var k = nz(r[0]), o = by[k] = by[k] || { name: String(r[0]).trim(), req: 0, iss: 0, stock: +r[2] || 0, whs: {}, pmr: {}, jobs: {} };
+        o.req += +r[1] || 0; o.iss += +r[3] || 0; if (r[6] && r[6] !== '-') o.whs[r[6]] = (o.whs[r[6]] || 0) + 1; o.pmr[r[4]] = 1; o.jobs[r[7]] = 1;
+      });
+      list = Object.keys(by).map(function (k) { var o = by[k], i = info[k] || {}; return { code: i.code || '', name: o.name, uom: i.uom || '', wh: Object.keys(o.whs).sort(function (a, b) { return o.whs[b] - o.whs[a]; })[0] || i.wh || '-', req: o.req, iss: o.iss, stock: o.stock, pmrs: Object.keys(o.pmr).length, jobs: Object.keys(o.jobs).length }; });
+    } else if (alloc && alloc.length > 1) {
+      src = 'alloc';
+      alloc.slice(1).forEach(function (r) {
+        if (P.isTest(r[2])) return;
+        var k = r[8] + '|' + r[10], o = by[k] = by[k] || { code: r[8], name: r[9], uom: r[10], wh: r[6], req: 0, iss: null, stock: null, pmr: {}, jobs: {} };
+        o.req += +r[12] || 0; o.pmr[r[0]] = 1; o.jobs[r[2]] = 1;
+      });
+      list = Object.keys(by).map(function (k) { var o = by[k]; o.pmrs = Object.keys(o.pmr).length; o.jobs = Object.keys(o.jobs).length; delete o.pmr; return o; });
+    } else {
+      src = 'plan';
+      M.products.forEach(function (p) { p.lines.forEach(function (l) {
+        var k = l.code + '|' + l.uom, o = by[k] = by[k] || { code: l.code, name: l.name, uom: l.uom, wh: l.wh, req: 0, iss: null, stock: null, pmrs: 0, jobs: 0 };
+        o.req += l.tI || 0; o.jobs++; }); });
+      list = Object.keys(by).map(function (k) { return by[k]; });
+    }
+    list = list.filter(function (m) { return m.req > 0 || m.iss > 0; }).sort(function (a, b) { return String(a.wh).localeCompare(String(b.wh)) || a.name.localeCompare(b.name); });
+    return { src: src, list: list, dairy: list.filter(P.isDairy).sort(function (a, b) { return a.name.localeCompare(b.name); }) };
+  };
+  P.dairyText = function (M) {
+    var dd = M.date.split('-').reverse().join('-');
+    return 'Dairy order for production of ' + dd + '\n' + M.tot.dairy.map(function (m) { var b = P.big(m.req, m.uom); return m.name + ': ' + (+b.q.toFixed(3)) + ' ' + b.u; }).join('\n');
+  };
+
   // ---------- Excel, in the owner's format ----------
   var colL = function (n) { var s = ''; while (n > 0) { var r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = (n - 1 - r) / 26; } return s; };
   var r3 = function (n) { return +(+n || 0).toFixed(4); };
@@ -147,6 +191,31 @@
     var widths = function (ws, a) { a.forEach(function (w, i) { ws.getColumn(i + 1).width = w; }); };
     var land = { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 } };
     var s1 = wb.addWorksheet('Production Schedule', { pageSetup: land }), s2 = wb.addWorksheet('Consolidated RM', { pageSetup: land, views: [{ state: 'frozen', xSplit: 3, ySplit: 3 }] });
+    // Total material of the day and the dairy order (PACT's Club RM Report when synced)
+    if (M.tot && M.tot.list.length) {
+      var T2 = M.tot, club = T2.src === 'club', s3 = wb.addWorksheet('Total Material', { pageSetup: land, views: [{ state: 'frozen', ySplit: 3 }] }), s4 = wb.addWorksheet('Dairy Order', { pageSetup: land });
+      var srcTx = club ? 'Source: PACT Club RM Report' + (M.clubSynced ? ' (synced ' + M.clubSynced + ')' : '') + '. Stock = PACT Available Qty when it was read.' : T2.src === 'alloc' ? 'Source: PACT Job Batch Allocation - Report (Club RM Report not synced: no stock figures).' : 'NOT SYNCED: planned quantities (BOM x batches), not PACT figures.';
+      widths(s3, [6, 11, 42, 18, 8, 15, 15, 16, 15, 9]);
+      set(s3, 'A1', 'Total material required — production of ' + ddmm + ' — ' + T2.list.length + ' materials', { plain: 1, font: { bold: true, size: 13 } });
+      set(s3, 'A2', srcTx, { plain: 1, font: { italic: true, size: 9, color: GREY } });
+      ['S.No', 'RM Code', 'Material', 'Warehouse', 'Units', 'Required', 'Issued', 'PACT Stock', 'To Issue', 'PMRs'].forEach(function (h, i) { set(s3, colL(i + 1) + '3', h, { head: 1 }); });
+      T2.list.forEach(function (m, i) {
+        var R = 4 + i;
+        set(s3, 'A' + R, i + 1, { al: 'center' }); set(s3, 'B' + R, m.code, { al: 'center' }); set(s3, 'C' + R, m.name, { al: 'left' }); set(s3, 'D' + R, m.wh, { al: 'center' }); set(s3, 'E' + R, m.uom, { al: 'center' });
+        set(s3, 'F' + R, r3(m.req), { nf: NF, font: { bold: true } }); set(s3, 'G' + R, m.iss == null ? null : r3(m.iss), { nf: NF }); set(s3, 'H' + R, m.stock == null ? null : r3(m.stock), { nf: NF });
+        set(s3, 'I' + R, m.iss == null ? null : fx('F' + R + '-G' + R, m.req - m.iss), { nf: NF }); set(s3, 'J' + R, m.pmrs || null, { al: 'center' });
+      });
+      widths(s4, [6, 11, 38, 16, 8, 15, 15, 10, 16]);
+      set(s4, 'A1', 'Dairy order — production of ' + ddmm, { plain: 1, font: { bold: true, size: 13 } });
+      set(s4, 'A2', 'Dahi, Milk and Paneer Soft. ' + srcTx, { plain: 1, font: { italic: true, size: 9, color: GREY } });
+      ['S.No', 'RM Code', 'Item', 'Warehouse', 'Units', 'Required', 'Order Qty', 'Order Unit', 'PACT Stock'].forEach(function (h, i) { set(s4, colL(i + 1) + '3', h, { head: 1 }); });
+      T2.dairy.forEach(function (m, i) {
+        var R = 4 + i, b = P.big(m.req, m.uom), div = b.u !== m.uom ? Math.round(m.req / b.q) || 1 : 1;
+        set(s4, 'A' + R, i + 1, { al: 'center' }); set(s4, 'B' + R, m.code, { al: 'center' }); set(s4, 'C' + R, m.name, { al: 'left' }); set(s4, 'D' + R, m.wh, { al: 'center' }); set(s4, 'E' + R, m.uom, { al: 'center' });
+        set(s4, 'F' + R, r3(m.req), { nf: NF }); set(s4, 'G' + R, m.req ? fx('F' + R + '/' + div, b.q) : 0, { nf: '#,##0.000', font: { bold: true } }); set(s4, 'H' + R, b.u, { al: 'center' }); set(s4, 'I' + R, m.stock == null ? null : r3(m.stock), { nf: NF });
+      });
+      if (!T2.dairy.length) set(s4, 'A4', 'No Dahi, Milk or Paneer Soft in the material of this date.', { plain: 1, font: { size: 10 } });
+    }
 
     // one sheet per product
     M.products.forEach(function (p) {
@@ -300,7 +369,9 @@
     if (d.synced) {
       var j = await getJson('/api/job-allocation?date=' + date);
       M = P.allocModel(d, j.data || [], state.boms); M.synced = new Date(j.synced_at).toLocaleString();
-    } else M = P.model(d, state.boms, P.wh);
+      if (j.club_synced_at) M.clubSynced = new Date(j.club_synced_at).toLocaleString();
+      M.tot = P.totals(M, j.data, j.club, state.boms);
+    } else { M = P.model(d, state.boms, P.wh); M.tot = P.totals(M, null, null); }
     return P.cache[date] = M;
   };
 
@@ -308,8 +379,8 @@
   P.sync = async function (dates) {
     if (state.running) { alert('PACT is busy in this Chrome (posting or reading). Wait until it has finished.'); return false; }
     var w = null, onMsg = null, ok = false;
-    try { w = window.SukhnaPactPanel.begin('Reading Job Batch Allocation from PACT'); } catch (e) { /* below */ }
-    if (!w) { try { w = window.SukhnaPactLabels.openWindow('Reading Job Batch Allocation from PACT'); } catch (e) { /* below */ } }
+    try { w = window.SukhnaPactPanel.begin('Reading PACT production reports'); } catch (e) { /* below */ }
+    if (!w) { try { w = window.SukhnaPactLabels.openWindow('Reading PACT production reports'); } catch (e) { /* below */ } }
     if (!w) { alert('Chrome blocked the PACT window. Allow pop-ups for this site and try again.'); return false; }
     var head = '', step = function (t) { try { if (w.__isPanel) w.__panelStep(head + t); } catch (e) { /* closed */ } };
     var title0 = document.title, onVis = function () { document.title = document.hidden ? '\u23f8 Open this tab - PACT is waiting' : title0; };
@@ -330,6 +401,12 @@
         if (r.folders && r.folders.length && i === 0) await post({ folders: r.folders });
         if (!r.data) { if (dates.length === 1) alert('PACT has no job folder for ' + dates[i].split('-').reverse().join('-') + '.'); continue; }
         await post({ date: dates[i], data: r.data });
+        // the Club RM Report of the same date: total material with PACT's stock, and the dairy order
+        if (typeof w.sukhnaClub === 'function') {
+          var c = await Promise.race([w.sukhnaClub({ date: dates[i] }), closed]);
+          if (!c || !c.ok) throw new Error('Club RM Report: ' + ((c && c.error) || 'PACT stopped'));
+          if (c.data) await post({ date: dates[i], club: c.data });
+        }
       }
       ok = true;
     } catch (e) { alert('Sync stopped: ' + (e.message || e)); }
@@ -360,6 +437,26 @@
   P.more = function () { P.limit = (P.limit || 30) + 60; P.render(); };
   P.goto = function (v) { if (!v) return; if (!dayOf(v)) { P.days.push({ date: v, jobs: [], seen: {} }); P.days.sort(function (a, b) { return a.date < b.date ? 1 : -1; }); } P.limit = Math.max(P.limit || 30, P.days.findIndex(function (d) { return d.date === v; }) + 1); P.show(v); setTimeout(function () { var e = $('day' + v); if (e) e.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 60); };
   P.toggleP = function (k) { P.openP[k] = !P.openP[k]; P.render(); };
+  P.copyDairy = function (date, btn) {
+    var M = P.cache[date]; if (!M || !M.tot) return;
+    var t = P.dairyText(M), done = function () { if (btn) { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = 'Copy'; }, 1500); } };
+    var old = function () { var a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select(); try { document.execCommand('copy'); done(); } catch (e) { /* no clipboard */ } a.remove(); };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(done, old); else old();
+  };
+  var qtyBig = function (m) { var b = P.big(m.req, m.uom); return (+b.q || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + ' ' + esc(b.u); };
+  var totalsHtml = function (d, M) {
+    var T = M.tot; if (!T || !T.list.length) return '';
+    var kd = d.date + '#dairy', kt = d.date + '#total', od = P.openP[kd] !== false, ot = !!P.openP[kt], club = T.src === 'club';
+    var from = club ? 'PACT Club RM Report' + (M.clubSynced ? ', ' + esc(M.clubSynced) : '') : T.src === 'alloc' ? 'PMR lines; press Sync for PACT stock' : 'plan only, not synced';
+    var h = '<div class="pr-p pr-w"><button class="pr-f" data-k="' + kd + '" onclick="PmrProduction.openP[this.dataset.k]=' + (od ? 'false' : 'true') + ';PmrProduction.render()">' + (od ? '▾' : '▸') + ' 🥛 <b>Dairy order</b></button><span class="muted">' +
+      (T.dairy.length ? T.dairy.map(function (m) { return esc(m.name.replace(/\s*\(.*$/, '')) + ' ' + qtyBig(m); }).join(' · ') : 'no Dahi, Milk or Paneer Soft') + '</span>' + (T.dairy.length ? '<button class="btn" onclick="PmrProduction.copyDairy(\'' + d.date + '\',this)">Copy</button>' : '') + '</div>';
+    if (od && T.dairy.length) h += '<div class="pr-scroll"><table class="pr-t"><thead><tr><th>#</th><th>RM code</th><th class="l">Item</th><th>Required</th><th>Units</th><th>Order</th>' + (club ? '<th>PACT stock</th>' : '') + '</tr></thead><tbody>' +
+      T.dairy.map(function (m, i) { return '<tr><td>' + (i + 1) + '</td><td>' + esc(m.code) + '</td><td class="l">' + esc(m.name) + '</td><td class="n">' + num(m.req) + '</td><td>' + esc(m.uom) + '</td><td class="n b">' + qtyBig(m) + '</td>' + (club ? '<td class="n">' + num(m.stock) + '</td>' : '') + '</tr>'; }).join('') + '</tbody></table></div>';
+    h += '<div class="pr-p pr-w"><button class="pr-f" data-k="' + kt + '" onclick="PmrProduction.toggleP(this.dataset.k)">' + (ot ? '▾' : '▸') + ' 📦 <b>Total material required</b></button><span class="muted">' + T.list.length + ' materials · ' + from + '</span></div>';
+    if (ot) h += '<div class="pr-scroll"><table class="pr-t"><thead><tr><th>#</th><th>RM code</th><th class="l">Material</th><th>Warehouse</th><th>Units</th><th>Required</th>' + (club ? '<th>Issued</th><th>PACT stock</th>' : '') + '<th>PMRs</th></tr></thead><tbody>' +
+      T.list.map(function (m, i) { return '<tr><td>' + (i + 1) + '</td><td>' + esc(m.code) + '</td><td class="l">' + esc(m.name) + '</td><td>' + esc(m.wh) + '</td><td>' + esc(m.uom) + '</td><td class="n b">' + num(m.req) + '</td>' + (club ? '<td class="n">' + num(m.iss) + '</td><td class="n' + (m.stock < m.req - m.iss ? ' off" title="PACT stock is less than what is still to issue' : '') + '">' + num(m.stock) + '</td>' : '') + '<td>' + (m.pmrs || '') + '</td></tr>'; }).join('') + '</tbody></table></div>';
+    return h;
+  };
   var table = function (p) {
     var h = '<div class="pr-scroll"><table class="pr-t"><thead><tr><th rowspan="2">#</th><th rowspan="2">RM code</th><th rowspan="2" class="l">Raw material</th><th rowspan="2">Stage</th><th rowspan="2">Warehouse</th><th rowspan="2">Units</th>' +
       p.batches.map(function (b, i) { return '<th colspan="2">Batch ' + (i + 1) + (b.q !== 1 ? ' (' + b.q + ')' : '') + '</th>'; }).join('') + '<th colspan="2">TOTAL (' + p.total + ')</th></tr><tr>' +
@@ -389,6 +486,7 @@
       else if (on) {
         if (M.src !== 'pact') h += '<div class="pr-p"><span class="err">' + (M.products.length ? 'Plan only: BOM × batches in the job names. ' : '') + 'Press Sync to read PACT\u2019s Job Batch Allocation report for this date.</span></div>';
         else if (!M.products.length) h += '<div class="pr-p muted">PACT has no PMR for this date.</div>';
+        h += totalsHtml(d, M);
         h += M.products.map(function (p) {
           var k = d.date + p.name, o = P.openP[k];
           return '<div class="pr-p"><button class="pr-f" data-k="' + esc(k) + '" onclick="PmrProduction.toggleP(this.dataset.k)">' + (o ? '▾' : '▸') + ' ' + esc(p.name) + '</button><span class="muted">' + p.total + (p.pack ? ' carton' : ' batch') + (p.fg ? ' · ' + num(p.fg.qty * p.total) + ' ' + esc(p.fg.uom) : '') +

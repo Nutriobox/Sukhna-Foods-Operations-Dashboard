@@ -36,6 +36,7 @@
   .pr-h{display:flex;align-items:center;gap:10px;padding:10px 12px}.pr-h .btn{padding:7px 12px;font-size:13px;white-space:nowrap}
   .pr-f{flex:1;min-width:0;text-align:left;background:none;border:0;cursor:pointer;font:inherit;color:inherit;padding:4px 0}
   .pr-p{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:7px 12px;font-size:14px}.pr-p .muted{font-size:12.5px;text-align:right}
+  .pr-w{background:#f0f7ff;flex-wrap:wrap}.pr-w .pr-f{flex:1 0 auto}.pr-w .muted{flex:1 1 200px}.pr-w .btn{padding:5px 10px;font-size:12.5px}
   .pr-scroll{overflow-x:auto;border-top:1px solid var(--line)}
   .pr-t{border-collapse:collapse;font-size:12px;min-width:100%}.pr-t th{background:#2f5597;color:#fff;padding:5px 7px;border:1px solid #c9d2e3;white-space:nowrap}
   .pr-t td{padding:4px 7px;border:1px solid var(--line);text-align:center;white-space:nowrap}.pr-t .l{text-align:left}.pr-t .n{text-align:right;font-variant-numeric:tabular-nums}.pr-t .b{font-weight:700}.pr-t .o td{background:#fff2cc}.pr-t td.off{background:#fce4d6}
@@ -144,7 +145,7 @@
     <!-- SUBMITTED -->
     <section id="prod" style="display:none">
       <div class="syncrow"><span id="prodInfo"></span><input type="date" aria-label="Go to date" title="Go to date" onchange="PmrProduction.goto(this.value)" style="padding:6px 8px;border:1px solid var(--line);border-radius:8px;font:inherit"><button class="btn" onclick="PmrProduction.syncRecent()">⟳ Sync last 7 dates</button><button class="btn" onclick="PmrProduction.load()">↻ Refresh</button></div>
-      <p class="muted" style="margin:4px 0 12px">One folder per production date. <b>Sync</b> reads PACT’s Job Batch Allocation report for that date in this Chrome. <b>Excel</b> makes the RM Job Allocation file with one sheet per product. Orange = the PMR quantity is not BOM × batch.</p>
+      <p class="muted" style="margin:4px 0 12px">One folder per production date. <b>Sync</b> reads PACT’s Job Batch Allocation report and Club RM Report for that date in this Chrome. Each date shows the <b>dairy order</b> (Dahi, Milk, Paneer Soft) and the <b>total material required</b>. <b>Excel</b> makes the RM Job Allocation file with one sheet per product. Orange = the PMR quantity is not BOM × batch.</p>
       <div id="prodList"></div>
     </section>
 
