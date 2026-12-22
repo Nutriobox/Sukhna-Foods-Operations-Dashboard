@@ -1460,6 +1460,18 @@ class FillRules(unittest.TestCase):
         with self.assertRaises(S.Stop):
             S.sp_used_up({"Qty": 81.0, "Recieved": 72.0, "Balance": 80000.0})
 
+    def test_lot_row_ok(self):   # 22 Dec: the lot window's row 1 after the lot is chosen from its list
+        row = "1 F1B038/21122601. 21/12/2026 20/12/2027"
+        self.assertTrue(S.lot_row_ok(row, "F1B038/21122601", "21/12/2026", "20/12/2027"))
+        self.assertTrue(S.lot_row_ok("I FIB038/21122601. 21/12/2026 20/12/2027", "F1B038/21122601", "21/12/2026", "20/12/2027"))
+        self.assertFalse(S.lot_row_ok("1 F1B038/20112601. 20/11/2026 19/11/2027", "F1B038/21122601", "21/12/2026", "20/12/2027"))
+        self.assertFalse(S.lot_row_ok("1 F1B038/14102601. 14/10/2026 13/10/2027", "F1B038/21122601", "21/12/2026", "20/12/2027"))
+        self.assertFalse(S.lot_row_ok(row, "F1B038/21122601", "22/12/2026", "21/12/2027"))   # dates not by the FG rules
+        self.assertFalse(S.lot_row_ok("1", "F1B038/21122601", "21/12/2026", "20/12/2027"))
+        self.assertEqual(S.qty_text(34560.0), "34560")
+        self.assertEqual(S.qty_text(1000000.0), "1000000")
+        self.assertEqual(S.qty_text(7680.5), "7680.5")
+
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]
         self.assertEqual(S.warehouse_hit(lines)["text"], "Ante cold room warehouse")
