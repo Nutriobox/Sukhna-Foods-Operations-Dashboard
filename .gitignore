@@ -52,3 +52,6 @@ pact-worker/ARM_WIP
 pact-worker/run-output/
 pact-worker/ARM_FG
 pact-worker/si-robot-settings.json
+
+# Imported purchase history (supplier prices): never commit
+/data/
