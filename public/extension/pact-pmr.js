@@ -697,7 +697,8 @@
   };
   // Opens a BI report whose filter is the Jobs tree, ticks every folder of the date and runs it.
   // -> { reply:{cols,rows}|null (null = no folder with jobs for the date), list:[{name,date,code}], used:[folder names] }
-  var folderReport = async function (RPT, search, date, ncols, pickOrder) {
+  // BI > List of Reports > the report: leaves its filter page open (the one with OK)
+  var openReport = async function (RPT, search) {
     await closeForms(); await closeTab(RPT);
     step('Opening ' + RPT);
     if (tabTitle('List of Reports')) { tabTitle('List of Reports').click(); await sleep(300); }
@@ -711,6 +712,9 @@
     var row = await until(function () { return gridRows().find(function (r) { return norm(cellText(r, 0)) === norm(RPT); }); }, 15000, RPT + ' in the list');
     dbl(row.querySelector('.slick-cell'));
     await until(function () { return tabTitle(RPT) && byText('button', /^OK$/i); }, 25000, 'the report filter');
+  };
+  var folderReport = async function (RPT, search, date, ncols, pickOrder) {
+    await openReport(RPT, search);
     var isTree = function () { return gridRows().some(function (r) { return cellText(r, 0) === 'Production Order'; }); };
     if (pickOrder) {   // Club RM opens on the Product list: "Select Cost Center" > Production Order shows the Jobs tree
       await sleep(600);
@@ -796,6 +800,40 @@
       if (out.length > 1 && good < (out.length - 1) * 0.9) fail('the Club RM Report columns have changed in PACT: ' + JSON.stringify(out[1]).slice(0, 160));
       return { ok: true, data: out, used: r.used, ms: Date.now() - t0 };
     } catch (e) {
+      return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
+    }
+  };
+  // ---------- Outlet Material Request Summary (read only): the last outlet dispatch voucher ----------
+  // Owner 2026-12-22: the Outlet Dispatch tool takes its start voucher number from this report when the working starts.
+  // { prefix:"AF/26-27/" } -> { ok, last:5413, doc:"OMR-AF/26-27/5413", date:"2026-12-22", vouchers:n }   last 0 = none
+  // The report has no date filter: PACT answers with every voucher line of the year (about 36 MB, 15 s).
+  window.sukhnaLastOmr = async function (p) {
+    var t0 = Date.now(), OMR = 'Outlet Material Request Summary';
+    try {
+      var prefix = norm((p && p.prefix) || ''); if (!prefix) fail('voucher prefix missing');
+      await openReport(OMR, OMR);
+      await sleep(800);
+      step('Reading the outlet vouchers from PACT');
+      rptReply[7] = null;
+      byText('button', /^OK$/i).click();
+      await until(function () { return rptReply[7] || (headerBtn(/^Regenerate$/) && qa('*').some(function (e) { return e.children.length === 0 && /Displaying\s+0\s+Rows/i.test(e.textContent || ''); })); }, 180000, 'PACT to run the report');
+      var r = rptReply[7]; rptReply[7] = null;
+      await closeTab(OMR);
+      if (!r) return { ok: true, last: 0, doc: '', date: '', vouchers: 0, ms: Date.now() - t0 };
+      // columns: doc no, doc type, prefix, number, date, location, issue type
+      var c = r.cols, last = 0, doc = '', date = '', seen = {}, n = 0;
+      r.rows.forEach(function (o) {
+        var no = +o[c[3]];
+        if (norm(o[c[2]]) !== prefix || !(no > 0)) return;
+        if (!seen[no]) { seen[no] = 1; n++; }
+        if (no > last) { last = no; doc = String(o[c[0]] || ''); date = String(o[c[4]] || '').slice(0, 10); }
+      });
+      // the columns carry coded names: make sure they are still in the order this was written for
+      if (last && norm(doc).slice(-(prefix + last).length) !== prefix + last) fail('the report columns have changed in PACT: ' + doc);
+      if (!last && r.rows.length && !r.rows.some(function (o) { return /\/$/.test(String(o[c[2]] || '').trim()) && +o[c[3]] > 0; })) fail('the report columns have changed in PACT');
+      return { ok: true, last: last, doc: doc, date: date, vouchers: n, ms: Date.now() - t0 };
+    } catch (e) {
+      rptReply[7] = null;
       return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
     }
   };
