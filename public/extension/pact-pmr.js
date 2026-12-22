@@ -579,4 +579,97 @@
       return { ok: false, error: String((e && e.message) || e), unsure: sent, ms: Date.now() - t0 };
     }
   };
+
+  // ---------- Job Batch Allocation - Report (read only) ----------
+  // BI > List of Reports > "Job Batch Allocation - Report": its first page is the Jobs tree; a double-click on a date
+  // folder puts it in the PRODUCTION ORDER filter, OK runs the report. PACT answers with one row per PMR line.
+  var RPT = 'Job Batch Allocation - Report';
+  var MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  var isoOf = function (t) {   // "21/Dec/2026"
+    var m = /^(\d{1,2})[\/-]([A-Za-z]{3}|\d{1,2})[\/-](\d{4})/.exec(String(t || '').trim()); if (!m) return '';
+    var mo = MON[m[2].toLowerCase()] || +m[2]; return m[3] + '-' + ('0' + mo).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  };
+  var rptReply = null;
+  (function () {
+    var P = XMLHttpRequest.prototype, open = P.open;
+    P.open = function (m, u) {
+      if (/ReportDataSet/i.test(String(u))) this.addEventListener('load', function () {
+        try {
+          var j = JSON.parse(this.responseText), t = (j.Tables || [])[0], c = (j.Columns || [])[0];
+          if (Array.isArray(c) && c.length === 14 && Array.isArray(t)) rptReply = { cols: c, rows: t };
+        } catch (e) { /* another report */ }
+      });
+      return open.apply(this, arguments);
+    };
+  })();
+  var dbl = function (el) {
+    realClick(el); realClick(el);
+    var b = el.getBoundingClientRect();
+    el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, view: window, detail: 2, clientX: b.x + Math.min(20, b.width / 2), clientY: b.y + b.height / 2 }));
+  };
+  // { date:"2026-12-21" } -> { ok, data:[[header],[rows]], folders:[{name,date,code}], used:[folder names] }
+  window.sukhnaAllocation = async function (p) {
+    var t0 = Date.now();
+    try {
+      if (!p || !/^\d{4}-\d\d-\d\d$/.test(p.date || '')) fail('date missing');
+      await closeForms(); await closeTab(RPT);
+      step('Opening ' + RPT);
+      if (tabTitle('List of Reports')) { tabTitle('List of Reports').click(); await sleep(300); }
+      else {
+        var ln = await until(function () { return Array.prototype.find.call(document.querySelectorAll('a.link, a'), function (e) { return (e.textContent || '').trim() === 'List of Reports' && !/nav-link/.test(e.className); }); }, 15000, 'List of Reports in the BI menu');
+        ln.click(); await until(function () { return tabTitle('List of Reports'); }, 15000, 'List of Reports to open');
+      }
+      var box = await until(function () { return qa('input').find(function (e) { return /Search\.\.\./.test(e.placeholder || ''); }); }, 15000, 'the report search box');
+      await until(function () { return gridRows().length > 0; }, 15000, 'the report list');
+      box.focus(); setVal(box, 'Job Batch Allocation'); key(box, 'Enter'); if (!pressFunnel(box)) fail('the report search funnel was not found');
+      var row = await until(function () { return gridRows().find(function (r) { return norm(cellText(r, 0)) === norm(RPT); }); }, 15000, RPT + ' in the list');
+      dbl(row.querySelector('.slick-cell'));
+      await until(function () { return tabTitle(RPT) && byText('button', /^OK$/i) && gridRows().some(function (r) { return cellText(r, 0) === 'Production Order'; }); }, 25000, 'the report filter');
+      await sleep(500);
+      step('Finding the folders of ' + p.date.split('-').reverse().join('-'));
+      var vp = qa('.slick-viewport').filter(function (e) { return !e.closest('modal-container') && e.scrollHeight > e.clientHeight; })[0], folders = {}, used = [];
+      for (var y = 0; ; y += 250) {
+        if (vp) { vp.scrollTop = y; await sleep(90); }
+        gridRows().forEach(function (r) {
+          var code = cellText(r, 0), nm = cellText(r, 1), d = isoOf(cellText(r, 2));
+          if (d && nm && !/^[A-Z]\d{4,}$/.test(code) && !folders[code]) folders[code] = { name: nm, date: d, code: code, y: y };   // A004.. / V2.. = a single job, not a folder
+        });
+        if (!vp || vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2 || y > 30000) break;
+      }
+      // a double-click ticks every job of the folder: PACT shows "CLEAR SELECTION (37)"
+      var ticked = function () { var m = 0; qa('*').forEach(function (e) { if (e.children.length <= 1) { var x = /CLEAR SELECTION\s*\((\d+)\)/i.exec(e.textContent || ''); if (x) m = Math.max(m, +x[1]); } }); return m; };
+      var hit = Object.keys(folders).map(function (k) { return folders[k]; }).filter(function (f) { return f.date === p.date; });
+      for (var f of hit) {
+        var find = function () { return gridRows().find(function (r) { return cellText(r, 0) === f.code; }); }, fr = null;
+        for (var t = Math.max(0, f.y - 250); !fr && t < f.y + 6000; t += 250) { if (vp) { vp.scrollTop = t; await sleep(120); } fr = find(); }
+        if (!fr) fail('folder ' + f.name + ' was not found again');
+        var n0 = ticked();
+        dbl(fr.querySelector('.slick-cell.l1') || fr.querySelector('.slick-cell'));
+        var n1 = await until(function () { var n = ticked(); return n > n0 ? n : 0; }, 8000, 'x').catch(function () { return 0; });
+        if (n1) { await sleep(400); used.push(f.name); }   // 0 = an empty folder
+      }
+      var list = Object.keys(folders).map(function (k) { var o = folders[k]; return { name: o.name, date: o.date, code: o.code }; });
+      if (!used.length) { await closeTab(RPT); return { ok: true, data: null, folders: list, used: used, ms: Date.now() - t0 }; }
+      step('Running the report for ' + used.join(' + '));
+      rptReply = null;
+      byText('button', /^OK$/i).click();
+      await until(function () { return rptReply || (headerBtn(/^Regenerate$/) && qa('*').some(function (e) { return e.children.length === 0 && /Displaying\s+0\s+Rows/i.test(e.textContent || ''); })); }, 120000, 'PACT to run the report');
+      var out = [['PMR No', 'Doc Date', 'Job', 'Batch', 'BOM', 'Stage', 'Warehouse', 'Line', 'Product Code', 'Product Name', 'Units', 'Wastage', 'Qty']];
+      if (rptReply) {
+        var c = rptReply.cols;
+        rptReply.rows.forEach(function (o) {
+          var v = c.map(function (k) { return o[k]; }); v.splice(1, 1);   // 2nd column = document version
+          if (v[2] == null || v[2] === '') return;
+          out.push([String(v[0] || ''), String(v[1] || '').slice(0, 10), String(v[2]), String(v[3] || ''), String(v[4] || ''), String(v[5] || ''), String(v[6] || ''), +v[7] || 0, String(v[8] || ''), String(v[9] || ''), String(v[10] || ''), parseFloat(v[11]) || 0, +v[12] || 0]);
+        });
+        // the columns carry coded names: make sure they are still in the order this was written for
+        var bad = out.slice(1).find(function (w) { return !/^PMR/i.test(w[0]) || !/^batch/i.test(w[3]) || !/^stage/i.test(w[5]) || !w[8]; });
+        if (bad) fail('the report columns have changed in PACT: ' + JSON.stringify(bad).slice(0, 160));
+      }
+      await closeTab(RPT);
+      return { ok: true, data: out, folders: list, used: used, ms: Date.now() - t0 };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
+    }
+  };
 })();
