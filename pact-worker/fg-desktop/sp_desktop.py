@@ -2609,6 +2609,7 @@ def consume_first(w, FD, D, row, out_dir, log, tick, really):
         tick("consumption: job picked")
         rows = pmc_link_info(w, dlg, FD, D, cartons, out_dir, log, row.get("job_name"))
         tick("consumption: Link Info done")
+        FD.set_narration(w, ref, out_dir, log)   # "Entered by AI - <challan>", as on the carton voucher
         R = w.rectangle()
         why = pmc_header_warehouse(FD, D, R, out_dir, log, "1c5")
         if why:
