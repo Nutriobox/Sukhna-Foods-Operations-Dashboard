@@ -2409,7 +2409,7 @@ def pmc_link_rows(words, code_re=None):
                 if abs(wd["y"] + wd["h"] / 2.0 - cy) <= 8 and wd["x"] > c["x"] + c["w"] and cell_num(wd["text"]) is not None]
         vals = dict(zip(PMC_LINK_COLS, nums[-7:])) if len(nums) >= 7 else {}
         rows.append({"code": c["text"].strip(), "qty": vals.get("Qty"), "issued": vals.get("Issued"),
-                     "yield": vals.get("Yield"), "_y": c["y"]})
+                     "yield": vals.get("Yield"), "_y": c["y"], "_x": c["x"]})
     return rows
 
 
@@ -2531,7 +2531,7 @@ def pmc_link_info(w, dlg, FD, D, cartons, out_dir, log, job_name=""):
     """The consumption form's Link Info for the carton job: Remaining Qty = cartons, checked, Select All, Add Rows, Ok."""
     R = dlg.rectangle()
     words = [wd for l in D.ocr_rect(R) for wd in l["words"]]
-    D.shot(os.path.join(out_dir, "c2-link-info.jpg"), R)
+    D.shot(os.path.join(out_dir, "1c2-link-info.jpg"), R)
     rem = [wd for wd in words if re.fullmatch(r"Remaining", wd["text"].strip(), re.I)]
     if len(rem) != 1:
         raise Stop("consumption Link Info: 'Remaining Qty' not read once")
@@ -2544,7 +2544,7 @@ def pmc_link_info(w, dlg, FD, D, cartons, out_dir, log, job_name=""):
     rem_after = link_box_num(FD, D, r, log)
     words = [wd for l in D.ocr_rect(R) for wd in l["words"]]
     rows = pmc_link_rows(words, FD.PACK_CODE_RE)
-    D.shot(os.path.join(out_dir, "c3-link-info-cartons.jpg"), R)
+    D.shot(os.path.join(out_dir, "1c3-link-info-cartons.jpg"), R)
     for x in rows:
         cy = x["_y"] + 5
         log("consumption Link Info row %s reads: %s" % (x["code"], " | ".join(
@@ -2556,12 +2556,13 @@ def pmc_link_info(w, dlg, FD, D, cartons, out_dir, log, job_name=""):
     why = pmc_link_check(rem_before, rem_after, cartons)
     if why:
         raise Stop("consumption voucher not started: %s (nothing saved)" % why)
-    sel = [wd for wd in words if re.fullmatch(r"Select", wd["text"].strip(), re.I)
-           and any(re.fullmatch(r"All", x["text"].strip(), re.I) and 0 < x["x"] - wd["x"] < 70 and abs(x["y"] - wd["y"]) < 6 for x in words)]
-    sel = [wd for wd in sel if wd["y"] < rows[0]["_y"]]
-    if len(sel) != 1:
-        raise Stop("consumption Link Info: 'Select All' not read once (%d)" % len(sel))
-    D.click(sel[0]["x"] - 9, sel[0]["y"] + sel[0]["h"] / 2); FD.nap(1.0)
+    # 22 Dec no-save run: a click on "Select All" ticked nothing; the FG robot ticks the row's own box ("√" column,
+    # about 17 px left of the row's product code), so every row is ticked that way.
+    for x in rows:
+        cw = [wd for wd in words if wd["text"].strip() == x["code"] and abs(wd["y"] - x["_y"]) < 4]
+        cx = (cw[0]["x"] if cw else x.get("_x", 0)) - 17
+        D.click(cx, x["_y"] + (cw[0]["h"] / 2 if cw else 6)); FD.nap(0.6)
+    D.shot(os.path.join(out_dir, "1c3b-link-info-ticked.jpg"), R)
     add = [wd for wd in words if re.fullmatch(r"Add", wd["text"].strip(), re.I)]
     if len(add) != 1:
         raise Stop("consumption Link Info: 'Add Rows' not read once (%d)" % len(add))
@@ -2569,9 +2570,9 @@ def pmc_link_info(w, dlg, FD, D, cartons, out_dir, log, job_name=""):
     low_top = max(x["_y"] for x in rows) + 20
     low = [wd for l in D.ocr(R.left, int(low_top), R.right, R.bottom - 50) for wd in l["words"]]
     got = sum(1 for wd in low if FD.PACK_CODE_RE.fullmatch(wd["text"].strip()))
-    D.shot(os.path.join(out_dir, "c4-link-info-rows-added.jpg"), R)
+    D.shot(os.path.join(out_dir, "1c4-link-info-rows-added.jpg"), R)
     if got < len(rows):
-        raise Stop("consumption Link Info: %d of %d rows in the lower grid after Select All + Add Rows (nothing saved)" % (got, len(rows)))
+        raise Stop("consumption Link Info: %d of %d rows in the lower grid after ticking + Add Rows (nothing saved)" % (got, len(rows)))
     ok = next((wd for l in D.ocr(R.left, R.bottom - 80, R.right, R.bottom) for wd in l["words"]
                if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
     if not ok:
@@ -2600,7 +2601,7 @@ def consume_first(w, FD, D, row, out_dir, log, tick, really):
     posted = False
     try:
         form_el = open_flow_form(w, FD, D, PMC_FORM["title"], log)
-        D.shot(os.path.join(out_dir, "c1-consumption-draft.jpg"), w.rectangle())
+        D.shot(os.path.join(out_dir, "1c1-consumption-draft.jpg"), w.rectangle())
         tick("consumption form open")
         code = FD.job_code(row["job_name"])
         dlg = FD.open_pending_search(w, form_el, log)
@@ -2609,7 +2610,7 @@ def consume_first(w, FD, D, row, out_dir, log, tick, really):
         rows = pmc_link_info(w, dlg, FD, D, cartons, out_dir, log, row.get("job_name"))
         tick("consumption: Link Info done")
         R = w.rectangle()
-        why = pmc_header_warehouse(FD, D, R, out_dir, log, "c5")
+        why = pmc_header_warehouse(FD, D, R, out_dir, log, "1c5")
         if why:
             raise Stop("consumption voucher not posted: %s (nothing saved)" % why)
         FD.set_batch_allocation(w, row.get("batch") or 1, out_dir, log)
@@ -2617,7 +2618,7 @@ def consume_first(w, FD, D, row, out_dir, log, tick, really):
         lines = D.ocr_rect(R)
         text = " | ".join(l["text"] for l in lines)
         got, why = pmc_form_rows(grid_lines(form_el, w, FD, D, log, most=12), [x["code"] for x in rows])
-        D.shot(os.path.join(out_dir, "c6-consumption-filled.jpg"), R)
+        D.shot(os.path.join(out_dir, "1c6-consumption-filled.jpg"), R)
         log("consumption form filled (code, Qty, VarQty): %s; %s" % (got, text[:300]))
         why = why or pmc_form_ready(text, [(c, v) for c, q, v in got], len(rows))
         if why:
@@ -2641,14 +2642,14 @@ def consume_first(w, FD, D, row, out_dir, log, tick, really):
                 continue
             if ds:
                 t = " | ".join(l["text"] for l in D.ocr_rect(ds[-1].rectangle()))
-                D.shot(os.path.join(out_dir, "c7-after-post-message.jpg"), ds[-1].rectangle())
+                D.shot(os.path.join(out_dir, "1c7-after-post-message.jpg"), ds[-1].rectangle())
                 doc = FD.saved_doc(t)
                 if not doc:
                     raise Stop("POSTED? check PACT: the consumption voucher's Post showed %s; carton voucher not started" % t[:300])
                 break
             band = " | ".join(l["text"] for l in D.ocr(R.left, R.top, R.right, R.top + int((R.bottom - R.top) * 0.4)))
             doc = FD.saved_doc(band)
-        D.shot(os.path.join(out_dir, "c7-after-post.jpg"), R)
+        D.shot(os.path.join(out_dir, "1c7-after-post.jpg"), R)
         if not doc:
             raise Stop("POSTED? check PACT: no consumption voucher number read after Post; carton voucher not started")
         note_consumed(ref, doc)
