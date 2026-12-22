@@ -32,6 +32,13 @@
   .muted{color:var(--mut)}.err{color:var(--danger);margin-top:8px}
   .btn{cursor:pointer;border-radius:10px;border:1px solid var(--line);padding:10px 16px;font-weight:700;background:#fff;font-size:14px}
   .btn.prim{background:var(--brand);border-color:var(--brand);color:#fff}
+  .pr-day{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:10px;overflow:hidden}
+  .pr-h{display:flex;align-items:center;gap:10px;padding:10px 12px}.pr-h .btn{padding:7px 12px;font-size:13px;white-space:nowrap}
+  .pr-f{flex:1;min-width:0;text-align:left;background:none;border:0;cursor:pointer;font:inherit;color:inherit;padding:4px 0}
+  .pr-p{display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);padding:7px 12px;font-size:14px}.pr-p .muted{font-size:12.5px;text-align:right}
+  .pr-scroll{overflow-x:auto;border-top:1px solid var(--line)}
+  .pr-t{border-collapse:collapse;font-size:12px;min-width:100%}.pr-t th{background:#2f5597;color:#fff;padding:5px 7px;border:1px solid #c9d2e3;white-space:nowrap}
+  .pr-t td{padding:4px 7px;border:1px solid var(--line);text-align:center;white-space:nowrap}.pr-t .l{text-align:left}.pr-t .n{text-align:right;font-variant-numeric:tabular-nums}.pr-t .b{font-weight:700}.pr-t .o td{background:#fff2cc}.pr-t td.off{background:#fce4d6}
   .btn.prim:disabled{opacity:.5;cursor:default}
   .addbtn{width:100%;margin-top:14px;border:1.5px dashed var(--brand);border-radius:10px;padding:13px;background:none;color:var(--brand);font-weight:700;font-size:15px;cursor:pointer}
   .addbtn:disabled{opacity:.5;cursor:default}
@@ -54,7 +61,7 @@
   .rm{background:none;border:none;color:var(--danger);font-weight:800;cursor:pointer;font-size:15px}
   .summary{margin-top:12px;font-weight:600}
   .syncrow{display:flex;align-items:center;gap:10px;margin-top:10px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px}
-  .syncrow span{flex:1}.syncrow .btn{padding:7px 12px;font-size:13px}
+  .syncrow{flex-wrap:wrap}.syncrow span{flex:1}.syncrow .btn{padding:7px 12px;font-size:13px}
   .bar{display:flex;gap:10px;margin-top:14px;justify-content:flex-end}
   .banner{border:1px solid var(--ok);background:#0b7a3b12;border-radius:12px;padding:14px;margin-top:14px}
   .banner b{font-size:16px}
@@ -113,6 +120,7 @@
     <div class="tabs">
       <button class="tab on" id="tabPlan" onclick="showTab('plan')">Plan</button>
       <button class="tab" id="tabSub" onclick="showTab('sub')">Submitted</button>
+      <button class="tab" id="tabProd" onclick="showTab('prod')">Production</button>
     </div>
 
     <!-- PLAN -->
@@ -134,6 +142,12 @@
     </section>
 
     <!-- SUBMITTED -->
+    <section id="prod" style="display:none">
+      <div class="syncrow"><span id="prodInfo"></span><input type="date" aria-label="Go to date" title="Go to date" onchange="PmrProduction.goto(this.value)" style="padding:6px 8px;border:1px solid var(--line);border-radius:8px;font:inherit"><button class="btn" onclick="PmrProduction.syncRecent()">⟳ Sync last 7 dates</button><button class="btn" onclick="PmrProduction.load()">↻ Refresh</button></div>
+      <p class="muted" style="margin:4px 0 12px">One folder per production date. <b>Sync</b> reads PACT’s Job Batch Allocation report for that date in this Chrome. <b>Excel</b> makes the RM Job Allocation file with one sheet per product. Orange = the PMR quantity is not BOM × batch.</p>
+      <div id="prodList"></div>
+    </section>
+
     <section id="sub" style="display:none">
       <div style="display:flex;align-items:center;margin-bottom:10px;gap:10px">
         <span class="muted" id="subInfo"></span>
@@ -216,11 +230,11 @@ function transformBomIdeal(rows) {
     const stage = clean(get(r, col.stage));
     const unit = clean(get(r, col.unit));
     if (section === 'INPUT') {
-      const line = { materialCode: clean(get(r, col.code)), materialName: clean(get(r, col.name)), qtyPerBatch: num(get(r, col.issue)) || num(get(r, col.usage)), uom: unit };
+      const line = { materialCode: clean(get(r, col.code)), materialName: clean(get(r, col.name)), qtyPerBatch: num(get(r, col.issue)) || num(get(r, col.usage)), usedPerBatch: num(get(r, col.usage)) || num(get(r, col.issue)), uom: unit };
       (/2/.test(stage) ? cur.stage2 : cur.stage1).push(line);
     } else {
       cur._out.push(clean(get(r, col.code)));
-      if (clean(get(r, col.code))) cur.outputs.push({ stage: /2/.test(stage) ? 2 : 1, code: clean(get(r, col.code)), name: clean(get(r, col.name)), uom: unit });
+      if (clean(get(r, col.code))) cur.outputs.push({ stage: /2/.test(stage) ? 2 : 1, code: clean(get(r, col.code)), name: clean(get(r, col.name)), uom: unit, qty: num(get(r, col.op)) || 0 });
       const op = num(get(r, col.op));
       if (op && !cur.batchSize) { cur.batchSize = op; cur.batchUom = unit; cur.uom = unit; cur.sizeType = unit; }
       if (op) { const out = { qty: op, uom: unit }; if (/2/.test(stage)) cur.stage2Out = out; else cur.stage1Out = out; }
@@ -363,6 +377,8 @@ function signOut() { lsSet(OP_KEY, ''); state.operator = ''; $('main').style.dis
 function showTab(t) {
   $('plan').style.display = t === 'plan' ? '' : 'none';
   $('sub').style.display = t === 'sub' ? '' : 'none';
+  $('prod').style.display = t === 'prod' ? '' : 'none'; $('tabProd').classList.toggle('on', t === 'prod');
+  if (t === 'prod' && !PmrProduction.days) PmrProduction.load();
   $('tabPlan').classList.toggle('on', t === 'plan'); $('tabSub').classList.toggle('on', t === 'sub');
   if (t === 'sub') loadSubmitted();
 }
@@ -622,6 +638,9 @@ async function postInChrome(id, w0, resume) {
   state.running = id; renderSubmitted();
   const step = (t) => { try { if (w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } state.runStep = t; const el = document.getElementById('run' + id); if (el) el.textContent = t; };
   let onMsg = null, ok = false, t0 = Date.now();
+  // PACT only runs at full speed while this tab is in front: say so in the tab title
+  const title0 = document.title, onVis = () => { document.title = document.hidden ? '⏸ Open this tab - PACT is waiting' : title0; };
+  document.addEventListener('visibilitychange', onVis);
   try {
     const row = (await progress(id, { op: 'claim', by: state.operator || 'web', resume: !!resume })).row;
     loadSubmitted();
@@ -678,6 +697,7 @@ async function postInChrome(id, w0, resume) {
     try { await progress(id, { op: 'error', note: 'Stopped: ' + msg + ' — press Post in Chrome to continue from here.' }); } catch (e2) { /* claim failed */ }
     alert('PMR posting stopped: ' + msg);
   } finally {
+    document.removeEventListener('visibilitychange', onVis); document.title = title0;
     if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
     try { if (w.__isPanel) w.__keep(ok); } catch (e) { /* closed */ }
     try { w.close(); } catch (e) { /* closed */ }
@@ -705,5 +725,6 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePicke
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.operator && !state.syncing) fetchBomFeed().then((j) => { applyFeed(j); renderPlan(); }).catch(() => {}); });
 boot();
 </script>
+<script src="/pmr/production.js"></script>
 </body>
 </html>

@@ -1,0 +1,419 @@
+/* PMR page > Production tab (owner 2026-12-22): one folder per production date, every product of that day's PACT jobs
+ * with its batch-wise RM job allocation, and an Excel in the owner's own format ("RM Job Allocation"):
+ *   Production Schedule | Consolidated RM | one sheet per product (Issue Qty / Used Qty for every batch, TOTAL, OUTPUT).
+ * Jobs: /api/wip-jobs (PACT jobs by production date) + jobs this page made. Quantities: Stage Wise BOM x batch size;
+ * Issue = Raw Qty (with wastage), Used = Usage Qty. Warehouse: the one PACT uses in the Process Flow report. */
+(function () {
+  var P = window.PmrProduction = { days: null, wh: {}, open: '', openP: {}, loading: false, err: '' };
+
+  // ---------- job name -> product + batches ----------
+  var nz = function (s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, ''); };
+  var DATE = /\d{1,2}\s*[-`.\/]+\s*\d{1,2}\s*[-`.\/]+\s*\d{2,4}/g;
+  var CTN = '(?:car+t[a-z]*n|ctn)s?';
+  P.isTest = function (n) { return /^\s*(?:created by ai\s*-\s*)+(test|dry)\b/i.test(n || ''); };
+  // "2-BATCH" / "Batch - 2" / "0.6 Batch" / "76-carton secondary" / "33 Secondary Carton"; dates are taken out first
+  P.sizeOf = function (name, rows) {
+    var s = String(name || '').replace(DATE, ' | '), m;
+    if ((m = new RegExp('(\\d+(?:\\.\\d+)?)\\s*-?\\s*(?:secondary\\s*)?' + CTN + '(?![a-z])', 'i').exec(s.replace(/\([^)]*\)?/g, ' '))) && /second/i.test(s)) return { n: +m[1], pack: true, sure: true };
+    if ((m = /(\d+(?:\.\d+)?)\s*-?\s*batch/i.exec(s)) || (m = /batch(?:es)?\s*-?\s*(\d+(?:\.\d+)?)/i.exec(s))) return { n: +m[1], pack: false, sure: true };
+    return { n: rows || 1, pack: /second/i.test(s), sure: false };
+  };
+  P.productOf = function (name) {
+    var s = String(name || '').replace(/^\s*(?:created by ai\s*-\s*)+/i, '');
+    var cut = s.search(new RegExp('\\s*(?:\\(\\s*final\\s*-\\s*)?\\d{1,2}\\s*[-`.\\/]+\\s*\\d{1,2}\\s*[-`.\\/]+\\s*\\d{2,4}|\\s+\\d+(?:\\.\\d+)?\\s*-?\\s*(?:batch|' + CTN + '|secondary)|\\s*-?\\s*\\bbatch\\b', 'i'));
+    return (cut > 0 ? s.slice(0, cut) : s).replace(/[\s\-.]+$/, '').trim();
+  };
+  P.model = function (day, boms, wh) {
+    var byCode = {}, byName = {};
+    boms.forEach(function (b) { byCode[b.bomCode] = b; var k = nz(b.name); if (!byName[k] || /^BOM_O/i.test(byName[k].bomCode)) byName[k] = b; });   // BOM_O.. = outlet BOM of the same name
+    var out = [], idx = {}, missing = [];
+    day.jobs.forEach(function (j) {
+      if (P.isTest(j.name)) return;
+      var nm = P.productOf(j.name), bom = byName[nz(nm)] || byCode[j.bom || ''], sz = P.sizeOf(j.name, j.rows);
+      if (!bom) { missing.push({ name: j.name, code: j.code }); return; }
+      var p = idx[bom.bomCode];
+      if (!p) { p = idx[bom.bomCode] = { bom: bom, name: bom.name, jobs: [], batches: [], pack: sz.pack || !!bom.isPackBom, unsure: false }; out.push(p); }
+      p.jobs.push(j); if (!sz.sure) p.unsure = true;
+      (p.pack ? [sz.n] : batchSizes(sz.n)).forEach(function (q) { p.batches.push({ q: q, job: j }); });
+    });
+    out.forEach(function (p) {
+      p.total = +p.batches.reduce(function (n, x) { return n + x.q; }, 0).toFixed(3);
+      p.lines = bomLines(p.bom, wh).map(function (l) { l.iss = p.batches.map(function (b) { return l.issue * b.q; }); l.usd = p.batches.map(function (b) { return l.used * b.q; }); return l; });
+    });
+    return finish({ date: day.date, products: out, missing: missing, src: 'bom' });
+  };
+  // materials of one batch: Stage-2 WIP transfer left out (not a store issue)
+  var wipCodes = function (b) { var w = {}; (b.outputs || []).forEach(function (o) { if (o.stage === 1 && b.stage2.length) w[o.code] = 1; }); return w; };
+  var bomLines = function (b, wh) {
+    var w = wipCodes(b), line = function (st) { return function (l) { return { code: l.materialCode, name: l.materialName, stage: st, wh: wh[l.materialCode] || '-', uom: l.uom, issue: l.qtyPerBatch, used: l.usedPerBatch || l.qtyPerBatch }; }; };
+    return b.stage1.map(line(1)).concat(b.stage2.filter(function (l) { return !w[l.materialCode]; }).map(line(2)));
+  };
+
+  // ---------- from PACT's "Job Batch Allocation - Report" ----------
+  // rows: PMR No, Doc Date, Job, Batch, BOM, Stage, Warehouse, Line, Product Code, Product Name, Units, Wastage %, Qty
+  // Batch size = the PMR/BOM ratio most materials agree on. On a tie: a whole number if there are only two materials, else the middle one.
+  P.factorOf = function (rs) {
+    if (!rs.length) return 1;
+    rs = rs.slice().sort(function (x, y) { return x - y; });
+    var mid = rs[Math.floor(rs.length / 2)], best = null;
+    rs.forEach(function (r) {
+      var n = rs.filter(function (x) { return Math.abs(x - r) <= r * 0.005; }).length;
+      var d = rs.length < 3 ? Math.abs(r - Math.round(r)) + (r < 0.5 ? 1 : 0) : Math.abs(r - mid);
+      if (!best || n > best.n || (n === best.n && d < best.d - 1e-9)) best = { r: r, n: n, d: d };
+    });
+    var q = +best.r.toFixed(3); if (Math.abs(q - Math.round(q)) < 0.004) q = Math.round(q) || q;
+    return q;
+  };
+  P.allocModel = function (day, data, boms) {
+    var byName = {}, idx = {}, out = [], jobsDone = {};
+    boms.forEach(function (b) { var k = nz(b.name); if (!byName[k] || /^BOM_O/i.test(byName[k].bomCode)) byName[k] = b; });
+    var codeOf = {}; ((day && day.jobs) || []).forEach(function (j) { codeOf[nz(j.name)] = j.code; });
+    data.slice(1).forEach(function (r) {
+      if (P.isTest(r[2])) return;
+      var nm = r[4] || P.productOf(r[2]), k = nz(nm), p = idx[k]; jobsDone[nz(r[2])] = 1;
+      if (!p) { var bom = byName[k] || byName[nz(P.productOf(r[2]))] || null; p = idx[k] = { bom: bom || { bomCode: '-', name: nm, stage1: [], stage2: [], outputs: [], batchSize: 0, batchUom: '' }, noBom: !bom, name: bom ? bom.name : nm, jobs: [], js: {}, batches: [], bs: {}, by: {}, pack: /second/i.test(r[2]) || !!(bom && bom.isPackBom), unsure: false }; out.push(p); }
+      if (!p.js[r[2]]) { p.js[r[2]] = { name: r[2], code: codeOf[nz(r[2])] || '' }; p.jobs.push(p.js[r[2]]); }
+      var bk = r[2] + '|' + r[3], b = p.bs[bk];
+      if (!b) { b = p.bs[bk] = { job: p.js[r[2]], no: parseInt(String(r[3]).replace(/\D+/g, ''), 10) || 1, pmr: {}, n: {}, rows: [] }; p.batches.push(b); }
+      b.pmr[r[0]] = 1; b.rows.push(r);
+    });
+    out.forEach(function (p) {
+      p.batches.sort(function (a, b) { return p.jobs.indexOf(a.job) - p.jobs.indexOf(b.job) || a.no - b.no; });
+      var w = wipCodes(p.bom), base = {}, cnt = {};
+      p.lines = bomLines(p.bom, {}).map(function (l) { l.wh = ''; l.iss = []; l.usd = []; var k = l.stage + '|' + l.code; cnt[k] = (cnt[k] || 0) + 1; base[k + '|' + cnt[k]] = l; return l; });
+      p.batches.forEach(function (b, bi) {
+        var c = {}, rs = [];
+        b.rows.sort(function (x, y) { return x[0].localeCompare(y[0]) || x[7] - y[7]; }).forEach(function (r) {
+          var st = /2/.test(r[5]) ? 2 : 1; if (st === 2 && w[r[8]]) return;
+          var k = st + '|' + r[8], ck = r[0] + '|' + k; c[ck] = (c[ck] || 0) + 1; var l = base[k + '|' + c[ck]];   // a batch can have two PMRs: count within one
+          if (!l) { l = base[k + '|' + c[ck]] = { code: r[8], name: r[9], stage: st, wh: '', uom: r[10], issue: 0, used: 0, iss: [], usd: [], extra: true }; p.lines.push(l); }
+          l.wh = l.wh || r[6]; l.uom = r[10] || l.uom;
+          l.iss[bi] = (l.iss[bi] || 0) + r[12]; l.usd[bi] = (l.usd[bi] || 0) + r[12] * (1 - (r[11] || 0) / 100);
+        });
+        p.lines.forEach(function (l) { if (l.issue > 0 && l.iss[bi] > 0) rs.push(l.iss[bi] / l.issue); });
+        var q = P.factorOf(rs);
+        b.q = q;
+      });
+      p.lines.forEach(function (l) { l.wh = l.wh || '-'; p.batches.forEach(function (_b, k) { l.iss[k] = l.iss[k] || 0; l.usd[k] = l.usd[k] || 0; }); });
+      p.lines.sort(function (a, b) { return a.stage - b.stage; });
+      p.total = +p.batches.reduce(function (n, x) { return n + x.q; }, 0).toFixed(3);
+      p.pmrs = Object.keys(p.batches.reduce(function (o, b) { return Object.assign(o, b.pmr); }, {})).sort();
+    });
+    var waiting = ((day && day.jobs) || []).filter(function (j) { return !P.isTest(j.name) && !jobsDone[nz(j.name)]; });
+    return finish({ date: day.date, products: out, missing: [], waiting: waiting, src: 'pact' });
+  };
+  var same = function (a, b) { return Math.abs(a - b) <= Math.max(0.02, Math.abs(b) * 0.0005); };
+  var finish = function (M) {
+    var out = M.products;
+    out.sort(function (a, b) { return (a.pack - b.pack) || a.name.localeCompare(b.name); });
+    var used = {};
+    out.forEach(function (p, i) {
+      var b = p.bom;
+      p.lines.forEach(function (l) { l.tI = l.iss.reduce(function (n, x) { return n + x; }, 0); l.tU = l.usd.reduce(function (n, x) { return n + x; }, 0);
+        l.offI = p.batches.map(function (x, k) { return !same(l.iss[k], l.issue * x.q); }); l.offU = p.batches.map(function (x, k) { return !same(l.usd[k], l.used * x.q); }); });
+      p.diff = p.lines.filter(function (l) { return l.offI.some(Boolean); }).length;
+      p.out = (b.outputs || []).map(function (o) { return { code: o.code, name: o.name, stage: o.stage, kind: o.stage === 1 && b.stage2.length ? 'WIP' : 'FG', uom: o.uom, qty: o.qty || 0 }; }).sort(function (x, y) { return x.stage - y.stage; });
+      p.wip = p.out.find(function (o) { return o.kind === 'WIP'; }) || null;
+      p.fg = p.out.find(function (o) { return o.kind === 'FG'; }) || null;
+      var no = 'RM' + ('0' + (i + 1)).slice(-2) + ' ';
+      p.tab = no + (p.pack ? 'Ctn ' : '') + p.name.replace(/\(.*$/, '').replace(/[\[\]:*?\/\\']/g, ' ').replace(/\s*-\s*$/, '').replace(/\s+/g, ' ').trim().toLowerCase().replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); });
+      p.tab = p.tab.slice(0, 31).trim();
+      if (used[p.tab.toLowerCase()]) p.tab = p.tab.slice(0, 28) + ' ' + (i + 1);
+      used[p.tab.toLowerCase()] = 1;
+    });
+    return M;
+  };
+
+  // ---------- Excel, in the owner's format ----------
+  var colL = function (n) { var s = ''; while (n > 0) { var r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = (n - 1 - r) / 26; } return s; };
+  var r3 = function (n) { return +(+n || 0).toFixed(4); };
+  P.workbook = function (ExcelJS, M) {
+    var wb = new ExcelJS.Workbook(); wb.creator = 'Sukhna PMR'; wb.calcProperties = { fullCalcOnLoad: true };
+    var NF = '#,##0.00;(#,##0.00);-', T = { style: 'thin', color: { argb: 'FFBFBFBF' } }, B = { left: T, right: T, top: T, bottom: T };
+    var F = function (o) { return Object.assign({ name: 'Arial', size: 10 }, o || {}); };
+    var fill = function (c) { return { type: 'pattern', pattern: 'solid', fgColor: { argb: c } }; };
+    var BLUE = { argb: 'FF0000FF' }, GREEN = { argb: 'FF008000' }, GREY = { argb: 'FF595959' };
+    var set = function (ws, ref, v, o) {
+      var c = ws.getCell(ref); o = o || {}; c.value = v; c.font = F(o.font);
+      if (o.head) { c.font = F({ bold: true, color: { argb: 'FFFFFFFF' } }); c.fill = fill('FF2F5597'); c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true }; }
+      if (o.fill) c.fill = fill(o.fill);
+      if (o.al) c.alignment = { horizontal: o.al, vertical: 'middle' };
+      if (o.nf) c.numFmt = o.nf;
+      if (!o.plain) c.border = B;
+      return c;
+    };
+    var fx = function (f, v) { return { formula: f, result: r3(v) }; };
+    var ddmm = M.date.split('-').reverse().join('-');
+    var widths = function (ws, a) { a.forEach(function (w, i) { ws.getColumn(i + 1).width = w; }); };
+    var land = { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 } };
+    var s1 = wb.addWorksheet('Production Schedule', { pageSetup: land }), s2 = wb.addWorksheet('Consolidated RM', { pageSetup: land, views: [{ state: 'frozen', xSplit: 3, ySplit: 3 }] });
+
+    // one sheet per product
+    M.products.forEach(function (p) {
+      var ws = wb.addWorksheet(p.tab, { pageSetup: land, views: [{ state: 'frozen', xSplit: 3, ySplit: 6 }] });
+      var nb = p.batches.length, unit = p.pack ? 'carton' : 'batch', c0 = 9, tI = c0 + nb * 2, tU = tI + 1;
+      widths(ws, [6, 10, 38, 9, 16, 7, 12, 12].concat(Array(nb * 2 + 2).fill(11.5)));
+      set(ws, 'A1', p.name + '  —  ' + p.total + ' ' + unit, { plain: 1, font: { bold: true, size: 13 } });
+      set(ws, 'A2', 'Production date ' + ddmm + ' · BOM ' + p.bom.bomCode + ' · FP per batch (BOM header) ' + (p.bom.batchSize || '-') + ' ' + (p.bom.batchUom || '') + ' · Job ' + p.jobs.map(function (j) { return j.code || j.name; }).join(', ') + (p.pmrs && p.pmrs.length ? ' · ' + (p.pmrs.length > 2 ? p.pmrs[0] + ' to ' + p.pmrs[p.pmrs.length - 1].split('/').pop() : p.pmrs.join(', ')) : ''), { plain: 1, font: { italic: true, size: 9, color: GREY } });
+      ws.getRow(4).height = 20;
+      ['S.No', 'RM Code', 'Raw Material', 'Stage', 'Warehouse', 'Units', 'Per Batch Issue (BOM)', 'Per Batch Used (BOM)'].forEach(function (h, i) {
+        var L = colL(i + 1); [4, 5, 6].forEach(function (r) { set(ws, L + r, r === 4 ? h : null, { head: 1 }); }); ws.mergeCells(L + '4:' + L + '6');
+      });
+      p.batches.forEach(function (b, k) {
+        var a = colL(c0 + k * 2), z = colL(c0 + k * 2 + 1);
+        set(ws, a + '4', 'Batch ' + (k + 1) + (b.q !== 1 ? ' (' + b.q + (p.pack ? ' ctn' : '') + ')' : ''), { head: 1 }); set(ws, z + '4', null, { head: 1 }); ws.mergeCells(a + '4:' + z + '4');
+        [a, z].forEach(function (L) { set(ws, L + '5', L === a ? b.q : null, { font: { color: BLUE }, fill: 'FFDDEBF7', al: 'center', nf: '0.00" × batch"' }); }); ws.mergeCells(a + '5:' + z + '5');
+        set(ws, a + '6', 'Issue Qty', { head: 1 }); set(ws, z + '6', 'Used Qty', { head: 1 });
+      });
+      var LI = colL(tI), LU = colL(tU);
+      [4, 5].forEach(function (r) { [LI, LU].forEach(function (L) { set(ws, L + r, r === 4 && L === LI ? 'TOTAL (' + p.total + ' ' + unit + ')' : null, { head: 1 }); }); });
+      ws.mergeCells(LI + '4:' + LU + '5'); set(ws, LI + '6', 'Issue Qty', { head: 1 }); set(ws, LU + '6', 'Used Qty', { head: 1 });
+      var cols = function (off, r) { return p.batches.map(function (_b, k) { return colL(c0 + k * 2 + off) + r; }).join(','); };
+      var r = 7;
+      p.lines.forEach(function (l, i) {
+        set(ws, 'A' + r, i + 1, { al: 'center' }); set(ws, 'B' + r, l.code, { al: 'center' }); set(ws, 'C' + r, l.name, { al: 'left' });
+        set(ws, 'D' + r, 'Stage ' + l.stage, { al: 'center' }); set(ws, 'E' + r, l.wh, { al: 'center' }); set(ws, 'F' + r, l.uom, { al: 'center' });
+        set(ws, 'G' + r, l.issue, { font: { color: BLUE }, nf: NF }); set(ws, 'H' + r, l.used, { font: { color: BLUE }, nf: NF });
+        p.batches.forEach(function (b, k) {
+          var a = colL(c0 + k * 2), z = colL(c0 + k * 2 + 1);
+          set(ws, a + r, l.offI[k] ? r3(l.iss[k]) : fx('$G' + r + '*' + a + '$5', l.iss[k]), l.offI[k] ? { nf: NF, fill: 'FFFCE4D6' } : { nf: NF });
+          set(ws, z + r, l.offU[k] ? r3(l.usd[k]) : fx('$H' + r + '*' + a + '$5', l.usd[k]), l.offU[k] ? { nf: NF, fill: 'FFFCE4D6' } : { nf: NF });
+        });
+        set(ws, LI + r, fx('SUM(' + cols(0, r) + ')', l.tI), { nf: NF, font: { bold: true } });
+        set(ws, LU + r, fx('SUM(' + cols(1, r) + ')', l.tU), { nf: NF, font: { bold: true } });
+        r++;
+      });
+      p.r0 = 7; p.r1 = r - 1; p.LI = LI; p.LU = LU; r++;
+      set(ws, 'A' + r, 'OUTPUT (ideal as per BOM)', { plain: 1, font: { bold: true } }); r++;
+      p.out.forEach(function (o) {
+        for (var c = 1; c <= tU; c++) set(ws, colL(c) + r, null, { fill: 'FFFFF2CC' });
+        set(ws, 'B' + r, o.code, { fill: 'FFFFF2CC', al: 'center' }); set(ws, 'C' + r, o.name + (o.kind === 'WIP' && !/WIP\s*$/i.test(o.name) ? ' WIP' : ''), { fill: 'FFFFF2CC' });
+        set(ws, 'D' + r, 'Stage ' + o.stage + ' · ' + o.kind, { fill: 'FFFFF2CC' }); set(ws, 'F' + r, o.uom, { fill: 'FFFFF2CC', al: 'center' });
+        set(ws, 'G' + r, o.qty, { fill: 'FFFFF2CC', nf: NF, font: { color: BLUE } });
+        p.batches.forEach(function (b, k) { var a = colL(c0 + k * 2); set(ws, a + r, fx('$G' + r + '*' + a + '$5', o.qty * b.q), { fill: 'FFFFF2CC', nf: NF }); });
+        set(ws, LI + r, fx('SUM(' + cols(0, r) + ')', o.qty * p.total), { fill: 'FFFFF2CC', nf: NF, font: { bold: true } });
+        o.row = r; r++;
+      });
+      r++;
+      set(ws, 'A' + r, 'Blue = per-batch qty from BOM master / batch factor (editable). Issue = Raw Qty (with wastage), Used = Usage Qty. Stage-2 WIP transfer line excluded (not a store issue).' + (M.src === 'pact' ? ' Orange = the PMR quantity in PACT is not BOM × batch.' : ''), { plain: 1, font: { italic: true, size: 9, color: GREY } });
+    });
+
+    // Production Schedule
+    widths(s1, [6, 44, 12, 12, 9, 14, 14, 10, 13, 13, 30]);
+    set(s1, 'A1', 'Production Schedule & RM Job Allocation — ' + ddmm, { plain: 1, font: { bold: true, size: 13 } });
+    set(s1, 'A2', (M.src === 'pact' ? 'Source: PACT Job Batch Allocation - Report of ' + ddmm + (M.synced ? ' (synced ' + M.synced + ')' : '') + '; per-batch columns from the Stage Wise BOM.' : 'NOT SYNCED: planned quantities (BOM x batches in the job names), not PACT PMR figures.'), { plain: 1, font: { italic: true, size: 9, color: GREY } });
+    ['S.No', 'Product Name', 'BOM Code', 'Batches as per Production', 'WIP UOM', 'Ideal WIP / Batch', 'Total WIP (ideal)', 'FG UOM', 'Ideal FG / Batch', 'Total FG (ideal)', 'RM tab'].forEach(function (h, i) { set(s1, colL(i + 1) + '4', h, { head: 1 }); });
+    s1.getRow(4).height = 32;
+    var y = 5;
+    M.products.forEach(function (p, i) {
+      var q = "'" + p.tab + "'!", link = function (o, L, v) { return o ? fx(q + L + o.row, v) : null; };
+      set(s1, 'A' + y, i + 1, { al: 'center' }); set(s1, 'B' + y, p.name, { al: 'left' }); set(s1, 'C' + y, p.bom.bomCode, { al: 'center' });
+      set(s1, 'D' + y, p.total, { al: 'center' }); set(s1, 'E' + y, p.wip ? p.wip.uom : '', { al: 'center' });
+      set(s1, 'F' + y, link(p.wip, 'G', p.wip && p.wip.qty), { nf: NF, font: { color: GREEN } }); set(s1, 'G' + y, link(p.wip, p.LI, p.wip && p.wip.qty * p.total), { nf: NF, font: { color: GREEN } });
+      set(s1, 'H' + y, p.fg ? p.fg.uom : '', { al: 'center' });
+      set(s1, 'I' + y, link(p.fg, 'G', p.fg && p.fg.qty), { nf: NF, font: { color: GREEN } }); set(s1, 'J' + y, link(p.fg, p.LI, p.fg && p.fg.qty * p.total), { nf: NF, font: { color: GREEN } });
+      set(s1, 'K' + y, { text: p.tab, hyperlink: "#'" + p.tab + "'!A1" }, { font: { color: BLUE, underline: true } });
+      y++;
+    });
+    y++;
+    set(s1, 'A' + y, (M.src === 'pact' ? 'Batches are the PMRs made in PACT. ' : 'Batch counts come from the PACT job names. ') + 'Change a batch factor on an RM tab to re-scale that batch. Totals link to the RM tabs (green).', { plain: 1, font: { italic: true, size: 9, color: GREY } }); y++;
+    M.products.filter(function (p) { return p.unsure; }).forEach(function (p) { set(s1, 'A' + y, 'Check batches: the job name of "' + p.name + '" does not say how many.', { plain: 1, font: { size: 9, color: { argb: 'FFC00000' } } }); y++; });
+    (M.waiting || []).forEach(function (m) { set(s1, 'A' + y, 'Not in PACT\u2019s report (no PMR yet, or the job is in another date folder): ' + (m.code ? m.code + ' ' : '') + m.name, { plain: 1, font: { size: 9, color: { argb: 'FFC00000' } } }); y++; });
+    M.missing.forEach(function (m) { set(s1, 'A' + y, 'No BOM found, not in this file: ' + (m.code ? m.code + ' ' : '') + m.name, { plain: 1, font: { size: 9, color: { argb: 'FFC00000' } } }); y++; });
+
+    // Consolidated RM
+    var np = M.products.length, cI = 6 + np, cU = cI + 1;
+    widths(s2, [6, 10, 40, 17, 7].concat(Array(np).fill(15), [14, 14]));
+    set(s2, 'A1', 'Consolidated RM Requirement — all ' + np + ' products — ' + ddmm, { plain: 1, font: { bold: true, size: 13 } });
+    ['S.No', 'RM Code', 'Raw Material', 'Warehouse', 'Units'].concat(M.products.map(function (p) { return p.tab.replace(/^RM\d+ /, '') + ' Issue'; }), ['TOTAL Issue', 'TOTAL Used']).forEach(function (h, i) { set(s2, colL(i + 1) + '3', h, { head: 1 }); });
+    s2.getRow(3).height = 45;
+    var mats = {};
+    M.products.forEach(function (p, i) { p.lines.forEach(function (l) {
+      var k = l.code + '|' + l.uom, m = mats[k] = mats[k] || { code: l.code, name: l.name, wh: l.wh, uom: l.uom, by: {}, used: 0 };
+      m.by[i] = (m.by[i] || 0) + l.tI; m.used += l.tU; }); });
+    var list = Object.keys(mats).map(function (k) { return mats[k]; }).sort(function (a, b) { return a.wh.localeCompare(b.wh) || a.name.localeCompare(b.name); });
+    M.materials = list;
+    list.forEach(function (m, i) {
+      var R = 4 + i, rng = function (p, L) { return "'" + p.tab + "'!$" + L + '$' + p.r0 + ':$' + L + '$' + p.r1; };
+      set(s2, 'A' + R, i + 1, { al: 'center' }); set(s2, 'B' + R, m.code, { al: 'center' }); set(s2, 'C' + R, m.name, { al: 'left' }); set(s2, 'D' + R, m.wh, { al: 'center' }); set(s2, 'E' + R, m.uom, { al: 'center' });
+      M.products.forEach(function (p, k) { set(s2, colL(6 + k) + R, fx('SUMIF(' + rng(p, 'B') + ',$B' + R + ',' + rng(p, p.LI) + ')', m.by[k] || 0), { nf: NF, font: { color: GREEN } }); });
+      set(s2, colL(cI) + R, fx('SUM(F' + R + ':' + colL(5 + np) + R + ')', Object.keys(m.by).reduce(function (n, k) { return n + m.by[k]; }, 0)), { nf: NF, font: { bold: true } });
+      var uses = M.products.filter(function (_p, k) { return m.by[k] != null; });
+      set(s2, colL(cU) + R, fx(uses.map(function (p) { return 'SUMIF(' + rng(p, 'B') + ',$B' + R + ',' + rng(p, p.LU) + ')'; }).join('+'), m.used), { nf: NF, font: { bold: true } });
+    });
+    return wb;
+  };
+
+  // ---------- data ----------
+  var getJson = async function (u) { var r = await fetch(u, { cache: 'no-store' }); if (r.status === 401) { var e = new Error('Sign in needed'); e.signIn = true; throw e; } if (!r.ok) throw new Error(u.split('?')[0] + ' HTTP ' + r.status); return r.json(); };
+  P.daysFrom = function (wip, subs) {
+    var days = {}, day = function (d) { return days[d] = days[d] || { date: d, jobs: [], seen: {} }; };
+    (wip.jobs || []).forEach(function (g) {
+      (g.jobs || []).forEach(function (j) {
+        var D = day(g.date), k = nz(j.name);
+        if (D.seen[k]) { D.seen[k].rows++; return; }
+        D.seen[k] = { code: j.code || '', name: j.name, rows: 1, bom: j.bom_code || '' }; D.jobs.push(D.seen[k]);
+      });
+    });
+    // PACT's list starts on this day here; before it only a few robot jobs are known, which would look like a full day
+    var first = Object.keys(days).sort()[0] || '';
+    (subs.items || []).forEach(function (it) {   // jobs made from this page that PACT's daily list does not have yet
+      var made = {}; ((it.result || {}).jobs || []).forEach(function (j) { if (j.jobNo) made[j.bomCode] = j.jobNo; });
+      (((it.payload || {}).jobs) || []).forEach(function (j) {
+        if (!/^[A-Z]\d{5,}$/.test(made[j.bomCode] || '') || !it.production_date || it.production_date < first) return;
+        var D = day(it.production_date), k = nz(j.docName); if (D.seen[k] || D.jobs.some(function (x) { return x.code === made[j.bomCode] || nz(x.name) === nz('Created by AI - ' + j.docName); })) return;
+        D.seen[k] = { code: made[j.bomCode], name: j.docName, rows: 1, bom: j.bomCode }; D.jobs.push(D.seen[k]);
+      });
+    });
+    return Object.keys(days).map(function (k) { return days[k]; }).filter(function (d) { return d.jobs.some(function (j) { return !P.isTest(j.name); }); }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+  };
+  P.warehouses = function (rows) {
+    var h = (rows || [])[0] || [], c = h.indexOf('Product Code'), w = h.indexOf('Warehouse'), rq = h.indexOf('Request No'), n = {}, out = {};
+    if (c < 0 || w < 0) return out;
+    rows.slice(1).forEach(function (r) { if (!r[c] || !r[w] || !r[rq]) return; var o = n[r[c]] = n[r[c]] || {}; o[r[w]] = (o[r[w]] || 0) + 1; });
+    Object.keys(n).forEach(function (k) { out[k] = Object.keys(n[k]).sort(function (a, b) { return n[k][b] - n[k][a]; })[0]; });
+    return out;
+  };
+  P.load = async function () {
+    if (P.loading) return; P.loading = true; P.err = ''; P.render();
+    try {
+      if (!state.boms.length) await loadBoms();
+      if (!state.boms.length) { var e0 = new Error('BOM list not loaded'); e0.signIn = /sign/i.test($('planErr').textContent); throw e0; }
+      var r = await Promise.all([getJson('/api/job-allocation'), getJson('/api/wip-jobs').catch(function () { return {}; }), getJson('/api/pmr-status').catch(function () { return {}; }), getJson('/api/costing/pf').catch(function (e) { if (e.signIn) throw e; return {}; })]);
+      P.wh = P.warehouses(r[3].data);
+      P.setDays(r[0], r[1].source === 'pact' ? r[1] : {}, r[2]);
+    } catch (e) { P.err = e.signIn ? 'SIGNIN' : String(e.message || e); }
+    P.loading = false; P.render();
+  };
+  // every date PACT has a folder for (after the first sync), else the dates of the jobs list
+  P.setDays = function (ja, wip, subs) {
+    var by = {}; P.daysFrom(wip, subs).forEach(function (d) { by[d.date] = d; });
+    ((ja.folders || {}).data || []).forEach(function (f) { if (!/\btest\b/i.test(f.name)) by[f.date] = by[f.date] || { date: f.date, jobs: [], seen: {} }; });
+    (ja.dates || []).forEach(function (x) { var d = by[x.date] = by[x.date] || { date: x.date, jobs: [], seen: {} }; d.synced = x.synced_at; d.rows = x.rows; });
+    P.days = Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    P.cache = {}; P.hasFolders = !!ja.folders;
+  };
+  var dayOf = function (date) { return P.days.find(function (d) { return d.date === date; }); };
+  P.get = async function (date) {
+    if (P.cache[date]) return P.cache[date];
+    var d = dayOf(date), M;
+    if (d.synced) {
+      var j = await getJson('/api/job-allocation?date=' + date);
+      M = P.allocModel(d, j.data || [], state.boms); M.synced = new Date(j.synced_at).toLocaleString();
+    } else M = P.model(d, state.boms, P.wh);
+    return P.cache[date] = M;
+  };
+
+  // ---------- sync: PACT's report, read in this Chrome ----------
+  P.sync = async function (dates) {
+    if (state.running) { alert('PACT is busy in this Chrome (posting or reading). Wait until it has finished.'); return false; }
+    var w = null, onMsg = null, ok = false;
+    try { w = window.SukhnaPactPanel.begin('Reading Job Batch Allocation from PACT'); } catch (e) { /* below */ }
+    if (!w) { try { w = window.SukhnaPactLabels.openWindow('Reading Job Batch Allocation from PACT'); } catch (e) { /* below */ } }
+    if (!w) { alert('Chrome blocked the PACT window. Allow pop-ups for this site and try again.'); return false; }
+    var head = '', step = function (t) { try { if (w.__isPanel) w.__panelStep(head + t); } catch (e) { /* closed */ } };
+    var title0 = document.title, onVis = function () { document.title = document.hidden ? '\u23f8 Open this tab - PACT is waiting' : title0; };
+    document.addEventListener('visibilitychange', onVis);
+    state.running = 'ja';
+    try {
+      await window.SukhnaPactLabels.login(w, step);
+      var code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text(), sc = w.document.createElement('script');
+      sc.textContent = code; w.document.head.appendChild(sc);
+      if (typeof w.sukhnaAllocation !== 'function') throw new Error('could not start in the PACT window');
+      onMsg = function (e) { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) step(e.data.sukhnaPactStep.text); };
+      w.addEventListener('message', onMsg);
+      var closed = (async function () { while (!w.closed) await new Promise(function (r) { setTimeout(r, 1000); }); return { ok: false, error: 'stopped' }; })();
+      for (var i = 0; i < dates.length; i++) {
+        head = dates.length > 1 ? (i + 1) + ' of ' + dates.length + ': ' : '';
+        var r = await Promise.race([w.sukhnaAllocation({ date: dates[i] }), closed]);
+        if (!r || !r.ok) throw new Error((r && r.error) || 'PACT stopped');
+        if (r.folders && r.folders.length && i === 0) await post({ folders: r.folders });
+        if (!r.data) { if (dates.length === 1) alert('PACT has no job folder for ' + dates[i].split('-').reverse().join('-') + '.'); continue; }
+        await post({ date: dates[i], data: r.data });
+      }
+      ok = true;
+    } catch (e) { alert('Sync stopped: ' + (e.message || e)); }
+    finally {
+      if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
+      try { if (w.__isPanel) w.__keep(ok); w.close(); } catch (e) { /* closed */ }
+      document.removeEventListener('visibilitychange', onVis); document.title = title0; state.running = null;
+    }
+    P.loading = false; await P.load();
+    if (P.open) await P.show(P.open);
+    return ok;
+  };
+  var post = async function (body) {
+    var r = await fetch('/api/job-allocation', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), j = await r.json().catch(function () { return {}; });
+    if (r.status === 401) throw new Error('your sign-in has expired. Sign in again, then sync.');
+    if (!r.ok || !j.ok) throw new Error('could not save the report: ' + (j.error || 'HTTP ' + r.status));
+  };
+  P.syncOne = function (d) { P.open = d; return P.sync([d]); };
+  P.syncRecent = function () {
+    var t = todayIso(), l = P.days.filter(function (d) { return d.date <= addDays(t, 1); }).slice(0, 7).map(function (d) { return d.date; });
+    if (confirm('Read ' + l.length + ' dates from PACT now (' + l[l.length - 1].split('-').reverse().join('-') + ' to ' + l[0].split('-').reverse().join('-') + ')?\n\nKeep this tab in front until it finishes.')) P.sync(l);
+  };
+
+  // ---------- screen ----------
+  var num = function (n) { return (+n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 }); };
+  P.toggle = function (d) { if (P.open === d) { P.open = ''; P.render(); } else P.show(d); };
+  P.show = async function (d) { P.open = d; P.dayErr = ''; P.render(); if (!P.cache[d]) { try { await P.get(d); } catch (e) { P.dayErr = e.signIn ? 'Your sign-in has expired. Press Refresh.' : String(e.message || e); } if (P.open === d) P.render(); } };
+  P.more = function () { P.limit = (P.limit || 30) + 60; P.render(); };
+  P.goto = function (v) { if (!v) return; if (!dayOf(v)) { P.days.push({ date: v, jobs: [], seen: {} }); P.days.sort(function (a, b) { return a.date < b.date ? 1 : -1; }); } P.limit = Math.max(P.limit || 30, P.days.findIndex(function (d) { return d.date === v; }) + 1); P.show(v); setTimeout(function () { var e = $('day' + v); if (e) e.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 60); };
+  P.toggleP = function (k) { P.openP[k] = !P.openP[k]; P.render(); };
+  var table = function (p) {
+    var h = '<div class="pr-scroll"><table class="pr-t"><thead><tr><th rowspan="2">#</th><th rowspan="2">RM code</th><th rowspan="2" class="l">Raw material</th><th rowspan="2">Stage</th><th rowspan="2">Warehouse</th><th rowspan="2">Units</th>' +
+      p.batches.map(function (b, i) { return '<th colspan="2">Batch ' + (i + 1) + (b.q !== 1 ? ' (' + b.q + ')' : '') + '</th>'; }).join('') + '<th colspan="2">TOTAL (' + p.total + ')</th></tr><tr>' +
+      p.batches.concat([0]).map(function () { return '<th>Issue</th><th>Used</th>'; }).join('') + '</tr></thead><tbody>';
+    p.lines.forEach(function (l, i) {
+      h += '<tr><td>' + (i + 1) + '</td><td>' + esc(l.code) + '</td><td class="l">' + esc(l.name) + '</td><td>' + l.stage + '</td><td>' + esc(l.wh) + '</td><td>' + esc(l.uom) + '</td>' +
+        p.batches.map(function (_b, k) { var o = l.offI[k] ? ' off" title="BOM: ' + num(l.issue * p.batches[k].q) : ''; return '<td class="n' + o + '">' + num(l.iss[k]) + '</td><td class="n">' + num(l.usd[k]) + '</td>'; }).join('') + '<td class="n b">' + num(l.tI) + '</td><td class="n b">' + num(l.tU) + '</td></tr>';
+    });
+    p.out.forEach(function (o) {
+      h += '<tr class="o"><td></td><td>' + esc(o.code) + '</td><td class="l">' + esc(o.name) + '</td><td>' + o.kind + '</td><td></td><td>' + esc(o.uom) + '</td>' + p.batches.map(function (b) { return '<td class="n">' + num(o.qty * b.q) + '</td><td></td>'; }).join('') + '<td class="n b">' + num(o.qty * p.total) + '</td><td></td></tr>';
+    });
+    return h + '</tbody></table></div>';
+  };
+  P.render = function () {
+    var el = $('prodList'); if (!el) return;
+    $('prodInfo').textContent = P.loading ? 'Loading…' : (P.days ? P.days.filter(function (d) { return d.synced; }).length + ' of ' + P.days.length + ' dates synced from PACT\u2019s Job Batch Allocation report' : '');
+    if (P.err) { el.innerHTML = '<p class="err">' + (P.err === 'SIGNIN' ? 'This needs your e-mail code sign-in (lasts 12 hours). <a style="font-weight:700;text-decoration:underline" href="/tools-login?next=' + encodeURIComponent('/pmr/index.html') + '">Sign in</a>' : esc(P.err)) + '</p>'; return; }
+    if (!P.days) { el.innerHTML = '<p class="empty">Loading…</p>'; return; }
+    var lim = P.limit || 30;
+    el.innerHTML = P.days.slice(0, lim).map(function (d) {
+      var on = P.open === d.date, M = on ? P.cache[d.date] : null, dd = d.date.split('-').reverse().join('-'), nj = d.jobs.filter(function (j) { return !P.isTest(j.name); }).length;
+      var h = '<div class="pr-day" id="day' + d.date + '"><div class="pr-h"><button class="pr-f" onclick="PmrProduction.toggle(\'' + d.date + '\')">' + (on ? '📂' : '📁') + ' <b>' + dd + '</b><span class="muted">' + (nj ? ' · ' + nj + ' jobs' : '') +
+        (d.synced ? ' · <span style="color:var(--ok)">synced ' + new Date(d.synced).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) + '</span>' : ' · not synced') + '</span></button>' +
+        '<button class="btn" onclick="PmrProduction.syncOne(\'' + d.date + '\')">⟳ Sync</button><button class="btn prim" id="xl' + d.date + '" onclick="PmrProduction.excel(\'' + d.date + '\')">⬇ Excel</button></div>';
+      if (on && P.dayErr) h += '<div class="pr-p err">' + esc(P.dayErr) + '</div>';
+      else if (on && !M) h += '<div class="pr-p muted">Loading…</div>';
+      else if (on) {
+        if (M.src !== 'pact') h += '<div class="pr-p"><span class="err">' + (M.products.length ? 'Plan only: BOM × batches in the job names. ' : '') + 'Press Sync to read PACT\u2019s Job Batch Allocation report for this date.</span></div>';
+        else if (!M.products.length) h += '<div class="pr-p muted">PACT has no PMR for this date.</div>';
+        h += M.products.map(function (p) {
+          var k = d.date + p.name, o = P.openP[k];
+          return '<div class="pr-p"><button class="pr-f" data-k="' + esc(k) + '" onclick="PmrProduction.toggleP(this.dataset.k)">' + (o ? '▾' : '▸') + ' ' + esc(p.name) + '</button><span class="muted">' + p.total + (p.pack ? ' carton' : ' batch') + (p.fg ? ' · ' + num(p.fg.qty * p.total) + ' ' + esc(p.fg.uom) : '') +
+            (M.src === 'pact' && p.diff && !p.noBom ? ' · <span style="color:#b45309">' + p.diff + ' differ from BOM</span>' : '') + (p.noBom ? ' · <span class="err">no BOM</span>' : '') + (p.unsure ? ' · <span class="err">check batches</span>' : '') + '</span></div>' + (o ? table(p) : '');
+        }).join('') + ((M.waiting || []).length ? '<div class="pr-p err">Not in PACT\u2019s report (no PMR yet, or the job is in another date folder): ' + M.waiting.map(function (m) { return esc(m.name); }).join('; ') + '</div>' : '') + (M.missing.length ? '<div class="pr-p err">No BOM found: ' + M.missing.map(function (m) { return esc(m.name); }).join('; ') + '</div>' : '');
+      }
+      return h + '</div>';
+    }).join('') + (P.days.length > lim ? '<button class="btn" onclick="PmrProduction.more()">Show older dates (' + (P.days.length - lim) + ')</button>' : '') || '<p class="empty">No dates yet. Press “Sync last 7 dates”.</p>';
+  };
+  var loadExcelJS = function () {
+    if (window.ExcelJS) return Promise.resolve();
+    return ['https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js', 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js'].reduce(function (pr, src) {
+      return pr.catch(function () { return new Promise(function (ok, bad) { var s = document.createElement('script'); s.src = src; s.onload = function () { window.ExcelJS ? ok() : bad(new Error('x')); }; s.onerror = function () { bad(new Error('The Excel maker could not be loaded. Check the internet and try again.')); }; document.head.appendChild(s); }); });
+    }, Promise.reject());
+  };
+  P.excel = async function (date) {
+    if (!dayOf(date).synced) { if (confirm('This date is not synced yet.\n\nOK = read it from PACT first (about 30 seconds), then make the Excel\nCancel = make a plan-only Excel (BOM × batches)') && !(await P.syncOne(date))) return; }
+    var b = $('xl' + date); if (b) { b.disabled = true; b.textContent = 'Making…'; }
+    try {
+      await loadExcelJS();
+      var M = await P.get(date); if (!M.products.length) throw new Error('No product on this date.');
+      var buf = await P.workbook(window.ExcelJS, M).xlsx.writeBuffer(), a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      a.download = 'RM_Job_Allocation_' + date.split('-').reverse().join('-') + '.xlsx'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+    } catch (e) { alert('Excel: ' + (e.message || e)); }
+    if (b) { b.disabled = false; b.textContent = '⬇ Excel'; }
+  };
+})();
