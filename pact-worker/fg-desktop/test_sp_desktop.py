@@ -1655,5 +1655,98 @@ class LinkYield(unittest.TestCase):
         self.assertEqual(S.link_yield_now(row[:-2] + ["2.0000", "Carton"]), 2.0)
         self.assertIsNone(S.link_yield_now(["FG0623", "Carton"]))
 
+class SecondOk(unittest.TestCase):
+    """22 Dec: the consumption window closed on Ok, the form stayed Draft; Post again reopens it filled -> Ok once."""
+    ROWS = [("FG0618", 852000.0), ("RM0270", 564.0), ("RM0443", 5133.0), ("RM0135", 330.95)]
+    TEXT = "Packing Material Consumptions | Batch Allocation * | Batch 1 | Warehouse * | Ante cold room warehouse"
+
+    def test_ready(self):
+        self.assertIsNone(S.pmc_second_ready(self.TEXT, self.ROWS, 4))
+
+    def test_not_ready(self):
+        self.assertIn("Ante", S.pmc_second_ready(self.TEXT.replace("Ante cold room", "De-Canting Area"), self.ROWS, 4))
+        self.assertIn("Batch 1", S.pmc_second_ready(self.TEXT.replace("Batch 1", "Batch 12 x"), self.ROWS, 4))
+        self.assertIn("lots on 3 of 4", S.pmc_second_ready(self.TEXT, self.ROWS, 3))
+        self.assertIn("without stock", S.pmc_second_ready(self.TEXT, self.ROWS[:3] + [("RM0135", -1.0)], 4))
+        self.assertIn("without stock", S.pmc_second_ready(self.TEXT, self.ROWS[:3] + [("RM0135", None)], 4))
+        self.assertIn("not read", S.pmc_second_ready(self.TEXT, [], 4))
+
+    def test_lot_words(self):
+        for t in ("FNO618/2311260", "FDO179/0712260", "RP0056/0104260", "RD0044/0306260"):
+            self.assertTrue(S.PMC_LOT_RE.match(t), t)
+        for t in ("26-27/", "22/12/2026", "Batch"):
+            self.assertFalse(S.PMC_LOT_RE.match(t), t)
+
+    def flow(self, reopened_words, badge="Draft"):
+        pressed, logs, cancels = [], [], []
+        state = {"posted": False, "okd": False}
+
+        class FD:
+            WRITES = []
+            nap = staticmethod(lambda s: None)
+            packing_var_rows = staticmethod(lambda words: SecondOk.ROWS)
+
+            @staticmethod
+            def doc_state(w, badge_only=False):
+                return {"badge": badge, "no": "4584"}
+
+            @staticmethod
+            def post_button(w):
+                return ("uia", 10, 20)
+
+            @staticmethod
+            def press(x, y, label=""):
+                pressed.append(label)
+                if label == "Post":
+                    state["posted"] = True
+                if label == "Ok":
+                    state["okd"] = True
+
+        class D:
+            @staticmethod
+            def dialogs(w):
+                return [_Dlg("Packing Material Consumptions")] if state["posted"] and not state["okd"] else []
+
+            @staticmethod
+            def ocr_rect(R):
+                return [{"text": " ".join(x["text"] for x in reopened_words), "words": reopened_words}]
+
+            @staticmethod
+            def ocr(*a, **k):
+                return []
+
+            @staticmethod
+            def shot(*a):
+                pass
+
+        def cancel(why, win=None):
+            cancels.append(why)
+            raise S.Stop(why)
+
+        S.pmc_repost(_Dlg("form"), FD, D, tempfile.gettempdir(), logs.append, cancel)
+        return pressed, logs, cancels
+
+    def words(self, extra=()):
+        ws = [{"text": t, "x": 100 + i * 50, "y": 300, "w": 40, "h": 12} for i, t in enumerate(
+            ["Packing", "Material", "Consumptions", "Batch", "1", "Ante", "cold", "room", "warehouse",
+             "FNO618/2311260", "FDO179/0712260", "RP0056/0104260", "RD0044/0306260"] + list(extra))]
+        ws.append({"text": "Ok", "x": 900, "y": 5, "w": 20, "h": 12})
+        return ws
+
+    def test_flow_ok_pressed_once(self):
+        pressed, logs, cancels = self.flow(self.words())
+        self.assertEqual(pressed, ["Post", "Ok"])
+        self.assertEqual(cancels, [])
+
+    def test_flow_missing_lot_cancels(self):
+        ws = [x for x in self.words() if x["text"] != "RD0044/0306260"]
+        with self.assertRaises(S.Stop):
+            self.flow(ws)
+
+    def test_flow_saved_no_second_post(self):
+        pressed, logs, cancels = self.flow(self.words(), badge="Posted")
+        self.assertEqual(pressed, [])
+
+
 if __name__ == "__main__":
     unittest.main()

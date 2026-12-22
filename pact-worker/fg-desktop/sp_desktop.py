@@ -2086,8 +2086,8 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
     shows it: FGO618, RM0443, RM0270, RM0135 go down there with every carton voucher). So: header Warehouse -> Ante
     cold room, every row read with stock, THEN FG's own packing step (Batch Allocation, Ok). Anything not read as
     wanted: Cancel, the draft closed unsaved, NOT posted (nothing is left open for a person)."""
-    def cancel(why):
-        R = pk.rectangle()
+    def cancel(why, win=None):
+        R = (win or pk).rectangle()
         words = [wd for l in D.ocr_rect(R) for wd in l["words"]]
         top = R.top + (R.bottom - R.top) * 0.25
         cs = [wd for wd in words if wd["text"].strip().lower() == "cancel" and wd["y"] < top]
@@ -2181,7 +2181,94 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
     left = pmc_after_ok(w, FD, D, pk, out_dir, log)
     if left:
         cancel(left)
+    # 22 Dec (DASH-SP-98…, 05:14): the window closed after this Ok, the form stayed a Draft; FG's "Post again" then
+    # reopened it already filled (Ante cold room, Batch 1, a lot on every row) and nobody pressed its Ok: nothing
+    # was saved. Secondary: Post again here and press the refilled window's Ok once, after checking it.
+    pmc_repost(w, FD, D, out_dir, log, cancel)
     return out
+
+
+PMC_LOT_RE = re.compile(r"[A-Z]{2}[A-Z0-9O]{3,5}/\d{4,}")
+
+
+def pmc_second_ready(text, rows, lots):
+    """Pure, tested. The consumption window as PACT reopens it on the 2nd Post (its whole OCR text, FG's VarQty rows,
+    the number of lot cells read) -> None when it may be Ok'd, else the reason: Warehouse Ante cold room, Batch 1,
+    every row read with VarQty >= 0, and a lot (BatchNo) shown for every row."""
+    if not warehouse_shows(text, PMC_WAREHOUSE):
+        return "the reopened consumption window does not show %s" % PMC_WAREHOUSE
+    if not re.search(r"Batch\s*1(?!\d)", text):
+        return "the reopened consumption window does not show Batch 1"
+    if not rows:
+        return "the reopened consumption window's rows were not read"
+    bad = [(c, v) for c, v in rows if v is None or v < 0]
+    if bad:
+        return "the reopened consumption window has rows without stock or not read: %s" % bad
+    if lots < len(rows):
+        return "the reopened consumption window shows lots on %d of %d rows" % (lots, len(rows))
+    return None
+
+
+def pmc_repost(w, FD, D, out_dir, log, cancel):
+    """After the consumption window closed on its Ok while the carton form is still a Draft: press Post once more
+    (the staff order: Batch, Ok, Post); PACT reopens the window filled -> checked -> its Ok once -> watched.
+    Returns when PACT has nothing more for the robot (FG's post loop then reads the result)."""
+    FD.nap(3.0)
+    if D.dialogs(w):
+        return   # a message: FG's post loop answers or stops on it
+    st = FD.doc_state(w, badge_only=True)
+    if not (st.get("badge") or "").startswith("Draft"):
+        return
+    how, x, y = FD.post_button(w)
+    log("Secondary: form still Draft after the consumption Ok: Post pressed again (%s at %d,%d)" % (how, x, y))
+    FD.press(x, y, label="Post")
+    pk2, t0 = None, time.time()
+    while time.time() - t0 < 30:
+        FD.nap(2.0)
+        try:
+            ds = D.dialogs(w)
+        except Exception as e:
+            log("2nd Post: PACT not answering (%r), waiting" % (e,))
+            continue
+        if ds:
+            pk2 = ds[-1]
+            break
+        st = FD.doc_state(w, badge_only=True)
+        if not (st.get("badge") or "").startswith("Draft"):
+            log("2nd Post: form now %r" % st.get("badge"))
+            return
+    if pk2 is None:
+        return
+    FD.nap(2.0)
+    R = pk2.rectangle()
+    lines = D.ocr_rect(R)
+    text = " | ".join(l["text"] for l in lines)
+    D.shot(os.path.join(out_dir, "11f-reopened-window.jpg"), R)
+    if not re.search(r"Packing\s*Material\s*Consumptions", text, re.I):
+        log("2nd Post: PACT shows %s" % text[:300])
+        return   # not the consumption window: FG's post loop handles it
+    words = [wd for l in lines for wd in l["words"]]
+    rows = FD.packing_var_rows(words)
+    lots = sum(1 for wd in words if PMC_LOT_RE.match(wd["text"].strip()))
+    log("2nd Post: consumption window reopened: VarQty %s, lots read %d; %s" % (rows, lots, text[:400]))
+    why = pmc_second_ready(text, rows, lots)
+    if why:
+        cancel(why, pk2)
+    top = R.top + (R.bottom - R.top) * 0.25
+    oks = [wd for wd in words if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I) and wd["y"] < top]
+    if len(oks) != 1:
+        cancel("the reopened consumption window's Ok was not read once (%d)" % len(oks), pk2)
+    FD.press(oks[0]["x"] + oks[0]["w"] / 2, oks[0]["y"] - 12, label="Ok")
+    FD.WRITES.append("packing ok 2")
+    log("2nd Post: reopened consumption window checked (Ante, Batch 1, lots on all rows): Ok pressed")
+    left = pmc_after_ok(w, FD, D, pk2, out_dir, log)
+    if left:
+        cancel(left, pk2)
+    FD.nap(3.0)
+    if not D.dialogs(w):
+        st = FD.doc_state(w)
+        log("after the 2nd consumption Ok: form %s" % (st,))
+        D.shot(os.path.join(out_dir, "11g-after-second-ok.jpg"), w.rectangle())
 
 
 PMC_OK_WAIT = 45.0     # s the consumption window may stay open after Ok before the robot cancels it
