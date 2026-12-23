@@ -843,7 +843,7 @@ html[data-theme="dark"] .vrange b{color:#d8eee5}
       <div id="vAllocWrap"><label class="flabel">Batch Allocation</label><input id="vAlloc" type="text" class="finput" placeholder="Batch 1"></div>
       <div id="vDamageWrap"><label class="flabel">Damage Type</label><input id="vDamage" type="text" class="finput" placeholder="Sorting"></div>
     </div>
-    <div class="frow">
+    <div class="frow" id="vNumRow">
       <div><label class="flabel">Doc prefix</label><input id="vPrefix" type="text" class="finput"></div>
       <div><label class="flabel">Numbering</label>
         <select id="vNumBy" class="finput">
@@ -860,7 +860,7 @@ html[data-theme="dark"] .vrange b{color:#d8eee5}
         </select>
       </div>
     </div>
-    <label class="chk fillopt" style="margin-top:12px"><input type="checkbox" id="vAuto">Move the doc no on by one after each download</label>
+    <label class="chk fillopt" style="margin-top:12px" id="vAutoWrap"><input type="checkbox" id="vAuto">Move the doc no on by one after each download</label>
     <div class="vrange" id="vFromTo"></div>
     <div id="vPreview" class="muted" style="margin-top:10px"></div>
   </div>
@@ -868,6 +868,7 @@ html[data-theme="dark"] .vrange b{color:#d8eee5}
     <button class="btn" data-close>Cancel</button>
     <button class="btn" id="vBoth">Download both to folder</button>
     <button class="btn primary" id="vDownload">Download Excel</button>
+    <button class="btn primary" id="vPost" hidden>Post to PACT now</button>
   </div>
 </div></div>
 
@@ -949,7 +950,9 @@ var LSC_OLD = "closingStockDash.counts.v1";
 var VDEF = {date:"", location:"Factory", credit:"Production Wip", batchAlloc:"Batch 1", damageType:"Sorting",
             consPrefix:"26-27/", consNo:1177, excPrefix:"AF/26-27/", excNo:1884,
             autoInc:false, dateFmt:"mm-dd-yy", numberBy:"sheet"};
-var COUNT = {actual:{}, final:{}, added:[], snaps:[], imports:[], voucher:null, endpoint:"", feed:"", stockUrl:"", syncUrl:""};
+var COUNT = {actual:{}, final:{}, added:[], snaps:[], imports:[], voucher:null, endpoint:"", feed:"", stockUrl:"", syncUrl:"",
+             linePosted:{}, pactPosts:[]};   /* lines PACT has taken (by voucher no) and the posting runs, newest last */
+function lineKey(kind, code, batch, wh, doc, fin){ return [kind, code, batch, wh, doc || "", fin || ""].join("\u0001"); }
 function loadCounts(){
   try{
     /* a fresh dataset ships with this build — carry the voucher settings over
@@ -967,7 +970,8 @@ function loadCounts(){
   try{ var r = localStorage.getItem(LSC); if(r){ var o = JSON.parse(r);
     COUNT.actual = o.actual || {}; COUNT.final = o.final || {};
     COUNT.added = o.added || []; COUNT.snaps = o.snaps || []; COUNT.imports = o.imports || [];
-    COUNT.voucher = o.voucher || null; COUNT.endpoint = o.endpoint || ""; COUNT.feed = o.feed || ""; COUNT.stockUrl = o.stockUrl || ""; COUNT.syncUrl = o.syncUrl || ""; } }catch(e){}
+    COUNT.voucher = o.voucher || null; COUNT.endpoint = o.endpoint || ""; COUNT.feed = o.feed || ""; COUNT.stockUrl = o.stockUrl || ""; COUNT.syncUrl = o.syncUrl || "";
+    COUNT.linePosted = o.linePosted || {}; COUNT.pactPosts = o.pactPosts || []; } }catch(e){}
   /* count sheets imported by an earlier build kept fractional deviations — bring them to whole units */
   try{
     COUNT.imports.forEach(function(rec){
@@ -2447,6 +2451,9 @@ function voucherLines(onlyUnposted){
       });
     });
   });
+  if(onlyUnposted) out = out.filter(function(l){
+    return !COUNT.linePosted[lineKey(l.type === "Scrap" ? "cons" : "exc", l.productCode, l.batchNo, l.warehouse, l.docNo, l.finalisedAt)];
+  });
   return out.sort(function(a,b){ return a.productCode.localeCompare(b.productCode) || a.batchNo.localeCompare(b.batchNo); });
 }
 function voucherPayload(){
@@ -2605,8 +2612,10 @@ function renderPost(){
     });
   }
   h += '<div id="pStatus" class="muted" style="margin-top:10px"></div></div>';
+  h += pactPostsHtml();
 
   el("postPage").innerHTML = h;
+  if(PPOST.busy && el("pPost")) el("pPost").disabled = true;
 
   var g = function(id){ return el(id); };
   el("postPage").querySelectorAll("button.ivc").forEach(function(btn){
@@ -2673,12 +2682,113 @@ function renderPost(){
   };
   if(g("pPost")) g("pPost").onclick = postToPact;
 }
+/* Owner 23-12-2026: Post to PACT goes through PACT in this Chrome (/extension/pact-pmr.js, sukhnaVoucher): PACT's own
+   Import fills a new voucher, the batch of every line is chosen in PACT's batch box, then Post. A posting service
+   address in Settings still wins, for the old set-up. */
+var PPOST = {busy:false};
 function postToPact(){
   var st = el("pStatus"), url = (COUNT.endpoint || "").trim();
-  if(!url){
-    st.innerHTML = '<span style="color:var(--crit)">No posting service address is set. Open <b>Settings</b> and enter the address of your PACT posting service.</span>';
+  if(url) return postToService(url);
+  if(PPOST.busy) return;
+  if(!ON_SITE || !window.SukhnaPactPanel || !window.SukhnaPactLabels){
+    st.innerHTML = '<span style="color:var(--crit)">Post to PACT works on the dashboard website, in Chrome. Here, use <b>Excel for PACT</b>.</span>';
     return;
   }
+  if(NEED_SIGNIN){
+    st.innerHTML = '<span style="color:var(--crit)">The stock on screen is old (' + esc(stockAtText()) + '). Load the latest PACT stock first, then post.</span>';
+    return;
+  }
+  openVoucher(VTAB, voucherLinesFlat(VTAB), VTAB === "cons" ? "SCARP" : "Excess Stock", true);
+}
+function pactPostRun(){
+  if(PPOST.busy) return;
+  var v = readVoucherForm(), kind = VOUCH.kind, lines = VOUCH.lines.slice();
+  var word = kind === "cons" ? "scrap" : "excess", sheet = kind === "cons" ? "SCARP" : "Excess Stock";
+  if(!lines.length){ syncToast("Nothing to post", "There are no lines for this voucher.", "err"); return; }
+  if(!v.location || (kind === "cons" && (!v.batchAlloc || !v.damageType)) || (kind === "exc" && !v.credit)){
+    syncToast("Fill the voucher details", kind === "cons" ? "Location, Batch Allocation and Damage Type must be filled." : "Location and Credit account must be filled.", "err");
+    return;
+  }
+  saveCounts(); closeM("mVoucher");
+  PPOST.busy = true;
+  var t0 = Date.now(), w = null, onMsg = null, ok = false;
+  var st = function(html){ var x = el("pStatus"); if(x) x.innerHTML = html; var b = el("pPost"); if(b) b.disabled = true; };
+  var say = function(t){ st(esc(t) + " \u00b7 " + Math.round((Date.now() - t0)/1000) + " s"); try{ if(w) w.__panelStep(t); }catch(e){} };
+  (async function(){
+    var res = null, errText = "";
+    try{
+      w = window.SukhnaPactPanel.begin("Posting the " + word + " voucher in PACT");
+      say("Opening PACT\u2026");
+      await window.SukhnaPactLabels.login(w, say);
+      var code = await (await fetch("/extension/pact-pmr.js", {cache:"no-store"})).text(), sc = w.document.createElement("script");
+      sc.textContent = code; w.document.head.appendChild(sc);
+      if(typeof w.sukhnaVoucher !== "function") throw new Error("the posting code did not start in the PACT window. Reload the page and try again.");
+      onMsg = function(e){ if(e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) say(e.data.sukhnaPactStep.text); };
+      w.addEventListener("message", onMsg);
+      var closed = (async function(){ while(!w.closed) await new Promise(function(r){ setTimeout(r, 1000); }); return {ok:false, stopped:true, error:"PACT was closed before it finished. Check the " + word + " vouchers in PACT before posting again."}; })();
+      res = await Promise.race([w.sukhnaVoucher({kind:kind, location:v.location,
+        head: kind === "cons" ? {"Damage Type": v.damageType, "Batch Allocation": v.batchAlloc} : {"Credit": v.credit},
+        lines: lines.map(function(l){ return {code:l.code, name:l.name, wh:l.wh, batch:l.batch, doc:l.doc || "", qty:(l.vqty == null ? vq(l.dev) : l.vqty)}; }),
+        file: function(idx){
+          var sub = idx.map(function(i){ return lines[i]; }), built = pactVoucherAOA(sub, kind);
+          return sheetBytes(built.aoa, sheet, {colFmt: pactColFmt(kind)}).then(function(r){ return {name: sheet + "." + r.ext, bytes: r.bytes}; });
+        }}), closed]);
+      ok = !!(res && res.ok);
+    }catch(err){ errText = String((err && err.message) || err).replace(/^PACT: /, ""); }
+    finally{
+      PPOST.busy = false;
+      try{ if(onMsg) w.removeEventListener("message", onMsg); }catch(e){}
+      try{ if(w){ w.__keep(ok); w.close(); } }catch(e){}
+    }
+    pactPostDone(kind, lines, res || {ok:false, error:errText || "PACT did not answer", failed:[]});
+  })();
+}
+function pactPostDone(kind, lines, res){
+  var now = new Date().toISOString(), qOf = function(l){ return l.vqty == null ? vq(l.dev) : l.vqty; };
+  var failed = (res.failed || []).map(function(f){
+    var l = lines[f.i] || {};
+    return {code:l.code || "", name:l.name || "", batch:l.batch || "", wh:l.wh || "", doc:l.doc || "", qty:qOf(l), uom:l.uom || "", reason:String(f.reason || "")};
+  });
+  var done = res.ok ? (res.posted || []) : [], qty = 0;
+  done.forEach(function(i){
+    var l = lines[i]; if(!l) return;
+    qty += qOf(l);
+    COUNT.linePosted[lineKey(kind, l.code, l.batch, l.wh, l.doc, l.fin)] = res.voucher;
+  });
+  if(done.length){
+    /* a product is posted once none of its scrap or excess lines is left */
+    var left = Object.create(null);
+    voucherLinesFlat("cons").concat(voucherLinesFlat("exc")).forEach(function(l){ left[l.code] = 1; });
+    Object.keys(COUNT.final).forEach(function(c){ if(!COUNT.final[c].posted && !left[c]) COUNT.final[c].posted = now; });
+  }
+  COUNT.pactPosts.push({t:now, kind:kind, ok:!!res.ok, voucher:res.voucher || "", lines:done.length,
+                        qty:Math.round(qty*100)/100, failed:failed, error:res.ok ? "" : String(res.error || "")});
+  if(COUNT.pactPosts.length > 40) COUNT.pactPosts = COUNT.pactPosts.slice(-40);
+  saveCounts(); renderPost();
+  var word = kind === "cons" ? "Scrap" : "Excess";
+  if(res.ok) syncToast(word + " voucher posted in PACT", res.voucher + " \u00b7 " + done.length + " line" + (done.length===1?"":"s") +
+      (failed.length ? " \u00b7 " + failed.length + " left out, see below" : ""), failed.length ? "err" : "ok");
+  else syncToast(word + " voucher not posted", String(res.error || "PACT did not take it"), "err");
+}
+function pactPostsHtml(){
+  var ps = (COUNT.pactPosts || []).slice(-8).reverse(); if(!ps.length) return "";
+  var h = '<div class="psec" id="pactPosts"><div class="phead"><h3>Posted through PACT</h3><span class="muted">last ' + ps.length + ' run' + (ps.length===1?"":"s") + '</span></div>' +
+          '<div class="ptblwrap"><table class="ptbl"><thead><tr><th>When</th><th>Voucher</th><th>PACT voucher no</th><th class="num">Lines</th><th class="num">Quantity</th><th>Result</th></tr></thead><tbody>';
+  ps.forEach(function(p){
+    var nf = (p.failed || []).length;
+    h += '<tr><td>' + esc(fmtStamp(p.t)) + '</td><td>' + (p.kind === "cons" ? "Scrap" : "Excess") + '</td><td class="mono">' + esc(p.voucher || "\u2014") + '</td>' +
+         '<td class="num">' + p.lines + '</td><td class="num">' + fq(p.qty || 0) + '</td><td>' +
+         (p.ok ? '<span class="pill ok">Posted</span>' + (nf ? ' <span class="pill soon">' + nf + ' left out</span>' : '')
+               : '<span class="pill exp">Not posted</span> ' + esc(p.error || "")) + '</td></tr>';
+    (p.failed || []).forEach(function(f){
+      h += '<tr><td></td><td colspan="5" style="color:var(--crit)">Not posted: ' + esc(f.code + " " + f.name) + ' \u00b7 batch ' + esc(f.batch) + ' \u00b7 ' + esc(f.wh) +
+           ' \u00b7 ' + esc(fq(f.qty) + " " + f.uom) + ' \u2014 ' + esc(f.reason) + '</td></tr>';
+    });
+  });
+  return h + '</tbody></table></div></div>';
+}
+function postToService(url){
+  var st = el("pStatus");
   var pay = voucherPayload();
   st.textContent = "Sending to the posting service…";
   el("pPost").disabled = true;
@@ -2898,15 +3008,22 @@ function fgSyncedText(){
   var at = stockAtText();
   return at ? "PACT stock as of " + at + (NEED_SIGNIN ? " \u00b7 not updating: sign in needed" : " \u00b7 syncs by itself every hour") : "";
 }
-function signinNote(on){
+function signinNote(on, noRates){
   NEED_SIGNIN = !!on;
   var b = el("signinBar");
-  if(!on){ if(b) b.remove(); }
+  if(!on && !noRates){ if(b) b.remove(); }
+  else if(!on){
+    if(!b){ b = document.createElement("div"); b.id = "signinBar"; var m0 = document.querySelector("main"); m0.parentNode.insertBefore(b, m0); }
+    b.removeAttribute("role");
+    b.style.cssText = "margin:8px 12px 0;padding:7px 12px;border:1px solid #cfd8d3;background:#f3f7f5;color:#33443c;border-radius:8px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12.5px;line-height:1.4";
+    b.innerHTML = '<span style="flex:1 1 320px">Quantities are the latest PACT stock. <b>Rates and values are hidden</b> until you sign in (e-mail code, lasts 12 hours).</span>' +
+      '<a href="/tools-login?next=' + encodeURIComponent(location.pathname + location.hash) + '" style="color:#0f5132;font-weight:600;white-space:nowrap">Sign in for rates and values</a>';
+  }
   else {
-    if(!b){
-      b = document.createElement("div"); b.id = "signinBar"; b.setAttribute("role", "alert");
+    if(!b){ b = document.createElement("div"); b.id = "signinBar"; var m = document.querySelector("main"); m.parentNode.insertBefore(b, m); }
+    {
+      b.setAttribute("role", "alert");
       b.style.cssText = "margin:10px 12px 0;padding:10px 14px;border:1px solid #e0a100;background:#fff7e0;color:#4d3500;border-radius:8px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;line-height:1.4";
-      var m = document.querySelector("main"); m.parentNode.insertBefore(b, m);
     }
     b.innerHTML = '<b>Old stock on screen.</b><span style="flex:1 1 320px">This is the stock saved in the page on ' + esc(stockAtText()) +
       '. The latest PACT stock loads after the dashboard sign-in (e-mail code, lasts 12 hours).</span>' +
@@ -3379,7 +3496,7 @@ function voucherLinesFlat(kind){
     var q = vq(l.deviationQty);
     var row = {wh:l.warehouse, code:l.productCode, name:l.productName, uom:l.baseUom,
                dev:l.deviationQty, vqty:q, batch:l.batchNo, doc:l.docNo || "",
-               mfg:l.mfgDate, exp:l.expDate};
+               mfg:l.mfgDate, exp:l.expDate, fin:l.finalisedAt || ""};
     if(q < 0.005){ under.push(row); return; }                /* nothing left to write */
     if(Math.abs(Math.abs(l.deviationQty) - q) > 1e-9) frac++;
     out.push(row);
@@ -3387,10 +3504,13 @@ function voucherLinesFlat(kind){
   out.under = under; out.rounded = frac;
   return out;
 }
-function openVoucher(kind, lines, title){
-  VOUCH.kind = kind; VOUCH.lines = lines;
+function openVoucher(kind, lines, title, post){
+  VOUCH.kind = kind; VOUCH.lines = lines; VOUCH.post = !!post;
   var v = vset();
-  el("vTitle").textContent = (kind === "cons" ? "Scrap" : "Excess Stock") + " \u2014 voucher details";
+  el("vTitle").textContent = (kind === "cons" ? "Scrap" : "Excess Stock") + (post ? " \u2014 post to PACT" : " \u2014 voucher details");
+  /* posting: PACT numbers the voucher itself, so the numbering boxes are put away */
+  el("vNumRow").hidden = !!post; el("vAutoWrap").hidden = !!post; el("vFromTo").hidden = !!post;
+  el("vDownload").hidden = !!post; el("vBoth").hidden = !!post; el("vPost").hidden = !post;
   el("vDate").value = v.date || new Date().toISOString().slice(0,10);
   el("vLoc").value = v.location;
   el("vCredit").value = v.credit;
@@ -3406,7 +3526,7 @@ function openVoucher(kind, lines, title){
   el("vNumBy").value = v.numberBy || "sheet";
   var nU = (lines.under || []).length;
   el("vScope").innerHTML = (title ? esc(title) + " \u00b7 " : "") +
-    "<b>" + nfI.format(lines.length) + "</b> line" + (lines.length===1?"":"s") + " ready to write." +
+    "<b>" + nfI.format(lines.length) + "</b> line" + (lines.length===1?"":"s") + (post ? " to post." : " ready to write.") +
     (nU ? ' <span style="color:var(--crit)"><b>' + nfI.format(nU) + "</b> line" + (nU===1?"":"s") +
           " with nothing to write \u2014 held back.</span>" : "");
   voucherPreview();
@@ -3453,6 +3573,14 @@ function voucherPreview(){
   var note = "<br>Quantity is written to <b>two decimals</b>, as PACT holds it" +
     (nU2 ? " \u2014 " + nfI.format(nU2) + " line" + (nU2===1?"":"s") +
            " with nothing to write " + (nU2===1?"is":"are") + " left out of the sheet" : "") + ".";
+  if(VOUCH.post){
+    el("vPreview").innerHTML = "PACT opens in this Chrome, the lines are imported into a new " +
+      (VOUCH.kind === "cons" ? "scrap" : "excess") + " voucher, the batch of each line is chosen in PACT\u2019s batch box and the voucher is posted. " +
+      "PACT gives the voucher number. A line PACT cannot take is left out and listed afterwards." +
+      "<br>System quantity is the PACT stock of <b>" + esc(stockAtText()) + "</b>." +
+      (VOUCH.kind === "exc" ? "<br>Excess is posted at nil rate and value, as in the Excel sheet." : "") + warn;
+    return;
+  }
   el("vPreview").innerHTML = h +
     (v.autoInc ? " \u00b7 next download would start at <b>" + (last + 1) + "</b>" : "") + "." + note + warn;
 }
@@ -3517,7 +3645,7 @@ function applyReset(){
   if(!any) return;
   var done = [];
   if(el("rsActual").checked){ COUNT.actual = Object.create(null); done.push("counts"); }
-  if(el("rsFinal").checked){ COUNT.final = Object.create(null); COUNT.imports = []; done.push("submissions"); }
+  if(el("rsFinal").checked){ COUNT.final = Object.create(null); COUNT.imports = []; COUNT.linePosted = {}; done.push("submissions"); }
   if(el("rsAdded").checked){ COUNT.added = []; done.push("added batches"); }
   if(el("rsSnaps").checked){ COUNT.snaps = []; done.push("saved sheets"); }
   if(el("rsPrefs").checked){
@@ -3707,7 +3835,7 @@ function applyReset(){
   if(!any) return;
   var done = [];
   if(el("rsActual").checked){ COUNT.actual = Object.create(null); done.push("counts"); }
-  if(el("rsFinal").checked){ COUNT.final = Object.create(null); COUNT.imports = []; done.push("submissions"); }
+  if(el("rsFinal").checked){ COUNT.final = Object.create(null); COUNT.imports = []; COUNT.linePosted = {}; done.push("submissions"); }
   if(el("rsAdded").checked){ COUNT.added = []; done.push("added batches"); }
   if(el("rsSnaps").checked){ COUNT.snaps = []; done.push("saved sheets"); }
   if(el("rsPrefs").checked){
@@ -4507,6 +4635,7 @@ function init(){
   el("btnAdd").onclick = openAdd;
   el("btnFill").onclick = openFill;
   el("vDownload").onclick = downloadVoucher;
+  el("vPost").onclick = pactPostRun;
   el("vBoth").onclick = downloadBoth;
   ["vDate","vLoc","vCredit","vAlloc","vDamage","vPrefix","vNo","vAuto","vFmt","vNumBy"].forEach(function(id){
     el(id).addEventListener("change", voucherPreview);
