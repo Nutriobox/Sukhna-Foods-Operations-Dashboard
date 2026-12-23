@@ -1931,6 +1931,12 @@ class ConsumeFirst(unittest.TestCase):
 
 
 class SpeedHelpersTest(unittest.TestCase):
+    def test_row_highlighted(self):
+        self.assertFalse(S.row_highlighted((255, 255, 255)))
+        self.assertFalse(S.row_highlighted((250, 250, 248)))
+        self.assertTrue(S.row_highlighted((254, 228, 160)))    # PACT's yellow band
+        self.assertFalse(S.row_highlighted(None))
+
     def test_batch_allocation_uses_the_label_place_and_narration_falls_back(self):
         calls = []
         class FakeD:

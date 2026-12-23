@@ -316,6 +316,92 @@ def wrap_search_pick(orig):
     return search_pick_sp
 
 
+def row_highlighted(rgb):
+    """Pure, tested. Mean colour of an empty strip of a Search row -> True when PACT shows the row selected
+    (its yellow band), False when the strip is still white."""
+    try:
+        return min(float(v) for v in rgb) < 235
+    except Exception:
+        return False
+
+
+def strip_colour(box):
+    from PIL import ImageGrab, ImageStat
+    img = ImageGrab.grab(bbox=tuple(int(v) for v in box), all_screens=True).convert("RGB")
+    return tuple(round(v) for v in ImageStat.Stat(img).mean)
+
+
+def make_search_pick(FD):
+    """Secondary's own Search pick (FG's search_pick_job, same steps). 23 Dec DASH-SP-97004240 09:39: the list was
+    filtered and the row found, but the click came while PACT was still busy: the row was not selected, Ok picked
+    nothing and the run waited 2 minutes for a Link Info that never came. Here the row's yellow band is checked
+    after the click and the click repeated (up to 4 times) before Ok. Selection only: nothing is saved."""
+    def search_pick_sp(w, dlg, code, job, out_dir, log):
+        D = FD.D
+        R = dlg.rectangle()
+        SEARCH_RECT[:] = [R]
+        lines = D.ocr_rect(R)
+        hdr = D.find_text(lines, r"Linked")
+        if not D.find_text(lines, r"Detailed") or not hdr:
+            raise Stop("Search window not recognised: " + " | ".join(l["text"] for l in lines)[:200])
+        box = (R.left + (R.right - R.left) * 0.80, hdr["y"] - 34 + hdr["h"] / 2)
+        D.click(*box); time.sleep(0.4)
+        FD.paste(job); time.sleep(0.3)
+        D.keys("^f")
+        FD.nap(2.5)
+        lines = D.ocr_rect(R)
+        D.shot(os.path.join(out_dir, "2a-search-typed.jpg"), R)
+        top = hdr["y"] + hdr["h"]
+        wd = FD.search_hit(lines, code, job, top)
+        picked, col = False, None
+        for n in range(1, 5):
+            D.click(*D.center(wd)); time.sleep(0.8)
+            try:
+                col = strip_colour((wd["x"] + wd["w"] + 20, wd["y"] + 2, wd["x"] + wd["w"] + 80, wd["y"] + wd["h"] - 2))
+            except Exception as e:
+                log("Search: the row's colour not read (%s): going on as before" % e)
+                break
+            if row_highlighted(col):
+                picked = True
+                break
+            log("Search: row %s not selected by click %d (strip colour %s): PACT busy, clicking again" % (code, n, col))
+            time.sleep(1.5)
+            wd = FD.search_hit(D.ocr_rect(R), code, job, top)
+        D.shot(os.path.join(out_dir, "2b-search-row-picked.jpg"), R)
+        if col is not None and not picked:
+            log("Search: row %s still not shown selected after 4 clicks (colour %s); Ok pressed as before" % (code, col))
+        ok = next((wd2 for l in D.ocr(R.left + (R.right - R.left) // 2, R.top, R.right, R.top + 90) for wd2 in l["words"]
+                   if re.fullmatch(r"[O0]k", wd2["text"].strip(), re.I)), None)
+        if not ok:
+            raise Stop("Search window: Ok button not read")
+        log("Search: job %s picked%s, pressing the Search window's Ok (selection only)"
+            % (code, " (row shown selected)" if picked else ""))
+        D.click(*D.center(ok))
+        busy = []
+        BUSY = getattr(FD, "PACT_BUSY", Exception)
+
+        def link_info_open():
+            try:
+                ds = D.dialogs(w)
+                if not ds:
+                    return None
+                t = " ".join(l["text"] for l in D.ocr_rect(ds[0].rectangle()))
+            except BUSY as e:
+                if not busy:
+                    busy.append(time.time())
+                    log("PACT not answering while Link Info loads: waiting (%s)" % type(e).__name__)
+                return None
+            return ds[0] if re.search(r"Stages", t) else None
+        li = D.wait_until(link_info_open, 120, 1.0)
+        if busy:
+            log("PACT answers again after %d s" % (time.time() - busy[0]))
+        if not li:
+            raise Stop("Link Info did not open after the Search pick")
+        return li
+    search_pick_sp.sp_wrapped = True
+    return search_pick_sp
+
+
 def _search_hit_sp(lines, code, job, header_y):
     """Pure, tested. As fg_desktop.search_hit: the Search window's screen lines -> the one row whose
     Code is `code` (its word box), and the name on that row must be the job's. Differs only in
@@ -1298,7 +1384,10 @@ def fd(form):
     FD.STAGE_ONLY = None         # read every stage: the test run is how the owner sees what PACT offers
     FD.PAST_LINK_INFO = False    # never Add Rows / Ok here
     FD.search_hit = search_hit_sp   # the Search row: code on exactly one row, name alike (a misread letter is not a stop)
-    FD.search_pick_job = wrap_search_pick(FD.search_pick_job)   # notes the Search window: a slow list is read again
+    if getattr(FD.search_pick_job, "__module__", "") == "fg_desktop":
+        FD.search_pick_job = make_search_pick(FD)   # Secondary's own pick: the row is checked selected before Ok
+    else:   # already Secondary's, or a test's stand-in: only the Search window is noted
+        FD.search_pick_job = wrap_search_pick(FD.search_pick_job)
     FD.Stop = Stop
     if hasattr(FD, "paste") and not getattr(FD, "_sp_typed", False):   # 23 Dec DASH-SP-610: no clipboard (see typed_keys)
         FD._sp_paste_clip = FD.paste
