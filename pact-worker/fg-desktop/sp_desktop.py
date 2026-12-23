@@ -2862,13 +2862,50 @@ def sp_open_posted(w, FD, D, num, log):
     cur, badge = state()
     if not (cur == num and badge == "Posted"):
         why = PX.open_by_number(w, D, vno, num, log)
-        if why:
+        if why and not viewer_only(why):
             raise Stop("voucher %s not opened by number: %s" % (num, why))
         FD.nap(2.0)
+        close_posted_viewers(w, FD, D, log)
         cur, badge = state()
     if cur != num or badge != "Posted":
         raise Stop("voucher %s not shown as posted (form shows %s %s)" % (num, cur, badge or "?"))
     log("sticker: posted voucher %s on screen" % num)
+
+
+def is_posted_viewer(text):
+    """Pure, tested. 23 Dec (sticker test on SSP 4594): opening a posted carton voucher by number also opens its
+    consumption voucher, already POSTED, as a window (ISP2 10007). It only shows a saved document; Cancel closes it."""
+    t = str(text or "")
+    return bool(re.search(r"Packing\s*Material\s*Consumptions", t, re.I) and re.search(r"\[?\s*Posted\s*\]?", t, re.I)
+                and not re.search(r"\[\s*Draft\s*\]|Draft\b", t, re.I))
+
+
+def viewer_only(why):
+    """Pure, tested. open_by_number's note when only that posted viewer is open (it is closed right after)."""
+    return bool(re.search(r"still open after opening", str(why or ""), re.I))
+
+
+def close_posted_viewers(w, FD, D, log):
+    """Closes posted consumption viewers with their Cancel. Any other PACT window: Stop (left for a person)."""
+    for _ in range(3):
+        ds = D.dialogs(w)
+        if not ds:
+            return
+        x = ds[-1]
+        R = x.rectangle()
+        lines = D.ocr_rect(R)
+        text = " | ".join(l["text"] for l in lines)
+        if not is_posted_viewer(text):
+            raise Stop("PACT window open after opening the voucher: %s" % text[:150])
+        top = R.top + (R.bottom - R.top) * 0.3
+        cs = [wd for l in lines for wd in l["words"] if wd["text"].strip().lower() == "cancel" and wd["y"] < top]
+        if len(cs) != 1:
+            raise Stop("posted consumption viewer: Cancel not read once (%d)" % len(cs))
+        D.click(cs[0]["x"] + cs[0]["w"] / 2, cs[0]["y"] - 14)
+        log("sticker: the voucher's posted consumption viewer closed with Cancel (it only shows a saved document)")
+        FD.nap(2.0)
+    if D.dialogs(w):
+        raise Stop("a PACT window stayed open after Cancel")
 
 
 def sp_barcode(w, FD, D, out_dir, log):

@@ -1520,6 +1520,10 @@ class FillRules(unittest.TestCase):
         boxes = [(1500, 150, 40, 40), (1560, 150, 40, 40), (1610, 150, 14, 40), (1700, 400, 14, 40), (1880, 140, 18, 120)]
         self.assertEqual(S.toolbar_more_point(boxes, 1520, 170), (1617.0, 170.0))   # not the side panel tab at 1880
         self.assertIsNone(S.toolbar_more_point([(1400, 150, 40, 40)], 1520, 170))
+        self.assertTrue(S.is_posted_viewer("[Posted] | x | Packing Material Consumptions | 0k | Cancel | Doc Date *"))
+        self.assertFalse(S.is_posted_viewer("[Draft] | x | Packing Material Consumptions | 0k | Cancel"))
+        self.assertFalse(S.is_posted_viewer("Print | Print Layout | Large Label"))
+        self.assertTrue(S.viewer_only("a PACT window is still open after opening receipt 4594"))
 
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]
