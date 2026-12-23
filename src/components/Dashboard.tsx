@@ -848,9 +848,11 @@ const fmtQty = (n: number) => Number(n.toFixed(3)).toLocaleString("en-IN");
 type StampResult = { gateNo: boolean; storeChecked: boolean; verified: boolean };
 // Stamp check results are kept in this browser (owner 2026-12-18: the dashboard was slow because every
 // open re-sent every bill photo to the AI check). A photo is checked once; its result is reused.
-const STAMP_KEY = "si-stamp-cache-v1";
+// v2: v1 could hold a "MIS ENTRY" stamp taken for Store Checked, so only its "not found" results are carried over.
+const STAMP_KEY = "si-stamp-cache-v2";
 const STAMP_CACHE: Record<string, StampResult> = (() => {
-  try { return typeof window === "undefined" ? {} : JSON.parse(window.localStorage.getItem(STAMP_KEY) || "{}") || {}; } catch { return {}; }
+  try { return typeof window === "undefined" ? {} : JSON.parse(window.localStorage.getItem(STAMP_KEY) || "null")
+    || Object.fromEntries(Object.entries(JSON.parse(window.localStorage.getItem("si-stamp-cache-v1") || "{}") as Record<string, StampResult>).filter(([, v]) => !v.storeChecked)); } catch { return {}; }
 })();
 const saveStampCache = () => {
   try {
@@ -2671,17 +2673,20 @@ function parseFlexDate(raw: unknown): string {
 
 type MailFile = { message: string; file: number; name: string; type: string; size: number; date: number };
 // "Fetch Email": the scanner's recent mails (api/email-inbox). Picking one hands its file to the form, as if uploaded.
-function EmailPicker({ scans, onPick }: { scans: string[]; onPick: (file: File) => void }) {
-  const [files, setFiles] = useState<MailFile[] | null>(null);
+let MAIL_LIST: MailFile[] | null = null; // the last list, shown at once while the mailbox is checked again
+function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; onPick: (file: File) => void }) {
+  const [files, setFiles] = useState<MailFile[] | null>(MAIL_LIST);
+  const [checking, setChecking] = useState(true);
   const [err, setErr] = useState("");
   const [getting, setGetting] = useState("");
   async function load() {
-    setErr(""); setFiles(null);
+    setErr(""); setChecking(true);
     try {
       const d = await (await fetch("/api/email-inbox")).json();
-      if (d.ok) setFiles(d.files);
+      if (d.ok) { MAIL_LIST = d.files; setFiles(d.files); }
       else setErr(d.reason === "not_configured" ? "The mailbox isn’t connected yet. Put its 16-letter Google app password after GMAIL_APP_PASSWORD= in .env.local, save, and press Check again." : d.error || "Could not read the mailbox.");
     } catch { setErr("Could not read the mailbox. Check the connection and try again."); }
+    finally { setChecking(false); }
   }
   useEffect(() => { load(); }, []);
   async function pick(m: MailFile) {
@@ -2698,9 +2703,9 @@ function EmailPicker({ scans, onPick }: { scans: string[]; onPick: (file: File) 
   };
   return (
     <div className="mailbox">
-      <div className="mailbox-h"><b>Bills from the scanner, last 30 days</b><button type="button" className="beadd" disabled={!files && !err} onClick={load}><Icon n="refresh" size={13} />Check again</button></div>
+      <div className="mailbox-h"><b>Bills from the scanner, last 30 days</b><button type="button" className="beadd" disabled={checking} onClick={load}><Icon n="refresh" size={13} />{checking && files ? "Checking for new…" : "Check again"}</button></div>
       {err && <div className="behist review" style={{ margin: "0 0 8px" }}><Icon n="alert" size={14} /><span className="behist-t">{err}</span></div>}
-      {!files && !err && <div className="mailbox-e"><span className="bespin" />Checking the mailbox…</div>}
+      {!files && checking && <div className="mailbox-e"><span className="bespin" />Checking the mailbox…</div>}
       {files && files.length === 0 && <div className="mailbox-e">No PDF or image from the scanner in the last 30 days.</div>}
       {files && files.length > 0 && (
         <div className="mailbox-l">
@@ -2708,6 +2713,7 @@ function EmailPicker({ scans, onPick }: { scans: string[]; onPick: (file: File) 
             <button type="button" key={m.message + m.file} disabled={!!getting} onClick={() => pick(m)}>
               <Icon n={m.type === "application/pdf" ? "file" : "image"} size={16} />
               <span className="mailbox-n">{m.name}</span>
+              {open === m.name && <span className="mailbox-a">Open below</span>}
               {added(m) && <span className="mailbox-a"><Icon n="check" size={12} />Already added</span>}
               <span className="mailbox-d">{getting === m.message + m.file ? "Fetching…" : new Date(m.date).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>
             </button>
@@ -2793,6 +2799,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
   }
   async function handleScan(file: File) {
     setErr(""); setBusy(true); setScanName(file.name);
+    if (scanRead) { applyExtract({}); setScanRead(false); } // the previous file's bill must not stay on screen
     setScanUrl(""); setScanBody(null); setScanPage(1); setScanPages(1); setAddedPages([]);
     try {
       let extractBody: Record<string, string> | null = null;
@@ -3020,7 +3027,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
             <button className={"bemode" + (mode === "email" ? " active" : "")} disabled={busy} onClick={() => setMode("email")}><Icon n="mail" size={14} />Fetch Email (PDF / image)</button>
             <button className="bemode" onClick={() => setMode("add")}><Icon n="plus" size={14} />Add bill (type the items)</button>
            </div>
-          {mode === "email" && <EmailPicker scans={scans} onPick={(file) => { setMode("pdf"); handleScan(file); }} />}
+          {mode === "email" && <EmailPicker scans={scans} open={scanRead && !busy ? scanName : ""} onPick={(file) => { setMode("pdf"); handleScan(file); }} />}
           {mode === "pdf" && (
             <div className={"bedrop" + (busy ? " busy" : "") + (scanUrl && !busy ? " done" : "")} onClick={() => { if (!busy) fileRef.current?.click(); }}>
               <input ref={fileRef} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" style={{ display: "none" }} onChange={onScan} />
@@ -3033,7 +3040,10 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
               )}
             </div>
           )}
-          {mode === "pdf" && scanPages > 1 && scanBody && (
+          {mode === "email" && !busy && scanRead && (
+            <div className="behist" style={{ margin: "14px 0 0" }}><Icon n="file" size={14} /><span className="behist-t">The bill below is from <b>{scanName}</b>{scanPages > 1 ? `, page ${scanPage} of ${scanPages}` : ""}. To see another bill, click its file in the list above.</span></div>
+          )}
+          {mode !== "manual" && scanPages > 1 && scanBody && (
             <div style={{ margin: "14px 0 4px" }}>
               <div style={{ fontSize: 13, marginBottom: 8 }}><b>This PDF has {scanPages} pages.</b> Each page is read as a separate bill: check it, add it, and the next page opens.</div>
               <div className="bemodes" style={{ flexWrap: "wrap", marginBottom: 0 }}>
@@ -3054,7 +3064,8 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
               : `${noStamp} not found on this photo${stamp.gateNo ? " (Gate No. stamp found)" : stamp.storeChecked ? " (Store Checked stamp found)" : ""}. The bill can't be posted to PACT until the paper is stamped and photographed again.`}</span></div>
           )}
           {posted.length > 0 && (
-            <div className="behist review" style={{ margin: "14px 0 0" }}><Icon n="alert" size={14} /><span className="behist-t">{postedSame ? "A voucher with the same products and quantities is already in PACT, under a different bill number: " : `Invoice ${invoice} from this vendor is already in PACT: `}{posted.slice(0, 4).map((p) => p.docNo + (p.date ? " (" + p.date.split("-").reverse().join("/") + ")" : "")).join(", ")}{posted.length > 4 ? ` and ${posted.length - 4} more` : ""}. Adding it again may post it twice.</span></div>
+            <div className="behist review" style={{ margin: "14px 0 0" }}><Icon n="alert" size={14} /><span className="behist-t">{postedSame ? "A voucher with the same products and quantities is already in PACT, under a different bill number: " : `Invoice ${invoice} from this vendor is already in PACT: `}{posted.slice(0, 4).map((p) => p.docNo + (p.date ? " (" + p.date.split("-").reverse().join("/") + ")" : "")).join(", ")}{posted.length > 4 ? ` and ${posted.length - 4} more` : ""}. Adding it again may post it twice.</span>
+              {nextPage && !pageAdded && scanBody && <button className="btn btn-ghost" style={{ padding: "7px 12px" }} disabled={busy} onClick={() => readScan(scanBody, nextPage)}>Skip to page {nextPage}</button>}</div>
           )}
           <div className="beform">
             <div className="besec">Bill details</div>
@@ -3062,7 +3073,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
               <label className="befield"><span>Vendor name</span><input value={vendor} onChange={(e) => setVendor(e.target.value)} placeholder="e.g. Wonder Packagings" /></label>
               <label className="befield"><span>Vendor GSTIN</span><input value={vendorGst} onChange={(e) => setVendorGst(e.target.value)} placeholder="e.g. 09AABC...1ZL" /></label>
               <label className="befield"><span>Invoice number</span><input value={invoice} onChange={(e) => setInvoice(e.target.value)} placeholder="e.g. GST-454/2026-27" /></label>
-              <label className="befield"><span>Invoice date</span><input type="date" value={dateStr} onChange={(e) => setDateStr(e.target.value)} /></label>
+              <label className="befield"><span>Invoice date{/^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? " · " + new Date(dateStr + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" }) : ""}</span><input type="date" value={dateStr} onChange={(e) => setDateStr(e.target.value)} /></label>
               <label className="befield"><span>Billed to (buyer)</span><input value={buyer} onChange={(e) => setBuyer(e.target.value)} /></label>
               <label className="befield"><span>Buyer GSTIN</span><input value={buyerGst} onChange={(e) => setBuyerGst(e.target.value)} /></label>
             </div>

@@ -19,6 +19,8 @@ const ALIASES: Alias[] = [
   { vendor: QUARIA, words: "multigrain burger", code: "RM0097", unit: "Pkt" },          // Brown Burger (4 Pcs)
   { vendor: QUARIA, words: "multigrain charcoal burger", code: "RM0096", unit: "Pkt" }, // Black Burger (4 Pcs)
   { vendor: QUARIA, words: "multigrain bread loaf", code: "RM0093", unit: "Pkt" },      // Whole Wheat Panini Bread (2 Pcs)
+  // STI-26-27/519 (ZHPUP27-00066253): "Refined" in its name made it look like Refined Oil.
+  { vendor: "Hyperpure", words: "raag gold palmolein", code: "RM0480" },              // Palm Oil (Raag Gold)
 ];
 
 type Voucher = { doc_no: string; doc_date: string | null };

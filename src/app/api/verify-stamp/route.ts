@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { scanSections, pdfPageImage, SECTIONS_NOTE, type ScanImage } from "@/lib/scanSections";
+import { scanSections, pdfPageImage, SECTIONS_NOTE, TOP_PROMPT, turnOf, type ScanImage } from "@/lib/scanSections";
 
 /**
  * Stamp verification (Phase-2 vision helper) — DeepSeek (Gemini optional fallback).
@@ -202,18 +202,21 @@ export async function POST(req: Request) {
     'Sr.No / S.No / Date / Sign / Time lines.\n' +
     '   - storeChecked = true if ANY stamp is a store-verification stamp. Treat it as present if the stamp contains ' +
     'ANY of "STORE CHECKED" / "STORE CHECK" / "STORE CHK" / "STORE CHEKD" / "STORE" combined with "CHECK", or the ' +
-    'clearly-store-check stamp with S.No / Date / Sign lines.\n' +
+    'clearly-store-check stamp with S.No / Date / Sign lines. A stamp that says "MIS ENTRY" is a different stamp: it ' +
+    'looks alike (S.No / Date / Sign lines) but is NOT a store check, and neither is a printed "Checked by" line.\n' +
     'Only mark a value false if that stamp is genuinely absent from the page — not merely because the text is faint ' +
     'or the spelling differs slightly.\n\n' +
     'After your reasoning, end your reply with a single final line in EXACTLY this form:\n' +
-    'FINAL {"gateNo": true|false, "storeChecked": true|false}';
+    'FINAL {"gateNo": true|false, "storeChecked": true|false, "storeText": "the words you read in the store-verification stamp, or empty"}';
 
   // DeepSeek first, Gemini as the fallback when a Gemini key exists.
   let text = "";
   let usedModel = "";
   let dsDetail = "";
   if (dsKey) {
-    const [images] = await scanSections(b64, mt, [[3, 1]]);
+    const [small] = await scanSections(b64, mt, [[0, 0]]);
+    const facing = await deepseekRead(dsKey, small, TOP_PROMPT);
+    const [images] = await scanSections(b64, mt, [[3, 1]], turnOf(facing.text) ?? 0);
     const ds = await deepseekRead(dsKey, images, prompt + SECTIONS_NOTE);
     if (ds.ok && ds.text) {
       text = ds.text;
@@ -246,8 +249,10 @@ export async function POST(req: Request) {
     const m = tail.match(/\{[\s\S]*\}/);
     const parsed = m ? JSON.parse(m[0]) : {};
     const gateNo = !!parsed.gateNo;
-    const storeChecked = !!parsed.storeChecked;
-    return NextResponse.json({ ok: true, model: usedModel, gateNo, storeChecked, verified: gateNo && storeChecked });
+    // This stamp lets a bill go to PACT, so its own words must have been read: "MIS ENTRY" has been taken for it.
+    const storeText = String(parsed.storeText ?? "");
+    const storeChecked = !!parsed.storeChecked && /STO?RE|CHE?C?K/i.test(storeText) && !/^\W*MIS\b/i.test(storeText);
+    return NextResponse.json({ ok: true, model: usedModel, gateNo, storeChecked, storeText, verified: gateNo && storeChecked });
   } catch (e) {
     return NextResponse.json({ ok: false, reason: "parse_failed", model: usedModel, detail: String(e).slice(0, 300) });
   }

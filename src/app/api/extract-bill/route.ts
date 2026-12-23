@@ -3,7 +3,7 @@ import { BUYER_GST, BUYER_NAME } from "@/lib/validate";
 import { gstinsClose, isDaySwap, isMisreadOf, isOurName } from "@/lib/buyer";
 import { matchSupplier } from "@/lib/suppliers";
 import { billHistory } from "@/lib/stockHistory";
-import { scanSections, pdfPageImage, gstinValid, SECTIONS_NOTE, type ScanImage, type Turn } from "@/lib/scanSections";
+import { scanSections, pdfPageImage, gstinValid, SECTIONS_NOTE, TOP_PROMPT, turnOf, type ScanImage, type Turn } from "@/lib/scanSections";
 
 /**
  * Bill extraction (Phase-2 vision helper) — Google Gemini.
@@ -157,18 +157,12 @@ async function deepseekRead(dsKey: string, images: ScanImage[], prompt: string):
   return { ok: false, detail };
 }
 
-// Phone photos are often taken sideways, and sideways digits are misread one by one. Asked first, on the small page.
-const TOP_PROMPT =
-  "Look at this photo of a printed bill. Which edge of the IMAGE does the TOP of the printed page (letterhead, first line of text) point to? " +
-  'Return ONLY JSON {"top":"up"|"right"|"down"|"left"}.';
-const TURN: Record<string, Turn> = { up: 0, right: 270, down: 180, left: 90 };
-
 // Second, independent read of the fields that identify a bill, used to catch guessed small print.
 const KEY_PROMPT =
   "This is a scanned Indian GST invoice." + SECTIONS_NOTE +
   "Copy these fields character by character, exactly as printed. The buyer is the 'Bill to' party, not a rubber stamp. " +
   'If a field is not readable return "" (null for grandTotal); never guess.\n' +
-  'Return ONLY this JSON object: {"vendorGst": string, "invoice": string, "invoiceDate": string (the date exactly as printed, for example "09-12-2026"; do not convert it), "buyerGst": string, "grandTotal": number|null}';
+  'Return ONLY this JSON object: {"vendor": string (the seller, from the letterhead at the top; never the buyer, and never "Allsure", which is our own rubber stamp), "vendorGst": string, "invoice": string, "invoiceDate": string (the date exactly as printed, for example "09-12-2026"; do not convert it), "buyerGst": string, "grandTotal": number|null}';
 
 const sameText = (a: unknown, b: unknown) => {
   const n = (v: unknown) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -209,9 +203,17 @@ function crossCheck(bill: any, keyText: string): string[] {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let k: any = null;
   try { k = JSON.parse((keyText.match(/\{[\s\S]*\}/) || ["null"])[0]); } catch { /* no second read */ }
+  // Our gate stamp over the letterhead can hide the seller from one of the two reads. The seller is never us.
+  const seller = String(k?.vendor ?? "").trim();
+  if (!bill.vendor && seller && !/^all[\s-]*u?sure\b/i.test(seller)) bill.vendor = seller;
   for (const [f, label] of [["vendorGst", "Vendor GSTIN"], ["buyerGst", "Buyer GSTIN"]] as const) {
     const other = String(k?.[f] ?? "").replace(/\s+/g, "").toUpperCase();
     if (!gstinValid(bill[f]) && gstinValid(other)) bill[f] = other;
+    if (f === "vendorGst" && bill[f] === BUYER_GST) {
+      if (!bill.buyerGst) bill.buyerGst = BUYER_GST;
+      bill[f] = matchSupplier("", bill.vendor).supplier?.gstin || "";
+      continue;
+    }
     // Badly printed or misread by a character or two: the supplier of that name in PACT has the right one.
     if (f === "vendorGst" && bill[f] && !gstinValid(bill[f])) {
       const known = matchSupplier("", bill.vendor).supplier?.gstin || "";
@@ -563,7 +565,7 @@ export async function POST(req: Request) {
     };
     const [small] = await scanSections(b64, mt, [[0, 0]]);
     const facing = await deepseekRead(dsKey, small, TOP_PROMPT);
-    const turn: Turn | undefined = TURN[(String(facing.data?.text || "").match(/"top"\s*:\s*"(\w+)"/) || [])[1]];
+    const turn: Turn | undefined = turnOf(facing.data?.text);
     const first: Turn = turn ?? 0;
     const [bands, tiles] = await scanSections(b64, mt, [[3, 1], [3, 2]], first);
     let [ds, { second }] = await Promise.all([deepseekRead(dsKey, bands, prompt + SECTIONS_NOTE), readKeys(first, tiles)]);

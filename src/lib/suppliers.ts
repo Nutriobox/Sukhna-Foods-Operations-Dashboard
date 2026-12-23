@@ -40,6 +40,11 @@ function tokens(s: string): string[] {
     .filter((w) => w.length > 1 && !LEGAL.has(w));
 }
 
+// Printed names PACT spells differently, for bills whose GSTIN cannot be read (our gate stamp often covers it).
+const PRINTED_AS: [RegExp, string][] = [
+  [/\bananda dairy\b/i, "09HPJPS6754A1ZF"], // "Anada Dairy" in PACT
+];
+
 export type SupplierMatch = { supplier: Supplier | null; by: "gst" | "name" | null; score: number };
 
 // Resolve a bill's vendor to a PACT supplier record. GSTIN wins; otherwise a
@@ -48,6 +53,8 @@ export type SupplierMatch = { supplier: Supplier | null; by: "gst" | "name" | nu
 export function matchSupplier(gst: string, name: string): SupplierMatch {
   const g = normGst(gst);
   if (g && BY_GST.has(g)) return { supplier: BY_GST.get(g) as Supplier, by: "gst", score: 1 };
+  const known = PRINTED_AS.find(([re]) => re.test(name || ""));
+  if (known && BY_GST.has(known[1])) return { supplier: BY_GST.get(known[1]) as Supplier, by: "name", score: 1 };
   const qt = tokens(name);
   if (!qt.length) return { supplier: null, by: null, score: 0 };
   const qset = new Set(qt);

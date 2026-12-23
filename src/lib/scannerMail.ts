@@ -26,23 +26,58 @@ function attachments(node: MessageStructureObject | undefined, out: Part[] = [])
   return out;
 }
 
-async function withInbox<T>(work: (c: ImapFlow) => Promise<T>): Promise<T> {
+// Signing in to Gmail takes about 4 seconds, so the connection is kept for a minute and shared by the next requests.
+// On globalThis, or every hot reload in development would leave one behind.
+type Kept = { key: string; client: Promise<ImapFlow>; timer?: ReturnType<typeof setTimeout> };
+const keep = globalThis as unknown as { scannerInbox?: Kept };
+
+function drop(k: Kept) {
+  clearTimeout(k.timer);
+  if (keep.scannerInbox === k) keep.scannerInbox = undefined;
+  k.client.then((c) => c.logout().catch(() => c.close()), () => {});
+}
+
+async function connect(user: string, pass: string): Promise<ImapFlow> {
   const c = new ImapFlow({
     host: process.env.GMAIL_IMAP_HOST || "imap.gmail.com", port: Number(process.env.GMAIL_IMAP_PORT) || 993, secure: !process.env.GMAIL_IMAP_PORT,
-    auth: { user: clean(process.env.GMAIL_USER), pass: clean(process.env.GMAIL_APP_PASSWORD) },
-    logger: false, connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 40000,
+    auth: { user, pass },
+    logger: false, connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 90000,
   });
   c.on("error", () => {}); // a dropped connection also rejects the command in progress
   try {
     await c.connect();
     await c.mailboxOpen("INBOX", { readOnly: true });
-    return await work(c);
+    return c;
   } catch (e) {
+    c.close();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     if ((e as any)?.authenticationFailed) throw new Error("Gmail refused the sign-in. Check GMAIL_USER and GMAIL_APP_PASSWORD (the app password has 16 letters).");
     throw e;
-  } finally {
-    await c.logout().catch(() => c.close());
+  }
+}
+
+async function withInbox<T>(work: (c: ImapFlow) => Promise<T>): Promise<T> {
+  const user = clean(process.env.GMAIL_USER), pass = clean(process.env.GMAIL_APP_PASSWORD);
+  for (let attempt = 0; ; attempt++) {
+    let k = keep.scannerInbox;
+    if (k && k.key !== user + pass) { drop(k); k = undefined; } // the settings were changed
+    const reused = !!k;
+    if (!k) k = keep.scannerInbox = { key: user + pass, client: connect(user, pass) };
+    clearTimeout(k.timer);
+    try {
+      const c = await k.client;
+      if (!c.usable) throw new Error("The connection to Gmail was closed.");
+      // Between requests a server may be frozen and the connection die unnoticed: ask for a sign of life, briefly.
+      if (reused) await Promise.race([c.noop(), new Promise((_, no) => setTimeout(() => no(new Error("Gmail did not answer.")), 4000))]);
+      const result = await work(c);
+      clearTimeout(k.timer);
+      k.timer = setTimeout(() => drop(k as Kept), 60000);
+      k.timer.unref?.();
+      return result;
+    } catch (e) {
+      drop(k);
+      if (!reused || attempt) throw e; // a kept connection may have gone stale: once more with a new one
+    }
   }
 }
 
@@ -68,7 +103,8 @@ export function getScannerFile(message: string, file: number): Promise<{ type: s
     const m = await c.fetchOne(message, QUERY, { uid: true });
     const a = m && fromScanner(m) ? attachments(m.bodyStructure)[file] : undefined;
     if (!a) return null;
-    const { content } = await c.download(message, a.part, { uid: true });
+    // In the default 64 KB pieces a 2 MB scan took over 20 seconds.
+    const { content } = await c.download(message, a.part, { uid: true, chunkSize: 4 * 1024 * 1024 });
     const parts: Buffer[] = [];
     for await (const p of content) parts.push(p as Buffer);
     return { type: a.type, bytes: Buffer.concat(parts) };

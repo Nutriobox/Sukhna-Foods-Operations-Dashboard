@@ -99,6 +99,14 @@ export async function pdfPageImage(b64: string, page: number): Promise<ScanImage
   return { b64: out, mt: "image/jpeg", pages, page: n };
 }
 
+// Phone photos are often taken sideways, and sideways digits are misread one by one. Asked first, on the small page.
+export const TOP_PROMPT =
+  "Look at this photo of a printed bill. Which edge of the IMAGE does the TOP of the printed page (letterhead, first line of text) point to? " +
+  'Return ONLY JSON {"top":"up"|"right"|"down"|"left"}.';
+const TURN: Record<string, Turn> = { up: 0, right: 270, down: 180, left: 90 };
+/** The model's answer to TOP_PROMPT; undefined when it gave none. */
+export const turnOf = (answer: unknown): Turn | undefined => TURN[(String(answer || "").match(/"top"\s*:\s*"(\w+)"/) || [])[1]];
+
 export const SECTIONS_NOTE =
   "\n\nWhen several images are given, the first is the whole page and the others are zoomed-in, overlapping sections of the SAME page. " +
   "Read small text from the zoomed sections, and do not repeat an item that appears in two sections. ";
