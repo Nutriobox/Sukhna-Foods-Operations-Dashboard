@@ -1711,6 +1711,8 @@
     if ((WK === 'wip' || WK === 'sp') && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed' + (/MaterialCost/i.test(q.note || '') ? ' &middot; material issue not posted' : '') + '</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit
       + ' <button type="button" class="qbtn" onclick="fgRobotReport(' + e.id + ', \'' + WK + '\')" title="The robot\'s log and screenshots of its last run for this challan">What the robot saw</button>'
       + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + esc(q.note || 'no reason given') + '</div>';
+    // Owner 2026-12-23: a challan taken off the robot queue by "Clear pending queue" (robot bar) is not a failure
+    if (WK === 'fg' && q.status === 'failed' && /^Cleared from the robot queue/.test(q.note || '')) return ' <span class="qs qn" title="' + esc(q.note) + '">PACT: Cleared (not sent)</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')" title="Send this challan to the robot again">Retry</button>' + edit;
     if (WK === 'fg' && q.status === 'failed') return ' <span class="qs qf" title="' + esc(q.note) + '">PACT: Failed</span> <button type="button" class="qbtn" onclick="wipQRetry(' + e.id + ')">Retry</button>' + edit + seen
       + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + esc(q.note || 'no reason given') + '</div>';
     if (q.status === 'pending') return ' <span class="qs qp" title="' + esc(q.note) + '">PACT: Pending</span>' + edit;
