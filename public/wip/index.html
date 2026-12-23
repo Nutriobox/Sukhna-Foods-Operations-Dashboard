@@ -1120,6 +1120,7 @@
         var editable = issued;
         if (editable) anyEditable = true;
         wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
+                          spMax: WK === 'sp' ? spMaxOf(b) : null, spCalc: WK === 'sp' && b.sp_cartons && b.sp_cartons.status === 'ok' ? spCalcText(b.sp_cartons) : '',
                           pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: false,
                           docSet: (chal || []).reduce(function(o, c){ if (c && c.doc) o[wipDocKey(c.doc)] = true; return o; }, {}),
                           rfps: chal || [], wip: WK === 'fg' ? wkWipOfBatch(b) : null });
@@ -1127,6 +1128,8 @@
         var chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
           + ' value="" oninput="wipJobInput(this)" placeholder="' + (editable ? '0' : '&mdash;') + '"' + (editable ? '' : ' disabled')
           + '>'
+          // Secondary (owner 2026-12-23): the most this challan can be, from the FG lot stock (sum shown in the FG lot cell)
+          + (WK === 'sp' && editable && spMaxOf(b) !== null ? '<div class="stk" title="' + (b.sp_cartons && b.sp_cartons.status === 'ok' ? spCalcText(b.sp_cartons).replace(/"/g, '') : '') + '">max ' + spMaxOf(b) + '</div>' : '')
           // FG (owner 2026-12-19): two choices under the qty. Type = PACT's Print Layout, picked by the robot in PACT
           // (sticker_layout; FG Label = as before). Size = the roll only (50 x 50 saved as small_stickers = qty).
           + (WK === 'fg' && editable ? '<div class="stk">Type <select class="jlay" id="jlay-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker type in PACT (Barcode > Print Layout)">'
@@ -1292,17 +1295,31 @@
     return '<div class="lhead">' + esc(L.fg_code) + ' ' + esc(L.fg_name || '') + '</div>' + rows
       + (L.status === 'many' ? '<div class="lwarn">' + esc(L.note) + '</div>' : '');
   }
-  /* Secondary Packing only (owner 2026-12-19): cartons the passed FG entry allows, by PACT's BOM (src/lib/sp-carton-bom.ts). */
+  /* Secondary Packing only (owner 2026-12-19): cartons the passed FG entry allows, by PACT's BOM (src/lib/sp-carton-bom.ts).
+     Owner 2026-12-23: the Challan is limited by the FG lot stock / FG per carton (not by Ideal Packing), and the sum is shown. */
+  function spMaxOf(b){
+    var p = b && b.sp_cartons;
+    if (!p) return null;
+    if (p.status === 'no_stock') return 0;
+    return p.status === 'ok' && isFinite(Number(p.possible)) ? Number(p.possible) : null;
+  }
+  function spCalcText(p){
+    var q = function(n){ return Number(n || 0).toLocaleString('en-IN', {maximumFractionDigits: 3}); };
+    var exact = Number(p.fg_stock) / Number(p.fg_per_carton);
+    return 'FG lot stock ' + q(p.fg_stock) + ' ' + p.fg_unit + ' \u00f7 ' + q(p.fg_per_carton) + ' ' + p.fg_unit + ' per carton = '
+      + (isFinite(exact) ? Number(exact.toFixed(2)).toLocaleString('en-IN') : '?') + ' \u2192 ' + q(p.possible) + ' carton' + (p.possible === 1 ? '' : 's');
+  }
   function spCartonCell(b){
     var p = b && b.sp_cartons, esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); };
     var q = function(n){ return Number(n || 0).toLocaleString('en-IN', {maximumFractionDigits: 3}); };
     if (!p) return '';
-    if (p.status === 'no_stock') return '<div class="lwarn">0 cartons: no FG stock left for this job</div>';
+    if (p.status === 'no_stock') return '<div class="lwarn">Max 0 cartons: no FG stock left for this job</div>';
     if (p.status !== 'ok') return p.status === 'no_fg_entry' ? '<div class="lwarn">FG entry not found: pass FG first</div>' : '<div class="lwarn">Cartons not worked out: ' + esc(p.note) + '</div>';
-    var mats = (p.materials || []).map(function(m){ return esc(m.name) + ' ' + q(m.qty) + ' ' + esc(m.unit); }).join(' &middot; ');
-    return '<div class="lrow" title="' + esc(p.bom_code) + ': ' + q(p.fg_stock) + ' / ' + q(p.fg_per_carton) + ' ' + esc(p.fg_unit) + ' per carton"><b class="lqty">Propose ' + q(p.proposed) + ' carton' + (p.proposed === 1 ? '' : 's') + '</b>'
-      + '<div class="lnote">FG stock allows ' + q(p.possible) + ' (' + q(p.fg_per_carton) + ' ' + esc(p.fg_unit) + ' per carton)</div>'
-      + (p.proposed > 0 && mats ? '<div class="lnote">Needs: ' + mats + '</div>' : '')
+    var max = Number(p.possible) || 0;
+    var mats = (p.materials || []).map(function(m){ return esc(m.name) + ' ' + q(m.per_carton * max) + ' ' + esc(m.unit); }).join(' &middot; ');
+    return '<div class="lrow" title="' + esc(p.bom_code) + '"><b class="lqty">Max ' + q(max) + ' carton' + (max === 1 ? '' : 's') + '</b>'
+      + '<div class="lnote">' + esc(spCalcText(p)) + '</div>'
+      + (max > 0 && mats ? '<div class="lnote">Needs for ' + q(max) + ': ' + mats + '</div>' : '')
       + (p.warn ? '<div class="lwarn">' + esc(p.warn) + '</div>' : '') + '</div>';
   }
   function wkTitle(){ return WK === 'fg' ? 'FG receipts' : WK === 'sp' ? 'Stock Secondary Packing' : 'WIP receipts'; }
@@ -2641,17 +2658,19 @@
   }
   function wipJobSubmit(jIdx, done){
     // Only batches with a NEW Challan typed since the last submit are added (no double counting).
-    var entries = [], bad = false, now = new Date().toISOString(), touched = [];
+    var entries = [], bad = false, over = '', now = new Date().toISOString(), touched = [];
     wipJobRows.forEach(function(r, i){
       if (r.j !== jIdx || !r.dirty) return;
       var v = wipJobVal(i);
       if (v === null) return;
       if (!isFinite(v) || v <= 0){ bad = true; return; }
+      if (WK === 'sp' && r.spMax !== null && r.spMax !== undefined && v > r.spMax){ over = over || (r.name + ' \u00b7 Batch ' + r.batch + ': ' + v + ' cartons is more than the FG lot stock allows (max ' + r.spMax + (r.spCalc ? '; ' + r.spCalc : '') + ').'); return; }
       var sm = WK === 'fg' ? fgSmallVal(i) : null;      // owner 2026-12-17: small stickers of this challan
       touched.push({ r: r, v: v, sm: sm && sm > 0 ? sm : null, lay: WK === 'fg' ? fgLayoutVal(i) : null });
     });
     var saved = document.getElementById('jsaved-' + jIdx) || document.getElementById('wipSaved');
     if (bad){ saved.textContent = 'Challan ' + wkL() + ' must be more than 0.'; if (done) done({ invalid: saved.textContent }); return; }
+    if (over){ saved.textContent = over; if (done) done({ invalid: over }); return; }
     if (!touched.length){ saved.textContent = 'Enter a new Challan ' + wkL() + ' value first.'; if (done) done({ invalid: saved.textContent }); return; }
     touched.forEach(function(t){
       var ent = { qty: t.v, at: now, pact: t.r.pact }; if (t.sm) ent.small = t.sm; if (t.lay) ent.layout = t.lay;
