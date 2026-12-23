@@ -1881,33 +1881,145 @@
       + ' <span class="qs ' + (p.status === 'printed' ? 'qd' : p.status === 'failed' ? 'qf' : 'qp') + '" title="' + esc(p.note || '') + '">' + slip + '</span>'
       + prev + reprint + (why ? '<span class="why">' + why + '</span>' : '') + '</span>';
   }
+  /* ---- Reprint lock (owner 2026-12-23: "On Reprint, lock the FG screen and show a running timer with the current
+     step. Unlock when done or on failure, with a max wait and a Close button") ----
+     One box for the three FG reprints (a challan's stickers, a challan's slip, a receipt entered in PACT by hand).
+     It only watches: what is sent to the server is the same as before, and nothing is posted. Close hides the box;
+     the reprint goes on, a small bar at the bottom shows it, and the result is still said once. */
+  var fgRp = null;   // the one reprint being watched: { o, t0, step, locked, tick, poll }
+  function fgRpClock(ms){ var t = Math.max(0, Math.floor(ms / 1000)); return Math.floor(t / 60) + ':' + ('0' + (t % 60)).slice(-2); }
+  function fgRpEsc(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, ''); }
+  function fgRpDot(t){ t = fgRpEsc(t).trim(); return /[.!?]$/.test(t) ? t : t + '.'; }   // a reason as a full sentence
+  function fgRpBar(text){
+    var el = document.getElementById('fgRpBar');
+    if (!text){ if (el) el.remove(); return; }
+    if (!el){
+      el = document.createElement('div'); el.id = 'fgRpBar'; el.setAttribute('role', 'status');
+      el.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9000;max-width:92vw;background:#fff8e1;border:1px solid #e0b000;color:#5a4300;border-radius:10px;padding:10px 14px;box-shadow:0 4px 16px rgba(0,0,0,.18);font-size:14px;line-height:1.35';
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+  }
+  // true (and says so) while a reprint from this page is still being watched: one at a time, the robot does one too
+  function fgRpBusy(){
+    if (!fgRp) return false;
+    if (!wipLockBusy && !document.getElementById('wipLock'))
+      wipLockShow('err', 'A reprint is still running', fgRpEsc(fgRp.o.name) + ': ' + fgRpEsc(fgRp.step) + ' (' + fgRpClock(Date.now() - fgRp.t0) + '). Wait until it is done, then press Reprint again.', true);
+    return true;
+  }
+  function fgRpPaint(){
+    var r = fgRp; if (!r) return;
+    var el = document.getElementById('wipLock');
+    if (!el){ el = document.createElement('div'); el.id = 'wipLock'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); document.body.appendChild(el); }
+    el.innerHTML = '<div class="lk busy"><div class="spin"></div><h4>' + fgRpEsc(r.o.title) + '</h4><div class="sub">'
+      + '<div id="fgRpStep" aria-live="polite" style="font-size:14px;font-weight:700;color:#161a17;margin:2px 0 8px"></div>'
+      + '<div id="fgRpTime" style="font-size:30px;font-weight:800;color:#075c2c;font-variant-numeric:tabular-nums;line-height:1.1"></div>'
+      + '<div style="margin-top:8px">Longest wait: ' + Math.round(r.o.maxMs / 60000) + ' minutes. Nothing is posted in PACT.</div>'
+      + '<div style="margin-top:4px">Close only hides this box: the reprint goes on and its result is shown here.</div></div>'
+      + '<button type="button" class="btn" onclick="fgRpClose()">Close</button></div>';
+    fgRpTick();
+  }
+  function fgRpTick(){
+    var r = fgRp; if (!r) return;
+    var ms = Date.now() - r.t0, st = document.getElementById('fgRpStep'), tm = document.getElementById('fgRpTime');
+    if (r.locked && !(st && tm)){ r.locked = false; wipLockBusy = false; }   // the box is gone: watched on in the small bar
+    if (r.locked){ st.textContent = r.step; tm.textContent = fgRpClock(ms); }
+    else fgRpBar(r.o.name + ': ' + r.step + ' (' + fgRpClock(ms) + ')');
+    if (ms > r.o.maxMs) fgRpEnd('err', r.o.name + ': no answer yet', r.o.late);
+  }
+  function fgRpClose(){ if (fgRp) fgRp.locked = false; wipLockHide(); fgRpTick(); }
+  function fgRpEnd(kind, title, msg){
+    var r = fgRp; if (!r) return;
+    clearInterval(r.tick); clearTimeout(r.poll); fgRp = null; fgRpBar('');
+    if (r.o.after) try { r.o.after(); } catch (e) {}
+    // a request the server did not take has no time worth saying
+    var text = msg + (/not started$/.test(title) ? '' : ' <span style="white-space:nowrap">Time taken: ' + fgRpClock(Date.now() - r.t0) + '.</span>');
+    var show = function(){
+      // closed box: the result waits for any other message or a submit that is on screen, never over it
+      if (!r.locked && (wipLockBusy || document.getElementById('wipLock'))){ setTimeout(show, 3000); return; }
+      wipLockBusy = false; wipLockShow(kind, title, text, true);
+    };
+    show();
+  }
+  function fgRpPoll(){
+    var r = fgRp; if (!r) return;
+    r.o.check(function(x){
+      if (fgRp !== r) return;
+      if (x && x.done){ fgRpEnd(x.done, x.title, x.msg); return; }
+      if (x && x.step){ r.step = x.step; fgRpTick(); }
+      r.poll = setTimeout(fgRpPoll, r.o.every);
+    });
+  }
+  // o: { title, name, first, maxMs, every, late, check(cb), after? }; check answers { step } or { done:'ok'|'err', title, msg }
+  function fgRpStart(o){
+    fgRp = { o: o, t0: Date.now(), step: o.first, locked: true, tick: null, poll: null };
+    wipLockBusy = true; fgRpPaint();
+    fgRp.tick = setInterval(fgRpTick, 1000);
+    fgRp.poll = setTimeout(fgRpPoll, Math.min(o.every, 3000));
+  }
+  function fgRpName(id){ var q = wipQ({ id: id }); return q && q.pact_doc ? 'FGRN ' + String(q.pact_doc).replace(/^.*\//, '') : 'DASH-FG-' + id; }
+  var FG_RP_ROBOT_MS = 20 * 60 * 1000;   // the robot's own limit for one reprint is 18 min
   function fgReprint(id){
-    if (wipLockBusy) return;
-    var date = wipCurrentDate;
+    if (wipLockBusy || fgRpBusy()) return;
+    var date = wipCurrentDate, name = fgRpName(id), info = null, sentSeen = 0;
+    fgRpStart({ title: 'Reprinting stickers: ' + name, name: name + ' stickers', first: 'Sending the request', maxMs: FG_RP_ROBOT_MS, every: 8000,
+      late: 'After 20 minutes there is still no result: the robot or PACT on the robot box is very slow right now. Check the screen: if nothing printed, press Reprint stickers again later. PACT was not touched.',
+      after: function(){ fgPrintLoad(date, wipJobRefreshLists); },
+      check: function(cb){
+        if (!info){ cb({}); return; }
+        fgPrintLoad(date, function(){
+          var it = ((fgPrintAll[date] || {}).items || {})[id] || {}, sc = it.screen || null;
+          // only a screen print from this request on (the server's own time), never an older one
+          var fresh = sc && info.at && Date.parse(sc.at) >= Date.parse(info.at) - 3000 ? sc : null;
+          var where = fgRpEsc((fresh || sc || {}).device || 'the screen');
+          if (fresh && fresh.status === 'printed'){ cb({ done: 'ok', title: name + ': stickers printed', msg: 'Printed on ' + where + '. PACT was not touched.' }); return; }
+          if (fresh && fresh.status === 'failed'){ cb({ done: 'err', title: name + ': stickers not printed', msg: where + ' did not print them: ' + fgRpEsc(fresh.note || 'no reason given') + '. Check the printer there, then press Reprint stickers again. PACT was not touched.' }); return; }
+          if (it.status === 'failed'){ cb({ done: 'err', title: name + ': stickers not printed', msg: fgRpDot(it.note || 'no reason given') + ' PACT was not touched; nothing was posted again.' }); return; }
+          if (it.status === 'printed' && !fresh && ++sentSeen >= 3){ cb({ done: 'ok', title: name + ': stickers sent', msg: 'The robot has sent the stickers to the screen (' + fgRpEsc(it.note || 'printed') + '). The screen did not report back. PACT was not touched.' }); return; }
+          cb({ step: fresh ? (fresh.status === 'sending' ? where + ' is printing the stickers' : 'Sent to ' + where + ': waiting for it to print')
+            : it.status === 'printed' ? 'The robot has sent the stickers: waiting for the screen'
+            : 'Waiting for the robot: it opens the receipt in PACT and makes the stickers' });
+        });
+      } });
     fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
-        if (!(d && d.ok)){ wipLockShow('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the reprint; try again. PACT is not touched.', true); return; }
-        wipLockShow('ok', 'Sticker reprint queued', (d.unchanged ? 'A sticker print for this challan is already waiting.' : 'The stickers print again on the screen this challan came from (about 2 minutes).') + ' PACT is not touched.', true);
-        fgPrintLoad(date, wipJobRefreshLists);
+        if (!(d && d.ok)){ fgRpEnd('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the reprint; try again. PACT is not touched.'); return; }
+        info = { at: d.at || new Date().toISOString() };
+        if (fgRp){ fgRp.step = d.unchanged ? 'A sticker print for this challan was already waiting' : d.screen ? 'Sent to the screen: waiting for it to print' : 'Waiting for the robot'; fgRpTick(); }
       });
   }
   // Owner 2026-12-22: the slip alone, on the screen this browser prints on (Devices > Print here), else the
   // screen the challan came from. Never posts.
   function fgReprintSlip(id){
-    if (wipLockBusy) return;
-    var dev = fgDevice();
+    if (wipLockBusy || fgRpBusy()) return;
+    var dev = fgDevice(), name = fgRpName(id), info = null;
+    fgRpStart({ title: 'Reprinting slip: ' + name, name: name + ' slip', first: 'Sending the request', maxMs: 3 * 60 * 1000, every: 4000,
+      late: 'The screen has not printed the slip after 3 minutes. The slip stays in its queue and prints by itself when the screen and its slip printer are back. PACT was not touched.',
+      check: function(cb){
+        if (!info){ cb({}); return; }
+        fetch('/api/fg-print?slip_print=' + id + '&device_id=' + encodeURIComponent(info.device_id), { cache: 'no-store' })
+          .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+          .then(function(d){
+            var where = info.where;
+            if (d && d.ok && d.status === 'printed'){ cb({ done: 'ok', title: name + ': slip printed', msg: 'Printed on ' + where + '. PACT was not touched.' }); return; }
+            if (d && d.ok && (d.status === 'failed' || d.status === 'cancelled')){ cb({ done: 'err', title: name + ': slip not printed', msg: where + ' did not print it: ' + fgRpEsc(d.note || 'no reason given') + '. Check the printer there, then press Reprint slip again. PACT was not touched.' }); return; }
+            cb({ step: d && d.ok && d.status === 'sending' ? where + ' is printing the slip' : 'Sent to ' + where + ': waiting for it to print' });
+          });
+      } });
     fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint_slip', entry_id: id, device_id: dev ? dev.id : null }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok)){
-          wipLockShow('err', 'Slip reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so there is no slip.'
+          fgRpEnd('err', 'Slip reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so there is no slip.'
             : d && d.error === 'no_screen' ? 'No screen is known for this slip. Open Settings > Devices, press Print here on the screen with the slip printer, then press Reprint slip again.'
-            : 'The server did not take the slip reprint; try again. PACT is not touched.', true);
+            : 'The server did not take the slip reprint; try again. PACT is not touched.');
           return;
         }
-        var where = String(d.device || 'the screen').replace(/[&<>"]/g, '');
-        wipLockShow('ok', 'Slip reprint queued', (d.unchanged ? 'A slip for this challan is already waiting at ' + where + '.' : 'The slip prints on ' + where + ' in a few seconds.') + ' PACT is not touched.', true);
+        var where = fgRpEsc(d.device || 'the screen');
+        if (!d.device_id){ fgRpEnd('ok', 'Slip reprint queued', 'The slip prints on ' + where + ' in a few seconds. PACT is not touched.'); return; }   // older server answer
+        info = { device_id: d.device_id, where: where };
+        if (fgRp){ fgRp.step = (d.unchanged ? 'A slip for this challan was already waiting at ' : 'Sent to ') + where + ': waiting for it to print'; fgRpTick(); }
       });
   }
   /* ---- Reprint for a receipt entered in PACT by hand (owner 2026-12-22 "Give Reprint option in all item") ----
@@ -1923,7 +2035,7 @@
       + ' <button type="button" class="qbtn" onclick="fgRcptOpen(' + i + ',\'slip\')" title="Print the slip of this receipt (the robot reads it in PACT; nothing is posted)">Reprint slip</button>';
   }
   function fgRcptOpen(i, what){
-    var x = fgRcpt[i]; if (!x || wipLockBusy) return;
+    var x = fgRcpt[i]; if (!x || wipLockBusy || fgRpBusy()) return;
     var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
     fetch('/api/print-devices?devices=1', { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
@@ -1963,45 +2075,45 @@
       if (!Number.isInteger(n) || n < 1 || n > 500){ err.textContent = 'Enter how many stickers, 1 to 500.'; return; }
       body.count = n; body.layout = document.getElementById('rc-type').value; body.small = document.getElementById('rc-size').value === 'small';
     }
+    if (wipLockBusy || fgRpBusy()) return;
     var go = document.getElementById('rc-go'); go.disabled = true; err.textContent = '';
+    var name = wipRfpShort(x.doc), kind = what === 'slip' ? 'slip' : 'stickers', rid = null, where = 'the screen';
+    fgRpStart({ title: 'Reprinting ' + kind + ': ' + name, name: name + ' ' + kind, first: 'Sending the request', maxMs: FG_RP_ROBOT_MS, every: 8000,
+      late: 'After 20 minutes the robot has not finished: PACT on the robot box is very slow right now. Check ' + where + ': if nothing printed, press Reprint again later. Nothing was posted.',
+      check: function(cb){
+        if (!rid){ cb({}); return; }
+        fetch('/api/fg-print?receipt_print=' + encodeURIComponent(rid), { cache: 'no-store' })
+          .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+          .then(function(d){
+            if (!(d && d.ok)){ cb({}); return; }
+            var sc = d.screen;
+            if (d.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: fgRpDot(d.note || 'no reason given') + ' Nothing was posted or changed in PACT.' }); return; }
+            if (d.status === 'done' && sc && sc.status === 'printed'){ cb({ done: 'ok', title: name + ': printed', msg: 'Printed on ' + where + '. Nothing was posted.' }); return; }
+            if (d.status === 'done' && sc && sc.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: where + ' did not print it: ' + fgRpEsc(sc.note || 'no reason given') + '. Check the printer there, then press Reprint again. Nothing was posted.' }); return; }
+            // the robot writes what it is doing into the request's note while it runs
+            cb({ step: d.status === 'done' ? (sc && sc.status === 'sending' ? where + ' is printing it' : 'Sent to ' + where + ': waiting for it to print')
+              : d.status === 'read' ? 'Receipt read in PACT: sending the slip to ' + where
+              : d.note ? fgRpEsc(d.note) : 'Waiting for the robot (it does one job at a time)' });
+          });
+      } });
     fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok && d.id)){
           go.disabled = false;
-          err.textContent = d && d.error === 'no_screen' ? 'That screen is not paired any more. Choose another.'
+          var why = d && d.error === 'no_screen' ? 'That screen is not paired any more. Choose another.'
             : d && d.error === 'not_found' ? 'PACT\'s report does not show this receipt any more. Press Sync from PACT and try again.'
             : d && d.error === 'has_challan' ? 'This receipt belongs to a challan here: use the Reprint buttons on that challan.'
             : 'The server did not take the request; try again. PACT is not touched.';
+          err.textContent = why;
+          fgRpEnd('err', 'Reprint not started', why);
           return;
         }
         var box = document.getElementById('fgPrSet'); if (box) box.remove();
-        var name = wipRfpShort(x.doc), where = String(d.device || 'the screen').replace(/[&<>"]/g, '');
-        wipLockShow('ok', 'Reprint queued', 'The robot opens ' + name + ' in PACT and prints ' + (what === 'slip' ? 'its slip' : 'its stickers') + ' on ' + where + ' (about 2 minutes). Nothing is posted.', true);
-        fgRcptWatch(d.id, name, 0);
+        rid = d.id; where = fgRpEsc(d.device || 'the screen');
+        if (fgRp){ fgRp.o.late = 'After 20 minutes the robot has not finished: PACT on the robot box is very slow right now. Check ' + where + ': if nothing printed, press Reprint again later. Nothing was posted.';
+          fgRp.step = 'Waiting for the robot (it does one job at a time)'; fgRpTick(); }
       });
-  }
-  // Asks every 10 s (up to ~6 min) how the request went and says it once.
-  function fgRcptWatch(id, name, n){
-    if (n > 36) return;
-    setTimeout(function(){
-      fetch('/api/fg-print?receipt_print=' + encodeURIComponent(id), { cache: 'no-store' })
-        .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
-        .then(function(d){
-          if (wipLockBusy || document.getElementById('wipLock')){ fgRcptWatch(id, name, n + 1); return; }   // never over another message
-          var cl = function(t){ return String(t || '').replace(/[&<>"]/g, ''); };
-          if (d && d.ok && d.status === 'done'){
-            // the robot has handed it to the screen; the screen's own app then says printed or why not
-            var sc = d.screen, where = cl(d.device || 'the screen');
-            if (sc && sc.status === 'failed'){ wipLockShow('err', name + ': not printed', where + ' did not print it: ' + cl(sc.note || 'no reason given') + '. Check the printer there, then press Reprint again. Nothing was posted.', true); return; }
-            if (sc && sc.status === 'printed'){ wipLockShow('ok', name + ': printed', 'Printed on ' + where + '. Nothing was posted.', true); return; }
-            if (n < 34){ fgRcptWatch(id, name, n + 1); return; }
-            wipLockShow('ok', name + ': sent', cl(d.note || 'Sent to the screen.') + ' ' + where + ' has not confirmed the print yet. Nothing was posted.', true); return;
-          }
-          if (d && d.ok && d.status === 'failed'){ wipLockShow('err', name + ': not printed', String(d.note || 'no reason given').replace(/[&<>"]/g, '') + ' Nothing was posted or changed in PACT.', true); return; }
-          fgRcptWatch(id, name, n + 1);
-        });
-    }, 10000);
   }
   /* ---- Secondary Packing: reprint PACT's carton stickers (owner 2026-12-23 "add the reprint option same as fg") ----
      Same box as FG's: how many, which type, which screen. The Secondary robot opens the POSTED voucher by its number,

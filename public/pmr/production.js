@@ -65,15 +65,25 @@
     var q = +best.r.toFixed(3); if (Math.abs(q - Math.round(q)) < 0.004) q = Math.round(q) || q;
     return q;
   };
+  // One job, one key: the page's own jobs are listed by the name it planned ("VADA PAO ... 10BATCH") while PACT's report
+  // gives the name in PACT ("Created by AI - VADA PAO ... 10BATCH"). Compared as they were, every job this page made
+  // was shown as "Not in PACT's report" although its PMRs were listed just above (owner 23-12-2026).
+  var jk = P.jobKey = function (n) { return nz(String(n || '').replace(/^\s*(?:created by ai\s*-\s*)+/i, '')); };
+  // the date a job name carries ("... 19-12-2026 1-batch" -> 2026-12-19): the date of the PACT folder it is kept in
+  P.dateIn = function (name) {
+    var m = String(name || '').match(/(?:^|[^\d])(\d{1,2})\s*[-.\/]\s*(\d{1,2})\s*[-.\/]\s*(20\d\d|\d\d)(?!\d)/);
+    if (!m || +m[1] < 1 || +m[1] > 31 || +m[2] < 1 || +m[2] > 12) return '';
+    return (m[3].length === 2 ? '20' + m[3] : m[3]) + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  };
   P.allocModel = function (day, data, boms) {
     var byName = {}, idx = {}, out = [], jobsDone = {};
     boms.forEach(function (b) { var k = nz(b.name); if (!byName[k] || /^BOM_O/i.test(byName[k].bomCode)) byName[k] = b; });
-    var codeOf = {}; ((day && day.jobs) || []).forEach(function (j) { codeOf[nz(j.name)] = j.code; });
+    var codeOf = {}; ((day && day.jobs) || []).forEach(function (j) { codeOf[jk(j.name)] = j.code; });
     data.slice(1).forEach(function (r) {
       if (P.isTest(r[2])) return;
-      var nm = r[4] || P.productOf(r[2]), k = nz(nm), p = idx[k]; jobsDone[nz(r[2])] = 1;
+      var nm = r[4] || P.productOf(r[2]), k = nz(nm), p = idx[k]; jobsDone[jk(r[2])] = 1;
       if (!p) { var bom = byName[k] || byName[nz(P.productOf(r[2]))] || null; p = idx[k] = { bom: bom || { bomCode: '-', name: nm, stage1: [], stage2: [], outputs: [], batchSize: 0, batchUom: '' }, noBom: !bom, name: bom ? bom.name : nm, jobs: [], js: {}, batches: [], bs: {}, by: {}, pack: /second/i.test(r[2]) || !!(bom && bom.isPackBom), unsure: false }; out.push(p); }
-      if (!p.js[r[2]]) { p.js[r[2]] = { name: r[2], code: codeOf[nz(r[2])] || '' }; p.jobs.push(p.js[r[2]]); }
+      if (!p.js[r[2]]) { p.js[r[2]] = { name: r[2], code: codeOf[jk(r[2])] || '' }; p.jobs.push(p.js[r[2]]); }
       var bk = r[2] + '|' + r[3], b = p.bs[bk];
       if (!b) { b = p.bs[bk] = { job: p.js[r[2]], no: parseInt(String(r[3]).replace(/\D+/g, ''), 10) || 1, pmr: {}, n: {}, rows: [] }; p.batches.push(b); }
       b.pmr[r[0]] = 1; b.rows.push(r);
@@ -100,7 +110,7 @@
       p.total = +p.batches.reduce(function (n, x) { return n + x.q; }, 0).toFixed(3);
       p.pmrs = Object.keys(p.batches.reduce(function (o, b) { return Object.assign(o, b.pmr); }, {})).sort();
     });
-    var waiting = ((day && day.jobs) || []).filter(function (j) { return !P.isTest(j.name) && !jobsDone[nz(j.name)]; });
+    var waiting = ((day && day.jobs) || []).filter(function (j) { return !P.isTest(j.name) && !jobsDone[jk(j.name)]; });
     return finish({ date: day.date, products: out, missing: [], waiting: waiting, src: 'pact' });
   };
   var same = function (a, b) { return Math.abs(a - b) <= Math.max(0.02, Math.abs(b) * 0.0005); };
@@ -368,6 +378,30 @@
     var by = {}; P.daysFrom(wip, subs).forEach(function (d) { by[d.date] = d; });
     ((ja.folders || {}).data || []).forEach(function (f) { if (!/\btest\b/i.test(f.name)) by[f.date] = by[f.date] || { date: f.date, jobs: [], seen: {} }; });
     (ja.dates || []).forEach(function (x) { var d = by[x.date] = by[x.date] || { date: x.date, jobs: [], seen: {} }; d.synced = x.synced_at; d.rows = x.rows; });
+    // Jobs read from PACT's Jobs screen at Sync (sukhnaJobsOf): manual jobs and tomorrow's jobs too, which the daily
+    // list (AWS) does not have yet. Owner 23-12-2026: the day said "6 jobs" while PACT had 9.
+    var has = function (d, code, name) { return d.jobs.find(function (x) { return (code && x.code === code) || jk(x.name) === jk(name); }); };
+    Object.keys(ja.jobs || {}).forEach(function (date) {
+      (ja.jobs[date] || []).forEach(function (r) {
+        var code = String(r[0] || ''), name = String(r[1] || ''), nd = P.dateIn(name);
+        if (!name || (nd && nd !== date)) return;   // kept in another date's folder: it is listed there
+        var d = by[date] = by[date] || { date: date, jobs: [], seen: {} }, old = has(d, code, name);
+        if (old) { old.code = old.code || code; return; }
+        d.jobs.push(d.seen[nz(name)] = { code: code, name: name, rows: 1, bom: '' });
+      });
+    });
+    // A job is kept in the folder of the date in its name. One with another Production Date typed in PACT (23-12-2026:
+    // A004125 "... 19-12-2026 1-batch" dated 25-Dec) made a day of its own here, "25-12-2026", that PACT has no folder for.
+    Object.keys(by).forEach(function (date) {
+      var d = by[date];
+      d.jobs = d.jobs.filter(function (j) {
+        var nd = P.dateIn(j.name); if (!nd || nd === date) return true;
+        var to = by[nd] = by[nd] || { date: nd, jobs: [], seen: {} };
+        if (!has(to, j.code, j.name)) to.jobs.push(to.seen[nz(j.name)] = Object.assign({}, j, { dated: date }));
+        return false;
+      });
+      if (!d.jobs.length && !d.synced && !((ja.folders || {}).data || []).some(function (f) { return f.date === date; })) delete by[date];
+    });
     P.days = Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
     P.cache = {}; P.hasFolders = !!ja.folders;
   };
@@ -419,6 +453,11 @@
           var c = await Promise.race([w.sukhnaClub({ date: dates[i] }), closed]);
           if (!c || !c.ok) throw new Error('Club RM Report: ' + ((c && c.error) || 'PACT stopped'));
           if (c.data) await post({ date: dates[i], club: c.data });
+        }
+        // every job PACT has for the date, with or without a PMR (not worth stopping the sync for)
+        if (typeof w.sukhnaJobsOf === 'function') {
+          var jr = await Promise.race([w.sukhnaJobsOf({ date: dates[i] }), closed]);
+          if (jr && jr.ok && jr.jobs) await post({ date: dates[i], jobs: jr.jobs }).catch(function () { /* next sync */ });
         }
       }
       ok = true;
@@ -557,7 +596,7 @@
           var k = d.date + p.name, o = P.openP[k];
           return '<div class="pr-p"><button class="pr-f" data-k="' + esc(k) + '" onclick="PmrProduction.toggleP(this.dataset.k)">' + (o ? '▾' : '▸') + ' ' + esc(p.name) + '</button><span class="muted">' + p.total + (p.pack ? ' carton' : ' batch') + (p.fg ? ' · ' + num(p.fg.qty * p.total) + ' ' + esc(p.fg.uom) : '') +
             (M.src === 'pact' && p.diff && !p.noBom ? ' · <span style="color:#b45309">' + p.diff + ' differ from BOM</span>' : '') + (p.noBom ? ' · <span class="err">no BOM</span>' : '') + (p.unsure ? ' · <span class="err">check batches</span>' : '') + '</span></div>' + (o ? table(p) : '');
-        }).join('') + ((M.waiting || []).length ? '<div class="pr-p err">Not in PACT\u2019s report (no PMR yet, or the job is in another date folder): ' + M.waiting.map(function (m) { return esc(m.name); }).join('; ') + '</div>' : '') + (M.missing.length ? '<div class="pr-p err">No BOM found: ' + M.missing.map(function (m) { return esc(m.name); }).join('; ') + '</div>' : '');
+        }).join('') + ((M.waiting || []).length ? '<div class="pr-p err">Jobs in PACT without a PMR yet: ' + M.waiting.map(function (m) { return esc((m.code ? m.code + ' ' : '') + m.name) + (m.dated ? ' (Production Date in PACT: ' + m.dated.split('-').reverse().join('-') + ')' : ''); }).join('; ') + '</div>' : '') + (M.missing.length ? '<div class="pr-p err">No BOM found: ' + M.missing.map(function (m) { return esc(m.name); }).join('; ') + '</div>' : '');
       }
       return h + '</div>';
     }).join('') + (P.days.length > lim ? '<button class="btn" onclick="PmrProduction.more()">Show older dates (' + (P.days.length - lim) + ')</button>' : '') || '<p class="empty">No dates yet. Press “Sync last 7 dates”.</p>';
