@@ -8,8 +8,28 @@ import { isToolsProtectedPath, readToolsCookie, verifyToolsSession } from '@/lib
 const VIEWER_HOST = 'productviewer.sukhnafoods.com';
 const VIEWER_FILE = '/product-viewer/index.html';
 
+// Lab-only host for the lab team. It serves ONLY the Lab register, the one API
+// that page reads and the logo; every other dashboard page / API is a 404.
+// The Lab page keeps its own sign-in (Sukhna Ops username with Lab access).
+const LAB_HOST = 'lab.sukhnafoods.com';
+const LAB_FILE = '/lab/index.html';
+const LAB_ALLOWED = new Set([LAB_FILE, '/api/lab-arrivals', '/logo.png']);
+
+function labOnly(req: NextRequest) {
+  const path = req.nextUrl.pathname;
+  if (LAB_ALLOWED.has(path)) return NextResponse.next();
+  if (path === '/' || path === '/lab' || path === '/lab/') {
+    const url = req.nextUrl.clone();
+    url.pathname = LAB_FILE;
+    return NextResponse.rewrite(url);
+  }
+  return new NextResponse('Not found', { status: 404 });
+}
+
 export async function middleware(req: NextRequest) {
   const host = (req.headers.get('host') || '').toLowerCase().split(':')[0];
+
+  if (host === LAB_HOST) return labOnly(req);
 
   // Any other host (the main opsdashboard) gets the tools sign-in gate below.
   if (host !== VIEWER_HOST) {
