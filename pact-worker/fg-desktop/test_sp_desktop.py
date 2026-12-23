@@ -1930,5 +1930,25 @@ class ConsumeFirst(unittest.TestCase):
         self.assertEqual(S.consumed_doc("DASH-SP-98003969010002", d), "ISP2-26-27/9950")
 
 
+class SpeedHelpersTest(unittest.TestCase):
+    def test_batch_allocation_uses_the_label_place_and_narration_falls_back(self):
+        calls = []
+        class FakeD:
+            @staticmethod
+            def find_text(lines, rx):
+                return {"x": 100, "y": 200, "h": 10} if "Batch" in rx else None
+        class FakeFD:
+            D = FakeD
+            @staticmethod
+            def form_map(w): return []
+            @staticmethod
+            def set_batch_allocation(w, b, o, l, at=None): calls.append(("ba", b, at)); return "Batch %d" % b
+            @staticmethod
+            def set_narration(w, ref, o, l): calls.append(("narr", ref)); return "old"
+        self.assertEqual(S.sp_batch_allocation(None, FakeFD, 1, "", print), "Batch 1")
+        self.assertEqual(calls[0], ("ba", 1, (140, 222)))
+        self.assertEqual(S.sp_narration(None, FakeFD, "DASH-SP-1", "", print), "old")   # label not read -> old way
+
+
 if __name__ == "__main__":
     unittest.main()

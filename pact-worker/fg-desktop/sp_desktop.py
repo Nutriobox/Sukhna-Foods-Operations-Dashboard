@@ -1307,6 +1307,44 @@ def fd(form):
     return FD
 
 
+def sp_batch_allocation(w, FD, batch, out_dir, log):
+    """Owner 23 Dec "work fast": the Batch Allocation box found from one screen read (its label), as FG's fast
+    flow does, instead of a search through the whole PACT window (16 s; 105 s once PACT was slow). The list is
+    then read and the entry clicked exactly as before. Label not read -> the old search."""
+    try:
+        ba = FD.D.find_text(FD.form_map(w), r"Batch\s*Allocation")
+    except Exception:
+        ba = None
+    at = (ba["x"] + 40, ba["y"] + ba["h"] + 12) if ba else None
+    return FD.set_batch_allocation(w, batch, out_dir, log, at=at)
+
+
+def sp_narration(w, FD, ref, out_dir, log):
+    """Owner 23 Dec "work fast": Narration "Entered by AI - <challan>" pasted into the box under the label read on
+    the screen (FG's fast flow), read back after; the box not found there -> the old search (set_narration)."""
+    want = narration_text(ref)
+    try:
+        lab = FD.D.find_text(FD.form_map(w), r"Narration")
+    except Exception:
+        lab = None
+    box = None
+    for dy in ((14, 20, 8, 26) if lab else ()):
+        box = FD.edit_at(lab["x"] + 40, lab["y"] + lab["h"] + dy)
+        if box is not None:
+            break
+    if box is None:
+        return FD.set_narration(w, ref, out_dir, log)
+    r = box.rectangle()
+    FD.D.click(r.left + 40, (r.top + r.bottom) / 2); time.sleep(0.3)
+    FD.paste(want)
+    FD.D.keys("{TAB}"); time.sleep(0.3)
+    got = FD._value(box)
+    log("Narration pasted, box shows %r" % got)
+    if want not in got:
+        raise Stop("Narration shows %r, expected %r (nothing saved)" % (got, want))
+    return want
+
+
 def sp_clip_paste(FD, text):
     """The one box that needs a real paste: the consumption window's Warehouse (23 Dec DASH-SP-610: typed letter by
     letter, PACT's auto-complete box cleared it on Tab; pasted at once on 22 Dec it was taken). The clipboard is set
@@ -1832,7 +1870,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         % (plan["Qty"], plan["Mfg.Date"], plan["Exp.Date"], want_lot))
     if STAFF_22DEC:   # staff 22 Dec: Batch Allocation first, before ManualBatch and Qty
         try:
-            FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
+            sp_batch_allocation(w, FD, int(row["batch"]), out_dir, log)
         except Exception as e:
             raise Stop("Batch Allocation Batch %s not chosen (%s): nothing typed on the line, nothing saved" % (row["batch"], e))
         out["batch_allocation"] = "Batch %d chosen" % int(row["batch"])
@@ -2075,7 +2113,7 @@ def finish_fill(w, FD, D, row, plan, out, out_dir, log, tick):
         pass   # chosen first, as staff do; not chosen a second time
     else:
       try:
-        FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
+        sp_batch_allocation(w, FD, int(row["batch"]), out_dir, log)
         out["batch_allocation"] = "Batch %d chosen" % int(row["batch"])
       except Exception as e:
         out["batch_allocation"] = "not chosen: %s" % e
@@ -2795,7 +2833,7 @@ def post_step(w, FD, D, row, out_dir, log, tick):
     'Saved as SSP-26-27/NNNN' gets Ok) and must end with PACT's voucher number."""
     out = {}
     try:
-        FD.set_narration(w, row["ref"], out_dir, log)
+        sp_narration(w, FD, row["ref"], out_dir, log)
         out["narration"] = narration_text(row["ref"])
     except Exception as e:
         if row.get("really"):
