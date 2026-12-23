@@ -15,19 +15,20 @@
  *        wip_robot_settings.poster. Each robot claims a WIP challan only while poster names it, so
  *        only one robot ever posts; a challan already being posted is finished first.
  *        explore = read-only walk of the module's PACT screen (pact_explore.py), uploaded to _robot/<module>/explore/
- *   POST { cmd:"pause" | "resume", module:"fg" }  (owner 2026-12-23 "Stop robot, safe pause, with Start")
+ *   POST { cmd:"pause" | "resume", module:"fg" | "sp" }  (owner 2026-12-23 "Stop robot, safe pause, with Start";
+ *        Secondary Packing too, same day)
  *        -> a command like the others; the robot runs it between challans (the one being posted is finished
  *        first). Refused with needs_update while the box runs a watcher that does not know it (its status has
  *        no "paused" field), so the page never says "stopped" when it is not.
- *   POST { cmd:"clear_queue", module:"fg" }                  -> { ok, rows }   challans waiting (pending), read only
- *   POST { cmd:"clear_queue", module:"fg", refs:[...] }      -> { ok, cleared, refs }
+ *   POST { cmd:"clear_queue", module:"fg" | "sp" }             -> { ok, rows }   challans waiting (pending), read only
+ *   POST { cmd:"clear_queue", module:"fg" | "sp", refs:[...] } -> { ok, cleared, refs }   (each module only its own queue)
  *        (owner 2026-12-23 "Clear pending queue, with confirmation, no hard delete"): only the refs the person saw
  *        and confirmed, and only while still pending, become failed with a "Cleared from the robot queue" note.
  *        Nothing is deleted; the challan keeps its Retry button. A challan being posted is never touched.
  * Nothing here touches PACT; the robot decides when it is safe (never in the middle of a challan).
  */
 import { randomUUID } from "crypto";
-import { FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
+import { FG_QUEUE, SP_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
 
@@ -37,28 +38,33 @@ const modOf = (v: unknown) => ((MODULES as readonly string[]).includes(String(v 
 const statusPath = (m: string) => `_robot/${m}/status.json`;
 const commandPath = (m: string) => `_robot/${m}/command.json`;
 const COMMANDS = ["restart", "update", "rollback", "explore", "dry", "calibrate", "pause", "resume"] as const;
-const FG_ONLY = ["pause", "resume"];   // Stop / Start: FG page only (owner 2026-12-23)
-const CLEARED_NOTE = "Cleared from the robot queue on the FG page";   // the FG page shows such a challan as Cleared
-const REF_RE = /^DASH-FG-\d{1,9}$/;
+const STOP_CMDS = ["pause", "resume"];   // Stop / Start robot
+// Stop / Start and Clear pending queue: FG and Secondary Packing pages (owner 2026-12-23), each on its own queue only.
+// The challan list shows a row whose note starts with "Cleared from the robot queue" as Cleared, not Failed.
+const STOPPABLE: Record<string, { queue: string; ref: RegExp; page: string }> = {
+  fg: { queue: FG_QUEUE, ref: /^DASH-FG-\d{1,9}$/, page: "FG" },
+  sp: { queue: SP_QUEUE, ref: /^DASH-SP-\d{1,9}$/, page: "Secondary Packing" },
+};
 
 type Pending = { ref: string; job_name: string | null; batch: number | null; qty: number | null; created_at: string | null };
 
 /** Owner 2026-12-23 "Clear pending queue (with confirmation, no hard delete)". */
-async function clearQueue(refsIn: unknown) {
+async function clearQueue(module: string, refsIn: unknown) {
+  const M = STOPPABLE[module];
   if (refsIn === undefined) {
-    const r = await sb(`${FG_QUEUE}?select=ref,job_name,batch,qty,created_at&status=eq.pending&order=id.asc&limit=200`);
+    const r = await sb(`${M.queue}?select=ref,job_name,batch,qty,created_at&status=eq.pending&order=id.asc&limit=200`);
     if (!r.ok) return json({ ok: false, error: "unavailable" });
     return json({ ok: true, rows: (await r.json()) as Pending[] });
   }
   if (!Array.isArray(refsIn) || refsIn.length < 1 || refsIn.length > 200) return json({ ok: false, error: "bad_refs" }, 400);
   const refs = [...new Set(refsIn.map((x) => String(x || "").trim().toUpperCase()))];
-  if (!refs.every((x) => REF_RE.test(x))) return json({ ok: false, error: "bad_refs" }, 400);
+  if (!refs.every((x) => M.ref.test(x))) return json({ ok: false, error: "bad_refs" }, 400);
   const stamp = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   // status=eq.pending in the filter: a challan the robot has just taken (processing) or finished is not touched
-  const r = await sb(`${FG_QUEUE}?ref=in.(${refs.map(encodeURIComponent).join(",")})&status=eq.pending`, {
+  const r = await sb(`${M.queue}?ref=in.(${refs.map(encodeURIComponent).join(",")})&status=eq.pending`, {
     method: "PATCH",
     headers: { prefer: "return=representation" },
-    body: JSON.stringify({ status: "failed", note: `${CLEARED_NOTE} (${stamp}): not sent to PACT. Press Retry to send it.`, updated_at: new Date().toISOString() }),
+    body: JSON.stringify({ status: "failed", note: `Cleared from the robot queue on the ${M.page} page (${stamp}): not sent to PACT. Press Retry to send it.`, updated_at: new Date().toISOString() }),
   });
   if (!r.ok) return json({ ok: false, error: "unavailable" });
   const done = ((await r.json().catch(() => [])) as { ref: string }[]).map((x) => x.ref);
@@ -127,13 +133,14 @@ export async function POST(req: Request) {
     try { return await handover(body?.to); } catch { return json({ ok: false, error: "unavailable" }); }
   }
   if (cmd === "clear_queue") {
-    if (String(body?.module || "") !== "fg") return json({ ok: false, error: "bad_module" }, 400);
-    try { return await clearQueue((body as { refs?: unknown }).refs); } catch { return json({ ok: false, error: "unavailable" }); }
+    const m = String(body?.module || "");
+    if (!STOPPABLE[m]) return json({ ok: false, error: "bad_module" }, 400);
+    try { return await clearQueue(m, (body as { refs?: unknown }).refs); } catch { return json({ ok: false, error: "unavailable" }); }
   }
   if (!(COMMANDS as readonly string[]).includes(cmd)) return json({ ok: false, error: "bad_cmd" }, 400);
-  if (FG_ONLY.includes(cmd) && String(body?.module || "") !== "fg") return json({ ok: false, error: "bad_module" }, 400);
+  if (STOP_CMDS.includes(cmd) && !STOPPABLE[String(body?.module || "")]) return json({ ok: false, error: "bad_module" }, 400);
   const module = modOf(body?.module);
-  if (FG_ONLY.includes(cmd)) {
+  if (STOP_CMDS.includes(cmd)) {
     const st = await readJson(statusPath(module)).catch(() => null);
     if (!st || typeof st.paused !== "boolean") return json({ ok: false, error: "needs_update" });
   }
