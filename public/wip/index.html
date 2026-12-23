@@ -1965,29 +1965,51 @@
         }
         var box = document.getElementById('fgPrSet'); if (box) box.remove();
         var name = wipRfpShort(x.doc), where = String(d.device || 'the screen').replace(/[&<>"]/g, '');
-        wipLockShow('ok', 'Reprint queued', 'The robot opens ' + name + ' in PACT and prints ' + (what === 'slip' ? 'its slip' : 'its stickers') + ' on ' + where + ' (about 2 minutes). Nothing is posted.', true);
+        wipLockShow('ok', 'Reprint queued', 'The robot opens ' + name + ' in PACT and prints ' + (what === 'slip' ? 'its slip' : 'its stickers') + ' on ' + where + ' (about 2 minutes, longer when PACT is slow: this page shows how it goes). Nothing is posted.', true);
         fgRcptWatch(d.id, name, 0);
       });
   }
-  // Asks every 10 s (up to ~6 min) how the request went and says it once.
+  // Asks every 10 s (up to 20 min: the robot waits for a slow PACT, 23 Dec) how the request went and says it once.
+  // While it runs, a small bar at the bottom shows what the robot is doing (its note), so it never looks stuck.
+  function fgRcptLive(text){
+    var el = document.getElementById('fgRcptLive');
+    if (!text){ if (el) el.remove(); return; }
+    if (!el){
+      el = document.createElement('div'); el.id = 'fgRcptLive'; el.setAttribute('role', 'status');
+      el.style.cssText = 'position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9000;max-width:92vw;background:#fff8e1;border:1px solid #e0b000;color:#5a4300;border-radius:10px;padding:10px 14px;box-shadow:0 4px 16px rgba(0,0,0,.18);font-size:14px;line-height:1.35';
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+  }
   function fgRcptWatch(id, name, n){
-    if (n > 36) return;
+    var MAX = 120;   // 10 s x 120 = 20 min (the robot's own limit is 18 min)
     setTimeout(function(){
       fetch('/api/fg-print?receipt_print=' + encodeURIComponent(id), { cache: 'no-store' })
         .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
         .then(function(d){
-          if (wipLockBusy || document.getElementById('wipLock')){ fgRcptWatch(id, name, n + 1); return; }   // never over another message
           var cl = function(t){ return String(t || '').replace(/[&<>"]/g, ''); };
+          var mins = Math.floor((n + 1) / 6), took = mins < 1 ? 'under a minute' : mins + ' min';
+          var where = cl((d && d.device) || 'the screen');
+          var finished = d && d.ok && (d.status === 'failed' || (d.status === 'done' && d.screen && (d.screen.status === 'failed' || d.screen.status === 'printed')));
+          if (!finished && n < MAX){
+            var what = d && d.ok && d.status === 'done' ? 'Sent to ' + where + ', waiting for it to print.'
+              : d && d.ok && d.status === 'read' ? 'Receipt read, the slip is being sent to ' + where + '.'
+              : d && d.ok && d.note ? cl(d.note)
+              : 'Waiting for the robot (it does one reprint at a time).';
+            fgRcptLive(name + ': ' + what + ' (' + took + ')');
+            fgRcptWatch(id, name, n + 1); return;
+          }
+          if (wipLockBusy || document.getElementById('wipLock')){ fgRcptWatch(id, name, Math.min(n, MAX - 1) + 1); return; }   // never over another message
+          fgRcptLive('');
           if (d && d.ok && d.status === 'done'){
             // the robot has handed it to the screen; the screen's own app then says printed or why not
-            var sc = d.screen, where = cl(d.device || 'the screen');
+            var sc = d.screen;
             if (sc && sc.status === 'failed'){ wipLockShow('err', name + ': not printed', where + ' did not print it: ' + cl(sc.note || 'no reason given') + '. Check the printer there, then press Reprint again. Nothing was posted.', true); return; }
-            if (sc && sc.status === 'printed'){ wipLockShow('ok', name + ': printed', 'Printed on ' + where + '. Nothing was posted.', true); return; }
-            if (n < 34){ fgRcptWatch(id, name, n + 1); return; }
+            if (sc && sc.status === 'printed'){ wipLockShow('ok', name + ': printed', 'Printed on ' + where + ' (' + took + '). Nothing was posted.', true); return; }
             wipLockShow('ok', name + ': sent', cl(d.note || 'Sent to the screen.') + ' ' + where + ' has not confirmed the print yet. Nothing was posted.', true); return;
           }
-          if (d && d.ok && d.status === 'failed'){ wipLockShow('err', name + ': not printed', String(d.note || 'no reason given').replace(/[&<>"]/g, '') + ' Nothing was posted or changed in PACT.', true); return; }
-          fgRcptWatch(id, name, n + 1);
+          if (d && d.ok && d.status === 'failed'){ wipLockShow('err', name + ': not printed', cl(d.note || 'no reason given') + ' Nothing was posted or changed in PACT.', true); return; }
+          wipLockShow('err', name + ': no answer yet', 'After 20 minutes the robot has not finished: PACT on the robot box is very slow right now. Check ' + where + ': if nothing printed, press Reprint again later. Nothing was posted.', true);
         });
     }, 10000);
   }
