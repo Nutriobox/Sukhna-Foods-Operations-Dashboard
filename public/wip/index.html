@@ -1604,8 +1604,9 @@
                    small_stickers: kind === 'fg' && x.small ? Number(x.small) : undefined,
                    // FG only (owner 2026-12-19): PACT sticker type; FG Label sends nothing extra
                    sticker_layout: kind === 'fg' && x.layout ? String(x.layout) : undefined,
-                   // FG only (owner 2026-12-18): the device whose app page submitted it gets the print
-                   device_id: kind === 'fg' && fgDevice() ? fgDevice().id : undefined };
+                   // FG (owner 2026-12-18): the device whose app page submitted it gets the print.
+                   // Secondary too (owner 2026-12-23): only recorded, so its robot box is known; WIP sends nothing
+                   device_id: (kind === 'fg' || kind === 'sp') && fgDevice() ? fgDevice().id : undefined };
         }) }) })
         .then(function(r){ return r.json().catch(function(){ return null; }); })
         .catch(function(){ return null; })

@@ -4,6 +4,8 @@
  * and `wip_pact_queue` (sql/wip_pact_queue.sql). Nothing here touches PACT.
  */
 
+import { withServer } from "./screen-servers";
+
 export const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, "");
 export const SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY || "";
 export const ENTRIES = "wip_challan_entries";
@@ -85,18 +87,30 @@ export const FG_QUEUE = "fg_pact_queue";
 export const fgQueueOn = () => process.env.FG_PACT_QUEUE === "on";
 export const fgRefFor = (entryId: number) => `DASH-FG-${entryId}`;
 
-/** Queue rows for saved FG entries (one per entry; a repeat is ignored thanks to unique entry_id). */
-export async function queueFgEntries(saved: (EntryRow & { id: number })[]): Promise<boolean> {
-  const q = saved.filter((r) => r.kind === "fg").map((r) => ({
+/** Insert queue rows. `servers` (owner 2026-12-23, sql/screen_servers.sql): the robot box of the screen that
+ *  submitted each row, recorded in column `server`. None given = the insert is exactly what it always was. If the
+ *  database does not take the tagged insert (the SQL not run yet), the same rows go in untagged, as before: a
+ *  challan is never lost or refused because of the tag. */
+async function insertQueue(table: string, q: Record<string, unknown>[], servers: (string | null | undefined)[]): Promise<boolean> {
+  const post = (rows: unknown[]) => sb(`${table}?on_conflict=entry_id`, {
+    method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify(rows),
+  });
+  const tagged = withServer(q, servers);
+  if (tagged !== q && (await post(tagged)).ok) return true;
+  return (await post(q)).ok;
+}
+
+/** Queue rows for saved FG entries (one per entry; a repeat is ignored thanks to unique entry_id).
+ *  `servers`: per saved entry, see insertQueue. */
+export async function queueFgEntries(saved: (EntryRow & { id: number })[], servers: (string | null | undefined)[] = []): Promise<boolean> {
+  const keep = saved.map((r, i) => ({ r, s: servers[i] })).filter((x) => x.r.kind === "fg");
+  const q = keep.map(({ r }) => ({
     entry_id: r.id, ref: fgRefFor(r.id), kind: "fg", production_date: r.production_date,
     job_key: r.job_key, job_name: r.job_name, batch: r.batch, qty: r.qty, status: "pending",
   }));
   if (!q.length) return true;
   try {
-    const res = await sb(`${FG_QUEUE}?on_conflict=entry_id`, {
-      method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify(q),
-    });
-    return res.ok;
+    return await insertQueue(FG_QUEUE, q, keep.map((x) => x.s));
   } catch {
     return false;
   }
@@ -169,18 +183,17 @@ export const SP_QUEUE = "sp_pact_queue";
 export const spQueueOn = () => process.env.SP_PACT_QUEUE === "on";
 export const spRefFor = (entryId: number) => `DASH-SP-${entryId}`;
 
-/** Queue rows for saved Secondary Packing entries (one per entry; a repeat is ignored thanks to unique entry_id). */
-export async function queueSpEntries(saved: (EntryRow & { id: number })[]): Promise<boolean> {
-  const q = saved.filter((r) => r.kind === "sp").map((r) => ({
+/** Queue rows for saved Secondary Packing entries (one per entry; a repeat is ignored thanks to unique entry_id).
+ *  `servers`: per saved entry, see insertQueue. */
+export async function queueSpEntries(saved: (EntryRow & { id: number })[], servers: (string | null | undefined)[] = []): Promise<boolean> {
+  const keep = saved.map((r, i) => ({ r, s: servers[i] })).filter((x) => x.r.kind === "sp");
+  const q = keep.map(({ r }) => ({
     entry_id: r.id, ref: spRefFor(r.id), kind: "sp", production_date: r.production_date,
     job_key: r.job_key, job_name: r.job_name, batch: r.batch, qty: r.qty, status: "pending",
   }));
   if (!q.length) return true;
   try {
-    const res = await sb(`${SP_QUEUE}?on_conflict=entry_id`, {
-      method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify(q),
-    });
-    return res.ok;
+    return await insertQueue(SP_QUEUE, q, keep.map((x) => x.s));
   } catch {
     return false;
   }
