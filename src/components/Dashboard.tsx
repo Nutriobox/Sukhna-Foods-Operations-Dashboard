@@ -2673,6 +2673,7 @@ function parseFlexDate(raw: unknown): string {
 
 type MailFile = { message: string; file: number; name: string; type: string; size: number; date: number };
 // "Fetch Email": the scanner's recent mails (api/email-inbox). Picking one hands its file to the form, as if uploaded.
+let MAIL_BOX = "";
 let MAIL_LIST: MailFile[] | null = null; // the last list, shown at once while the mailbox is checked again
 function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; onPick: (file: File) => void }) {
   const [files, setFiles] = useState<MailFile[] | null>(MAIL_LIST);
@@ -2683,16 +2684,21 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
     setErr(""); setChecking(true);
     try {
       const d = await (await fetch("/api/email-inbox")).json();
-      if (d.ok) { MAIL_LIST = d.files; setFiles(d.files); }
+      if (d.ok) { MAIL_BOX = d.mailbox || ""; MAIL_LIST = d.files; setFiles(d.files); }
       else setErr(d.reason === "not_configured" ? "The mailbox isn’t connected yet. Put its 16-letter Google app password after GMAIL_APP_PASSWORD= in .env.local, save, and press Check again." : d.error || "Could not read the mailbox.");
     } catch { setErr("Could not read the mailbox. Check the connection and try again."); }
     finally { setChecking(false); }
   }
-  useEffect(() => { load(); }, []);
+  // New scans show up by themselves: checked on opening, then every minute while the window is in view.
+  useEffect(() => {
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 60000);
+    return () => clearInterval(t);
+  }, []);
   async function pick(m: MailFile) {
     setErr(""); setGetting(m.message + m.file);
     try {
-      const r = await fetch(`/api/email-inbox?message=${m.message}&file=${m.file}`);
+      const r = await fetch(`/api/email-inbox?message=${m.message}&file=${m.file}&name=${encodeURIComponent(m.name)}`);
       if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || "HTTP " + r.status);
       onPick(new File([await r.blob()], m.name, { type: m.type }));
     } catch (e) { setErr("Could not fetch " + m.name + ": " + String((e as Error).message || e)); setGetting(""); }
@@ -2703,10 +2709,11 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
   };
   return (
     <div className="mailbox">
-      <div className="mailbox-h"><b>Bills from the scanner, last 30 days</b><button type="button" className="beadd" disabled={checking} onClick={load}><Icon n="refresh" size={13} />{checking && files ? "Checking for new…" : "Check again"}</button></div>
+      <div className="mailbox-h"><b>Bills from the scanner{MAIL_BOX ? " in " + MAIL_BOX : ""}, last 30 days</b><button type="button" className="beadd" disabled={checking} onClick={load}><Icon n="refresh" size={13} />{checking && files ? "Checking for new…" : "Check again"}</button></div>
       {err && <div className="behist review" style={{ margin: "0 0 8px" }}><Icon n="alert" size={14} /><span className="behist-t">{err}</span></div>}
       {!files && checking && <div className="mailbox-e"><span className="bespin" />Checking the mailbox…</div>}
       {files && files.length === 0 && <div className="mailbox-e">No PDF or image from the scanner in the last 30 days.</div>}
+      {files && files.length > 0 && !open && <div className="mailbox-t">Click a file to see the bill and fill the form from it.</div>}
       {files && files.length > 0 && (
         <div className="mailbox-l">
           {files.map((m) => (
@@ -2722,6 +2729,58 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
       )}
     </div>
   );
+}
+
+// The uploaded or emailed file itself, above the fields read from it. Shown from the browser's own copy, so it is there while the bill is still being read.
+function BillPreview({ file, page }: { file: File; page: number }) {
+  const [view, setView] = useState<"closed" | "open" | "max">("closed");
+  const max = view === "max";
+  const [zoom, setZoom] = useState(false);
+  const [turn, setTurn] = useState(0);
+  const [url, setUrl] = useState("");
+  const [broken, setBroken] = useState(false);
+  const pdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+  useEffect(() => { setTurn(0); setZoom(false); }, [file]);
+  useEffect(() => {
+    if (!max) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setView("open"); };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [max]);
+  useEffect(() => {
+    let on = true, made = "";
+    const show = (b: Blob) => { if (on) { made = URL.createObjectURL(b); setBroken(false); setUrl(made); } };
+    if (pdf || !turn) show(pdf && file.type !== "application/pdf" ? new Blob([file], { type: "application/pdf" }) : file);
+    else (async () => {
+      const im = await createImageBitmap(file), c = document.createElement("canvas"), side = turn % 180 !== 0;
+      c.width = side ? im.height : im.width; c.height = side ? im.width : im.height;
+      const x = c.getContext("2d");
+      if (!x) return;
+      x.translate(c.width / 2, c.height / 2); x.rotate((turn * Math.PI) / 180); x.drawImage(im, -im.width / 2, -im.height / 2);
+      im.close();
+      c.toBlob((b) => { if (b) show(b); }, "image/jpeg", 0.9);
+    })().catch(() => { if (on) setBroken(true); });
+    return () => { on = false; if (made) URL.revokeObjectURL(made); };
+  }, [file, turn, pdf]);
+  const src = url && pdf ? url + "#page=" + page + "&view=FitH&navpanes=0" : url;
+  const box = (
+    <div className={"bepv" + (max ? " max" : "")}>
+      <div className="bepv-h">
+        <Icon n={pdf ? "file" : "image"} size={15} /><span className="bepv-n">{file.name}</span>
+        {view !== "closed" && !pdf && <button type="button" className="beadd" onClick={() => setTurn((d) => (d + 90) % 360)}><Icon n="refresh" size={13} />Turn</button>}
+        {!max && <button type="button" className="beadd" onClick={() => setView(view === "closed" ? "open" : "closed")}><Icon n="eye" size={14} />{view === "closed" ? "Preview" : "Hide preview"}</button>}
+        <button type="button" className="beadd bepv-x" title={max ? "Minimise" : "Maximise"} aria-label={max ? "Minimise preview" : "Maximise preview"} onClick={() => setView(max ? "open" : "max")}><Icon n={max ? "minimize" : "maximize"} size={16} /></button>
+      </div>
+      {view !== "closed" && src && (broken
+        ? <div className="mailbox-e">This file can&rsquo;t be shown here.</div>
+        : pdf
+          ? <iframe key={src} className="bepv-f" src={src} title={"Preview of " + file.name} />
+          /* eslint-disable-next-line @next/next/no-img-element */
+          : <div className={"bepv-f" + (zoom ? " zoom" : "")}><img src={src} alt={"Preview of " + file.name} title={zoom ? "Click to see the whole photo" : "Click to zoom in"} onClick={() => setZoom(!zoom)} onError={() => setBroken(true)} /></div>)}
+    </div>
+  );
+  // The popup behind it scrolls and blurs, which would trap a full-screen box inside it.
+  return max ? createPortal(box, document.body) : box;
 }
 
 type InDashboard = { id: number; vendor: string; vendorGst?: string; invoice: string; open: boolean };
@@ -2741,6 +2800,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
   const [mode, setMode] = useState<"pdf" | "manual" | "add" | "email">(startMode);
   const [scanUrl, setScanUrl] = useState("");
   const [scanName, setScanName] = useState("");
+  const [scanFile, setScanFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   // Stamps on the uploaded photo, checked as soon as the bill is read (the result is reused by the inbox).
   const [scanStamp, setScanStamp] = useState<(StampCheck & { url: string }) | null>(null);
@@ -2798,7 +2858,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
     });
   }
   async function handleScan(file: File) {
-    setErr(""); setBusy(true); setScanName(file.name);
+    setErr(""); setBusy(true); setScanName(file.name); setScanFile(file);
     if (scanRead) { applyExtract({}); setScanRead(false); } // the previous file's bill must not stay on screen
     setScanUrl(""); setScanBody(null); setScanPage(1); setScanPages(1); setAddedPages([]);
     try {
@@ -3067,6 +3127,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
             <div className="behist review" style={{ margin: "14px 0 0" }}><Icon n="alert" size={14} /><span className="behist-t">{postedSame ? "A voucher with the same products and quantities is already in PACT, under a different bill number: " : `Invoice ${invoice} from this vendor is already in PACT: `}{posted.slice(0, 4).map((p) => p.docNo + (p.date ? " (" + p.date.split("-").reverse().join("/") + ")" : "")).join(", ")}{posted.length > 4 ? ` and ${posted.length - 4} more` : ""}. Adding it again may post it twice.</span>
               {nextPage && !pageAdded && scanBody && <button className="btn btn-ghost" style={{ padding: "7px 12px" }} disabled={busy} onClick={() => readScan(scanBody, nextPage)}>Skip to page {nextPage}</button>}</div>
           )}
+          {scanFile && <BillPreview file={scanFile} page={scanPage} />}
           <div className="beform">
             <div className="besec">Bill details</div>
             <div className="begrid">
@@ -3110,7 +3171,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
                           ? "No sure match in past purchases. Pick the PACT product:"
                           : it.pactCode !== it.match.code
                             ? "PACT product, picked by you:"
-                            : it.match.auto ? "PACT product, picked automatically (new wording for this vendor, please check):" : `PACT product, bought ${it.match.times} time${it.match.times === 1 ? "" : "s"} ${it.match.fromVendor ? "from this vendor" : "from other vendors"}${it.match.last ? ", last on " + it.match.last.split("-").reverse().join("/") : ""}:`}
+                            : it.match.auto ? "PACT product, picked automatically (new wording for this vendor, please check):" : !it.match.times ? "PACT product, no earlier purchase on record:" : `PACT product, bought ${it.match.times} time${it.match.times === 1 ? "" : "s"} ${it.match.fromVendor ? "from this vendor" : "from other vendors"}${it.match.last ? ", last on " + it.match.last.split("-").reverse().join("/") : ""}:`}
                       </span>
                       <div className="behist-p"><Combobox value={pick ? `${pick.name} [${pick.code}]` : ""} options={pactLabels} onChange={(v) => setItem(i, { pactCode: pactByLabel.get(v)?.code || undefined, pactUnit: undefined, count: undefined })} placeholder="Search product or code…" /></div>
                       {pick && (
