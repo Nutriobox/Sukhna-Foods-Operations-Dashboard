@@ -1529,6 +1529,11 @@ class FillRules(unittest.TestCase):
         panel = [{"text": "Print Print P... Cancel/... Contin... Barcode", "words": [wd("Print", 10), wd("Cancel/...", 90), wd("Barcode", 170)]}]
         self.assertEqual(S.barcode_label(panel)["x"], 170)   # never the Cancel/... (Suspend) icon
         self.assertIsNone(S.barcode_label([{"text": "Cancel/...", "words": [wd("Cancel/...", 90)]}]))
+        self.assertTrue(S.sp_print_window_text("print | Print Layout | Large Label | 0K Cancel"))
+        self.assertFalse(S.sp_print_window_text("Print | Print P... | Cancel/... | Barcode"))
+        self.assertEqual(S.sp_layout_shown("Large Label  v"), "Large Label")
+        self.assertEqual(S.sp_layout_shown("Allsure Label"), "Allsure Label")
+        self.assertIsNone(S.sp_layout_shown("FG Label"))
 
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]

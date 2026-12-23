@@ -2818,7 +2818,7 @@ def post_step(w, FD, D, row, out_dir, log, tick):
 # named in _robot/sp/stickers.json, PACT prints straight into that screen's print queue (FG's label_paper route);
 # otherwise the PDF (ssp-label.pdf) is kept with the run's report. The sticker never changes the post.
 SP_STICKER_CONF = "_robot/sp/stickers.json"   # {"device": "<screen id>", "layout": "Large Label", "printer": "SF-Landi-Label"}
-SP_LAYOUTS = ("Large Label", "Allsure Label", "Small Label")
+SP_LAYOUTS = ("Allsure Label", "Large Label", "Small Label")   # PACT's list order on the carton voucher (seen 23 Dec)
 SP_DEFAULT_LAYOUT = "Large Label"
 
 
@@ -2915,6 +2915,91 @@ def barcode_label(lines):
     return hits[0] if len(hits) == 1 else None
 
 
+def sp_print_window_text(t):
+    """Pure, tested. PACT's carton Print window: "Print Layout" with one of the carton layouts."""
+    t = str(t or "")
+    return bool(re.search(r"Print\s*Layout", t, re.I) and re.search(r"(Allsure|Large|Small)\s*Label", t, re.I))
+
+
+def sp_layout_shown(t):
+    """Pure, tested. OCR of the Print Layout box -> the carton layout it shows, else None."""
+    for name in SP_LAYOUTS:
+        if re.search(name.split()[0] + r"\s*Label", str(t or ""), re.I):
+            return name
+    return None
+
+
+def press_named(x, names, D):
+    """Presses the button of window x whose name / help is exactly one of `names` (UIA, on screen). True if pressed."""
+    for b in x.descendants(control_type="Button"):
+        try:
+            nm = {(b.window_text() or "").strip().lower(), (b.element_info.element.CurrentHelpText or "").strip().lower()}
+            r = b.rectangle()
+        except Exception:
+            continue
+        if nm & set(names) and r.width() > 4 and r.height() > 4:
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+            return True
+    return False
+
+
+def sp_print_window(w, FD, D, layout, out_dir, log, printer=None):
+    """After Barcode: PACT's Print window -> `layout` -> OK -> Windows Print -> PDF (FG's print_to_pdf) or the screen's
+    printer (FG's print_to_driver). Raises Stop; the window is closed with its own Cancel on a problem."""
+    import pact_explore as PX
+
+    def find():
+        for x in D.dialogs(w):
+            try:
+                if sp_print_window_text(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle()))):
+                    return x
+            except Exception:
+                continue
+        return None
+    lay = D.wait_until(find, 60, 1.0)
+    if lay is None:
+        raise Stop("PACT's Print window (%s) did not open" % layout)
+    if not printer:
+        try:
+            import win32print
+            if win32print.GetDefaultPrinter() != PX.PDF_PRINTER:
+                press_named(lay, ("cancel",), D)
+                raise Stop("default printer is not %s: no sticker made" % PX.PDF_PRINTER)
+        except ImportError:
+            pass
+    combo = next((c for c in lay.descendants(control_type="ComboBox")
+                  if c.rectangle().width() > 40 and c.rectangle().height() > 8), None)
+    if combo is None:
+        press_named(lay, ("cancel",), D)
+        raise Stop("Print Layout box not found in PACT's Print window")
+    R = combo.rectangle()
+    shown = lambda: sp_layout_shown(" ".join(l["text"] for l in D.ocr(R.left - 2, R.top - 2, R.right + 2, R.bottom + 2, scale=3)))
+    now = shown()
+    for attempt in range(2):
+        if now == layout:
+            break
+        D.click((R.left + R.right) / 2, (R.top + R.bottom) / 2); time.sleep(1.0)
+        D.keys("{HOME}" + "{DOWN}" * SP_LAYOUTS.index(layout) + "{ENTER}"); time.sleep(1.2)
+        now = shown()
+        log("sticker layout: box shows %r after try %d" % (now, attempt + 1))
+    if now != layout:
+        press_named(lay, ("cancel",), D)
+        raise Stop("PACT's Print Layout shows %r, not %s: no sticker printed" % (now, layout))
+    log("sticker layout: %s" % layout)
+    if printer:
+        try:
+            import label_paper
+            printer = label_paper.printer_for(printer, layout, log)
+        except Exception as e:
+            log("label page size not set: %r" % (e,))
+        res = PX.print_to_driver(w, lay, D, out_dir, log, printer, None)
+    else:
+        res = PX.print_to_pdf(w, lay, D, out_dir, log, name="fg-label.pdf")
+    if res.get("error"):
+        raise Stop(res["error"])
+    return res
+
+
 def safe_close(w, FD, D, log):
     """Closes what a sticker step left open: posted consumption viewers with their Cancel, anything else with Esc only.
     Never clicks a button found by its label (23 Dec: a generic close clicked the panel's Cancel/Suspend icon)."""
@@ -2922,6 +3007,13 @@ def safe_close(w, FD, D, log):
         close_posted_viewers(w, FD, D, log)
     except Exception as e:
         log("sticker clean-up: %s" % e)
+    for x in list(D.dialogs(w))[::-1]:   # PACT's carton Print window: its own Cancel (prints nothing)
+        try:
+            if sp_print_window_text(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle()))) and press_named(x, ("cancel",), D):
+                log("sticker clean-up: PACT's Print window closed with its Cancel")
+                FD.nap(1.5)
+        except Exception:
+            pass
     for _ in range(3):
         if not D.dialogs(w):
             return
@@ -3025,7 +3117,7 @@ def sp_sticker(w, FD, D, doc, row, out_dir, log):
                 log("sticker: printer %s is not on this box: PDF only (nothing printed at a screen)" % conf["printer"])
         log("sticker: Barcode on posted voucher %s (%s)" % (doc, conf["layout"]))
         sp_barcode(w, FD, D, out_dir, log)
-        res = FD._sticker_window_print(w, conf["layout"], None if printer else "fg-label.pdf", out_dir, log, printer=printer)
+        res = sp_print_window(w, FD, D, conf["layout"], out_dir, log, printer=printer)
         if res.get("blank"):
             raise Stop(PX.blank_reason(conf["layout"]))
         if not printer:
@@ -3081,6 +3173,11 @@ def sticker_test(num, out_dir, log):
             FD.close_fg_tabs(w)
         except Exception as e:
             log("cleanup: %s" % e)
+            safe_close(w, FD, D, log)
+            try:
+                FD.close_fg_tabs(w)
+            except Exception as e2:
+                log("cleanup again: %s" % e2)
         try:
             D.flush_shots()
         except Exception:
