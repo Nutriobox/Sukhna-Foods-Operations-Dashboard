@@ -1521,6 +1521,19 @@ class FillRules(unittest.TestCase):
         with self.assertRaises(S.Stop):
             S.reprint_request(None, "4578", 1000)
 
+    def test_step_log_tells_the_page_once(self):
+        said, steps = [], []
+        log = S.step_log(said.append, steps.append)
+        for m in ("sticker: posted voucher 4578 on screen", "sticker: Barcode on posted voucher SSP-26-27/4578 (Large Label)",
+                  "sticker: Barcode on posted voucher SSP-26-27/4578 (Large Label)"):
+            log(m)
+        self.assertEqual((len(said), steps), (3, ["make"]))
+
+        def broken(step):
+            raise OSError("no network")
+        S.step_log(said.append, broken)("sticker: Barcode on posted voucher X")   # never stops the reprint
+        self.assertIn("reprint step not written", said[-1])
+
     def test_first_labels(self):
         pic = b"PRINT 1,1\r\n" + b"\x00" * 5   # 16 bytes of picture that look like a command
         one = b"CLS\r\nBITMAP 0,0,2,8,1," + pic + b"\r\nPRINT 1,1\r\n"

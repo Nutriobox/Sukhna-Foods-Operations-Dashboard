@@ -3532,6 +3532,22 @@ def sticker_reprint(num, count, req, out_dir, log):
     return {"sticker": st, "path": sent["path"]}
 
 
+def step_log(log, tell):
+    """Pure, tested. The run's log, which also tells the page (once) that the voucher is open and PACT is making its
+    stickers. The page shows the step in its lock window (owner 2026-12-23). A failed tell never stops the reprint."""
+    told = []
+
+    def log2(m):
+        log(m)
+        if not told and str(m).startswith("sticker: Barcode on posted voucher"):
+            told.append(1)
+            try:
+                tell("make")
+            except Exception as e:
+                log("reprint step not written: %s" % str(e)[:80])
+    return log2
+
+
 def reprint_main(ref):
     """One reprint run. The answer goes to the run's report and into the page's request file."""
     num, count = reprint_ref(ref)
@@ -3544,10 +3560,11 @@ def reprint_main(ref):
         import robot_admin as RA
         got = RA.get_json(path)
         req = reprint_request(got, num, time.time())
-        doc = dict(got, status="running")
+        doc = dict(got, status="running", step="open")
         RA.put_json(path, doc)
         log("REPRINT ONLY: %d sticker(s) of posted voucher SSP %s; nothing is typed, saved or posted" % (count, num))
-        res.update(sticker_reprint(num, count, req, out_dir, log))
+        res.update(sticker_reprint(num, count, req, out_dir,
+                                   step_log(log, lambda s: RA.put_json(path, dict(doc, step=s)))))
         res.update(ok=True, note="reprint: %d sticker(s) of SSP %s sent to the screen" % (count, num))
     except Stop as e:
         res["error"] = res["note"] = str(e)
