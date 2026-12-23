@@ -61,7 +61,7 @@ class Pure(unittest.TestCase):
         self.assertIsNone(S.save_refusal(True, True, "pending"))
 
     def test_save_is_locked(self):
-        self.assertFalse(S.SAVE_READY)   # unlocked only with the owner's PACT steps + a watched post
+        self.assertTrue(S.SAVE_READY)    # unlocked 2026-12-23: owner's PACT steps built in + a watched post (SSP 4591)
 
     def test_stage_pick_never_guesses(self):
         one = {"Stage 1": [["FG0061", "Spinach Corn Kebab"]]}
@@ -1134,9 +1134,22 @@ class Runs(unittest.TestCase):
         S.ARM_FILE = os.path.join(self.tmp.name, "ARM_SP_DESKTOP")
         open(S.ARM_FILE, "w").close()                       # even armed
         S.run_pact = lambda *a, **k: self.fail("PACT must not be opened by a locked save run")
-        code, res = self.run_main(["--ref", "DASH-SP-30", "--save"])
+        was, S.SAVE_READY = S.SAVE_READY, False             # the code lock (to lock Secondary posting again)
+        try:
+            code, res = self.run_main(["--ref", "DASH-SP-30", "--save"])
+        finally:
+            S.SAVE_READY = was
         self.assertEqual(code, 1)
         self.assertTrue(res["not_ready"])
+        self.assertFalse(res["saved"])
+        self.assertEqual(self.calls, [])                    # queue not read, nothing claimed
+
+    def test_save_run_without_the_arm_file_touches_nothing(self):   # 23 Dec: unlocked in code, the arm file still rules
+        S.ARM_FILE = os.path.join(self.tmp.name, "ARM_SP_DESKTOP")   # not created
+        S.run_pact = lambda *a, **k: self.fail("PACT must not be opened without the arm file")
+        code, res = self.run_main(["--ref", "DASH-SP-30", "--save"])
+        self.assertEqual(code, 1)
+        self.assertIn("not armed", res["error"])
         self.assertFalse(res["saved"])
         self.assertEqual(self.calls, [])                    # queue not read, nothing claimed
 

@@ -81,7 +81,11 @@ sys.path.insert(0, HERE)
 ARM_FILE = os.environ.get("SP_DESK_ARM_FILE", os.path.join(HERE, "ARM_SP_DESKTOP"))
 QUEUE = "sp_pact_queue"
 REF_RE = re.compile(r"^DASH-SP-\d+$")
-SAVE_READY = False
+# Unlocked 2026-12-23 (owner: "if i put in our dashboard ... i want to hit AWS desktop same as the FG"): staff's PACT
+# steps are built in (lot window, consumption window, second Post) and one watched voucher was posted by the robot
+# on 22 Dec (SSP-26-27/4591 + ISP2-26-27/10000). Queue rows are still saved only while the arm file ARM_SP_DESKTOP
+# exists on the box (kill switch: rename or delete it). To lock again: SAVE_READY = False.
+SAVE_READY = True
 NOT_READY = ("Secondary Packing robot: the save steps are not built yet (test run only, waiting for the "
              "owner's PACT recording); nothing claimed, typed or saved")
 # The PACT screen of a test run. Owner 2026-12-11: "Receipt From Production on the carton job"; PACT's
