@@ -124,6 +124,38 @@ class SharedPact(unittest.TestCase):
             self.assertTrue(again)                 # released after the with block
 
 
+class StopStart(unittest.TestCase):
+    """Owner 2026-12-23: Stop robot (safe pause) / Start from the FG page."""
+    def setUp(self):
+        import tempfile
+        self.d = tempfile.mkdtemp()
+        self.old = W.PAUSE_FILE
+        W.PAUSE_FILE = os.path.join(self.d, "PAUSED-fg.json")
+
+    def tearDown(self):
+        W.PAUSE_FILE = self.old
+
+    def test_cycle(self):
+        self.assertIsNone(W.pause_info())
+        self.assertIn("stopped", W.set_pause(True, {"by": "fg page"}))
+        info = W.pause_info()
+        self.assertEqual(info["by"], "fg page")
+        at = info["at"]
+        self.assertEqual(W.set_pause(True, {"by": "fg page"}), "already stopped")
+        self.assertEqual(W.pause_info()["at"], at)          # a second Stop keeps the first time
+        self.assertIn("started", W.set_pause(False))
+        self.assertIsNone(W.pause_info())
+        self.assertEqual(W.set_pause(False), "already running")
+
+    def test_broken_file_still_stops(self):
+        open(W.PAUSE_FILE, "w").write("not json")
+        self.assertEqual(W.pause_info(), {})                 # stopped (file there), details unknown
+        self.assertIsNotNone(W.pause_info())
+
+    def test_per_module_name(self):
+        self.assertTrue(self.old.endswith("PAUSED-%s.json" % W.RA.MODULE))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -493,11 +493,45 @@ def self_check():
     return True
 
 
+# Owner 2026-12-23 "Stop robot (safe pause, with Start)": the FG page's Stop leaves a "pause" command; the watcher
+# runs commands only between challans, so the challan being posted is always finished first. While this file is
+# there no challan, reprint or self-check is started; commands (Start, Update, Restart ...) still run. It stays
+# through Restart / Update; Start removes it. The arm file (kill switch on the box) is a separate thing.
+PAUSE_FILE = os.path.join(HERE, "PAUSED-%s.json" % RA.MODULE)
+
+
+def pause_info():
+    """{"at", "by"} while the robot is stopped from the dashboard, else None."""
+    if not os.path.exists(PAUSE_FILE):
+        return None
+    try:
+        d = json.load(open(PAUSE_FILE, encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def set_pause(on, doc=None):
+    """Pure enough to test (writes / removes PAUSE_FILE). Returns the command's result text."""
+    if on:
+        was = pause_info()
+        with open(PAUSE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"at": (was or {}).get("at") or now_iso(), "by": str((doc or {}).get("by") or "dashboard")[:60]}, f)
+        return ("already stopped" if was is not None else
+                "stopped: no new challan or reprint is started until Start (the robot was between challans, nothing cut off)")
+    if os.path.exists(PAUSE_FILE):
+        os.remove(PAUSE_FILE)
+        return "started: challans and reprints are taken again"
+    return "already running"
+
+
 def status_doc():
+    pz = pause_info()
     return {
         "robot": "lightsail", "module": RA.MODULE, "host": os.environ.get("COMPUTERNAME", ""), "pid": os.getpid(), "started_at": STATE["started_at"], "last_seen": now_iso(),
         "armed": os.path.exists(ARM_FILE), "pact_open": pact_running(), "poster": STATE.get("poster"), "pact_turn": True,
         "busy_ref": STATE["busy_ref"], "busy_since": STATE["busy_since"],
+        "paused": pz is not None, "paused_at": (pz or {}).get("at"),
         "version": RA.version(), "latest": STATE["latest"],
         "last_command": STATE["last_command"], "last_auto": STATE["last_auto"], "last_job": STATE["last_job"],
     }
@@ -589,6 +623,10 @@ def handle_command(mutex):
     try:
         if cmd == "restart":
             msg, again = "restarted", True
+        elif cmd == "pause":
+            msg = set_pause(True, doc)
+        elif cmd == "resume":
+            msg = set_pause(False)
         elif cmd == "update":
             again, msg = RA.do_update(PY, log)
         elif cmd == "rollback":
@@ -707,6 +745,15 @@ def main():
                     idle_said = True
                 time.sleep(POLL)
                 continue
+            if os.path.exists(PAUSE_FILE):
+                if not STATE.get("pause_said"):
+                    log("stopped from the dashboard: no challan, reprint or self-check is started until Start")
+                    STATE["pause_said"] = True
+                time.sleep(POLL)
+                continue
+            if STATE.get("pause_said"):
+                log("started again from the dashboard: running")
+                STATE["pause_said"] = False
             if ROBOT.get("poster"):
                 try:
                     poster = poster_of(sb("GET", "wip_robot_settings?id=eq.1&select=*"))
