@@ -15,8 +15,14 @@ import { scanSections, pdfPageImage, SECTIONS_NOTE, TOP_PROMPT, turnOf, type Sca
  * Transient overload (HTTP 429 / 5xx) is retried with backoff on both.
  */
 
+import { SERVICE_KEY, SUPABASE_URL, sb } from "@/lib/wip-entries";
+
+// Each scan is checked once and remembered for everyone (table bill_stamp_checks, owner 2026-12-23: the Purchase Invoice
+// library needs it). Only our own scans are kept, never an address somebody made up.
+const ours = (url: string) => !!SUPABASE_URL && !!SERVICE_KEY && (url.startsWith(`${SUPABASE_URL}/storage/v1/object/public/scans/`) || /^\/scans\/[\w.-]+$/.test(url));
+
 export const runtime = "nodejs";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 let RESOLVED_MODELS: string[] | null = null;
 
@@ -166,6 +172,12 @@ export async function POST(req: Request) {
   const imageUrl: string | undefined = body?.imageUrl;
   if (!imageUrl) return NextResponse.json({ ok: false, reason: "no_scan" });
 
+  if (ours(imageUrl)) try {
+    const r = await sb(`bill_stamp_checks?select=gate_no,store_checked,store_text&scan_url=eq.${encodeURIComponent(imageUrl)}`);
+    const c = r.ok ? (await r.json())[0] : null;
+    if (c) return NextResponse.json({ ok: true, model: "saved", gateNo: c.gate_no, storeChecked: c.store_checked, storeText: c.store_text || "", verified: c.gate_no && c.store_checked });
+  } catch { /* check the scan as before */ }
+
   let abs = imageUrl;
   if (!/^https?:\/\//i.test(abs)) {
     const origin = process.env.NEXT_PUBLIC_SITE_URL || new URL(req.url).origin;
@@ -252,6 +264,11 @@ export async function POST(req: Request) {
     // This stamp lets a bill go to PACT, so its own words must have been read: "MIS ENTRY" has been taken for it.
     const storeText = String(parsed.storeText ?? "");
     const storeChecked = !!parsed.storeChecked && /STO?RE|CHE?C?K/i.test(storeText) && !/^\W*MIS\b/i.test(storeText);
+    // Saved only when the answer really had both values.
+    if (ours(imageUrl) && typeof parsed.gateNo === "boolean" && typeof parsed.storeChecked === "boolean") await sb("bill_stamp_checks?on_conflict=scan_url", {
+      method: "POST", headers: { prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({ scan_url: imageUrl, gate_no: gateNo, store_checked: storeChecked, store_text: storeText.slice(0, 200) }),
+    }).catch(() => undefined);
     return NextResponse.json({ ok: true, model: usedModel, gateNo, storeChecked, storeText, verified: gateNo && storeChecked });
   } catch (e) {
     return NextResponse.json({ ok: false, reason: "parse_failed", model: usedModel, detail: String(e).slice(0, 300) });

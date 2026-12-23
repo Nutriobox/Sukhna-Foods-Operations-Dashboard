@@ -543,6 +543,9 @@
   .tile.closing{--go:#b45309}
   .tile.closing .tile-band{background:linear-gradient(90deg,#d97706 0%,#fbbf24 100%)}
   .tile.closing .tile-ic{background:#fef3c7;color:#b45309}
+  .tile.invoices{--go:#1d4ed8}
+  .tile.invoices .tile-band{background:linear-gradient(90deg,#2563eb 0%,#93c5fd 100%)}
+  .tile.invoices .tile-ic{background:#dbeafe;color:#1d4ed8}
   .tile.lab{--go:#0f766e}
   .tile.lab .tile-band{background:linear-gradient(90deg,#0d9488 0%,#5eead4 100%)}
   .tile.lab .tile-ic{background:#ccfbf1;color:#0f766e}
