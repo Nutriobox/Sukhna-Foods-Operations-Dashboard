@@ -1321,6 +1321,9 @@ def sp_clip_paste(FD, text):
             win32clipboard.CloseClipboard()
         if FD.clip_has(text):
             FD.D.keys("^a^v")
+            # 23 Dec DASH-SP-97004240: Ctrl+F sent 0.3 s after the paste did not filter PACT's Search list (the row
+            # click then ticked nothing and Link Info never opened) -> give PACT a moment to take the pasted text
+            time.sleep(1.0)
             return "pasted (clipboard checked)"
         time.sleep(0.4)
     FD.D.keys(typed_keys(text))
