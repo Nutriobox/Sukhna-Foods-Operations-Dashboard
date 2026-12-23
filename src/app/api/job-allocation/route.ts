@@ -36,13 +36,18 @@ export async function GET(req: Request) {
       ]);
       return json({ ok: true, date, synced_at: rows[0]?.synced_at || null, data: rows[0]?.data || [], club: club[0]?.data || null, club_synced_at: club[0]?.synced_at || null });
     }
-    const [f, d] = await Promise.all([
+    // jaj:<date> = the jobs PACT's Jobs screen has for the date (code, name, production date), read at Sync in Chrome:
+    // the Production tab lists manual jobs and tomorrow's jobs from it (owner 2026-12-23). The latest 120 dates.
+    const [f, d, jj] = await Promise.all([
       read("costing_snapshots?report=eq.ja:folders&select=id,synced_at,data&order=synced_at.desc&limit=1"),
       read("costing_snapshots?report=like.ja:2*&select=id,report,synced_at,row_count&order=report.desc,synced_at.desc&limit=1000"),
+      read("costing_snapshots?report=like.jaj:2*&select=id,report,synced_at,data&order=report.desc,synced_at.desc&limit=120"),
     ]);
+    const jobs: Record<string, unknown> = {};
+    for (const x of jj) { const k = x.report.slice(4); if (!(k in jobs)) jobs[k] = x.data || []; }
     const seen = new Set<string>();
     const dates = d.filter((x) => !seen.has(x.report) && seen.add(x.report)).map((x) => ({ date: x.report.slice(3), synced_at: x.synced_at, rows: x.row_count }));
-    return json({ ok: true, folders: f[0] ? { synced_at: f[0].synced_at, data: f[0].data } : null, dates });
+    return json({ ok: true, folders: f[0] ? { synced_at: f[0].synced_at, data: f[0].data } : null, dates, jobs });
   } catch (e) {
     return json({ ok: false, error: String((e as Error).message) }, 502);
   }
@@ -57,13 +62,18 @@ async function replace(report: string, data: unknown[], count: number) {
 }
 export async function POST(req: Request) {
   try {
-    const b = (await req.json()) as { date?: string; data?: unknown[][]; club?: unknown[][]; folders?: { name?: unknown; date?: unknown; code?: unknown }[] };
+    const b = (await req.json()) as { date?: string; data?: unknown[][]; club?: unknown[][]; jobs?: unknown[][]; folders?: { name?: unknown; date?: unknown; code?: unknown }[] };
     if (Array.isArray(b.folders)) {
       const folders = b.folders.filter((x) => DATE.test(String(x.date || "")) && x.name).slice(0, 3000).map((x) => ({ name: String(x.name).slice(0, 200), date: String(x.date), code: String(x.code || "").slice(0, 40) }));
       if (!folders.length) return json({ ok: false, error: "no folders" }, 400);
       return json({ ok: true, synced_at: await replace("ja:folders", folders, folders.length) });
     }
     const date = String(b.date || "");
+    if (DATE.test(date) && Array.isArray(b.jobs)) {
+      if (b.jobs.length > 2000 || b.jobs.some((r) => !Array.isArray(r) || r.length !== 3)) return json({ ok: false, error: "unexpected job list" }, 400);
+      const jobs = b.jobs.map((r) => r.map((v) => String(v == null ? "" : v).slice(0, 200)));
+      return json({ ok: true, date, synced_at: await replace(`jaj:${date}`, jobs, jobs.length) });
+    }
     if (DATE.test(date) && Array.isArray(b.club)) {
       if (JSON.stringify(b.club[0]) !== JSON.stringify(CLUB_HEAD) || b.club.length > 20000 || b.club.some((r) => !Array.isArray(r) || r.length !== CLUB_HEAD.length)) return json({ ok: false, error: "unexpected Club RM columns" }, 400);
       return json({ ok: true, date, synced_at: await replace(`club:${date}`, b.club, b.club.length - 1) });
