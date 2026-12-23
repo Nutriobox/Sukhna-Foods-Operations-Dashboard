@@ -1879,6 +1879,7 @@
   var fgRp = null;   // the one reprint being watched: { o, t0, step, locked, tick, poll }
   function fgRpClock(ms){ var t = Math.max(0, Math.floor(ms / 1000)); return Math.floor(t / 60) + ':' + ('0' + (t % 60)).slice(-2); }
   function fgRpEsc(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, ''); }
+  function fgRpDot(t){ t = fgRpEsc(t).trim(); return /[.!?]$/.test(t) ? t : t + '.'; }   // a reason as a full sentence
   function fgRpBar(text){
     var el = document.getElementById('fgRpBar');
     if (!text){ if (el) el.remove(); return; }
@@ -1921,7 +1922,8 @@
     var r = fgRp; if (!r) return;
     clearInterval(r.tick); clearTimeout(r.poll); fgRp = null; fgRpBar('');
     if (r.o.after) try { r.o.after(); } catch (e) {}
-    var text = msg + ' <span style="white-space:nowrap">Time taken: ' + fgRpClock(Date.now() - r.t0) + '.</span>';
+    // a request the server did not take has no time worth saying
+    var text = msg + (/not started$/.test(title) ? '' : ' <span style="white-space:nowrap">Time taken: ' + fgRpClock(Date.now() - r.t0) + '.</span>');
     var show = function(){
       // closed box: the result waits for any other message or a submit that is on screen, never over it
       if (!r.locked && (wipLockBusy || document.getElementById('wipLock'))){ setTimeout(show, 3000); return; }
@@ -1945,7 +1947,7 @@
     fgRp.tick = setInterval(fgRpTick, 1000);
     fgRp.poll = setTimeout(fgRpPoll, Math.min(o.every, 3000));
   }
-  function fgRpName(id){ var q = wipQ({ id: id }); return q && q.pact_doc ? 'FGRN ' + String(q.pact_doc).replace(/^.*\//, '') : 'Challan'; }
+  function fgRpName(id){ var q = wipQ({ id: id }); return q && q.pact_doc ? 'FGRN ' + String(q.pact_doc).replace(/^.*\//, '') : 'DASH-FG-' + id; }
   var FG_RP_ROBOT_MS = 20 * 60 * 1000;   // the robot's own limit for one reprint is 18 min
   function fgReprint(id){
     if (wipLockBusy || fgRpBusy()) return;
@@ -1962,7 +1964,7 @@
           var where = fgRpEsc((fresh || sc || {}).device || 'the screen');
           if (fresh && fresh.status === 'printed'){ cb({ done: 'ok', title: name + ': stickers printed', msg: 'Printed on ' + where + '. PACT was not touched.' }); return; }
           if (fresh && fresh.status === 'failed'){ cb({ done: 'err', title: name + ': stickers not printed', msg: where + ' did not print them: ' + fgRpEsc(fresh.note || 'no reason given') + '. Check the printer there, then press Reprint stickers again. PACT was not touched.' }); return; }
-          if (it.status === 'failed'){ cb({ done: 'err', title: name + ': stickers not printed', msg: fgRpEsc(it.note || 'no reason given') + ' PACT was not touched; nothing was posted again.' }); return; }
+          if (it.status === 'failed'){ cb({ done: 'err', title: name + ': stickers not printed', msg: fgRpDot(it.note || 'no reason given') + ' PACT was not touched; nothing was posted again.' }); return; }
           if (it.status === 'printed' && !fresh && ++sentSeen >= 3){ cb({ done: 'ok', title: name + ': stickers sent', msg: 'The robot has sent the stickers to the screen (' + fgRpEsc(it.note || 'printed') + '). The screen did not report back. PACT was not touched.' }); return; }
           cb({ step: fresh ? (fresh.status === 'sending' ? where + ' is printing the stickers' : 'Sent to ' + where + ': waiting for it to print')
             : it.status === 'printed' ? 'The robot has sent the stickers: waiting for the screen'
@@ -2075,7 +2077,7 @@
           .then(function(d){
             if (!(d && d.ok)){ cb({}); return; }
             var sc = d.screen;
-            if (d.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: fgRpEsc(d.note || 'no reason given') + ' Nothing was posted or changed in PACT.' }); return; }
+            if (d.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: fgRpDot(d.note || 'no reason given') + ' Nothing was posted or changed in PACT.' }); return; }
             if (d.status === 'done' && sc && sc.status === 'printed'){ cb({ done: 'ok', title: name + ': printed', msg: 'Printed on ' + where + '. Nothing was posted.' }); return; }
             if (d.status === 'done' && sc && sc.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: where + ' did not print it: ' + fgRpEsc(sc.note || 'no reason given') + '. Check the printer there, then press Reprint again. Nothing was posted.' }); return; }
             // the robot writes what it is doing into the request's note while it runs
