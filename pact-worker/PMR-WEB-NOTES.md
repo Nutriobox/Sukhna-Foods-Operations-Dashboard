@@ -93,3 +93,27 @@ Allocation report afterwards: 31 of 31 PMRs equal to the plan, each on its own b
 - PACT's batch names are not all "Batch N": 13 is "Batch 13.", also "21." and "batch =23". Batch is now matched by its number
   in the name column (`batchNoOf`).
 Speed there: job ~30 s, PMR 35-60 s (17 lines).
+
+## Scrap / Excess voucher from Closing Stock (23-12-2026, `sukhnaVoucher` in public/extension/pact-pmr.js)
+Screens: Flows > "PRODXVAR SCRAP DAMAGE EXPIRY" (voucher SDE-26-27/n) and Flows > "Excess of Stock" (EXS-AF/26-27/n; it first
+asks "Voucher Prefix" > Location). Found by posting real vouchers that day (SDE-26-27/1228, 1229; EXS-AF/26-27/1987, 1988):
+- Actions > Import only loads the sheet into the OPEN voucher (a second import adds lines). It does not post, and there is no
+  saved mapping: every column is mapped by hand in the box each time (the robot does it; Batch No goes to the last entry,
+  BatchNumber, as the owner asked). Doc prefix / Doc no of the sheet have no field: PACT numbers the voucher.
+- The import does not give the lines a batch, whichever field Batch No is mapped to: Post says "Batch Number not defined for
+  some products at row 1". The batch is set per line in PACT's "Generate Batch Numbers" box, which opens when the line's
+  quantity is confirmed (type it again, Tab).
+  - Scrap: the box lists what PACT can issue from that warehouse, one row per batch + receipt voucher with BalQty; type the
+    quantity on the row, "Added: Batch Numbers x of y" must be full, Save. Batches that expired more than about six months
+    before the voucher date are not listed at all, although BatchWise StockAnalysis still shows them (23-12: nothing before
+    30-06-2026), and BalQty is not always the report's figure.
+  - Excess: line 1 of the box has a list (a plain select) of the product's batches; choose the batch, Tab, type the
+    quantity, Save. A batch that is not in the list cannot be given a number here (PACT would make its own, "121").
+- Damage Type / Batch Allocation: the import looks the names up but a newly opened voucher does not show them, and Post says
+  "Select Damage Type * at Extra Fields". The robot picks them from PACT's lists after the import (same for Credit on Excess).
+- Scrap takes PACT's own rate. Excess is posted at nil rate and value: the sheet has always carried 0 and the import maps
+  no rate.
+- Post answers in Document/SetTempInvDocument: "Saved as SDE-26-27/1229 [Posted]" with VoucherNo. New asks with confirm().
+- A line PACT cannot take is left out: the robot starts a clean voucher, imports the sheet again without it, posts the rest
+  and gives the reason back. Speed: 2 lines about 20 s, 3 lines with one refused about 50 s.
+The page (public/closing-stock) builds the sheet with its own Excel code and marks each line with the PACT voucher number.
