@@ -2793,6 +2793,11 @@ def post_step(w, FD, D, row, out_dir, log, tick):
         if not p.get("doc"):
             raise Stop("POSTED? check PACT: no SSP voucher number read after Post")
         log("POSTED: %s" % p["doc"])
+        try:   # owner 2026-12-23 "build the stickers for secondary same as FG": never changes the post
+            out["sticker"] = sp_sticker(w, FD, D, p["doc"], row, out_dir, log)
+        except Exception as e:
+            out["sticker"] = {"ok": False, "error": str(e)[:300]}
+            log("carton sticker NOT made (the voucher stays posted): %s" % out["sticker"]["error"])
         try:   # read only: which sticker buttons PACT shows now (the SSP has no plain Barcode button)
             R = w.rectangle()
             D.shot(os.path.join(out_dir, "13-after-post-toolbar.jpg"), (R.left, R.top, R.right, R.top + 260))
@@ -2802,6 +2807,218 @@ def post_step(w, FD, D, row, out_dir, log, tick):
             log("toolbar read: %s" % e)
     tick("Post" if row.get("really") else "Post located (not pressed)")
     return out
+
+
+# ---------------------------------------------------------------- carton stickers (owner 2026-12-23)
+# "build the stickers for secondary same as FG". Seen by hand on dev-2 (posted SSP-26-27/4594, 55 cartons): the posted
+# voucher's toolbar has a small arrow at its right end; it opens a panel of more buttons, one of them "Barcode". Barcode ->
+# PACT's Print window (Print Layout: Allsure Label / Large Label / Small Label; Large Label is the default) -> OK ->
+# Windows Print (Microsoft Print to PDF on the box) -> one page per carton: product, batch no, date of manufacturing, net /
+# gross weight, QR, "No of Primary Boxes". Same as FG after that: when this box has the sticker printer and a screen is
+# named in _robot/sp/stickers.json, PACT prints straight into that screen's print queue (FG's label_paper route);
+# otherwise the PDF (ssp-label.pdf) is kept with the run's report. The sticker never changes the post.
+SP_STICKER_CONF = "_robot/sp/stickers.json"   # {"device": "<screen id>", "layout": "Large Label", "printer": "SF-Landi-Label"}
+SP_LAYOUTS = ("Large Label", "Allsure Label", "Small Label")
+SP_DEFAULT_LAYOUT = "Large Label"
+
+
+def sp_sticker_conf(doc):
+    """Pure, tested. stickers.json -> {"device", "layout", "printer"} cleaned; a layout PACT does not offer = Large Label."""
+    d = doc if isinstance(doc, dict) else {}
+    lay = str(d.get("layout") or "").strip()
+    return {"device": str(d.get("device") or "").strip(),
+            "layout": lay if lay in SP_LAYOUTS else SP_DEFAULT_LAYOUT,
+            "printer": str(d.get("printer") or "SF-Landi-Label").strip()}
+
+
+def doc_number(doc):
+    """Pure, tested. "SSP-26-27/4591" -> "4591"."""
+    m = re.search(r"(\d+)\s*$", str(doc or ""))
+    return m.group(1) if m else ""
+
+
+def toolbar_more_point(buttons, post_x, post_y):
+    """Pure, tested. [(x, y, w, h)] of the form's toolbar controls -> the middle of the small "more buttons" arrow: the
+    narrow control (under 24 px wide) nearest to the right of Post on Post's height (the Post & ... icon is wider; the
+    side panel's narrow tabs are further right). None if none."""
+    right = [b for b in buttons or () if b[0] > post_x + 5 and abs((b[1] + b[3] / 2.0) - post_y) < 40 and b[2] < 24]
+    if not right:
+        return None
+    b = min(right, key=lambda b: b[0])
+    return (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)
+
+
+def sp_open_posted(w, FD, D, num, log):
+    """The posted voucher `num` on the form (Doc No typed, PACT's two questions answered Yes, as FG). Raises Stop."""
+    import pact_explore as PX
+    vno = D.by_id(w, "txtVoucherNo", "Edit")
+    if not vno:
+        raise Stop("Doc No box not found")
+    R = w.rectangle()
+
+    def state():
+        head = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 140, R.left + 900, R.top + 240))
+        return (vno.window_text() or "").strip(), PX.badge_of(head)
+    cur, badge = state()
+    if not (cur == num and badge == "Posted"):
+        why = PX.open_by_number(w, D, vno, num, log)
+        if why:
+            raise Stop("voucher %s not opened by number: %s" % (num, why))
+        FD.nap(2.0)
+        cur, badge = state()
+    if cur != num or badge != "Posted":
+        raise Stop("voucher %s not shown as posted (form shows %s %s)" % (num, cur, badge or "?"))
+    log("sticker: posted voucher %s on screen" % num)
+
+
+def sp_barcode(w, FD, D, out_dir, log):
+    """Presses Barcode: on the toolbar when shown, else from the toolbar's "more buttons" panel. Raises Stop."""
+    def find_bc():
+        for b in w.descendants(control_type="Button"):
+            try:
+                if (b.element_info.element.CurrentHelpText or "").strip() == "Barcode" and b.rectangle().width() > 0:
+                    return b
+            except Exception:
+                continue
+        return None
+    bc = find_bc()
+    if bc is None:
+        how, px, py = FD.post_button(w)
+        boxes = []
+        for c in w.descendants():
+            try:
+                r = c.rectangle()
+                if r.width() > 0 and r.height() > 0 and r.top < py + 40 and r.bottom > py - 40:
+                    boxes.append((r.left, r.top, r.width(), r.height()))
+            except Exception:
+                continue
+        at = toolbar_more_point(boxes, px, py)
+        if not at:
+            raise Stop("the toolbar's more-buttons arrow was not found (no Barcode on the toolbar)")
+        D.click(*at); FD.nap(1.5)
+        D.shot(os.path.join(out_dir, "14a-more-buttons.jpg"), w.rectangle())
+        bc = find_bc()
+        if bc is None:   # the panel is drawn without names: its "Barcode" label read, icon above it
+            R = w.rectangle()
+            hit = next((wd for l in D.ocr(int(at[0]) - 420, int(at[1]), int(at[0]) + 60, int(at[1]) + 320)
+                        for wd in l["words"] if wd["text"].strip().lower() == "barcode"), None)
+            if not hit:
+                D.keys("{ESC}")
+                raise Stop("Barcode not found in the toolbar's more-buttons panel")
+            log("sticker: Barcode read in the more-buttons panel")
+            D.click(hit["x"] + hit["w"] / 2, hit["y"] - 16)
+            return
+    r = bc.rectangle()
+    D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+
+
+def sp_sticker(w, FD, D, doc, row, out_dir, log):
+    """After the SSP voucher is posted: PACT's own carton sticker, one per carton (see the text above). Never raises."""
+    import pact_explore as PX
+    out = {"ok": False}
+    try:
+        try:
+            conf = sp_sticker_conf(json.loads(open(os.path.join(HERE, "sp-stickers.json"), encoding="utf-8").read()))
+        except (OSError, ValueError):
+            conf = sp_sticker_conf(None)
+        try:
+            import robot_admin as RA
+            got = RA.get_json(SP_STICKER_CONF)
+            if isinstance(got, dict) and got:
+                conf = sp_sticker_conf(got)
+        except Exception as e:
+            log("sticker settings not read (%s): PDF only" % str(e)[:80])
+        out["layout"] = conf["layout"]
+        num = doc_number(doc)
+        if not num:
+            raise Stop("no voucher number")
+        FD.nap(2.0)
+        if D.dialogs(w):
+            raise Stop("a PACT window is open after Post")
+        sp_open_posted(w, FD, D, num, log)
+        printer = None
+        if conf["device"]:
+            try:
+                import win32print
+                have = [x[2] for x in win32print.EnumPrinters(win32print.PRINTER_ENUM_LOCAL, None, 1)]
+            except Exception:
+                have = []
+            if conf["printer"] in have:
+                import label_paper
+                label_paper.ROUTE.clear()
+                label_paper.ROUTE.update(device=conf["device"], ref=str(row.get("ref") or doc), size="small" if label_paper.is_small(conf["layout"]) else "big")
+                printer = conf["printer"]
+                out["queue"] = {"device": conf["device"], "printer": printer}
+            else:
+                out["printer_missing"] = conf["printer"]
+                log("sticker: printer %s is not on this box: PDF only (nothing printed at a screen)" % conf["printer"])
+        log("sticker: Barcode on posted voucher %s (%s)" % (doc, conf["layout"]))
+        sp_barcode(w, FD, D, out_dir, log)
+        res = FD._sticker_window_print(w, conf["layout"], None if printer else "fg-label.pdf", out_dir, log, printer=printer)
+        if res.get("blank"):
+            raise Stop(PX.blank_reason(conf["layout"]))
+        if not printer:
+            src = os.path.join(out_dir, "fg-label.pdf")
+            if os.path.exists(src):
+                os.replace(src, os.path.join(out_dir, PDF_NAME))
+            out["file"] = PDF_NAME
+        out.update(ok=True, pages=res.get("pages"), bytes=res.get("bytes"))
+        log("sticker: PACT %s made%s" % (conf["layout"], " and sent to screen %s" % conf["device"][:8] if printer else
+                                         ", %s page(s) in %s" % (res.get("pages"), PDF_NAME)))
+    except Exception as e:
+        out["error"] = str(e)[:300]
+        log("carton sticker NOT made (the voucher stays posted): %s" % out["error"])
+        try:
+            for x in list(D.dialogs(w))[::-1]:
+                PX._close_window(x, D, log)
+        except Exception:
+            pass
+    return out
+
+
+STICKER_TEST_RE = re.compile(r"^DASH-SP-99(\d{6})010000$")
+
+
+def sticker_test_doc(ref):
+    """Pure, tested. "DASH-SP-99004591010000" -> "4591" (the sticker test of a posted voucher), else None."""
+    m = STICKER_TEST_RE.match(str(ref or "").strip())
+    return str(int(m.group(1))) if m and int(m.group(1)) > 0 else None
+
+
+def sticker_test(num, out_dir, log):
+    """Sticker test: the Stock Secondary Packing form opened, posted voucher `num` shown, Barcode -> PDF. No screen
+    print (the queue is never used here), nothing typed into a voucher, nothing posted."""
+    key, form = form_of("")
+    FD = fd(form)
+    if hasattr(FD, "ALLOWED"):
+        FD.ARMED = False
+        FD.ALLOWED.clear()
+    D = FD.D
+    w = D.pact_window()
+    import wip_desktop as W
+    try:
+        W.show_pact(w, FD.nap, log)
+    except W.Stop as e:
+        raise Stop(str(e))
+    if D.dialogs(w):
+        raise Stop("a PACT pop-up is already open; close it first")
+    FD.close_fg_tabs(w)
+    FD.open_fg_receipt(w, log)
+    saved = sp_sticker_conf
+    globals()["sp_sticker_conf"] = lambda doc: dict(saved(doc), device="")   # PDF only in a test
+    try:
+        st = sp_sticker(w, FD, D, "SSP-26-27/%s" % num, {"ref": "sticker-test"}, out_dir, log)
+    finally:
+        globals()["sp_sticker_conf"] = saved
+        try:
+            FD.close_fg_tabs(w)
+        except Exception as e:
+            log("cleanup: %s" % e)
+        try:
+            D.flush_shots()
+        except Exception:
+            pass
+    return {"sticker": st}
 
 
 def step3_ok(fill):
@@ -3688,6 +3905,11 @@ def test_main(ref):
     js = None
     try:
         js = queue()
+        st = sticker_test_doc(ref)
+        if st:   # owner 2026-12-23: the carton sticker of a voucher already posted, to a PDF only (nothing posted)
+            res.update(sticker_test(st, out_dir, log))
+            raise Stop("sticker test of SSP %s: %s" % (st, "PDF made, %s page(s)" % res["sticker"].get("pages")
+                                                         if res["sticker"].get("ok") else res["sticker"].get("error")))
         t = job_test(ref)
         if t:   # a test on the PACT job itself: no challan, the queue is not read (see the module text)
             res["job_test"] = t

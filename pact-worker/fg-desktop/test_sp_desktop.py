@@ -1505,6 +1505,22 @@ class FillRules(unittest.TestCase):
         self.assertEqual(S.save_add_by_place(lines), (1264.5, 483.0))   # screen px of the 13:53 run
         self.assertIsNone(S.save_add_by_place(lines[:2]))
 
+    def test_carton_sticker_parts(self):   # owner 2026-12-23: stickers for Secondary as FG
+        self.assertEqual(S.doc_number("SSP-26-27/4591"), "4591")
+        self.assertEqual(S.doc_number(None), "")
+        self.assertEqual(S.sticker_test_doc("DASH-SP-99004594010000"), "4594")
+        self.assertIsNone(S.sticker_test_doc("DASH-SP-97004195010002"))
+        self.assertIsNone(S.sticker_test_doc("DASH-SP-99000000010000"))
+        self.assertIsNone(S.job_test("DASH-SP-99004594010000"))   # never a job test (no draft, no post)
+        c = S.sp_sticker_conf({"device": " abc ", "layout": "Nope"})
+        self.assertEqual(c, {"device": "abc", "layout": "Large Label", "printer": "SF-Landi-Label"})
+        self.assertEqual(S.sp_sticker_conf(None)["device"], "")
+        self.assertEqual(S.sp_sticker_conf({"layout": "Small Label"})["layout"], "Small Label")
+        # toolbar: Post at x 1528; icons right of it; the small arrow is the right-most narrow one
+        boxes = [(1500, 150, 40, 40), (1560, 150, 40, 40), (1610, 150, 14, 40), (1700, 400, 14, 40), (1880, 140, 18, 120)]
+        self.assertEqual(S.toolbar_more_point(boxes, 1520, 170), (1617.0, 170.0))   # not the side panel tab at 1880
+        self.assertIsNone(S.toolbar_more_point([(1400, 150, 40, 40)], 1520, 170))
+
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]
         self.assertEqual(S.warehouse_hit(lines)["text"], "Ante cold room warehouse")
