@@ -12,3 +12,16 @@ create or replace view public.stock_inward_vouchers with (security_invoker = on)
 select doc_no, max(doc_date) as doc_date, max(vendor_key) as vendor_key, max(bill_no) as bill_no
 from public.stock_inward_history group by doc_no;
 revoke all on public.stock_inward_vouchers from anon, authenticated;
+
+-- People who may open the separate Sukhna Purchase Invoice tool (own list: it gives no access to the dashboard,
+-- Costing or Salary), and their one-time email codes. Server only.
+create table if not exists public.invoice_people (
+  email text primary key check (email = lower(email)), name text, is_admin boolean not null default false, is_active boolean not null default true,
+  added_by text, created_at timestamptz not null default now(), last_login_at timestamptz
+);
+create table if not exists public.invoice_login_codes (
+  email text primary key, code_hash text not null, expires_at timestamptz not null, attempts integer not null default 0, updated_at timestamptz not null default now()
+);
+alter table public.invoice_people enable row level security;
+alter table public.invoice_login_codes enable row level security;
+revoke all on public.invoice_people, public.invoice_login_codes from anon, authenticated;

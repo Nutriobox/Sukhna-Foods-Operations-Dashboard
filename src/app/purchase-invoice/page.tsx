@@ -1,9 +1,11 @@
 "use client";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Script from "next/script";
+import { SignIn } from "./SignIn";
+import { People } from "./People";
 
-// "Sukhna Purchase Invoice" library (owner 2026-12-23): every bill that reaches the dashboard, with OK / Review / Pending.
-// The list and the statuses come from /api/purchase-invoices; bills are corrected and posted on the Stock Inward page.
+// Sukhna Purchase Invoice (owner 2026-12-23): a tool of its own, on its own address and with its own sign-in, so it can be
+// shared outside the office without the dashboard. Every bill that reaches the dashboard, with OK / Review / Pending.
+// View only: bills are corrected and posted on the dashboard's Stock Inward page.
 type Status = "ok" | "review" | "pending" | "pact" | "void";
 type Line = { name: string; hsn: string; qty: number; uom: string; price: number | null; net: number; taxRate: string };
 type Inv = { id: number; received: string; vendor: string; gstin: string; invoice: string; date: string; taxable: number; gst: number; total: number; scan: string; status: Status; reasons: string[]; pactDocs: string[]; needsStamp: boolean; items: Line[] };
@@ -21,24 +23,30 @@ export default function PurchaseInvoicePage() {
   const [list, setList] = useState<Inv[] | null>(null);
   const [at, setAt] = useState("");
   const [err, setErr] = useState("");
+  const [me, setMe] = useState<{ email: string; admin: boolean } | null | undefined>(undefined); // null = not signed in
+  const [share, setShare] = useState(false);
   const [tab, setTab] = useState<Status | "all">("all");
   const [q, setQ] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [open, setOpen] = useState<number | null>(null);
   const [checking, setChecking] = useState<number | null>(null);
+  const signed = useRef(false);
+  signed.current = !!me;
   const tried = useRef(new Set<string>());
 
   const load = useCallback(async () => {
     try {
-      const j = await (await fetch("/api/purchase-invoices", { cache: "no-store" })).json();
+      const r = await fetch("/api/purchase-invoices", { cache: "no-store" });
+      if (r.status === 401) { setMe(null); setList(null); return; }
+      const j = await r.json();
       if (!j.ok) throw new Error(j.error || "The bills could not be loaded.");
-      setList(j.invoices); setAt(j.at); setErr("");
+      setMe(j.me); setList(j.invoices); setAt(j.at); setErr("");
     } catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
   }, []);
   useEffect(() => {
     load();
-    const t = setInterval(() => { if (!document.hidden) load(); }, 30000);
+    const t = setInterval(() => { if (!document.hidden && signed.current) load(); }, 30000);
     return () => clearInterval(t);
   }, [load]);
 
@@ -49,7 +57,7 @@ export default function PurchaseInvoicePage() {
     if (!next) return;
     tried.current.add(next.scan);
     setChecking(next.id);
-    fetch("/api/verify-stamp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ imageUrl: next.scan }) })
+    fetch("/api/purchase-invoices", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: next.id }) })
       .catch(() => undefined).then(load).finally(() => setChecking(null));
   }, [list, checking, load]);
 
@@ -77,22 +85,24 @@ export default function PurchaseInvoicePage() {
   const th: React.CSSProperties = { textAlign: "left", padding: "11px 12px", fontSize: 12, color: C.sub, fontWeight: 600, whiteSpace: "nowrap" };
   const td: React.CSSProperties = { padding: "12px", verticalAlign: "top", fontSize: 14 };
 
+  if (me === null) return <SignIn onDone={load} />;
   return (
     <div style={{ minHeight: "100vh", background: "#f8fafc", color: C.ink, padding: "24px 20px 60px" }}>
-      <Script src="/js/password-gate.js" strategy="afterInteractive" />
       <div style={{ maxWidth: 1320, margin: "0 auto" }}>
-        <a href="/" style={{ color: "#0369a1", fontSize: 14, textDecoration: "none" }}>← Dashboard</a>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "end", justifyContent: "space-between", margin: "10px 0 18px" }}>
           <div>
             <h1 style={{ fontSize: 26, margin: 0 }}>Sukhna Purchase Invoice</h1>
-            <p style={{ margin: "4px 0 0", color: C.sub, fontSize: 14 }}>Every bill that reaches the dashboard. New bills appear here by themselves.{at ? ` Updated ${day(at, true)}.` : ""}</p>
+            <p style={{ margin: "4px 0 0", color: C.sub, fontSize: 14 }}>Every purchase bill received. New bills appear here by themselves.{at ? ` Updated ${day(at, true)}.` : ""}</p>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <button style={{ ...box, cursor: "pointer", fontWeight: 600 }} onClick={load}>Refresh</button>
             <button style={{ ...box, cursor: "pointer", fontWeight: 600 }} onClick={exportCsv} disabled={!rows.length}>Download CSV</button>
+            {me?.admin && <button style={{ ...box, cursor: "pointer", fontWeight: 600 }} aria-expanded={share} onClick={() => setShare(!share)}>Share</button>}
+            {me && <button style={{ ...box, cursor: "pointer" }} title={me.email} onClick={async () => { await fetch("/api/purchase-invoices/logout", { method: "POST" }).catch(() => undefined); setList(null); setMe(null); }}>Sign out</button>}
           </div>
         </div>
 
+        {share && me?.admin && <People me={me.email} />}
         <div role="tablist" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10, marginBottom: 14 }}>
           {(["all", ...ORDER] as const).map((s) => {
             const x = s === "all" ? found : found.filter((i) => i.status === s);
@@ -143,7 +153,7 @@ export default function PurchaseInvoicePage() {
                           <tr key={k} style={{ borderTop: `1px solid ${C.line}` }}><td style={{ padding: "7px 12px" }}>{i.name}</td><td style={{ padding: "7px 12px" }}>{i.hsn}</td><td style={{ padding: "7px 12px", textAlign: "right" }}>{i.qty} {i.uom}</td><td style={{ padding: "7px 12px", textAlign: "right" }}>{i.price == null ? "—" : inr(i.price)}</td><td style={{ padding: "7px 12px", textAlign: "right" }}>{inr(i.net)}</td><td style={{ padding: "7px 12px", textAlign: "right" }}>{i.taxRate}</td></tr>
                         ))}</tbody>
                       </table>
-                      <p style={{ margin: "8px 12px 0", fontSize: 13, color: C.sub }}>GSTIN {x.gstin || "not read"} · Taxable {inr(x.taxable)} · GST {inr(x.gst)}. To correct or post this bill, open Stock Inward &amp; Bill Uploader.</p>
+                      <p style={{ margin: "8px 12px 0", fontSize: 13, color: C.sub }}>GSTIN {x.gstin || "not read"} · Taxable {inr(x.taxable)} · GST {inr(x.gst)}.</p>
                     </td></tr>
                   )}
                 </Fragment>
