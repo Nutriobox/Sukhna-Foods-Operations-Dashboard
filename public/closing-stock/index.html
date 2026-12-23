@@ -2890,10 +2890,39 @@ function embeddedAt(){
   var d = g ? new Date(g + (/[zZ]|[+-]\d\d:?\d\d$/.test(g) ? "" : "+05:30")) : null;
   return d && !isNaN(d) ? d : null;
 }
+var NEED_SIGNIN = false;
+function stockAtText(){
+  return DATA.generated ? DATA.generated.slice(8,10) + "-" + DATA.generated.slice(5,7) + "-" + DATA.generated.slice(0,4) + " " + DATA.generated.slice(11,16) : "";
+}
+function fgSyncedText(){
+  var at = stockAtText();
+  return at ? "PACT stock as of " + at + (NEED_SIGNIN ? " \u00b7 not updating: sign in needed" : " \u00b7 syncs by itself every hour") : "";
+}
+function signinNote(on){
+  NEED_SIGNIN = !!on;
+  var b = el("signinBar");
+  if(!on){ if(b) b.remove(); }
+  else {
+    if(!b){
+      b = document.createElement("div"); b.id = "signinBar"; b.setAttribute("role", "alert");
+      b.style.cssText = "margin:10px 12px 0;padding:10px 14px;border:1px solid #e0a100;background:#fff7e0;color:#4d3500;border-radius:8px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;line-height:1.4";
+      var m = document.querySelector("main"); m.parentNode.insertBefore(b, m);
+    }
+    b.innerHTML = '<b>Old stock on screen.</b><span style="flex:1 1 320px">This is the stock saved in the page on ' + esc(stockAtText()) +
+      '. The latest PACT stock loads after the dashboard sign-in (e-mail code, lasts 12 hours).</span>' +
+      '<a href="/tools-login?next=' + encodeURIComponent(location.pathname + location.hash) + '" style="background:#0f5132;color:#fff;border-radius:6px;padding:7px 12px;text-decoration:none;font-weight:600;white-space:nowrap">Sign in and load latest</a>';
+  }
+  var f = el("fgSynced"); if(f) f.textContent = fgSyncedText();
+}
 function loadFromSite(onlyIfNewer){
   return fetch("/api/costing/bs", {cache:"no-store"})
-    .then(function(r){ if(!r.ok) throw new Error("Website replied " + r.status); return r.json(); })
+    .then(function(r){
+      /* owner 23-12-2026: the stock snapshot needs the dashboard sign-in (12 hours). Without it the page kept
+         showing the stock saved in this file (24-11) and said nothing, so December never appeared. */
+      if(r.status === 401){ signinNote(true); var e = new Error("Sign in on the dashboard first: the latest PACT stock needs the e-mail sign-in, which lasts 12 hours."); e.signin = true; throw e; }
+      if(!r.ok) throw new Error("Website replied " + r.status); return r.json(); })
     .then(function(j){
+      signinNote(false);
       if(!j || !j.ok || !Array.isArray(j.data) || j.data.length < 2)
         throw new Error((j && j.error) || "No PACT stock snapshot on the website yet.");
       var at = siteSnapshotAt(j), emb = embeddedAt();
@@ -4212,8 +4241,7 @@ function fgNum(doc){ return Number(String(doc).replace(/^.*\//, "")) || 0; }
 function renderFg(){
   fgAlloc();
   var D = fgData(), box = el("fgBody"), q = FG.q.trim().toLowerCase();
-  var at = DATA.generated ? DATA.generated.slice(8,10) + "-" + DATA.generated.slice(5,7) + "-" + DATA.generated.slice(0,4) + " " + DATA.generated.slice(11,16) : "";
-  el("fgSynced").textContent = at ? "PACT stock as of " + at + " \u00b7 syncs by itself every hour" : "";
+  el("fgSynced").textContent = fgSyncedText();
   el("fgBack").hidden = !FG.day;
   el("fgTypeWrap").hidden = !FG.day;
   if(!D.days.length){ el("fgTitle").textContent = "Finished Goods"; box.innerHTML = '<div class="empty">No finished-goods stock with an FG Receipt or Secondary Packing voucher in this data. Press Sync PACT.</div>'; return; }
