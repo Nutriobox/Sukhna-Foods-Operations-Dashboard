@@ -1993,6 +1993,91 @@
         });
     }, 10000);
   }
+  /* ---- Secondary Packing: reprint PACT's carton stickers (owner 2026-12-23 "add the reprint option same as fg") ----
+     Same box as FG's: how many, which type, which screen. The Secondary robot opens the POSTED voucher by its number,
+     PACT makes its own stickers and the chosen screen prints them. It never posts and never changes the voucher. */
+  var spRp = [], spRpIdx = {};
+  function spRpButton(r, c){
+    var key = c.doc + '|' + r.name + '|' + r.batch, i = spRpIdx[key];   // the page redraws often: one entry per voucher
+    if (i === undefined) i = spRpIdx[key] = spRp.length;
+    spRp[i] = { doc: /^SSP-/i.test(String(c.doc)) ? String(c.doc) : 'SSP-' + c.doc, qty: Number(c.qty) || 0, job: r.name, batch: r.batch, unit: r.unit || 'Carton' };
+    return ' <button type="button" class="qbtn" onclick="spRpOpen(' + i + ')" title="Print PACT\'s carton stickers of this voucher again (the robot opens it in PACT; nothing is posted)">Reprint stickers</button>';
+  }
+  function spRpHasPrinter(v){ return (v.printers || []).some(function(p){ return p && p.connected && /tsc|label|zebra/i.test(String(p.name || '') + ' ' + String(p.maker || '')); }); }
+  function spRpOpen(i){
+    var x = spRp[i]; if (!x || wipLockBusy) return;
+    var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    var get = function(u){ return fetch(u, { cache: 'no-store' }).then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; }); };
+    Promise.all([get('/api/print-devices?devices=1'), get('/api/sp-reprint')]).then(function(a){
+      var list = (a[0] && a[0].devices) || [], conf = a[1] || {}, cur = fgDevice();
+      var find = function(id){ return id ? list.filter(function(v){ return v.id === id; })[0] : null; };
+      // chosen first: this screen when it has a sticker printer, else the screen Secondary stickers go to
+      var mine = find(cur && cur.id), pick = (mine && spRpHasPrinter(mine) ? mine : null) || find(conf.device_id) || list.filter(spRpHasPrinter)[0] || null;
+      var el = document.getElementById('fgPrSet'); if (el) el.remove();
+      el = document.createElement('div'); el.id = 'fgPrSet';
+      var max = Math.max(1, Math.min(500, Math.floor(x.qty) || 1));
+      var sel = 'style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px"';
+      el.innerHTML = '<div class="box" style="width:min(420px,94vw)"><h3 style="margin:0 0 4px">Reprint carton stickers</h3>'
+        + '<div class="hint">' + esc(wipRfpShort(x.doc)) + ' &middot; ' + esc(x.qty) + ' ' + esc(x.unit) + ' &middot; ' + esc(x.job)
+        + '<br>The robot opens this voucher in PACT and prints PACT\'s own stickers; nothing is posted or changed.</div>'
+        + '<label for="sr-count">How many stickers (1 to ' + max + ')</label><input id="sr-count" type="number" min="1" max="' + max + '" step="1" value="' + max + '">'
+        + '<label for="sr-type">Type</label><select id="sr-type" ' + sel + '>' + (conf.layouts || ['Large Label']).map(function(t){ return '<option>' + esc(t) + '</option>'; }).join('') + '</select>'
+        + '<label for="sr-dev">Print on</label><select id="sr-dev" ' + sel + '>'
+        + (list.length ? list.map(function(v){ return '<option value="' + esc(v.id) + '"' + (pick && pick.id === v.id ? ' selected' : '') + '>' + esc(v.name) + (!v.online ? ' (offline)' : !spRpHasPrinter(v) ? ' (no sticker printer)' : '') + '</option>'; }).join('')
+            : '<option value="">No screen is paired</option>') + '</select>'
+        + '<div id="sr-err" style="color:#b91c1c;margin-top:8px"></div>'
+        + '<div style="margin-top:12px"><button type="button" class="btn prim" id="sr-go">Print</button> '
+        + '<button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Cancel</button></div></div>';
+      document.body.appendChild(el);
+      document.getElementById('sr-go').onclick = function(){ spRpSend(x, max); };
+    });
+  }
+  function spRpSend(x, max){
+    var err = document.getElementById('sr-err'), dev = (document.getElementById('sr-dev') || {}).value || '';
+    var n = Number((document.getElementById('sr-count') || {}).value);
+    if (!Number.isInteger(n) || n < 1 || n > max){ err.textContent = 'Enter how many stickers, 1 to ' + max + '.'; return; }
+    if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
+    var go = document.getElementById('sr-go'); go.disabled = true; err.textContent = '';
+    fetch('/api/sp-reprint', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ doc: x.doc, count: n, device_id: dev, layout: document.getElementById('sr-type').value }) })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (!(d && d.ok && d.id)){
+          go.disabled = false;
+          err.textContent = ({ no_screen: 'That screen is not paired any more. Choose another.',
+            not_found: 'PACT\'s report does not show this voucher. Press Sync from PACT and try again.',
+            too_many: 'This voucher has only ' + (d && d.qty) + ' carton(s).',
+            old_year: 'This voucher is from another financial year: print it from PACT.',
+            robot_busy: 'The robot is busy with another job. Try again in 2 minutes.',
+            robot_offline: 'The Secondary robot is not online, so nothing was sent. Check PACT on its computer.' })[d && d.error]
+            || 'The server did not take the request; try again. PACT is not touched.';
+          return;
+        }
+        var box = document.getElementById('fgPrSet'); if (box) box.remove();
+        var name = wipRfpShort(x.doc), where = String(d.device || 'the screen').replace(/[&<>"]/g, '');
+        wipLockShow('ok', 'Reprint queued', 'The robot opens ' + name + ' in PACT and prints ' + n + ' sticker' + (n === 1 ? '' : 's') + ' on ' + where + ' (about 2 minutes). Nothing is posted.', true);
+        spRpWatch(d.id, d.ref, name, 0);
+      });
+  }
+  // Asks every 10 s (up to ~8 min) how the reprint went and says it once.
+  function spRpWatch(id, ref, name, n){
+    if (n > 48){ if (!wipLockBusy && !document.getElementById('wipLock')) wipLockShow('err', name + ': no answer', 'The robot has not answered. Check the stickers at the screen before you press Reprint again. Nothing was posted.', true); return; }
+    setTimeout(function(){
+      fetch('/api/sp-reprint?id=' + encodeURIComponent(id) + '&ref=' + encodeURIComponent(ref), { cache: 'no-store' })
+        .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+        .then(function(d){
+          var again = function(){ spRpWatch(id, ref, name, n + 1); }, cl = function(t){ return String(t || '').replace(/[&<>"]/g, ''); };
+          if (wipLockBusy || document.getElementById('wipLock')){ again(); return; }   // never over another message
+          if (d && d.ok && d.status === 'failed'){ wipLockShow('err', name + ': not printed', cl(d.note || 'no reason given') + '. Nothing was posted or changed in PACT.', true); return; }
+          if (d && d.ok && d.status === 'done'){
+            var sc = d.screen, where = cl(d.device || 'the screen');
+            if (sc && sc.status === 'printed'){ wipLockShow('ok', name + ': printed', 'Printed on ' + where + '. Nothing was posted.', true); return; }
+            if (sc && sc.status === 'failed'){ wipLockShow('err', name + ': not printed', where + ' did not print it: ' + cl(sc.note || 'no reason given') + '. Check the printer there, then press Reprint again. Nothing was posted.', true); return; }
+            if (n > 44){ wipLockShow('ok', name + ': sent', 'Sent to ' + where + ', which has not confirmed the print yet. Nothing was posted.', true); return; }
+          }
+          again();
+        });
+    }, 10000);
+  }
   // Print settings (printer names / IPs etc. are settings, not code: owner 2026-12-11)
   function fgPrintSettings(){
     fetch('/api/fg-print?settings=1', { cache: 'no-store' })
@@ -2582,13 +2667,15 @@
     var tail = function(doc){ return (byDoc[wipDocKey(doc)] || []).map(function(x){ return ' &middot; ' + wipChallanMeta(x.e, x.n, true); }).join(''); };
     // Owner 2026-12-22 ("Give Reprint option in all item"): a receipt entered in PACT by hand (no challan of ours on
     // its line) gets the same two Reprint buttons; the robot opens it by number and prints, never posts.
-    var hand = function(c){ return (WK === 'fg' && wipQueueOn() && c && c.doc && !(byDoc[wipDocKey(c.doc)] || []).length) ? fgRcptButtons(r, c) : ''; };
+    var hand = function(c){ return (WK === 'fg' && wipQueueOn() && c && c.doc && !(byDoc[wipDocKey(c.doc)] || []).length) ? fgRcptButtons(r, c) : WK === 'sp' && c && c.doc ? spRpButton(r, c) : ''; };
     var lines = (r.rfps || []).map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') + wipRfpTime(c) + tail(c.doc) + hand(c) }; })
       .concat(robo.map(function(x){ return { qty: x.qty, note: wipRfpShort(x.doc) + ' &middot; <span title="Saved in PACT by the robot; PACT report not synced yet">just posted</span>' + tail(x.doc) }; }));
+    // Secondary: a challan the robot has posted but PACT's report does not show yet gets the button on its own line
+    var spNew = function(e){ var q = WK === 'sp' ? wipQ(e) : null; return q && q.status === 'done' && q.pact_doc && !docs[wipDocKey(q.pact_doc)] ? spRpButton(r, { doc: q.pact_doc, qty: Number(q.qty) > 0 ? q.qty : e.qty }) : ''; };
     var restHtml = rest.length ? '<div class="chl' + (lines.length ? ' unlist' : '') + '">' + rest.map(function(x){
       var counted = !wkPactOnly() && wipEntryCounts(r, x.e);
       return '<div class="' + (counted ? '' : 'unl') + '"><b>' + Number(x.e.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + '</b>'
-        + (r.unit ? ' <span class="mut">' + r.unit + '</span>' : '') + ' <span class="mut chn">' + wipChallanMeta(x.e, x.n, false) + '</span></div>';
+        + (r.unit ? ' <span class="mut">' + r.unit + '</span>' : '') + ' <span class="mut chn">' + wipChallanMeta(x.e, x.n, false) + spNew(x.e) + '</span></div>';
     }).join('') + '</div>' : '';
     return { rfp: lines.length ? wipChallanList(lines, r.unit) : '', rest: restHtml };
   }
