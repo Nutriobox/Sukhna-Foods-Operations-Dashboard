@@ -1,20 +1,23 @@
 /**
- * GET /api/purchase-invoices -> every bill of the dashboard with its status, for the "Sukhna Purchase Invoice" library
- * (owner 2026-12-23). Read-only: a bill is in the library as soon as it is in table `bills`, whichever way it came in.
+ * Data of the separate Sukhna Purchase Invoice tool (own address, see src/lib/invoice-host.ts; own sign-in, see
+ * src/lib/invoice-auth.ts). Signed-in people only.
+ * POST { id } -> finishes the stamp check of that bill.
+ * GET -> every bill of the dashboard with its status (owner 2026-12-23). Read-only: a bill is in the library as soon as it is in table `bills`, whichever way it came in.
  *   { ok, at, invoices: [{ id, received, vendor, gstin, invoice, date, taxable, gst, total, scan, status, reasons,
  *                          pactDocs, needsStamp, items }] }   newest first; needsStamp = the page should ask for the stamp check
  * Rules: src/lib/purchaseInvoice.ts. Nothing here touches PACT.
  */
-import { requireAdmin } from "@/lib/dashboard-auth";
+import { POST as verifyStamp } from "@/app/api/verify-stamp/route";
 import { rowToBill } from "@/lib/data";
 import { keyOf, sameBillNo } from "@/lib/historyMatch";
+import { signedIn } from "@/lib/invoice-auth";
 import { isoDate, libraryStatus, nearInvoice } from "@/lib/purchaseInvoice";
 import { matchSupplier } from "@/lib/suppliers";
 import { BUYER_GST, validate } from "@/lib/validate";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 type Voucher = { doc_no: string; doc_date: string | null; vendor_key: string | null; bill_no: string | null };
 
@@ -50,10 +53,10 @@ async function vouchers(): Promise<Voucher[]> {
 }
 
 export async function GET(req: Request) {
-  const gate = await requireAdmin(req);
-  if (gate.ok === false) return json({ ok: false, error: gate.error }, gate.status);
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "The database is not connected." }, 503);
   try {
+    const me = await signedIn(req);
+    if (!me) return json({ ok: false, error: "Sign in to continue." }, 401);
     const [rows, stamps, queue, inPact] = await Promise.all([
       all<Record<string, unknown>>("bills?select=*&order=id.desc"),
       all<{ scan_url: string; gate_no: boolean; store_checked: boolean }>("bill_stamp_checks?select=scan_url,gate_no,store_checked&order=scan_url"),
@@ -87,13 +90,25 @@ export async function GET(req: Request) {
       });
       return {
         id: b.id, received: x.received, vendor: b.vendor, gstin: b.vendorGst, invoice: b.invoice, date, taxable: b.taxable, gst: b.gstTotal,
-        total: b.grandTotal, scan: b.scanUrl || "", status, reasons, pactDocs: x.docs, needsStamp: status === "pending" && !!b.scanUrl && !stamp && !posting.has(b.id),
+        total: b.grandTotal, scan: b.scanUrl ? (b.scanUrl.startsWith("/") ? "https://opsdashboard.sukhnafoods.com" + b.scanUrl : b.scanUrl) : "", status, reasons, pactDocs: x.docs, needsStamp: status === "pending" && !!b.scanUrl && !stamp && !posting.has(b.id),
         items: b.items.map((i) => ({ name: i.name, hsn: i.hsn, qty: i.qty, uom: i.uom, price: i.price, net: i.net, taxRate: i.taxRate })),
       };
     });
-    return json({ ok: true, at: new Date().toISOString(), invoices });
+    return json({ ok: true, at: new Date().toISOString(), me: { email: me.email, admin: me.is_admin }, invoices });
   } catch (e) {
     console.error("purchase-invoices:", String(e).slice(0, 200));
     return json({ ok: false, error: "The bills could not be loaded. Try again in a minute." }, 502);
   }
+}
+
+export async function POST(req: Request) {
+  if (!(await signedIn(req).catch(() => null))) return json({ ok: false, error: "Sign in to continue." }, 401);
+  const id = Number((await req.json().catch(() => ({})))?.id);
+  if (!Number.isInteger(id)) return json({ ok: false, error: "bad request" }, 400);
+  const r = await sb(`bills?select=scan_url&id=eq.${id}`);
+  const scan = r.ok ? ((await r.json()) as { scan_url: string | null }[])[0]?.scan_url : null;
+  if (!scan) return json({ ok: false, error: "No scan." }, 404);
+  // The dashboard's own address: this tool's address does not serve the old /scans/ pictures.
+  const done = await verifyStamp(new Request("https://opsdashboard.sukhnafoods.com/api/verify-stamp", { method: "POST", body: JSON.stringify({ imageUrl: scan }) }));
+  return json({ ok: !!(await done.json())?.ok });
 }

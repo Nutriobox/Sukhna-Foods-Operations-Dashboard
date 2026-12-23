@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { INVOICE_PAGE, invoiceRoute, isInvoiceHost, isInvoicePath } from '@/lib/invoice-host';
 import { isToolsProtectedPath, readToolsCookie, verifyToolsSession } from '@/lib/tools-session';
 
 // Marketing-only product viewer host. On this subdomain we serve ONLY the
@@ -31,9 +32,20 @@ export async function middleware(req: NextRequest) {
 
   if (host === LAB_HOST) return labOnly(req);
 
+  // Sukhna Purchase Invoice: its own address serves only that tool (it is shared outside the office).
+  if (isInvoiceHost(host)) {
+    const to = invoiceRoute(req.nextUrl.pathname);
+    if (to === 'pass') return NextResponse.next();
+    if (to === 'block') return new NextResponse('Not found', { status: 404 });
+    const url = req.nextUrl.clone();
+    url.pathname = INVOICE_PAGE;
+    return NextResponse.rewrite(url);
+  }
+
   // Any other host (the main opsdashboard) gets the tools sign-in gate below.
   if (host !== VIEWER_HOST) {
     const path = req.nextUrl.pathname;
+    if (isInvoicePath(path)) return new NextResponse('Not found', { status: 404 });
     if (!isToolsProtectedPath(path)) return NextResponse.next();
 
     // Factory Costing and Salary Structure need a signed-in session.
