@@ -20,6 +20,7 @@
  */
 import { layoutOf, smallOf } from "@/lib/fg-print";
 import { deviceIdOf } from "@/lib/print-devices";
+import { loadServers } from "@/lib/screen-servers";
 import {
   ENTRIES, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, fgQueueOn, fgRefFor,
   addFgPrintJobs, insertEntries, json, queueFgEntries, sb, stickersOf, toRows, type InEntry,
@@ -75,7 +76,8 @@ export async function POST(req: Request) {
 
   const saved = await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
-  const queued = fgQueueOn() ? await queueFgEntries(saved) : false;
+  // owner 2026-12-23 (stage 1, record only): the robot box of the submitting screen goes on the queue row
+  const queued = fgQueueOn() ? await queueFgEntries(saved, await loadServers(devices as (string | null)[], sb)) : false;
   if (queued) await addFgPrintJobs(saved, stickers as (number | null)[], smalls as (number | null)[], devices as (string | null)[], layouts as (string | null)[]);
   return json({
     ok: true, saved: true, count: saved.length, queued,

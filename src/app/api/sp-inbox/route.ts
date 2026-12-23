@@ -13,6 +13,7 @@
  *   GET  ?date=YYYY-MM-DD -> { ok, enabled, items: { <entry_id>: { status, pact_doc, note, qty, attempts } } }
  * Nothing here touches PACT.
  */
+import { loadServers, screenIdOf } from "@/lib/screen-servers";
 import {
   ENTRIES, SP_QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, spQueueOn, spRefFor,
   insertEntries, json, queueSpEntries, sb, toRows, type InEntry,
@@ -53,12 +54,15 @@ export async function POST(req: Request) {
 
   const date = typeof body?.date === "string" ? body.date : "";
   if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
-  const rows = toRows(date, "sp", Array.isArray(body?.entries) ? (body.entries as InEntry[]) : []);
+  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { device_id?: unknown })[]) : [];
+  const rows = toRows(date, "sp", raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
 
   const saved = await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
-  const queued = spQueueOn() ? await queueSpEntries(saved) : false;
+  // owner 2026-12-23 (stage 1, record only): the robot box of the submitting screen goes on the queue row.
+  // A missing or odd device id records nothing; the challan is saved and queued exactly as before.
+  const queued = spQueueOn() ? await queueSpEntries(saved, await loadServers(raw.map((e) => screenIdOf(e?.device_id)), sb)) : false;
   return json({
     ok: true, saved: true, count: saved.length, queued,
     items: saved.map((r) => ({ id: r.id, ref: spRefFor(r.id), at: isoAt(r.client_at), qty: Number(r.qty), k: `${r.job_key}|${r.batch}` })),
