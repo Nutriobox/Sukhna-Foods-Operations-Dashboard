@@ -1832,7 +1832,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         % (plan["Qty"], plan["Mfg.Date"], plan["Exp.Date"], want_lot))
     if STAFF_22DEC:   # staff 22 Dec: Batch Allocation first, before ManualBatch and Qty
         try:
-            FD.set_batch_allocation(w, int(row["batch"]), out_dir, log, search=True)
+            FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
         except Exception as e:
             raise Stop("Batch Allocation Batch %s not chosen (%s): nothing typed on the line, nothing saved" % (row["batch"], e))
         out["batch_allocation"] = "Batch %d chosen" % int(row["batch"])
@@ -2075,7 +2075,7 @@ def finish_fill(w, FD, D, row, plan, out, out_dir, log, tick):
         pass   # chosen first, as staff do; not chosen a second time
     else:
       try:
-        FD.set_batch_allocation(w, int(row["batch"]), out_dir, log, search=True)
+        FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
         out["batch_allocation"] = "Batch %d chosen" % int(row["batch"])
       except Exception as e:
         out["batch_allocation"] = "not chosen: %s" % e
@@ -2239,7 +2239,8 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
     real_set = FD.set_batch_allocation
 
     def set_and_check(*a, **k):
-        k.setdefault("search", True)   # owner 23 Dec: paste the batch name, never scroll the list
+        # 23 Dec DASH-SP-97004240: the paste-into-list way (search=True) left PACT not answering UIA for a minute,
+        # twice, and saved no time (15.4 s vs 16.1 s) -> the list is read as before
         out = real_set(*a, **k)
         FD.nap(3.0)
         again = problem("batch-set")
