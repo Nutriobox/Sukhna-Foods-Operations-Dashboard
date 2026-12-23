@@ -1538,6 +1538,17 @@ class FillRules(unittest.TestCase):
         self.assertEqual(S.sp_layout_shown("Allsure Label"), "Allsure Label")
         self.assertIsNone(S.sp_layout_shown("FG Label"))
 
+    def test_module_names_used_by_the_save_run_exist(self):   # 23 Dec DASH-SP-610: NameError SAVE_LATEST
+        import ast
+        src = open(S.__file__, encoding="utf-8").read()
+        tree = ast.parse(src)
+        top = {n.id for st in tree.body if isinstance(st, ast.Assign) for n in st.targets if isinstance(n, ast.Name)}
+        top |= {st.name for st in tree.body if isinstance(st, (ast.FunctionDef, ast.ClassDef))}
+        for name in ("SAVE_LATEST", "RUN_T0", "WRITES_SP", "SAVED_SEEN", "CONSUMED", "PMC_CANCELLED", "STAFF_22DEC", "SAVE_READY"):
+            self.assertIn(name, top)
+        S.RUN_T0 = None
+        self.assertFalse(S.too_late_to_save())
+
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]
         self.assertEqual(S.warehouse_hit(lines)["text"], "Ante cold room warehouse")

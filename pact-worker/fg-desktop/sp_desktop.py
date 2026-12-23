@@ -3585,9 +3585,12 @@ def lot_existing(w, dlg, FD, D, row, plan, out, out_dir, log):
             save = FD.lot_read(dlg)["save"] or st["save"]
             if not save:
                 raise Stop("lot window: its Save was not read after the Quantity; NOT posted")
-    except (Stop, FD.Stop):
-        if D.dialogs(w):
-            close_lot_window(w, D, dlg.rectangle(), out_dir, log)
+    except Exception:   # any stop or error: the lot window closed without its Save (nothing written by it)
+        try:
+            if D.dialogs(w):
+                close_lot_window(w, D, dlg.rectangle(), out_dir, log)
+        except Exception as e2:
+            log("lot window not closed after the error: %s" % e2)
         raise
     if not really:
         close_lot_window(w, D, dlg.rectangle(), out_dir, log)
@@ -3609,6 +3612,12 @@ def lot_existing(w, dlg, FD, D, row, plan, out, out_dir, log):
         raise Stop("lot window still open after its Save: NOT posted")
     out["lot_as_rule"] = True
     return "typed %s; lot %s. (%s) in the lot window, quantity %s, its Save pressed" % (plan["Qty"], lot, mode, qty_text(out["lot_qty"]))
+
+
+RUN_T0 = None
+SAVE_LATEST = 230   # s from the run's start: the box stops a run at 420 s (fg_watch RUN_TIMEOUT); 17 Dec 04:56 a slow
+                    # PACT (Search 124 s) ran into it. No Save & Add is started this late, so a save is never cut off.
+                    # (Lost by mistake on 22 Dec in 1c6be7f; DASH-SP-610 then stopped with NameError before the lot Save.)
 
 
 def too_late_to_save():
