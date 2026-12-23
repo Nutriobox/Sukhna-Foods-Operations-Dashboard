@@ -1931,6 +1931,44 @@ class ConsumeFirst(unittest.TestCase):
 
 
 class SpeedHelpersTest(unittest.TestCase):
+    def test_form_open_waits_while_pact_is_busy_and_uses_the_open_tab(self):
+        class Busy(Exception):
+            pass
+        notes, calls = [], []
+        class Tab:
+            def is_selected(self): return True
+        tab = Tab()
+        class FakeD:
+            n = 0
+            @staticmethod
+            def screen_tabs(w):
+                FakeD.n += 1
+                if FakeD.n < 3:
+                    raise Busy()
+                return [(object(), "Flows", False), (tab, "Stock Secondary Packing", True)]
+            @staticmethod
+            def wait_until(fn, secs, step=0.5):
+                for _ in range(10):
+                    v = fn()
+                    if v:
+                        return v
+                return None
+            @staticmethod
+            def by_id(form, auto_id, kind): return "the list"
+        class FakeFD:
+            D, PACT_BUSY, FORM = FakeD, (Busy,), {"title": "Stock Secondary Packing"}
+            @staticmethod
+            def nap(s): pass
+        def orig(w, log):
+            calls.append(1)
+            raise Busy()
+        form, lst = S.make_open_form(FakeFD, orig)(None, notes.append)
+        self.assertIs(form, tab)
+        self.assertEqual(lst, "the list")
+        self.assertEqual(len(calls), 1)                     # the menu was not clicked a second time
+        self.assertIn("PACT not answering while the form opens", notes[0])
+        self.assertEqual(S.make_open_form(FakeFD, lambda w, log: ("f", "l"))(None, notes.append), ("f", "l"))
+
     def test_row_highlighted(self):
         self.assertFalse(S.row_highlighted((255, 255, 255)))
         self.assertFalse(S.row_highlighted((250, 250, 248)))

@@ -316,6 +316,54 @@ def wrap_search_pick(orig):
     return search_pick_sp
 
 
+def make_open_form(FD, orig, wait_s=240):
+    """Secondary's form open. 23 Dec 09:45 / 09:59 (DASH-SP-97004240): PACT did not answer the robot's questions
+    for more than 5 s while the Stock Secondary Packing form loaded; the run stopped with "PACT window not found"
+    although the form did open. Here the robot waits (nothing pressed) until PACT answers again; the form's tab
+    already open is used as it is, else the open is tried once more."""
+    def open_sp(w, log):
+        BUSY = getattr(FD, "PACT_BUSY", None) or (LookupError,)
+        try:
+            return orig(w, log)
+        except BUSY as e:
+            log("PACT not answering while the form opens (%s): waiting, nothing pressed" % type(e).__name__)
+        D, t0 = FD.D, time.time()
+
+        def tabs():
+            try:
+                return [D.screen_tabs(w)]
+            except BUSY:
+                return None
+        got = D.wait_until(tabs, wait_s, 2.0)
+        if not got:
+            raise Stop("PACT did not answer for %d s while the form opened (nothing typed, nothing saved)" % wait_s)
+        log("PACT answers again after %d s" % (time.time() - t0))
+        mine = [t for t, title, sel in got[0] if title == FD.FORM["title"]]
+        if not mine:
+            return orig(w, log)
+        if len(mine) > 1:
+            raise Stop("%d %s tabs are open after the wait: left for a person (nothing saved)" % (len(mine), FD.FORM["title"]))
+        form = mine[0]
+        try:
+            if not form.is_selected():
+                form.select(); FD.nap(1.0)
+        except BUSY:
+            pass
+
+        def pending_list():
+            try:
+                return D.by_id(form, "typeslst", "List")
+            except BUSY:
+                return None
+        lst = D.wait_until(pending_list, 60, 1.0)
+        if not lst:
+            raise Stop("Pending List not found on the form after the wait (nothing saved)")
+        log("form open (its tab was already there after the wait)")
+        return form, lst
+    open_sp.sp_wrapped = True
+    return open_sp
+
+
 def row_highlighted(rgb):
     """Pure, tested. Mean colour of an empty strip of a Search row -> True when PACT shows the row selected
     (its yellow band), False when the strip is still white."""
@@ -1389,6 +1437,13 @@ def fd(form):
     else:   # already Secondary's, or a test's stand-in: only the Search window is noted
         FD.search_pick_job = wrap_search_pick(FD.search_pick_job)
     FD.Stop = Stop
+    if getattr(FD.open_fg_receipt, "__module__", "") == "fg_desktop":   # FG's own function only (not a test's stand-in)
+        FD.open_fg_receipt = make_open_form(FD, FD.open_fg_receipt)
+        try:   # PACT busy for a few seconds is normal on this box: 5 s (pywinauto's own) was too short
+            from pywinauto.timings import Timings
+            Timings.window_find_timeout = max(Timings.window_find_timeout, 20)
+        except Exception:
+            pass
     if hasattr(FD, "paste") and not getattr(FD, "_sp_typed", False):   # 23 Dec DASH-SP-610: no clipboard (see typed_keys)
         FD._sp_paste_clip = FD.paste
         FD.paste = lambda text, *a, **k: sp_clip_paste(FD, text)   # owner 23 Dec "apply copy and paste": checked clipboard
