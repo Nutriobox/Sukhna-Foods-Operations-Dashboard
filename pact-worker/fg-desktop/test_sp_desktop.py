@@ -1525,6 +1525,10 @@ class FillRules(unittest.TestCase):
         self.assertFalse(S.is_posted_viewer("[Draft] | x | Packing Material Consumptions | 0k | Cancel"))
         self.assertFalse(S.is_posted_viewer("Print | Print Layout | Large Label"))
         self.assertTrue(S.viewer_only("a PACT window is still open after opening receipt 4594"))
+        wd = lambda t, x: {"text": t, "x": x, "y": 200, "w": 30, "h": 10}
+        panel = [{"text": "Print Print P... Cancel/... Contin... Barcode", "words": [wd("Print", 10), wd("Cancel/...", 90), wd("Barcode", 170)]}]
+        self.assertEqual(S.barcode_label(panel)["x"], 170)   # never the Cancel/... (Suspend) icon
+        self.assertIsNone(S.barcode_label([{"text": "Cancel/...", "words": [wd("Cancel/...", 90)]}]))
 
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]

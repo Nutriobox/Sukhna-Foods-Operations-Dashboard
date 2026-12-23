@@ -2909,6 +2909,27 @@ def close_posted_viewers(w, FD, D, log):
         raise Stop("a PACT window stayed open after Cancel")
 
 
+def barcode_label(lines):
+    """Pure, tested. OCR lines of the more-buttons panel -> the one word "Barcode" (its icon is just above), else None."""
+    hits = [wd for l in lines or () for wd in (l.get("words") or ()) if wd["text"].strip().lower() == "barcode"]
+    return hits[0] if len(hits) == 1 else None
+
+
+def safe_close(w, FD, D, log):
+    """Closes what a sticker step left open: posted consumption viewers with their Cancel, anything else with Esc only.
+    Never clicks a button found by its label (23 Dec: a generic close clicked the panel's Cancel/Suspend icon)."""
+    try:
+        close_posted_viewers(w, FD, D, log)
+    except Exception as e:
+        log("sticker clean-up: %s" % e)
+    for _ in range(3):
+        if not D.dialogs(w):
+            return
+        D.keys("{ESC}"); FD.nap(1.2)
+    if D.dialogs(w):
+        log("sticker clean-up: a PACT window is still open (Esc only was tried): left for a person")
+
+
 def sp_barcode(w, FD, D, out_dir, log):
     """Presses Barcode: on the toolbar when shown, else from the toolbar's "more buttons" panel. Raises Stop."""
     def find_bc():
@@ -2940,22 +2961,24 @@ def sp_barcode(w, FD, D, out_dir, log):
             raise Stop("the toolbar's more-buttons arrow was not found (no Barcode on the toolbar)")
         log("sticker: more-buttons arrow taken at %d,%d" % at)
         D.click(*at); FD.nap(1.5)
-        if D.dialogs(w):
-            D.shot(os.path.join(out_dir, "14b-after-arrow.jpg"), w.rectangle())
-            close_posted_viewers(w, FD, D, log)
-            raise Stop("the click at %d,%d opened a PACT window, not the more-buttons panel" % at)
         D.shot(os.path.join(out_dir, "14a-more-buttons.jpg"), w.rectangle())
-        bc = find_bc()
-        if bc is None:   # the panel is drawn without names: its "Barcode" label read, icon above it
-            R = w.rectangle()
-            hit = next((wd for l in D.ocr(int(at[0]) - 420, int(at[1]), int(at[0]) + 60, int(at[1]) + 320)
-                        for wd in l["words"] if wd["text"].strip().lower() == "barcode"), None)
-            if not hit:
-                D.keys("{ESC}")
-                raise Stop("Barcode not found in the toolbar's more-buttons panel")
-            log("sticker: Barcode read in the more-buttons panel")
-            D.click(hit["x"] + hit["w"] / 2, hit["y"] - 16)
-            return
+        # 23 Dec 05:19: the panel opens as its own window (Print, Print P.., Cancel/.., Contin.., Barcode, Email, ...).
+        # Only its "Barcode" is ever pressed. Its "Cancel/.." icon SUSPENDS the voucher ("Are you sure you want to
+        # suspend?"): nothing in this panel but Barcode is clicked; it is left with Esc.
+        panels = list(D.dialogs(w))
+        lines = []
+        for x in panels:
+            try:
+                lines += D.ocr_rect(x.rectangle())
+            except Exception:
+                pass
+        hit = barcode_label(lines)
+        if not hit:
+            D.keys("{ESC}"); FD.nap(1.0)
+            raise Stop("Barcode not read in the toolbar's more-buttons panel (left with Esc, nothing pressed)")
+        log("sticker: Barcode read in the more-buttons panel")
+        D.click(hit["x"] + hit["w"] / 2, hit["y"] - 16)
+        return
     r = bc.rectangle()
     D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
 
@@ -3016,15 +3039,7 @@ def sp_sticker(w, FD, D, doc, row, out_dir, log):
     except Exception as e:
         out["error"] = str(e)[:300]
         log("carton sticker NOT made (the voucher stays posted): %s" % out["error"])
-        try:
-            close_posted_viewers(w, FD, D, log)
-        except Exception:
-            pass
-        try:
-            for x in list(D.dialogs(w))[::-1]:
-                PX._close_window(x, D, log)
-        except Exception:
-            pass
+        safe_close(w, FD, D, log)
     return out
 
 
