@@ -3135,7 +3135,7 @@ def sp_sticker(w, FD, D, doc, row, out_dir, log):
     return out
 
 
-STICKER_TEST_RE = re.compile(r"^DASH-SP-99(\d{6})010000$")
+STICKER_TEST_RE = re.compile(r"^DASH-SP-99(\d{6})0([12])0000$")   # 01 = PDF only, 02 = also to the stickers.json screen
 
 
 def sticker_test_doc(ref):
@@ -3144,7 +3144,13 @@ def sticker_test_doc(ref):
     return str(int(m.group(1))) if m and int(m.group(1)) > 0 else None
 
 
-def sticker_test(num, out_dir, log):
+def sticker_test_to_screen(ref):
+    """Pure, tested. A sticker test that also prints at the screen named in stickers.json (owner's sample request)."""
+    m = STICKER_TEST_RE.match(str(ref or "").strip())
+    return bool(m and m.group(2) == "2")
+
+
+def sticker_test(num, out_dir, log, to_screen=False):
     """Sticker test: the Stock Secondary Packing form opened, posted voucher `num` shown, Barcode -> PDF. No screen
     print (the queue is never used here), nothing typed into a voucher, nothing posted."""
     key, form = form_of("")
@@ -3166,9 +3172,10 @@ def sticker_test(num, out_dir, log):
     FD.close_fg_tabs(w)
     FD.open_fg_receipt(w, log)
     saved = sp_sticker_conf
-    globals()["sp_sticker_conf"] = lambda doc: dict(saved(doc), device="")   # PDF only in a test
+    if not to_screen:
+        globals()["sp_sticker_conf"] = lambda doc: dict(saved(doc), device="")   # PDF only in a test
     try:
-        st = sp_sticker(w, FD, D, "SSP-26-27/%s" % num, {"ref": "sticker-test"}, out_dir, log)
+        st = sp_sticker(w, FD, D, "SSP-26-27/%s" % num, {"ref": "SP-STICKER-SAMPLE-%s" % num}, out_dir, log)
     finally:
         globals()["sp_sticker_conf"] = saved
         try:
@@ -4073,9 +4080,11 @@ def test_main(ref):
         js = queue()
         st = sticker_test_doc(ref)
         if st:   # owner 2026-12-23: the carton sticker of a voucher already posted, to a PDF only (nothing posted)
-            res.update(sticker_test(st, out_dir, log))
-            raise Stop("sticker test of SSP %s: %s" % (st, "PDF made, %s page(s)" % res["sticker"].get("pages")
-                                                         if res["sticker"].get("ok") else res["sticker"].get("error")))
+            res.update(sticker_test(st, out_dir, log, sticker_test_to_screen(ref)))
+            sk = res["sticker"]
+            raise Stop("sticker test of SSP %s: %s" % (st, (("sent to the print queue of screen %s" % sk["queue"]["device"][:8])
+                                                         if sk.get("queue") else "PDF made, %s page(s)" % sk.get("pages"))
+                                                        if sk.get("ok") else sk.get("error")))
         t = job_test(ref)
         if t:   # a test on the PACT job itself: no challan, the queue is not read (see the module text)
             res["job_test"] = t
