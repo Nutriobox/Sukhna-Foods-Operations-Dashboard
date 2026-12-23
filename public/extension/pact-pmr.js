@@ -113,7 +113,35 @@
     h = (await settled(match, h)) || (await until(match, 3000, '"' + text + '" in PACT\'s list'));
     h.click(); await sleep(150);
   };
-  window.confirm = function () { return true; };   // PACT asks "New Document?" / "discard changes?" with confirm()
+  // ---------- this robot may add, never delete (owner 2026-12-23: "in robot also dont allow any delete voucher in pact") ----------
+  // It has no delete step. These three locks make sure a mistake in it cannot become one either:
+  //  1. PACT asks "New Document?" / "discard changes?" with confirm(): those are answered Yes as before, but a question
+  //     about deleting, removing or cancelling a record is answered No.
+  //  2. A click the robot makes on a Delete / Remove control never reaches PACT.
+  //  3. A Delete key the robot presses reaches PACT only inside the text box of a line cell being edited (emptying the
+  //     stray PMR line); anywhere else (a selected job, folder or voucher) it is dropped.
+  // A person working in this PACT window is not affected: only events made by script are checked (isTrusted false).
+  var refused = window.__sukhnaRefused = window.__sukhnaRefused || [];
+  window.confirm = function (m) {
+    var t = String(m == null ? '' : m);
+    if (/delet|remov|eras|purg|\bvoid\b|cancel\s+(this\s+|the\s+|selected\s+)?(voucher|document|job|record|entry)/i.test(t)) { refused.push('question: ' + t.slice(0, 120)); return false; }
+    return true;
+  };
+  var delWord = /^\s*(delete|delete all|remove|remove all|cancel voucher|cancel document)\s*$/i;
+  var noDelete = function (e) {
+    if (e.isTrusted) return;
+    var t = e.target, stop = false;
+    if (/^key/.test(e.type)) {
+      stop = (e.key === 'Delete' || e.keyCode === 46) && !(t && /^(INPUT|TEXTAREA)$/.test(t.tagName || '') && t.closest && t.closest('.slick-cell'));
+    } else {
+      for (var n = t, i = 0; n && n.nodeType === 1 && i < 4; n = n.parentElement, i++) {
+        var own = n.textContent || '', tip = n.getAttribute('title') || n.getAttribute('aria-label') || '';   // textContent: no layout work on every click
+        if ((own.length < 40 && delWord.test(own)) || delWord.test(tip)) { stop = true; break; }
+      }
+    }
+    if (stop) { e.stopImmediatePropagation(); e.preventDefault(); refused.push(e.type + ': ' + String((t && (t.innerText || t.tagName)) || '').trim().slice(0, 40)); }
+  };
+  ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'keydown', 'keypress', 'keyup'].forEach(function (k) { window.addEventListener(k, noDelete, true); });
 
   // ---------- tabs ----------
   var tabTitle = function (name) { return qa('.PACTTabItemTitle').find(function (e) { return e.innerText.trim() === name; }) || null; };
@@ -877,6 +905,47 @@
       return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
     }
   };
+  // ---------- Jobs of one production date (read only): PMR page > Production ----------
+  // Owner 2026-12-23: the tab said "6 jobs" for a day PACT had 9 jobs for, and showed a day "25-12-2026" PACT has no
+  // folder for. Its job list came from the daily copy (AWS), which has not read tomorrow's folder yet and files a job
+  // under the Production Date typed on it. This reads PACT's Jobs screen: every job with the date in its name or as its
+  // Production Date. Nothing is selected, added or changed; the search box is emptied again at the end.
+  //   window.sukhnaJobsOf({ date:"yyyy-mm-dd" }) -> { ok, jobs:[[code, name, "dd/Mon/yyyy"]], ms }
+  window.sukhnaJobsOf = async function (p) {
+    var t0 = Date.now();
+    try {
+      if (!p || !/^\d{4}-\d\d-\d\d$/.test(p.date || '')) fail('date missing');
+      var a = p.date.split('-'), MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      var words = [a[2] + '-' + a[1] + '-' + a[0], a[2] + '/' + MON[+a[1] - 1] + '/' + a[0]], seen = {};
+      await closeForms(); await openTile('Jobs', /^Jobs$/i);
+      var box = await until(function () { return qa('input').find(function (e) { return /Search\.\.\./.test(e.placeholder || ''); }); }, 15000, 'the Jobs search box');
+      await until(function () { return gridRows().length > 0; }, 60000, 'the Jobs list');
+      var search = async function (t) {
+        box.focus(); setVal(box, t); key(box, 'Enter'); if (!pressFunnel(box)) fail('the Jobs search funnel was not found');
+        await sleep(300); await netQuiet(400, 20000); await sleep(300);
+      };
+      step('Reading the jobs of ' + words[0]);
+      for (var i = 0; i < words.length; i++) {
+        await search(words[i]);
+        var vp = qa('.slick-viewport').filter(function (e) { return !e.closest('modal-container'); })[0];
+        for (var y = 0; ; y += 250) {
+          if (vp && y) await scrollGrid(vp, y);
+          gridRows().forEach(function (row) {
+            var c = cellText(row, 0), n = cellText(row, 1), d = cellText(row, 2);
+            if (!c || !n || /^\s*\d{1,2}-\d{1,2}-\d{2,4}(\s+(created by ai|test.*))?\s*$/i.test(n)) return;   // a folder, not a job
+            if (n.indexOf(words[0]) >= 0 || d === words[1]) seen[c] = [c, n, d];
+          });
+          if (!vp || vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2 || y > 40000) break;
+        }
+        if (vp) vp.scrollTop = 0;
+      }
+      await search('');   // a search left in the box keeps the list empty for the next job (23-12)
+      return { ok: true, jobs: Object.keys(seen).sort().map(function (k) { return seen[k]; }), ms: Date.now() - t0 };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
+    }
+  };
+
   // ---------- Stage Wise BOM With Wastage Summary (read only): the PMR page's product list ----------
   // Owner 2026-12-23: "all report sync you can route through chrome ... i dont want to dependent on costing app".
   // Until then the page took this list from the Costing dashboard's copy (/api/costing/bom, AWS robot, e-mail sign-in).
