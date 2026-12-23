@@ -1517,9 +1517,10 @@ class FillRules(unittest.TestCase):
         self.assertEqual(S.sp_sticker_conf(None)["device"], "")
         self.assertEqual(S.sp_sticker_conf({"layout": "Small Label"})["layout"], "Small Label")
         # toolbar: Post at x 1528; icons right of it; the small arrow is the right-most narrow one
-        boxes = [(1500, 150, 40, 40), (1560, 150, 40, 40), (1610, 150, 14, 40), (1700, 400, 14, 40), (1880, 140, 18, 120)]
-        self.assertEqual(S.toolbar_more_point(boxes, 1520, 170), (1617.0, 170.0))   # not the side panel tab at 1880
-        self.assertIsNone(S.toolbar_more_point([(1400, 150, 40, 40)], 1520, 170))
+        boxes = [("Button", 1508, 145, 40, 40), ("Text", 1550, 173, 12, 12), ("Button", 1552, 145, 40, 40),
+                 ("ComboBox", 1594, 145, 21, 45), ("Tab", 1616, 143, 300, 809), ("Edit", 1626, 178, 285, 30)]
+        self.assertEqual(S.toolbar_more_point(boxes, 1528, 165), (1604.5, 167.5))   # dev-2 23 Dec: the ComboBox
+        self.assertIsNone(S.toolbar_more_point([("Button", 1400, 150, 40, 40)], 1520, 170))
         self.assertTrue(S.is_posted_viewer("[Posted] | x | Packing Material Consumptions | 0k | Cancel | Doc Date *"))
         self.assertFalse(S.is_posted_viewer("[Draft] | x | Packing Material Consumptions | 0k | Cancel"))
         self.assertFalse(S.is_posted_viewer("Print | Print Layout | Large Label"))

@@ -2837,15 +2837,16 @@ def doc_number(doc):
     return m.group(1) if m else ""
 
 
-def toolbar_more_point(buttons, post_x, post_y):
-    """Pure, tested. [(x, y, w, h)] of the form's toolbar controls -> the middle of the small "more buttons" arrow: the
-    narrow control (under 24 px wide) nearest to the right of Post on Post's height (the Post & ... icon is wider; the
-    side panel's narrow tabs are further right). None if none."""
-    right = [b for b in buttons or () if b[0] > post_x + 5 and abs((b[1] + b[3] / 2.0) - post_y) < 40 and b[2] < 24]
-    if not right:
+def toolbar_more_point(controls, post_x, post_y):
+    """Pure, tested. [(type, x, y, w, h)] of the form's controls -> the middle of the small "more buttons" arrow. Seen on
+    dev-2 23 Dec: it is a ComboBox right after "Post & Print" (Post at 1508, Post & Print at 1552, ComboBox at 1594,145
+    21 x 45). The nearest ComboBox right of Post on Post's height; None if none."""
+    c = [b for b in controls or () if b[0] == "ComboBox" and b[1] > post_x + 5 and b[2] <= post_y <= b[2] + b[4] + 10
+         and b[3] <= 40]
+    if not c:
         return None
-    b = min(right, key=lambda b: b[0])
-    return (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0)
+    b = min(c, key=lambda b: b[1])
+    return (b[1] + b[3] / 2.0, b[2] + b[4] / 2.0)
 
 
 def sp_open_posted(w, FD, D, num, log):
@@ -2927,7 +2928,7 @@ def sp_barcode(w, FD, D, out_dir, log):
                 r = c.rectangle()
                 if r.width() > 0 and r.height() > 0 and r.top < py + 40 and r.bottom > py - 40 and r.left > px - 200:
                     ei = c.element_info
-                    boxes.append((r.left, r.top, r.width(), r.height()))
+                    boxes.append((ei.control_type, r.left, r.top, r.width(), r.height()))
                     seen.append("%s/%s/%r/%r@%d,%d,%dx%d" % (ei.control_type, ei.automation_id, ei.name,
                                 (ei.element.CurrentHelpText or ""), r.left, r.top, r.width(), r.height()))
             except Exception:
