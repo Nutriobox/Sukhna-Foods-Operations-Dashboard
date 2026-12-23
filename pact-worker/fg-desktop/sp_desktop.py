@@ -2921,18 +2921,28 @@ def sp_barcode(w, FD, D, out_dir, log):
     bc = find_bc()
     if bc is None:
         how, px, py = FD.post_button(w)
-        boxes = []
+        boxes, seen = [], []
         for c in w.descendants():
             try:
                 r = c.rectangle()
-                if r.width() > 0 and r.height() > 0 and r.top < py + 40 and r.bottom > py - 40:
+                if r.width() > 0 and r.height() > 0 and r.top < py + 40 and r.bottom > py - 40 and r.left > px - 200:
+                    ei = c.element_info
                     boxes.append((r.left, r.top, r.width(), r.height()))
+                    seen.append("%s/%s/%r/%r@%d,%d,%dx%d" % (ei.control_type, ei.automation_id, ei.name,
+                                (ei.element.CurrentHelpText or ""), r.left, r.top, r.width(), r.height()))
             except Exception:
                 continue
+        log("sticker: toolbar controls right of Post (%s at %d,%d): %s" % (how, px, py, "; ".join(seen)[:1500]))
+        D.shot(os.path.join(out_dir, "14-toolbar.jpg"), w.rectangle())
         at = toolbar_more_point(boxes, px, py)
         if not at:
             raise Stop("the toolbar's more-buttons arrow was not found (no Barcode on the toolbar)")
+        log("sticker: more-buttons arrow taken at %d,%d" % at)
         D.click(*at); FD.nap(1.5)
+        if D.dialogs(w):
+            D.shot(os.path.join(out_dir, "14b-after-arrow.jpg"), w.rectangle())
+            close_posted_viewers(w, FD, D, log)
+            raise Stop("the click at %d,%d opened a PACT window, not the more-buttons panel" % at)
         D.shot(os.path.join(out_dir, "14a-more-buttons.jpg"), w.rectangle())
         bc = find_bc()
         if bc is None:   # the panel is drawn without names: its "Barcode" label read, icon above it
@@ -3006,6 +3016,10 @@ def sp_sticker(w, FD, D, doc, row, out_dir, log):
         out["error"] = str(e)[:300]
         log("carton sticker NOT made (the voucher stays posted): %s" % out["error"])
         try:
+            close_posted_viewers(w, FD, D, log)
+        except Exception:
+            pass
+        try:
             for x in list(D.dialogs(w))[::-1]:
                 PX._close_window(x, D, log)
         except Exception:
@@ -3038,7 +3052,7 @@ def sticker_test(num, out_dir, log):
     except W.Stop as e:
         raise Stop(str(e))
     if D.dialogs(w):
-        raise Stop("a PACT pop-up is already open; close it first")
+        close_posted_viewers(w, FD, D, log)   # a posted consumption viewer left from an earlier test: Cancel
     FD.close_fg_tabs(w)
     FD.open_fg_receipt(w, log)
     saved = sp_sticker_conf
