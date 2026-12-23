@@ -1549,6 +1549,11 @@ class FillRules(unittest.TestCase):
         S.RUN_T0 = None
         self.assertFalse(S.too_late_to_save())
 
+    def test_typed_keys(self):   # 23 Dec: no clipboard while someone watches dev-2
+        self.assertEqual(S.typed_keys("Entered by AI - DASH-SP-610"), "Entered{SPACE}by{SPACE}AI{SPACE}-{SPACE}DASH-SP-610")
+        self.assertEqual(S.typed_keys("F1B038/21122601"), "F1B038/21122601")
+        self.assertEqual(S.typed_keys("a+b(1)"), "a{+}b{(}1{)}")
+
     def test_warehouse(self):
         lines = [{"text": "Name"}, {"text": "Ante cold room warehouse"}, {"text": "82B Cold Room 1"}, {"text": "Dry Store"}]
         self.assertEqual(S.warehouse_hit(lines)["text"], "Ante cold room warehouse")

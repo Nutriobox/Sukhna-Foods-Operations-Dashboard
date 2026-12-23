@@ -1300,7 +1300,28 @@ def fd(form):
     FD.search_hit = search_hit_sp   # the Search row: code on exactly one row, name alike (a misread letter is not a stop)
     FD.search_pick_job = wrap_search_pick(FD.search_pick_job)   # notes the Search window: a slow list is read again
     FD.Stop = Stop
+    if hasattr(FD, "paste") and not getattr(FD, "_sp_typed", False):   # 23 Dec DASH-SP-610: no clipboard (see typed_keys)
+        FD._sp_paste_clip = FD.paste
+        FD.paste = lambda text, *a, **k: FD.D.keys(typed_keys(text))
+        FD._sp_typed = True
     return FD
+
+
+def typed_keys(text):
+    """Pure, tested. Text -> keys for pywinauto's send_keys, typed key by key (spaces and its special signs escaped).
+    23 Dec DASH-SP-610: while a person had dev-2 open in the browser's remote screen, that screen's clipboard replaced
+    the robot's: the pasted Narration came out empty and the run stopped before Post. Secondary types instead."""
+    out = []
+    for c in str(text or ""):
+        if c == " ":
+            out.append("{SPACE}")
+        elif c in "+^%~(){}[]":
+            out.append("{%s}" % c)
+        elif c == "\n":
+            out.append("{ENTER}")
+        else:
+            out.append(c)
+    return "".join(out)
 
 
 def grid_lines(form_el, w, FD, D, log, most=3):
