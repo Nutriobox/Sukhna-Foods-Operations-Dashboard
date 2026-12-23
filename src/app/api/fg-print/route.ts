@@ -19,6 +19,8 @@
  *                                                 -> a receipt entered by hand in PACT (no challan): a request file for the FG
  *                                                    robot, which opens the posted receipt by number and prints (never posts)
  *   GET  ?receipt_print=<id>                      -> that request's status (pending | read | done | failed) and note
+ *   GET  ?slip_print=<entry_id>&device_id=<id>    -> { ok, status, note, at } of that challan's latest slip print on that
+ *        screen (read only; the FG page's reprint lock shows it: owner 2026-12-23)
  *   POST { action:"receipt_slip", id }            -> (robot) the slip of a receipt it has read, queued on the request's screen
  *   POST { action:"stickers", entry_id, stickers } -> change the sticker count before it is printed
  *   POST { action:"settings", settings }          -> save printer names / IPs, offsets, net weights, QR text
@@ -147,6 +149,15 @@ export async function GET(req: Request) {
         screen = pr ? { status: pr.status, note: pr.note } : null;
       }
       return json({ ok: true, id: d.id, status: d.status, note: d.note || null, what: d.what, doc: d.doc, device: d.device_name, screen });
+    }
+
+    const slipOf = sp.get("slip_print");
+    if (slipOf !== null) {
+      const eid = Number(slipOf), dev = sp.get("device_id") || "";
+      if (!Number.isInteger(eid) || eid < 1 || !UUID_RE.test(dev)) return json({ ok: false, error: "bad_input" }, 400);
+      const [pr] = (await rows<{ status: string; note: string | null; created_at: string }>(
+        `print_requests?select=status,note,created_at&ref=eq.${encodeURIComponent(`DASH-FG-${eid}-SLIP`)}&device_id=eq.${dev.toLowerCase()}&order=id.desc&limit=1`)) || [];
+      return json({ ok: true, status: pr ? pr.status : null, note: pr?.note || null, at: pr?.created_at || null });
     }
 
     if (sp.get("agent") === "jobs") {
@@ -378,7 +389,7 @@ export async function POST(req: Request) {
       if (!d || !d.data.posted) return json({ ok: false, error: "not_posted", problems: d ? d.data.problems : [] }, 409);
       const slipRef = `${q.ref}-SLIP`;
       const waiting = (await rows<{ id: number }>(`print_requests?select=id&ref=eq.${encodeURIComponent(slipRef)}&device_id=eq.${device}&status=in.(queued,sending)&limit=1`)) || [];
-      if (waiting.length) return json({ ok: true, unchanged: true, device: dev.name });
+      if (waiting.length) return json({ ok: true, unchanged: true, device: dev.name, device_id: device });
       const bytes = slipEscPos(slipLines(d.data.values));
       const path = `_print/jobs/${device}/${q.ref}-slip-${now.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
       const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, {
@@ -387,7 +398,7 @@ export async function POST(req: Request) {
       if (!up.ok) return json({ ok: false, error: "unavailable" });
       const r = await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
         body: JSON.stringify({ device_id: device, kind: "fg", ref: slipRef, entry_id: null, size: "big", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note: "slip reprint requested on the FG page" }) });
-      return json({ ok: r.ok, device: dev.name });
+      return json({ ok: r.ok, device: dev.name, device_id: device });
     }
 
     if (body?.action === "reprint") {
@@ -396,7 +407,7 @@ export async function POST(req: Request) {
       // takes jobs marked "reprint requested") can be asked again, once the post is more than 3 minutes old.
       const stuck = !!job && job.status === "pending" && !/^reprint/i.test(job.note || "")
         && !!q.finished_at && Date.now() - Date.parse(q.finished_at) > 3 * 60 * 1000;
-      if (job && job.status === "pending" && !stuck) return json({ ok: true, status: "pending", unchanged: true });
+      if (job && job.status === "pending" && !stuck) return json({ ok: true, status: "pending", unchanged: true, at: now });
       const r = job
         ? await sb(`${JOBS}?entry_id=eq.${entryId}&status=eq.${job.status}`, {
             method: "PATCH", headers: { Prefer: "return=minimal" },
@@ -411,7 +422,7 @@ export async function POST(req: Request) {
         await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
           body: JSON.stringify({ ...sr, status: "queued", note: "reprint requested on the FG page" }) });
       }
-      return json({ ok: r.ok, status: "pending", screen: !!sr });
+      return json({ ok: r.ok, status: "pending", screen: !!sr, at: now });   // at: the page's reprint lock counts screen prints from here
     }
     return json({ ok: false, error: "bad_input" }, 400);
   } catch {
