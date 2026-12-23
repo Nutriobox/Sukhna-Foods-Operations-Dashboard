@@ -318,6 +318,9 @@
         try {
           step('Job: new job for ' + job.bomName);
           if (!(await addPage(job.folder))) {
+            // several PACT windows (23-12-2026): the main page makes the folder once (sukhnaFolder); a window that does
+            // not see it must not make a second one of the same name
+            if (job.noFolder) fail('job folder ' + job.folder + ' was not found in PACT. Not made');
             await closeTab('Add Jobs'); await makeFolder(job.folder, job.prodDate); made = true;
             if (!(await addPage(job.folder))) fail('folder ' + job.folder + ' is not in PACT\'s Group list');
           }
@@ -905,6 +908,23 @@
       return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
     }
   };
+  // ---------- the day's job folder, once (owner 23-12-2026: "job folder is only 1") ----------
+  // Before several PACT windows start adding their jobs: make sure the folder is there, making it if missing.
+  //   window.sukhnaFolder({ folder, prodDate:"dd/mm/yyyy" }) -> { ok, made, ms }
+  window.sukhnaFolder = async function (p) {
+    var t0 = Date.now(), made = false;
+    try {
+      if (!p || !p.folder || !p.prodDate) fail('folder details missing');
+      if (!(await folderRow(p.folder))) {
+        await makeFolder(p.folder, p.prodDate); made = true;
+        if (!(await folderRow(p.folder))) fail('folder ' + p.folder + ' is not in PACT after making it');
+      }
+      return { ok: true, made: made, ms: Date.now() - t0 };
+    } catch (e) {
+      return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
+    }
+  };
+
   // ---------- Jobs of one production date (read only): PMR page > Production ----------
   // Owner 2026-12-23: the tab said "6 jobs" for a day PACT had 9 jobs for, and showed a day "25-12-2026" PACT has no
   // folder for. Its job list came from the daily copy (AWS), which has not read tomorrow's folder yet and files a job
