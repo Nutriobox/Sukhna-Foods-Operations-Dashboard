@@ -25,3 +25,6 @@ create table if not exists public.invoice_login_codes (
 alter table public.invoice_people enable row level security;
 alter table public.invoice_login_codes enable row level security;
 revoke all on public.invoice_people, public.invoice_login_codes from anon, authenticated;
+
+-- The scan is the supplier's own computer PDF, which cannot carry a stamp (null = checked before this was known).
+alter table public.bill_stamp_checks add column if not exists digital boolean;

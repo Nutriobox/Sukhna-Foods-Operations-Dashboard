@@ -173,9 +173,11 @@ export async function POST(req: Request) {
   if (!imageUrl) return NextResponse.json({ ok: false, reason: "no_scan" });
 
   if (ours(imageUrl)) try {
-    const r = await sb(`bill_stamp_checks?select=gate_no,store_checked,store_text&scan_url=eq.${encodeURIComponent(imageUrl)}`);
+    const r = await sb(`bill_stamp_checks?select=gate_no,store_checked,store_text,digital&scan_url=eq.${encodeURIComponent(imageUrl)}`);
     const c = r.ok ? (await r.json())[0] : null;
-    if (c) return NextResponse.json({ ok: true, model: "saved", gateNo: c.gate_no, storeChecked: c.store_checked, storeText: c.store_text || "", verified: c.gate_no && c.store_checked });
+    // A PDF without stamps that was checked before "digital" was known is checked once more.
+    const old = c && c.digital === null && !c.gate_no && !c.store_checked && /\.pdf([?#]|$)/i.test(imageUrl);
+    if (c && !old) return NextResponse.json({ ok: true, model: "saved", digital: !!c.digital, gateNo: c.gate_no, storeChecked: c.store_checked, storeText: c.store_text || "", verified: c.gate_no && c.store_checked });
   } catch { /* check the scan as before */ }
 
   let abs = imageUrl;
@@ -193,7 +195,18 @@ export async function POST(req: Request) {
     b64 = buf.toString("base64");
     mt = mediaType(abs.split("#")[0], imgRes.headers.get("content-type"));
     // A bill from a multi-page PDF is saved with its page in the link: file.pdf#page=3
-    if (mt === "application/pdf") ({ b64, mt } = await pdfPageImage(b64, Number(abs.match(/#page=(\d+)/)?.[1]) || 1));
+    if (mt === "application/pdf") {
+      const page = await pdfPageImage(b64, Number(abs.match(/#page=(\d+)/)?.[1]) || 1);
+      // The supplier's own PDF never went through the gate: say that, instead of looking for ink on it.
+      if (page.digital) {
+        if (ours(imageUrl)) await sb("bill_stamp_checks?on_conflict=scan_url", {
+          method: "POST", headers: { prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify({ scan_url: imageUrl, gate_no: false, store_checked: false, store_text: "", digital: true }),
+        }).catch(() => undefined);
+        return NextResponse.json({ ok: true, digital: true, gateNo: false, storeChecked: false, storeText: "", verified: false });
+      }
+      ({ b64, mt } = page);
+    }
   } catch (e) {
     return NextResponse.json({ ok: false, reason: "scan_fetch_failed", detail: String(e).slice(0, 200) });
   }
@@ -267,7 +280,7 @@ export async function POST(req: Request) {
     // Saved only when the answer really had both values.
     if (ours(imageUrl) && typeof parsed.gateNo === "boolean" && typeof parsed.storeChecked === "boolean") await sb("bill_stamp_checks?on_conflict=scan_url", {
       method: "POST", headers: { prefer: "resolution=merge-duplicates,return=minimal" },
-      body: JSON.stringify({ scan_url: imageUrl, gate_no: gateNo, store_checked: storeChecked, store_text: storeText.slice(0, 200) }),
+      body: JSON.stringify({ scan_url: imageUrl, gate_no: gateNo, store_checked: storeChecked, store_text: storeText.slice(0, 200), digital: false }),
     }).catch(() => undefined);
     return NextResponse.json({ ok: true, model: usedModel, gateNo, storeChecked, storeText, verified: gateNo && storeChecked });
   } catch (e) {

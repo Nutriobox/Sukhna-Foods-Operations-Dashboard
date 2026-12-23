@@ -916,3 +916,51 @@
 .bepv-x{padding:6px 9px}
 .bepv.max{position:fixed;inset:0;z-index:1000;margin:0;border:0;border-radius:0;display:flex;flex-direction:column}
 .bepv.max .bepv-f{flex:1;height:auto;min-height:0}
+
+/* Add a bill, once a file is chosen: the bill on the left, everything read from it on the right, in one look */
+.bedata{display:contents}
+@media (min-width:1100px){
+  .overlay:has(>.pmodal.beside){padding:12px}
+  .pmodal.beside{max-width:1880px;height:calc(100vh - 24px);max-height:none}
+  .beside .phead{padding:8px 18px}
+  .beside .pbadge{width:32px;height:32px;border-radius:9px}
+  .beside .pttl h2{font-size:16px}
+  .beside .pttl .sub{display:none}
+  .beside .pbody{flex:1;min-height:0;overflow:hidden;flex-direction:row;gap:14px;padding:12px 18px}
+  .beside .bepv{flex:0 0 38%;min-width:0;margin:0;padding:10px;display:flex;flex-direction:column}
+  .beside .bepv-f{flex:1;height:auto;min-height:0}
+  .beside .pbody:has(>.bepv.closed){flex-direction:column}
+  .beside .bepv.closed{flex:none}
+  .beside .bedata{flex:1;min-width:0;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-right:4px}
+  .beside .bedata>*{flex:none}
+  .beside .bemodes{margin:0}
+  .beside .bemode{padding:6px 11px;font-size:12.5px}
+  .beside .bedrop{flex-direction:row;justify-content:flex-start;flex-wrap:wrap;gap:4px 10px;padding:7px 12px;margin:0;border-width:1px;border-radius:9px;text-align:left}
+  .beside .bedrop>svg,.beside .bespin{width:18px;height:18px}
+  .beside .bedrop b{font-size:12.5px}
+  .beside .bedrop small{max-width:none;font-size:11.5px}
+  .beside .mailbox{margin:0;padding:8px 12px}
+  .beside .mailbox-l{max-height:150px}
+  .beside .bedata>.behist{margin:0!important;padding:5px 10px}
+  .beside .behist .btn{padding:5px 10px!important}
+  .beside .beform{gap:8px}
+  .beside .begrid{gap:7px 10px}
+  .beside .befield{gap:3px}
+  .beside .befield input{padding:6px 9px}
+  .beside .beitems{gap:5px}
+  .beside .beir{gap:6px}
+  .beside .beih{gap:6px}
+  .beside .beir input{padding:6px 7px}
+  .beside .bex{height:30px}
+  .beside .beitems .behist{margin:0 0 4px;padding:4px 10px;gap:4px 8px}
+  .beside .beadd{padding:5px 11px;margin-top:0}
+  .beside .pfoot{padding:8px 18px}
+  .beside .pfoot>.pstatus.err{flex-basis:auto!important;margin:0!important}
+  .beside .pfoot>div:not(.pstatus){order:1}
+  .beside .bedata>.behist .behist-t{flex:1 1 0}
+  .beside .beform>.besec:first-child{display:none}
+  .beside .beitems .behist-p{flex:1 1 200px;max-width:300px}
+  .beside .behist-q{flex-basis:auto;padding-left:0}
+  .beside .befield.full{flex-direction:row;align-items:center;gap:10px}
+  .beside .befield.full input{flex:1;min-width:0}
+}

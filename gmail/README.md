@@ -48,6 +48,20 @@ reads a mailbox.
 
 After changing the script: **Deploy > Manage deployments > Edit > New version**.
 
+## 4. Copies in Google Drive
+
+Every bill opened with "Fetch Email" is also copied into the folders **Scan_Bill** and **Sukhna Purchase** in My Drive.
+A file that is already there is not copied again. Do this once, signed in to the Google account that owns the folders:
+
+1. https://script.google.com > **New project**, name it "Drive saver", and replace everything with `drive-saver.gs`.
+2. **Project Settings** > **Script properties**, add `INGEST_SECRET` with the same value as in `.env.local` / Vercel.
+3. Choose the function **setup**, press **Run**, and allow access. The log must show both folders.
+4. **Deploy > New deployment** > gear > **Web app**. **Execute as: Me**, **Who has access: Anyone**. Copy the **Web app URL**.
+5. Set `DRIVE_SCRIPT_URL=<Web app URL>` in `.env.local` (and in Vercel for the live site), and restart the app.
+
+Optional: `drive/README.md` already files every bill (emailed or not) by date and invoice number in Sukhna Purchase.
+With both on, that folder holds each emailed scan twice.
+
 ## What the Gmail labels mean
 
 - **Bill sent**: every page is in the dashboard.

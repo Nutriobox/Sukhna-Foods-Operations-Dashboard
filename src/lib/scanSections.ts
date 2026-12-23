@@ -82,13 +82,24 @@ export async function scanSections(b64: string, mt: string, grids: Array<[number
   }
 }
 
-/** One page (from 1) of a scanned PDF as a JPEG, because the vision model only accepts images. */
-export async function pdfPageImage(b64: string, page: number): Promise<ScanImage & { pages: number; page: number }> {
+/**
+ * One page (from 1) of a scanned PDF as a JPEG, because the vision model only accepts images. digital: the page is the
+ * supplier's computer-made PDF (typed text, no picture, nothing added on top), so no ink stamp can be on it.
+ */
+export async function pdfPageImage(b64: string, page: number): Promise<ScanImage & { pages: number; page: number; digital: boolean }> {
   const m = await mupdf();
   const doc = m.Document.openDocument(Buffer.from(b64, "base64"), "application/pdf");
   const pages: number = doc.countPages();
   const n = Math.min(Math.max(1, Math.floor(page) || 1), pages);
   const pg = doc.loadPage(n - 1);
+  let digital = false;
+  try {
+    let pictures = pg.getAnnotations().length;
+    const st = pg.toStructuredText("preserve-images");
+    st.walk({ onImageBlock: () => { pictures++; } });
+    digital = !pictures && st.asText().replace(/\s/g, "").length > 200;
+    st.destroy();
+  } catch { /* treated as a scan */ }
   const [x0, y0, x1, y1] = pg.getBounds();
   const scale = 3200 / Math.max(x1 - x0, y1 - y0);
   const pm = pg.toPixmap([scale, 0, 0, scale, 0, 0], m.ColorSpace.DeviceRGB, false);
@@ -96,7 +107,7 @@ export async function pdfPageImage(b64: string, page: number): Promise<ScanImage
   pm.destroy();
   pg.destroy();
   doc.destroy();
-  return { b64: out, mt: "image/jpeg", pages, page: n };
+  return { b64: out, mt: "image/jpeg", pages, page: n, digital };
 }
 
 // Phone photos are often taken sideways, and sideways digits are misread one by one. Asked first, on the small page.
