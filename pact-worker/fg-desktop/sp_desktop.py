@@ -3160,7 +3160,9 @@ def sticker_test(num, out_dir, log):
     except W.Stop as e:
         raise Stop(str(e))
     if D.dialogs(w):
-        close_posted_viewers(w, FD, D, log)   # a posted consumption viewer left from an earlier test: Cancel
+        safe_close(w, FD, D, log)   # left from an earlier sticker test: viewer / Print window Cancel, else Esc
+        if D.dialogs(w):
+            raise Stop("a PACT pop-up is already open; close it first")
     FD.close_fg_tabs(w)
     FD.open_fg_receipt(w, log)
     saved = sp_sticker_conf
