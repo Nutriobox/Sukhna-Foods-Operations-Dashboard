@@ -27,7 +27,8 @@ QUEUE_DIR = "_robot/fg/receipt-prints"
 BUCKET = "fg-robot"
 DIRECT_CONF = "_robot/fg/direct-printers.json"
 SITE = "https://opsdashboard.sukhnafoods.com"
-RUN_TIMEOUT = 300
+RUN_TIMEOUT = 720        # was 300: the wait below must fit, plus PACT making up to a few hundred stickers
+OPEN_WAIT = 420          # PACT may freeze this long opening a posted receipt (see show_receipt)
 MAX_AGE_S = 30 * 60      # a request older than this is not run any more (the person has moved on)
 MAX_COUNT = 500
 LAYOUTS = ("AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small")
@@ -211,6 +212,86 @@ def watch_step(W):
     return True
 
 
+def is_loaded(state, no):
+    """Pure, tested. The form's Doc No + badge (fg_desktop.doc_state_from) show the POSTED receipt `no`."""
+    badge = str((state or {}).get("badge") or "")
+    return str((state or {}).get("no") or "").strip() == str(no).strip() and bool(badge) and not badge.startswith("Draft")
+
+
+def show_receipt(F, D, PX, no, log, wait=OPEN_WAIT, clock=time.time, sleep=time.sleep):
+    """Gets posted receipt `no` on the FG Receipt form and returns PACT's window. Tested with stand-ins.
+
+    23 Dec (FGRN 9181 / 9179, six tries, no sticker): after "Load Document? Yes" PACT froze for 2-3 minutes. A frozen
+    PACT has no 'PACT RevenU' window for pywinauto (Windows shows its own ghost window), so the next read failed
+    after ~90 s and the run ended; the next request then met the same frozen PACT at its very start. Here every
+    such miss is waited out, up to `wait` seconds in all, and the number is typed at most twice. Only reads, the
+    receipt number and the two "Yes" answers of open_by_number: nothing is typed into the receipt, saved or posted.
+    """
+    t0, typed, typed_at, formed, focused, waiting = clock(), 0, 0.0, False, False, None
+    while True:
+        if clock() - t0 > wait:
+            raise F.Stop("PACT did not show receipt %s within %d s%s (nothing printed, nothing posted)"
+                         % (no, wait, ": PACT was not answering" if waiting else ""))
+        try:
+            w = D.pact_window()
+            if not focused:
+                w.set_focus()
+                focused = True
+                sleep(0.5)
+            state = F.doc_state_ocr(w)
+            if waiting:
+                log("PACT answers again after %d s" % (clock() - waiting))
+                waiting = None
+            boxes = D.dialogs(w)
+            if not boxes and is_loaded(state, no):
+                if typed:
+                    log("receipt %s is on the form (%s) %d s after its number was typed" % (no, state.get("badge"), clock() - typed_at))
+                else:
+                    log("receipt %s is already on the form (%s): used as it is" % (no, state.get("badge")))
+                return w
+            if boxes:
+                if not typed:
+                    raise F.Stop("a PACT pop-up is open: left for a person (nothing done)")
+                # a question that came late (PACT was slow): the same two are answered Yes, any other is left open
+                lines = D.ocr_rect(boxes[-1].rectangle())
+                text = " ".join(l["text"] for l in lines)
+                asked = re.search(PX.OPEN_YES, text, re.I)
+                yes = D.find_text(lines, r"Yes")
+                if not asked or not yes:
+                    raise F.Stop("PACT asked %r after the receipt number: left open" % text[:120])
+                log("opening receipt %s: %r -> Yes (asked late)" % (no, asked.group(0)))
+                D.click(yes["x"] + yes["w"] / 2, yes["y"] - 18)
+                typed_at = clock()
+                sleep(2.0)
+                continue
+            if typed and clock() - typed_at < 40:
+                sleep(2.0)
+                continue
+            if typed >= 2:
+                raise F.Stop("receipt %s not opened by its number: PACT still shows %s %s (nothing printed)"
+                             % (no, state.get("no") or "no number", state.get("badge") or ""))
+            if not formed:
+                if not F.reuse_fg_form_fast(w, log):
+                    F.close_fg_tabs(w)
+                    F.open_fg_receipt(w, log)
+                formed = True
+            vno = D.by_id(w, "txtVoucherNo", "Edit")
+            if not vno:
+                raise F.Stop("Doc No box not found")
+            typed, typed_at = typed + 1, clock()
+            why = PX.open_by_number(w, D, vno, str(no), log)
+            typed_at = clock()
+            if why and "still open" not in why:
+                raise F.Stop("receipt %s not opened by number: %s" % (no, why))
+        except F.Stop:
+            raise
+        except Exception as e:
+            if not waiting:
+                waiting = clock()
+                log("PACT is not answering (%s): waiting for it, up to %d s in all" % (type(e).__name__, wait))
+            sleep(3.0)
+
+
 def run(req):
     """One run on the box: opens the posted receipt, checks it, prints its sticker when asked. Prints one JSON line."""
     import fg_desktop as F
@@ -231,14 +312,8 @@ def run(req):
         log("receipt print %s: %s of receipt %s, item %s qty %g (nothing typed into the receipt, nothing posted)"
             % (req["id"][:8], req["what"], doc, req["code"], req["qty"]))
         F.FAST = True
-        w = D.pact_window()
-        w.set_focus()
-        F.nap(0.5)
-        if D.dialogs(w):
-            raise F.Stop("a PACT pop-up is open: left for a person (nothing done)")
-        if not F.reuse_fg_form_fast(w, log):
-            F.close_fg_tabs(w)
-            F.open_fg_receipt(w, log)
+        import pact_explore as PX
+        w = show_receipt(F, D, PX, req["no"], log)   # waits while PACT is frozen; the receipt is then on the form
         want = {"code": req["code"], "lot": None, "any_lot": True, "qty": req["qty"], "exact": True, "skip": [],
                 "max_no": req["no"]}
         own = F.find_own_receipt(w, str(req["no"]), want, log)
