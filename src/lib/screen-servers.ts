@@ -62,3 +62,26 @@ export async function loadServers(devices: (string | null | undefined)[],
     return devices.map(() => null);
   }
 }
+
+/* ---- Stage 4 (owner 2026-12-23): the robot bar and its commands go to the robot of the screen's own server ----
+   _robot/servers.json (private bucket; the robots read the same file, robot_admin.scope_of):
+     { hosts: { <Windows name>: <server> }, home: { fg: "sukhna-dev-1-ls", sp: "sukhna-dev-2-ls" }, enforce: false | true | { fg, sp } }
+   Same rules as the robots: no file, switch off, or a screen that is not mapped = the module's home robot and
+   the whole queue, exactly as before. Switch on + mapped screen = that server's robot and that server's rows. */
+export type RobotScope = { dir: string; filter: string; server: string | null; home: boolean };
+
+/** Pure, tested. servers.json + module + the asking screen's server -> the robot folder under _robot/ and the
+ *  PostgREST filter on `server` for that robot's part of the queue ("" = the whole queue, as before). */
+export function robotScope(conf: unknown, module: string, server: string | null | undefined): RobotScope {
+  const legacy: RobotScope = { dir: module, filter: "", server: null, home: true };
+  const c = (conf && typeof conf === "object" ? conf : {}) as { home?: unknown; enforce?: unknown };
+  const enf = c.enforce;
+  const on = enf && typeof enf === "object" ? (enf as Record<string, unknown>)[module] === true : enf === true;
+  const homes = (c.home && typeof c.home === "object" ? c.home : {}) as Record<string, unknown>;
+  const homeServer = (SERVERS as readonly string[]).includes(String(homes[module])) ? String(homes[module]) : null;
+  if (!on || !homeServer) return legacy;
+  const mine = (SERVERS as readonly string[]).includes(String(server)) ? String(server) : homeServer;   // not mapped: the home robot
+  return mine === homeServer
+    ? { dir: module, filter: `&or=(server.eq.${mine},server.is.null)`, server: mine, home: true }
+    : { dir: `${module}@${mine}`, filter: `&server=eq.${mine}`, server: mine, home: false };
+}

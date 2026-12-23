@@ -164,9 +164,13 @@
     el.innerHTML = parts.join('') + lines.map(function(l){ return '<span class="line">' + l + '</span>'; }).join('');
   }
 
+  // The screen this page runs on (owner 2026-12-23): the server shows and commands that screen's own robot.
+  // A browser that is not a paired screen sends nothing and gets the module's robot, as before.
+  function screenId(){ try { return (JSON.parse(localStorage.getItem('sukhna_device_v1') || '{}') || {}).id || ''; } catch (e) { return ''; } }
   function load(){
     if (!onFg()){ paint(); return; }
-    fetch('/api/fg-robot?module=' + mod(), { cache: 'no-store' }).then(function(r){ return r.json(); }).catch(function(){ return { ok: false, error: 'network' }; })
+    var sid = screenId();
+    fetch('/api/fg-robot?module=' + mod() + (sid ? '&device=' + encodeURIComponent(sid) : ''), { cache: 'no-store' }).then(function(r){ return r.json(); }).catch(function(){ return { ok: false, error: 'network' }; })
       .then(function(d){ last = d; paint(); });
   }
 
@@ -190,7 +194,7 @@
     }
     if (!ask || busy || (cmd !== 'dry' && !window.confirm(ask))) return;
     busy = true; msg = 'Sending ' + cmd + '…'; paint();
-    fetch('/api/fg-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cmd: cmd, module: mod(), ref: ref || undefined, size: cmd === 'calibrate' ? size : undefined, device: cmd === 'calibrate' ? device : undefined }) })
+    fetch('/api/fg-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cmd: cmd, module: mod(), ref: ref || undefined, size: cmd === 'calibrate' ? size : undefined, device: device }) })
       .then(function(r){ return r.json(); }).catch(function(){ return null; })
       .then(function(d){
         busy = false;
@@ -212,7 +216,7 @@
       return fetch('/api/fg-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
         .then(function(r){ return r.json(); }).catch(function(){ return null; });
     };
-    post({ cmd: 'clear_queue', module: M }).then(function(d){
+    post({ cmd: 'clear_queue', module: M, device: screenId() || undefined }).then(function(d){
       if (!(d && d.ok && d.rows)){ busy = false; msg = '<span class="bad">Could not read the queue; nothing changed. Try again.</span>'; paint(); return; }
       if (!d.rows.length){ busy = false; msg = '<span class="good">No challan is waiting for the robot: nothing to clear.</span>'; paint(); return; }
       var list = d.rows.slice(0, 15).map(function(r){
@@ -223,7 +227,7 @@
         + '\nA challan the robot is posting right now is not touched.');
       if (!ok){ busy = false; msg = ''; paint(); return; }
       msg = 'Clearing…'; paint();
-      post({ cmd: 'clear_queue', module: M, refs: d.rows.map(function(r){ return r.ref; }) }).then(function(x){
+      post({ cmd: 'clear_queue', module: M, device: screenId() || undefined, refs: d.rows.map(function(r){ return r.ref; }) }).then(function(x){
         busy = false;
         msg = x && x.ok ? '<span class="good">' + x.cleared + ' challan' + (x.cleared === 1 ? '' : 's') + ' cleared (Retry on each sends it again).</span>'
             + (x.skipped && x.skipped.length ? ' <span class="mut">Not cleared (the robot had already taken them): ' + esc(x.skipped.join(', ')) + '</span>' : '')
