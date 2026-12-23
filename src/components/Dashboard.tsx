@@ -317,7 +317,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     try {
       const stamp = await fetchStamp(url);
       if (!stamp.ok) return "The stamps on the new photo couldn't be checked just now, so the old photo is kept. Try again in a minute.";
-      if (!stamp.verified) return `${missingStamps(stamp)} not found on the new photo either. The old photo is kept.`;
+      if (!stamp.verified) return stamp.digital ? "This file is the supplier’s own PDF too, without stamps. Choose the photo or scan of the stamped paper." : `${missingStamps(stamp)} not found on the new photo either. The old photo is kept.`;
       const { data, error } = await supabase.from("bills").update({ scan_url: url }).eq("id", b.id).select("id");
       if (error || !data?.length) return "The new photo wasn't saved on the bill" + (error ? ": " + error.message : ".");
       setStampVer((m) => ({ ...m, [url]: { ...stamp, status: "done" } }));
@@ -805,7 +805,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
                   if (!scanUrl) { cls = "na"; icon = "dash"; detail = "No scan on file to verify."; }
                   else if (!stampDone) { cls = "na"; icon = "refresh"; detail = "Auto-detecting the stamp on the scanned bill…"; }
                   else if (!dstamp!.ok) { cls = "na"; icon = "dash"; detail = "Auto-check unavailable — verify manually in Upload to PACT."; }
-                  else { const okk = keyName === "gateNo" ? dstamp!.gateNo : dstamp!.storeChecked; cls = okk ? "pass" : "fail"; icon = okk ? "check" : "x"; detail = okk ? "Stamp detected on the scanned bill." : "Stamp not found on the scan — verify manually if it is actually stamped."; }
+                  else { const okk = keyName === "gateNo" ? dstamp!.gateNo : dstamp!.storeChecked; cls = okk ? "pass" : "fail"; icon = okk ? "check" : "x"; detail = okk ? "Stamp detected on the scanned bill." : dstamp!.digital ? "This file is the supplier’s own computer PDF, not a scan of the stamped paper." : "Stamp not found on the scan — verify manually if it is actually stamped."; }
                   return (
                     <div key={keyName} className={"chk " + cls}>
                       <span className="ico"><Icon n={icon} size={13} /></span>
@@ -821,11 +821,11 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
 
         <div className="mfoot" style={stampAbsent ? { flexWrap: "wrap", justifyContent: "flex-end" } : undefined}>
           <span style={stampAbsent ? { flexBasis: "100%" } : undefined} className={"status-big " + (b.voided ? "void" : v.status !== "OK" ? "err" : !stampDone ? "warn" : stampAbsent ? "err" : stampUnavailable ? "warn" : "ok")}>
-            {b.voided ? <><Icon n="lock" size={17} />{up ? "Uploaded to Pact · frozen" : "Voided · frozen"}</> : v.status !== "OK" ? <><Icon n="alert" size={17} />1 check failed — review needed</> : !stampDone ? <><Icon n="shield" size={17} />Verifying bill stamps…</> : stampAbsent ? <><Icon n="alert" size={17} />{photoBusy ? "Checking the new photo…" : photoErr || `${stampMissing} not found on the scan. Stamp the paper bill, then add its photo here`}</> : stampUnavailable ? <><Icon n="shield" size={17} />3 checks passed · stamps couldn't be auto-checked — verify the scan, then upload</> : <><Icon n="shield" size={17} />All 5 checks passed</>}
+            {b.voided ? <><Icon n="lock" size={17} />{up ? "Uploaded to Pact · frozen" : "Voided · frozen"}</> : v.status !== "OK" ? <><Icon n="alert" size={17} />1 check failed — review needed</> : !stampDone ? <><Icon n="shield" size={17} />Verifying bill stamps…</> : stampAbsent ? <><Icon n="alert" size={17} />{photoBusy ? "Checking the new photo…" : photoErr || (dstamp!.digital ? "This is the supplier’s own PDF, so it has no stamps. Add a photo or scan of the stamped paper bill here" : `${stampMissing} not found on the scan. Stamp the paper bill, then add its photo here`)}</> : stampUnavailable ? <><Icon n="shield" size={17} />3 checks passed · stamps couldn't be auto-checked — verify the scan, then upload</> : <><Icon n="shield" size={17} />All 5 checks passed</>}
           </span>
           {stampAbsent && !b.voided && v.status === "OK" && <>
-            <input ref={photoRef} type="file" accept="image/*" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; newPhoto(x); }} />
-            <button className="btn btn-ghost" style={{ padding: "10px 15px" }} disabled={photoBusy} onClick={() => photoRef.current?.click()}><Icon n="image" size={14} />{photoBusy ? "Checking…" : "Add stamped photo"}</button>
+            <input ref={photoRef} type="file" accept="image/*,application/pdf,.pdf" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; newPhoto(x); }} />
+            <button className="btn btn-ghost" style={{ padding: "10px 15px" }} disabled={photoBusy} onClick={() => photoRef.current?.click()}><Icon n="image" size={14} />{photoBusy ? "Checking…" : "Add stamped photo / PDF"}</button>
           </>}
           <button className="btn btn-void" style={{ padding: "10px 15px" }} disabled={b.voided || photoBusy} onClick={() => voidBill(b.id)}><Icon n="ban" size={14} />Void</button>
           {b.voided
@@ -845,7 +845,7 @@ type Batch = { id: number; mfg: string; qty: number | "" };
 const fmtQty = (n: number) => Number(n.toFixed(3)).toLocaleString("en-IN");
 
 // Session cache so re-opening the same bill does not re-run the (paid) vision call.
-type StampResult = { gateNo: boolean; storeChecked: boolean; verified: boolean };
+type StampResult = { gateNo: boolean; storeChecked: boolean; verified: boolean; digital?: boolean };
 // Stamp check results are kept in this browser (owner 2026-12-18: the dashboard was slow because every
 // open re-sent every bill photo to the AI check). A photo is checked once; its result is reused.
 // v2: v1 could hold a "MIS ENTRY" stamp taken for Store Checked, so only its "not found" results are carried over.
@@ -861,22 +861,25 @@ const saveStampCache = () => {
     window.localStorage.setItem(STAMP_KEY, JSON.stringify(STAMP_CACHE));
   } catch { /* full: keep in memory */ }
 };
-type StampCheck = { ok: boolean; verified: boolean; gateNo: boolean; storeChecked: boolean; reason?: string };
+// digital: the supplier's computer-made PDF, which cannot carry a stamp
+type StampCheck = { ok: boolean; verified: boolean; gateNo: boolean; storeChecked: boolean; digital?: boolean; reason?: string };
 const STAMP_INFLIGHT: Record<string, Promise<StampCheck>> = {};
 // Shared stamp verifier — dedups in-flight calls and caches successful results
 // so the inbox, the detail modal and the PACT modal never re-charge for the same scan.
 async function fetchStamp(scan: string): Promise<StampCheck> {
   const c = STAMP_CACHE[scan];
-  if (c) return { ok: true, verified: c.verified, gateNo: c.gateNo, storeChecked: c.storeChecked };
+  // A PDF with no stamp at all, checked before "digital" was known, is asked once more.
+  const old = c && c.digital === undefined && !c.gateNo && !c.storeChecked && /\.pdf([?#]|$)/i.test(scan);
+  if (c && !old) return { ok: true, verified: c.verified, gateNo: c.gateNo, storeChecked: c.storeChecked, digital: c.digital };
   if (STAMP_INFLIGHT[scan]) return STAMP_INFLIGHT[scan];
   const pr = (async (): Promise<StampCheck> => {
     try {
       const r = await fetch("/api/verify-stamp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ imageUrl: scan }) });
       const d = await r.json();
       if (d?.ok) {
-        STAMP_CACHE[scan] = { gateNo: !!d.gateNo, storeChecked: !!d.storeChecked, verified: !!d.verified };
+        STAMP_CACHE[scan] = { gateNo: !!d.gateNo, storeChecked: !!d.storeChecked, verified: !!d.verified, digital: !!d.digital };
         saveStampCache();
-        return { ok: true, verified: !!d.verified, gateNo: !!d.gateNo, storeChecked: !!d.storeChecked };
+        return { ok: true, verified: !!d.verified, gateNo: !!d.gateNo, storeChecked: !!d.storeChecked, digital: !!d.digital };
       }
       return { ok: false, verified: false, gateNo: false, storeChecked: false, reason: d?.reason };
     } catch {
@@ -2675,7 +2678,7 @@ type MailFile = { message: string; file: number; name: string; type: string; siz
 // "Fetch Email": the scanner's recent mails (api/email-inbox). Picking one hands its file to the form, as if uploaded.
 let MAIL_BOX = "";
 let MAIL_LIST: MailFile[] | null = null; // the last list, shown at once while the mailbox is checked again
-function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; onPick: (file: File) => void }) {
+function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; onPick: (file: File, mail: MailFile) => void }) {
   const [files, setFiles] = useState<MailFile[] | null>(MAIL_LIST);
   const [checking, setChecking] = useState(true);
   const [err, setErr] = useState("");
@@ -2700,7 +2703,7 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
     try {
       const r = await fetch(`/api/email-inbox?message=${m.message}&file=${m.file}&name=${encodeURIComponent(m.name)}`);
       if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || "HTTP " + r.status);
-      onPick(new File([await r.blob()], m.name, { type: m.type }));
+      onPick(new File([await r.blob()], m.name, { type: m.type }), m);
     } catch (e) { setErr("Could not fetch " + m.name + ": " + String((e as Error).message || e)); setGetting(""); }
   }
   const added = (m: MailFile) => {
@@ -2733,7 +2736,8 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
 
 // The uploaded or emailed file itself, above the fields read from it. Shown from the browser's own copy, so it is there while the bill is still being read.
 function BillPreview({ file, page }: { file: File; page: number }) {
-  const [view, setView] = useState<"closed" | "open" | "max">("closed");
+  // Beside the form there is room to show the bill at once; on a small screen it waits for a click.
+  const [view, setView] = useState<"closed" | "open" | "max">(() => (window.innerWidth >= 1100 ? "open" : "closed"));
   const max = view === "max";
   const [zoom, setZoom] = useState(false);
   const [turn, setTurn] = useState(0);
@@ -2764,7 +2768,7 @@ function BillPreview({ file, page }: { file: File; page: number }) {
   }, [file, turn, pdf]);
   const src = url && pdf ? url + "#page=" + page + "&view=FitH&navpanes=0" : url;
   const box = (
-    <div className={"bepv" + (max ? " max" : "")}>
+    <div className={"bepv" + (max ? " max" : "") + (view === "closed" ? " closed" : "")}>
       <div className="bepv-h">
         <Icon n={pdf ? "file" : "image"} size={15} /><span className="bepv-n">{file.name}</span>
         {view !== "closed" && !pdf && <button type="button" className="beadd" onClick={() => setTurn((d) => (d + 90) % 360)}><Icon n="refresh" size={13} />Turn</button>}
@@ -2802,6 +2806,18 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
   const [scanName, setScanName] = useState("");
   const [scanFile, setScanFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  // Every fetched email bill is also copied into the Google Drive folders. A problem there never holds up the form.
+  const [drive, setDrive] = useState<{ mail: MailFile; folders?: { name: string; url: string; added: boolean }[]; problem?: string } | null>(null);
+  async function saveToDrive(mail: MailFile) {
+    setDrive({ mail });
+    let done: { folders?: { name: string; url: string; added: boolean }[]; problem?: string };
+    try {
+      const d = await (await fetch("/api/email-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message: mail.message, file: mail.file, name: mail.name }) })).json();
+      if (d.reason === "not_configured") { setDrive((now) => (now?.mail === mail ? null : now)); return; } // this copy is optional: drive/bill-drive.gs files the bills by date
+      done = d.ok ? { folders: d.folders } : { problem: d.error || "Google Drive did not answer." };
+    } catch { done = { problem: "Could not reach Google Drive." }; }
+    setDrive((now) => (now?.mail === mail ? { mail, ...done } : now)); // another bill may have been opened meanwhile
+  }
   // Stamps on the uploaded photo, checked as soon as the bill is read (the result is reused by the inbox).
   const [scanStamp, setScanStamp] = useState<(StampCheck & { url: string }) | null>(null);
   const [attaching, setAttaching] = useState(false);
@@ -2826,7 +2842,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
 
   async function onScan(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    if (file) await handleScan(file);
+    if (file) { setDrive(null); await handleScan(file); }
     if (fileRef.current) fileRef.current.value = "";
   }
   async function fileToPayload(file: File): Promise<{ fileBase64: string; mimeType: string }> {
@@ -3072,7 +3088,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
 
   return (
     <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="pmodal" style={{ maxWidth: 1180 }}>
+      <div className={"pmodal" + (scanFile ? " beside" : "")} style={scanFile ? undefined : { maxWidth: 1180 }}>
         <div className="phead">
           <span className="pbadge" style={{ background: "#0284c7", boxShadow: "0 6px 16px rgba(2,132,199,.35)" }}><Icon n="upload" size={15} /></span>
           <div className="pttl">
@@ -3082,12 +3098,14 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
           <button className="mclose" onClick={onClose}><Icon n="x" size={16} /></button>
         </div>
         <div className="pbody">
+          {scanFile && <BillPreview file={scanFile} page={scanPage} />}
+          <div className="bedata">
           <div className="bemodes">
             <button className={"bemode" + (mode === "pdf" ? " active" : "")} onClick={() => setMode("pdf")}><Icon n="upload" size={14} />Upload bill (PDF / image)</button>
             <button className={"bemode" + (mode === "email" ? " active" : "")} disabled={busy} onClick={() => setMode("email")}><Icon n="mail" size={14} />Fetch Email (PDF / image)</button>
             <button className="bemode" onClick={() => setMode("add")}><Icon n="plus" size={14} />Add bill (type the items)</button>
            </div>
-          {mode === "email" && <EmailPicker scans={scans} open={scanRead && !busy ? scanName : ""} onPick={(file) => { setMode("pdf"); handleScan(file); }} />}
+          {mode === "email" && <EmailPicker scans={scans} open={scanRead && !busy ? scanName : ""} onPick={(file, mail) => { setMode("pdf"); handleScan(file); saveToDrive(mail); }} />}
           {mode === "pdf" && (
             <div className={"bedrop" + (busy ? " busy" : "") + (scanUrl && !busy ? " done" : "")} onClick={() => { if (!busy) fileRef.current?.click(); }}>
               <input ref={fileRef} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" style={{ display: "none" }} onChange={onScan} />
@@ -3121,13 +3139,19 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
             <div className={"behist" + (stamp?.verified ? "" : " review")} style={{ margin: "14px 0 0" }}><Icon n={stamp?.verified ? "checkCircle" : stamp ? "alert" : "refresh"} size={14} /><span className="behist-t">{!stamp ? "Checking the stamps on this photo…"
               : !stamp.ok ? "The stamps couldn't be checked just now. Look at the photo yourself."
               : stamp.verified ? "Both stamps found: Gate No. and Store Checked."
+              : stamp.digital ? "This is the supplier’s own computer PDF, so it has no stamps. You can add the bill now; to post it to PACT, a photo or scan of the stamped paper is needed."
               : `${noStamp} not found on this photo${stamp.gateNo ? " (Gate No. stamp found)" : stamp.storeChecked ? " (Store Checked stamp found)" : ""}. The bill can't be posted to PACT until the paper is stamped and photographed again.`}</span></div>
           )}
           {posted.length > 0 && (
             <div className="behist review" style={{ margin: "14px 0 0" }}><Icon n="alert" size={14} /><span className="behist-t">{postedSame ? "A voucher with the same products and quantities is already in PACT, under a different bill number: " : `Invoice ${invoice} from this vendor is already in PACT: `}{posted.slice(0, 4).map((p) => p.docNo + (p.date ? " (" + p.date.split("-").reverse().join("/") + ")" : "")).join(", ")}{posted.length > 4 ? ` and ${posted.length - 4} more` : ""}. Adding it again may post it twice.</span>
               {nextPage && !pageAdded && scanBody && <button className="btn btn-ghost" style={{ padding: "7px 12px" }} disabled={busy} onClick={() => readScan(scanBody, nextPage)}>Skip to page {nextPage}</button>}</div>
           )}
-          {scanFile && <BillPreview file={scanFile} page={scanPage} />}
+          {drive && (
+            <div className={"behist" + (drive.problem ? " review" : "")} style={{ margin: "14px 0 0" }}><Icon n={drive.problem ? "alert" : drive.folders ? "checkCircle" : "refresh"} size={14} /><span className="behist-t">{drive.problem ? "Not saved to Google Drive: " + drive.problem
+              : !drive.folders ? "Saving to Google Drive…"
+              : <>{drive.folders.some((f) => f.added) ? "Saved in Google Drive: " : "Already in Google Drive: "}{drive.folders.map((f, i) => <span key={f.name}>{i > 0 && " and "}<a href={f.url} target="_blank" rel="noreferrer" style={{ color: "inherit", fontWeight: 700 }}>{f.name}</a></span>)}</>}</span>
+              {drive.problem && <button type="button" className="behist-s" onClick={() => saveToDrive({ ...drive.mail })}>Try again</button>}</div>
+          )}
           <div className="beform">
             <div className="besec">Bill details</div>
             <div className="begrid">
@@ -3227,6 +3251,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
             </div>
 
             <label className="befield full"><span>Note (optional)</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Anything to flag for review" /></label>
+          </div>
           </div>
         </div>
         <div className="pfoot" style={{ flexWrap: "wrap", gap: 10 }}>
