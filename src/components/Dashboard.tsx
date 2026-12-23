@@ -2006,6 +2006,17 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
             <span className="tile-go">Open {TileSvg.arrow}</span>
           </span>
         </button>
+        <a className="tile invoices" href="/purchase-invoice">
+          <span className="tile-band" />
+          <span className="tile-body">
+            <span className="tile-ic">{TileSvg.bill}</span>
+            <span className="tile-ttl">Sukhna Purchase Invoice</span>
+            <span className="tile-sub">Library of every supplier bill that reaches the dashboard, each marked OK, Review or Pending with the reason.</span>
+            <span className="tile-meta">Updates by itself</span>
+            <span className="tile-go">Open {TileSvg.arrow}</span>
+          </span>
+        </a>
+
         <button className="tile sales" onClick={() => onOpen("sales")}>
           <span className="tile-band" />
           <TileInfoButton k="sales" />
