@@ -9,7 +9,7 @@ import { SERVICE_KEY, SUPABASE_URL, sb } from "./wip-entries";
 import { askDeepseek, deepseekKey, reviewLines } from "./autoReview";
 import { matchSupplier } from "./suppliers";
 import { productByCode } from "./pact";
-import { aliasOf, keyOf, knownVendor, matchLines, sameBillNo, type Alias, type BillLine, type HistoryRow, type LineMatch } from "./historyMatch";
+import { aliasOf, keyOf, knownVendor, matchLines, sameBillNo, tokens, type Alias, type BillLine, type HistoryRow, type LineMatch } from "./historyMatch";
 
 // Wording confirmed against PACT voucher STI-26-27/1440 (delivery order 212932). These papers carry no vendor
 // name, and print PCS / KG for what PACT buys in packets.
@@ -21,6 +21,15 @@ const ALIASES: Alias[] = [
   { vendor: QUARIA, words: "multigrain bread loaf", code: "RM0093", unit: "Pkt" },      // Whole Wheat Panini Bread (2 Pcs)
   // STI-26-27/519 (ZHPUP27-00066253): "Refined" in its name made it look like Refined Oil.
   { vendor: "Hyperpure", words: "raag gold palmolein", code: "RM0480" },              // Palm Oil (Raag Gold)
+];
+// Fresh chicken is in PACT's stock but in no purchase voucher, so past purchases cannot match it. Confirmed by the
+// rates in stock against bill PFPJIN27/3193. Only for a line with exactly these words. Two codes = the operator picks:
+// PACT has two thigh products, both at 0.32 a gram.
+const SUGUNA = "Suguna Foods Pvt Ltd";
+const NEVER_BOUGHT: (Alias & { or?: string })[] = [
+  { vendor: SUGUNA, words: "poultry meat chilled boneless breast", code: "RM0077" }, // Raw Chicken Breast
+  { vendor: SUGUNA, words: "poultry meat chilled thigh boneless", code: "RM0081", or: "RM0486" }, // Raw Chicken Thigh / Chicken Thigh Boneless
+  { vendor: SUGUNA, words: "poultry meat chilled skin", code: "RM0079" },            // Chicken Skin
 ];
 
 type Voucher = { doc_no: string; doc_date: string | null };
@@ -95,9 +104,17 @@ export async function billHistory(bill: { vendor: string; vendorGst: string; inv
     const vendorKey = knownVendor(rows, keyOf(vendor || matchSupplier(bill.vendorGst, bill.vendor).supplier?.name || bill.vendor));
     const billKey = keyOf(bill.invoice);
     const items = matchLines(rows, vendorKey, bill.items, (code) => productByCode(code)?.levels, ALIASES);
+    const twoFit = new Set<number>();
+    items.forEach((m, i) => {
+      const a = m.status === "review" ? aliasOf(bill.items[i].name, NEVER_BOUGHT.filter((x) => keyOf(x.vendor) === vendorKey)) as (typeof NEVER_BOUGHT)[number] | undefined : undefined;
+      const p = a && tokens(a.words).length === tokens(bill.items[i].name).length ? productByCode(a.code) : undefined;
+      const other = a?.or ? productByCode(a.or) : undefined;
+      if (p && other) { items[i] = { ...m, suggestions: [p, other].map(({ code, name }) => ({ code, name })) }; twoFit.add(i); }
+      else if (p) items[i] = { ...m, status: "matched", code: p.code, name: p.name };
+    });
     // What past purchases do not settle gets a second, automatic check. What that leaves open is for the operator.
     const key = deepseekKey();
-    const open = items.map((m, i) => (m.status === "review" && bill.items[i].name ? i : -1)).filter((i) => i >= 0);
+    const open = items.map((m, i) => (m.status === "review" && bill.items[i].name && !twoFit.has(i) ? i : -1)).filter((i) => i >= 0);
     if (key && open.length) {
       const picks = await reviewLines(askDeepseek(key), rows, vendorKey, open.map((i) => bill.items[i]));
       picks.forEach((code, k) => {

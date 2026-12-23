@@ -6,6 +6,7 @@ import { ImapFlow, type MessageStructureObject } from "imapflow";
 
 const SENDER = (process.env.SCANNER_EMAIL || "allsure159").toLowerCase();
 const clean = (v?: string) => (v || "").replace(/\s/g, ""); // Google shows the password in groups of four
+export const mailbox = () => clean(process.env.GMAIL_USER);
 export const mailReady = () => !!clean(process.env.GMAIL_USER) && !!clean(process.env.GMAIL_APP_PASSWORD);
 
 export type MailFile = { message: string; file: number; name: string; type: string; size: number; date: number };
@@ -98,11 +99,12 @@ export function listScannerFiles(): Promise<MailFile[]> {
   });
 }
 
-export function getScannerFile(message: string, file: number): Promise<{ type: string; bytes: Buffer } | null> {
+// Mail numbers repeat from one mailbox to the next, so the name must fit too: an old list never opens a different bill.
+export function getScannerFile(message: string, file: number, name: string | null): Promise<{ type: string; bytes: Buffer } | null> {
   return withInbox(async (c) => {
     const m = await c.fetchOne(message, QUERY, { uid: true });
     const a = m && fromScanner(m) ? attachments(m.bodyStructure)[file] : undefined;
-    if (!a) return null;
+    if (!a || (name && a.name !== name)) return null;
     // In the default 64 KB pieces a 2 MB scan took over 20 seconds.
     const { content } = await c.download(message, a.part, { uid: true, chunkSize: 4 * 1024 * 1024 });
     const parts: Buffer[] = [];

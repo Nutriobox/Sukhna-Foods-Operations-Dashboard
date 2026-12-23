@@ -1,12 +1,12 @@
 import { json } from "@/lib/wip-entries";
-import { getScannerFile, listScannerFiles, mailReady } from "@/lib/scannerMail";
+import { getScannerFile, listScannerFiles, mailbox, mailReady } from "@/lib/scannerMail";
 
 /**
  * The scanner's recent emails, for "Fetch Email" in the Add a bill form. Read straight from Gmail when GMAIL_USER and
  * GMAIL_APP_PASSWORD are set, else through the web app part of gmail/bill-mailer.gs (GMAIL_SCRIPT_URL). Either way only
  * mails from the scanner are returned, and nothing in the mailbox is changed.
- *   GET                      -> { ok, files: [{ message, file, name, type, size, date }] }, newest first
- *   GET ?message=..&file=..  -> the attachment itself
+ *   GET                      -> { ok, mailbox, files: [{ message, file, name, type, size, date }] }, newest first
+ *   GET ?message=..&file=..&name=..  -> the attachment itself
  */
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -31,13 +31,13 @@ export async function GET(req: Request) {
   const q = new URL(req.url).searchParams;
   const message = q.get("message");
   try {
-    if (!message) return json(direct ? { ok: true, files: await listScannerFiles() } : await ask({ action: "list" }));
+    if (!message) return json(direct ? { ok: true, mailbox: mailbox(), files: await listScannerFiles() } : await ask({ action: "list" }));
     const file = Number(q.get("file"));
     if (!/^[A-Za-z0-9]{1,40}$/.test(message) || (direct && !/^\d+$/.test(message)) || !Number.isInteger(file) || file < 0) return json({ ok: false, error: "bad request" }, 400);
     let type: string, bytes: Buffer;
     if (direct) {
-      const f = await getScannerFile(message, file);
-      if (!f) return json({ ok: false, error: "This attachment is no longer in the mailbox." }, 404);
+      const f = await getScannerFile(message, file, q.get("name"));
+      if (!f) return json({ ok: false, error: "This file is not in the mailbox that is connected now. Press Check again for the current list." }, 404);
       ({ type, bytes } = f);
     } else {
       const d = await ask({ action: "get", message, file });

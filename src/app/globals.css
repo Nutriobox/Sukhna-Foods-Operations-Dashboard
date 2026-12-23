@@ -903,3 +903,16 @@
 .behist-q select{border:1px solid var(--border);border-radius:8px;background:#fff;padding:4px 6px;font:inherit;font-size:12.5px;color:var(--ink-2)}
 .behist-q input{width:80px;border:1px solid var(--border);border-radius:8px;background:#fff;padding:4px 8px;font:inherit;font-size:12.5px;text-align:right}
 .behist-q.ask{color:#93370d;font-weight:600}
+
+.mailbox-t{font-size:12.5px;color:var(--muted);margin:0 0 8px}
+.bepv{border:1px solid var(--border);border-radius:12px;background:#fff;padding:10px 14px;margin:14px 0}
+.bepv-h{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px}
+.bepv-h svg{flex:none}
+.bepv-h .beadd{margin:0}
+.bepv-n{flex:1;min-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12.5px}
+.bepv-f{display:block;width:100%;height:56vh;min-height:320px;margin-top:10px;border:1px solid var(--border);border-radius:10px;background:#f2f4f7;overflow:auto}
+.bepv-f img{display:block;width:100%;height:100%;object-fit:contain;cursor:zoom-in}
+.bepv-f.zoom img{height:auto;cursor:zoom-out}
+.bepv-x{padding:6px 9px}
+.bepv.max{position:fixed;inset:0;z-index:1000;margin:0;border:0;border-radius:0;display:flex;flex-direction:column}
+.bepv.max .bepv-f{flex:1;height:auto;min-height:0}
