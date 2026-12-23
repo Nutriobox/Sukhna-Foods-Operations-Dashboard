@@ -364,6 +364,68 @@ def make_open_form(FD, orig, wait_s=240):
     return open_sp
 
 
+def pact_health_text(started, now, pact_mb, used_pct, total_mb):
+    """Pure, tested. The log line about PACT's own state: how long it has been open and the box's memory."""
+    hours = (now - started) / 3600.0
+    age = "%.1f days" % (hours / 24) if hours >= 48 else "%.1f h" % hours
+    return "PACT open since %s UTC (%s), uses %d MB; box memory %d%% of %d MB used" % (
+        time.strftime("%d %b %H:%M", time.gmtime(started)), age, pact_mb, used_pct, total_mb)
+
+
+def pact_health(title="PACT RevenU"):
+    """Read only, a few milliseconds (Windows calls, no UIA): since when PACT is open and how full the memory is.
+    23 Dec: dev-2 (4 GB) was 97% full with PACT at 2.4 GB and PACT stopped answering the robot. None if unknown."""
+    import ctypes
+    from ctypes import wintypes as W
+    u, k = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    pids = []
+
+    @ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+    def each(h, _):
+        buf = ctypes.create_unicode_buffer(200)
+        u.GetWindowTextW(W.HWND(h), buf, 200)
+        if buf.value.startswith(title) and u.IsWindowVisible(W.HWND(h)):
+            pid = W.DWORD()
+            u.GetWindowThreadProcessId(W.HWND(h), ctypes.byref(pid))
+            pids.append(pid.value)
+        return True
+    u.EnumWindows(each, 0)
+
+    class MEM(ctypes.Structure):
+        _fields_ = [("size", W.DWORD), ("load", W.DWORD)] + [(n, ctypes.c_uint64) for n in
+                    ("total", "avail", "tpage", "apage", "tvirt", "avirt", "ext")]
+
+    class PMC(ctypes.Structure):
+        _fields_ = [("cb", W.DWORD), ("faults", W.DWORD)] + [(n, ctypes.c_size_t) for n in
+                    ("peak", "ws", "a", "b", "c", "d", "pagefile", "peakpage")]
+    mem = MEM(); mem.size = ctypes.sizeof(MEM)
+    if not pids or not k.GlobalMemoryStatusEx(ctypes.byref(mem)):
+        return None
+    k.OpenProcess.restype = W.HANDLE
+    h = k.OpenProcess(0x1000, False, pids[0])   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    h = W.HANDLE(h)
+    try:
+        t = [W.FILETIME() for _ in range(4)]
+        pmc = PMC(); pmc.cb = ctypes.sizeof(PMC)
+        if not k.GetProcessTimes(h, *[ctypes.byref(x) for x in t]) or \
+                not k.K32GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
+            return None
+        started = ((t[0].dwHighDateTime << 32) + t[0].dwLowDateTime) / 1e7 - 11644473600
+        return pact_health_text(started, time.time(), pmc.ws // 2**20, mem.load, mem.total // 2**20)
+    finally:
+        k.CloseHandle(h)
+
+
+def log_health(log):
+    try:
+        got = pact_health()
+        log(got or "PACT's start time and memory not read")
+    except Exception as e:
+        log("PACT's start time and memory not read (%s)" % e)
+
+
 def row_highlighted(rgb):
     """Pure, tested. Mean colour of an empty strip of a Search row -> True when PACT shows the row selected
     (its yellow band), False when the strip is still white."""
@@ -4040,6 +4102,7 @@ def run_pact(row, out_dir, log, line=False):
         mine = True
         FD.close_fg_tabs(w)
         D.shot(os.path.join(out_dir, "0-start.jpg"), w.rectangle())
+        log_health(log)
         tick("PACT ready")
         CONSUMED[:] = []
         if key == SSP_FORM and line and row.get("fill") and not STAFF_22DEC:   # 22 Dec 11:00 idea, dropped at 17:48

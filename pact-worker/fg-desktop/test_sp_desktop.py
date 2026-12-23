@@ -1931,6 +1931,12 @@ class ConsumeFirst(unittest.TestCase):
 
 
 class SpeedHelpersTest(unittest.TestCase):
+    def test_pact_health_text(self):
+        day = 86400
+        self.assertEqual(S.pact_health_text(0, 4 * day, 2444, 97, 3994),
+                         "PACT open since 01 Jan 00:00 UTC (4.0 days), uses 2444 MB; box memory 97% of 3994 MB used")
+        self.assertIn("(0.5 h)", S.pact_health_text(0, 1800, 400, 60, 3994))
+
     def test_form_open_waits_while_pact_is_busy_and_uses_the_open_tab(self):
         class Busy(Exception):
             pass
