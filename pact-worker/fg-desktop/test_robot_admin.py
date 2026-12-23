@@ -131,5 +131,20 @@ class NetcheckTarget(unittest.TestCase):
         self.assertIsNone(f(None))
 
 
+class StopStartCommands(unittest.TestCase):
+    def test_pause_resume_accepted(self):
+        # 23 Dec: pause was sent but new_command dropped it (not in COMMANDS), so Stop did nothing
+        self.assertEqual(RA.new_command({"id": "a1", "cmd": "pause"}, ""), ("a1", "pause"))
+        self.assertEqual(RA.new_command({"id": "a2", "cmd": "resume"}, "a1"), ("a2", "resume"))
+        self.assertIsNone(RA.new_command({"id": "a2", "cmd": "resume"}, "a2"))
+        self.assertIsNone(RA.new_command({"id": "a3", "cmd": "delete"}, ""))
+
+    def test_every_watcher_command_is_accepted(self):
+        import re
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fg_watch.py"), encoding="utf-8").read()
+        handled = set(re.findall(r'cmd == "([a-z]+)"', src)) | {"explore", "dry"}
+        self.assertEqual(handled - set(RA.COMMANDS), set())
+
+
 if __name__ == "__main__":
     unittest.main()
