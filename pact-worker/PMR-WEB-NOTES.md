@@ -117,3 +117,25 @@ asks "Voucher Prefix" > Location). Found by posting real vouchers that day (SDE-
 - A line PACT cannot take is left out: the robot starts a clean voucher, imports the sheet again without it, posts the rest
   and gives the reason back. Speed: 2 lines about 20 s, 3 lines with one refused about 50 s.
 The page (public/closing-stock) builds the sheet with its own Excel code and marks each line with the PACT voucher number.
+
+## PMR page without the Costing app, and where a PMR's time goes (23-12-2026)
+Owner: "it take so much time to post jobs also why it need costing dashbord ... sync report via chrome - i dont want to
+dependent on costing app". Until then the page took its product list from the Costing dashboard's copy
+(/api/costing/bom: AWS robot + the Costing e-mail sign-in) and the Production tab took stores from /api/costing/pf.
+- `sukhnaBom()` reads BI > List of Reports > "Stage Wise BOM With Wastage Summary" (filter page, OK, about 16 s for
+  18,379 lines / 1,266 BOMs) and builds the same columns with the same sums as scripts/sync-costing-bom.js. Checked that
+  day against the Costing copy: all 18,380 rows identical. A short answer (under 2,000 lines or 200 BOMs) is refused.
+- The page keeps the list in the browser (IndexedDB `sukhna_pmr` > `kv` > `bom_v1`), reads it again by itself when there
+  is none or it is older than 20 h, and "Sync from PACT" reads it on demand. No server copy: every Chrome keeps its own.
+- Stores on the Production tab are learnt from the Job Batch Allocation rows (P.learnWh, localStorage
+  `sukhna_pmr_wh_v1`). /api/job-allocation (the tab's own saved reports) still sits behind the tools e-mail sign-in.
+- List of Reports: with the same search still on the list, the row was found before PACT had redrawn and the
+  double-click opened the report one row down ("Stage Wise BOM With Wastage"). openReport now waits for PACT's answer,
+  takes the row again, and checks the title of the tab that opened (a wrong one is closed, up to 3 tries).
+Where the time of one PMR goes (dry runs on the owner's PC, 24 lines, 62.8 s before Post until that day):
+  PACT's own Link: 7 s to open Link Info + 15 s to load the lines; the batch quantity: 0.5 s a line, of which 0.38 s is
+  PACT working the line out inside the Tab key (measured key by key: not a wait of ours); stray-line clean-up 3.5 s.
+  Taken out: 80 ms polling (now 40), New on an already blank form, the 1.5 s job-list wait, fixed pauses in the
+  clean-up, three extra passes over the grid. Now 46-47 s (24 lines), 32 s (13 lines); a job is about 28 s.
+Tried and not used: Clone of a posted PMR (keeps the lines, loses "Ref No", the job link); "Remaining Qty" in Link Info
+(does not scale the lines); typing all quantities without waiting (no gain: the time is inside PACT's Tab handler).

@@ -2,7 +2,7 @@
  * with its batch-wise RM job allocation, and an Excel in the owner's own format ("RM Job Allocation"):
  *   Production Schedule | Consolidated RM | one sheet per product (Issue Qty / Used Qty for every batch, TOTAL, OUTPUT).
  * Jobs: /api/wip-jobs (PACT jobs by production date) + jobs this page made. Quantities: Stage Wise BOM x batch size;
- * Issue = Raw Qty (with wastage), Used = Usage Qty. Warehouse: the one PACT uses in the Process Flow report.
+ * Issue = Raw Qty (with wastage), Used = Usage Qty. Warehouse: as on PACT's Job Batch Allocation rows (P.learnWh).
  * Also per date: total material required and the dairy order (Dahi, Milk, Paneer Soft) from PACT's Club RM Report. */
 (function () {
   var P = window.PmrProduction = { days: null, wh: {}, open: '', openP: {}, loading: false, err: '' };
@@ -336,21 +336,30 @@
     });
     return Object.keys(days).map(function (k) { return days[k]; }).filter(function (d) { return d.jobs.some(function (j) { return !P.isTest(j.name); }); }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
   };
-  P.warehouses = function (rows) {
-    var h = (rows || [])[0] || [], c = h.indexOf('Product Code'), w = h.indexOf('Warehouse'), rq = h.indexOf('Request No'), n = {}, out = {};
-    if (c < 0 || w < 0) return out;
-    rows.slice(1).forEach(function (r) { if (!r[c] || !r[w] || !r[rq]) return; var o = n[r[c]] = n[r[c]] || {}; o[r[w]] = (o[r[w]] || 0) + 1; });
-    Object.keys(n).forEach(function (k) { out[k] = Object.keys(n[k]).sort(function (a, b) { return n[k][b] - n[k][a]; })[0]; });
-    return out;
+  // Which store a material is issued from. Until 23-12-2026 this came from the Costing dashboard's process-flow
+  // report (/api/costing/pf), so an expired Costing sign-in stopped this whole tab (owner: "i dont want to dependent
+  // on costing app"). The Job Batch Allocation rows this tab already syncs through PACT in Chrome carry the store of
+  // every line: learn it from them and keep it in this browser for the days that are not synced yet.
+  var WH_KEY = 'sukhna_pmr_wh_v1';
+  P.whN = {};
+  P.learnWh = function (rows) {
+    var h = (rows || [])[0] || [], c = h.indexOf('Product Code'), w = h.indexOf('Warehouse');
+    if (c < 0 || w < 0 || rows.length < 2) return;
+    rows.slice(1).forEach(function (r) { if (!r[c] || !r[w]) return; var o = P.whN[r[c]] = P.whN[r[c]] || {}; o[r[w]] = (o[r[w]] || 0) + 1; });
+    Object.keys(P.whN).forEach(function (k) { var n = P.whN[k]; P.wh[k] = Object.keys(n).sort(function (a, b) { return n[b] - n[a]; })[0]; });
+    try { localStorage.setItem(WH_KEY, JSON.stringify(P.wh)); } catch (e) { /* storage off: learnt again next time */ }
   };
+  try { var wh0 = JSON.parse(localStorage.getItem(WH_KEY) || '{}'); if (wh0 && typeof wh0 === 'object') P.wh = wh0; } catch (e) { /* none kept */ }
   P.load = async function () {
     if (P.loading) return; P.loading = true; P.err = ''; P.render();
     try {
       if (!state.boms.length) await loadBoms();
-      if (!state.boms.length) { var e0 = new Error('BOM list not loaded'); e0.signIn = /sign/i.test($('planErr').textContent); throw e0; }
-      var r = await Promise.all([getJson('/api/job-allocation'), getJson('/api/wip-jobs').catch(function () { return {}; }), getJson('/api/pmr-status').catch(function () { return {}; }), getJson('/api/costing/pf').catch(function (e) { if (e.signIn) throw e; return {}; })]);
-      P.wh = P.warehouses(r[3].data);
+      if (!state.boms.length) throw new Error('The BOM list is not read yet. Open the Plan tab and press Sync from PACT.');
+      var r = await Promise.all([getJson('/api/job-allocation'), getJson('/api/wip-jobs').catch(function () { return {}; }), getJson('/api/pmr-status').catch(function () { return {}; })]);
       P.setDays(r[0], r[1].source === 'pact' ? r[1] : {}, r[2]);
+      // stores for the days not synced yet: the two latest synced days tell where each material is issued from
+      var seen = P.days.filter(function (d) { return d.synced; }).slice(0, 2);
+      await Promise.all(seen.map(function (d) { return getJson('/api/job-allocation?date=' + d.date).then(function (j) { P.learnWh(j.data); }).catch(function () { /* the day itself says so when opened */ }); }));
     } catch (e) { P.err = e.signIn ? 'SIGNIN' : String(e.message || e); }
     P.loading = false; P.render();
   };
@@ -368,6 +377,7 @@
     var d = dayOf(date), M;
     if (d.synced) {
       var j = await getJson('/api/job-allocation?date=' + date);
+      P.learnWh(j.data);
       M = P.allocModel(d, j.data || [], state.boms); M.synced = new Date(j.synced_at).toLocaleString();
       if (j.club_synced_at) M.clubSynced = new Date(j.club_synced_at).toLocaleString();
       M.tot = P.totals(M, j.data, j.club, state.boms);
@@ -380,7 +390,7 @@
   P.sync = async function (dates, quiet) {
     P.syncErr = '';
     var say = function (t) { P.syncErr = t; if (!quiet) alert(t); };
-    if (state.running) { say('PACT is busy in this Chrome (posting or reading). Wait until it has finished.'); return false; }
+    if (state.running || state.syncing) { say('PACT is busy in this Chrome (posting or reading). Wait until it has finished.'); return false; }
     var w = null, onMsg = null, ok = false, ttl = quiet ? 'Hourly auto-sync: reading PACT production reports' : 'Reading PACT production reports';
     try { w = window.SukhnaPactPanel.begin(ttl); } catch (e) { /* below */ }
     if (!w && !quiet) { try { w = window.SukhnaPactLabels.openWindow(ttl); } catch (e) { /* below */ } }
@@ -459,7 +469,7 @@
   };
   var dayOf2 = function (d) { return P.days ? dayOf(d) : null; };
   P.autoTick = async function () {
-    if (autoBusy || !P.autoOn() || !armed || !state.operator || state.running || P.loading || document.hidden || Date.now() < autoHold || Date.now() - lastAct < 20000) return;
+    if (autoBusy || !P.autoOn() || !armed || !state.operator || state.running || state.syncing || P.loading || document.hidden || Date.now() < autoHold || Date.now() - lastAct < 20000) return;
     autoBusy = true;
     try {
       if (!P.days) { await P.load(); if (P.err) throw new Error(P.err === 'SIGNIN' ? 'sign-in needed (e-mail code)' : P.err); }
@@ -467,7 +477,7 @@
       (ja.dates || []).forEach(function (x) { at[x.date] = +new Date(x.synced_at); });
       P.autoAt = at;
       var due = P.autoDates().filter(function (d) { return now - Math.max(at[d] || 0, P.autoTried[d] || 0) >= HOUR; });
-      if (!due.length || state.running) return;
+      if (!due.length || state.running || state.syncing) return;
       due.forEach(function (d) { P.autoTried[d] = now; });
       var ok = await P.sync(due, true);
       if (!ok) throw new Error(String(P.syncErr || 'stopped').replace(/^Sync stopped: /, ''));
@@ -529,7 +539,7 @@
     var el = $('prodList'); if (!el) return;
     P.autoInfo();
     $('prodInfo').textContent = P.loading ? 'Loading…' : (P.days ? P.days.filter(function (d) { return d.synced; }).length + ' of ' + P.days.length + ' dates synced from PACT\u2019s Job Batch Allocation report' : '');
-    if (P.err) { el.innerHTML = '<p class="err">' + (P.err === 'SIGNIN' ? 'This needs your e-mail code sign-in (lasts 12 hours). <a style="font-weight:700;text-decoration:underline" href="/tools-login?next=' + encodeURIComponent('/pmr/index.html') + '">Sign in</a>' : esc(P.err)) + '</p>'; return; }
+    if (P.err) { el.innerHTML = '<p class="err">' + (P.err === 'SIGNIN' ? 'The saved production reports need your e-mail code sign-in (lasts 12 hours). <a style="font-weight:700;text-decoration:underline" href="/tools-login?next=' + encodeURIComponent('/pmr/index.html') + '">Sign in</a>' : esc(P.err)) + '</p>'; return; }
     if (!P.days) { el.innerHTML = '<p class="empty">Loading…</p>'; return; }
     var lim = P.limit || 30;
     el.innerHTML = P.days.slice(0, lim).map(function (d) {

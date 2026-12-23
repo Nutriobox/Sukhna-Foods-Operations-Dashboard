@@ -70,7 +70,9 @@
   // Secondary Packing: posting is switched off on purpose for now, so "paused" is a calm orange label, not an alarm.
   function paused(d){ var st = (d && d.ok && d.status) || {}; return (mod() === 'sp' && !!d && d.online && !!st.pact_open && !st.armed) || stopped(d); }
   // FG (owner 2026-12-23 "Stop robot, safe pause, with Start"): stopped from this page; Start takes challans again
-  function stopped(d){ return mod() === 'fg' && !!d && !!d.ok && !!(d.status || {}).paused; }
+  // Secondary Packing too (owner 2026-12-23, same buttons on its robot bar)
+  function canStop(){ return mod() === 'fg' || mod() === 'sp'; }
+  function stopped(d){ return canStop() && !!d && !!d.ok && !!(d.status || {}).paused; }
   function slim(d){
     var why = trouble(d), off = paused(d);
     return '<button type="button" id="fgRobotToggle" class="' + (why ? 'stop' : off ? 'off' : '') + '" aria-expanded="false" onclick="fgRobotHide(false)" title="Show the robot: status, restart, update">'
@@ -134,7 +136,7 @@
     }
     if (side && mod() !== 'wip') parts.push('<i class="br"></i>');
     parts.push('<span class="btns">'
-      + (mod() === 'fg' ? (stopped(d)
+      + (canStop() ? (stopped(d)
           ? '<button type="button" class="main"' + dis + ' onclick="fgRobotCmd(\'resume\')" title="The robot takes challans and reprints again">Start robot</button>'
           : '<button type="button"' + dis + ' onclick="fgRobotCmd(\'pause\')" title="Safe pause: the robot finishes the challan it is posting now, then takes no new challan or reprint until Start. Nothing is lost.">Stop robot</button>')
         + '<button type="button"' + dis + ' onclick="fgRobotClear()" title="Challans still waiting for the robot are not sent to PACT. They stay on the page as Cleared with a Retry button; nothing is deleted.">Clear pending queue</button>' : '')
@@ -176,8 +178,8 @@
       update: 'Update the ' + NAMES[mod()] + ' from GitHub?\n\nThe robot downloads the latest code, runs its tests, installs it and restarts. If any check fails it keeps the old code. It never updates in the middle of a challan.',
       explore: 'Let the robot read this module\'s PACT screen?\n\nIt opens the screen, records every field and button with screenshots, and closes it WITHOUT saving. Nothing is typed or posted. Takes a few minutes; do not use PACT on that box meanwhile.',
       rollback: 'Roll the ' + NAMES[mod()] + ' back to the code it had before the last Update, and restart it?',
-      pause: 'Stop the FG robot?\n\nSafe pause: if it is posting a challan now, it finishes that one first. Then it takes no new challan or reprint until you press Start robot.\nChallans submitted meanwhile wait as Pending; nothing is lost or deleted.',
-      resume: 'Start the FG robot again?\n\nIt takes the waiting challans and reprints again, oldest first.',
+      pause: 'Stop the ' + NAMES[mod()] + '?\n\nSafe pause: if it is posting a challan now, it finishes that one first. Then it takes no new challan or reprint until you press Start robot.\nChallans submitted meanwhile wait as Pending; nothing is lost or deleted.',
+      resume: 'Start the ' + NAMES[mod()] + ' again?\n\nIt takes the waiting challans and reprints again, oldest first.',
       calibrate: 'Calibrate the sticker printer at the screen for the ' + (size === 'small' ? 'small 50 x 50 mm' : 'big 100 x 100 mm') + ' stickers? Put that sticker roll in the printer first. The printer feeds a few blank stickers to find the gap; nothing is printed and PACT is not touched.'
     }[cmd];
     var ref = '', DRY = { wip: 'DASH-WIP-', sp: 'DASH-SP-' };
@@ -203,24 +205,25 @@
   // Owner 2026-12-23 "Clear pending queue (with confirmation, no hard delete)": shows the waiting challans, asks once,
   // then only those (if still waiting) become "Cleared" with a Retry button. A challan being posted is not touched.
   window.fgRobotClear = function(){
-    if (busy || mod() !== 'fg') return;
+    if (busy || !canStop()) return;
+    var M = mod();   // the page it was pressed on: its own queue only, also if the person changes page meanwhile
     busy = true; msg = 'Reading the waiting challans…'; paint();
     var post = function(body){
       return fetch('/api/fg-robot', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
         .then(function(r){ return r.json(); }).catch(function(){ return null; });
     };
-    post({ cmd: 'clear_queue', module: 'fg' }).then(function(d){
+    post({ cmd: 'clear_queue', module: M }).then(function(d){
       if (!(d && d.ok && d.rows)){ busy = false; msg = '<span class="bad">Could not read the queue; nothing changed. Try again.</span>'; paint(); return; }
       if (!d.rows.length){ busy = false; msg = '<span class="good">No challan is waiting for the robot: nothing to clear.</span>'; paint(); return; }
       var list = d.rows.slice(0, 15).map(function(r){
         return '  ' + r.ref + '  ' + String(r.job_name || '').slice(0, 48) + (r.batch ? '  batch ' + r.batch : '') + (r.qty != null ? '  qty ' + r.qty : '');
       }).join('\n') + (d.rows.length > 15 ? '\n  … and ' + (d.rows.length - 15) + ' more' : '');
-      var ok = window.confirm('Clear ' + d.rows.length + ' challan' + (d.rows.length > 1 ? 's' : '') + ' waiting for the FG robot?\n\n' + list
+      var ok = window.confirm('Clear ' + d.rows.length + ' challan' + (d.rows.length > 1 ? 's' : '') + ' waiting for the ' + NAMES[M] + '?\n\n' + list
         + '\n\nThey will NOT be sent to PACT. Nothing is deleted: each stays on the page as "Cleared" with a Retry button, so it can be sent later.'
         + '\nA challan the robot is posting right now is not touched.');
       if (!ok){ busy = false; msg = ''; paint(); return; }
       msg = 'Clearing…'; paint();
-      post({ cmd: 'clear_queue', module: 'fg', refs: d.rows.map(function(r){ return r.ref; }) }).then(function(x){
+      post({ cmd: 'clear_queue', module: M, refs: d.rows.map(function(r){ return r.ref; }) }).then(function(x){
         busy = false;
         msg = x && x.ok ? '<span class="good">' + x.cleared + ' challan' + (x.cleared === 1 ? '' : 's') + ' cleared (Retry on each sends it again).</span>'
             + (x.skipped && x.skipped.length ? ' <span class="mut">Not cleared (the robot had already taken them): ' + esc(x.skipped.join(', ')) + '</span>' : '')

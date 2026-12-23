@@ -8,8 +8,8 @@
 <script src="/js/password-gate.js"></script>
 <style>
   /* Web version of the Sukhna PMR phone app: plan a production day (Jobs + batch PMRs) and track what the
-     PACT robot posted. Same API as the app: /api/costing/bom (live BOM feed), /api/pmr-inbox (submit),
-     /api/pmr-status (submitted list). Keep the plan logic in sync with pact-pmr-mobile/app/src. */
+     PACT robot posted. The BOM list is read from PACT in this Chrome and kept in this browser (owner 2026-12-23:
+     no dependence on the Costing app); /api/pmr-inbox (submit), /api/pmr-status (submitted list). Keep the plan logic in sync with pact-pmr-mobile/app/src. */
   :root{--brand:#0b7a3b;--brand-d:#075c2c;--accent:#f08a24;--orange:#e75424;--bg:#f5f6f5;--card:#fff;--ink:#161a17;--mut:#6b746d;--line:#e2e6e3;--danger:#c0392b;--ok:#0b7a3b}
   *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;font-size:14px;line-height:1.45}
   .wrap{max-width:1200px;margin:0 auto;padding:16px}
@@ -386,59 +386,85 @@ function showTab(t) {
 function setDate(iso) { state.date = iso; $('date').value = iso; }
 function shiftDate(n) { setDate(addDays(state.date, n)); }
 
-async function fetchBomFeed() {
-  const res = await fetch('/api/costing/bom?t=' + Date.now(), { cache: 'no-store' });
-  if (res.status === 401) { const e = new Error('Sign in needed'); e.signIn = true; throw e; }
-  if (!res.ok) throw new Error('BOM feed ' + res.status);
-  const j = await res.json();
-  if (!j || !Array.isArray(j.data)) throw new Error('BOM feed returned no data');
-  return j;
+// ---------- BOM list: read from PACT in this Chrome, kept in this browser ----------
+// Owner 2026-12-23: "all report sync you can route through chrome ... i dont want to dependent on costing app".
+// Until then this list came from the Costing dashboard's copy (/api/costing/bom: AWS robot + the Costing e-mail sign-in),
+// so an expired Costing sign-in stopped planning. Now the page reads PACT's "Stage Wise BOM With Wastage Summary"
+// itself (window.sukhnaBom in /extension/pact-pmr.js, about half a minute) and keeps the list in this browser.
+const BOM_DB = 'sukhna_pmr', BOM_KEY = 'bom_v1', BOM_MAX_AGE = 20 * 3600 * 1000;   // read again when older than ~a day
+function bomStore(mode, fn) {
+  return new Promise((res, rej) => {
+    let rq; try { rq = indexedDB.open(BOM_DB, 1); } catch (e) { rej(e); return; }
+    rq.onupgradeneeded = () => { rq.result.createObjectStore('kv'); };
+    rq.onerror = () => rej(rq.error || new Error('browser storage refused'));
+    rq.onsuccess = () => {
+      const db = rq.result; let out, tx;
+      try { tx = db.transaction('kv', mode); const r = fn(tx.objectStore('kv')); r.onsuccess = () => { out = r.result; }; }
+      catch (e) { db.close(); rej(e); return; }
+      tx.oncomplete = () => { db.close(); res(out); };
+      tx.onerror = tx.onabort = () => { db.close(); rej(tx.error || new Error('browser storage refused')); };
+    };
+  });
 }
+const bomRead = () => bomStore('readonly', (st) => st.get(BOM_KEY)).catch(() => null);
+const bomSave = (j) => bomStore('readwrite', (st) => st.put(j, BOM_KEY));
+function bomStale() { const t = Date.parse(state.syncedAt || ''); return !t || Date.now() - t > BOM_MAX_AGE; }
+function syncText() { return state.syncedAt ? 'BOMs read from PACT ' + new Date(state.syncedAt).toLocaleString() + ' · read again once a day when this page opens' : 'BOM list not read yet'; }
 function applyFeed(j) {
   state.boms = transformBomIdeal(j.data);
   state.byCode = Object.fromEntries(state.boms.map((b) => [b.bomCode, b]));
   state.syncedAt = j.synced_at || null;
   $('bomCount').textContent = state.boms.length + ' BOMs';
-  if (!state.syncing) $('syncTxt').textContent = state.syncedAt ? 'BOMs synced from PACT ' + new Date(state.syncedAt).toLocaleString() + ' · auto-sync daily 4:00 AM' : 'BOM list not synced yet';
+  if (!state.syncing) $('syncTxt').textContent = syncText();
 }
-// "Sync from PACT": queue a fresh Stage-wise BOM pull on the PACT worker (same as the Costing dashboard), then wait up
-// to ~5 min for the new snapshot and reload. The list also refreshes itself daily at 4:00 AM IST (scheduled sync).
-async function syncFromPact() {
+// "Sync from PACT": PACT opens in this page (hidden behind the timer card), the robot runs the BOM report and hands
+// the list over. `auto` = started by the page itself (no list yet, or the list is a day old): no pop-up message.
+async function syncFromPact(auto) {
   if (state.syncing) return;
-  const before = state.syncedAt, t0 = Date.now();
-  state.syncing = true; $('syncBtn').disabled = true; $('planErr').textContent = ''; $('syncTxt').textContent = 'Asking PACT for the latest BOMs…';
+  if (state.running) { if (!auto) alert('PACT is posting a submission in this Chrome. Sync the BOM list when it has finished.'); return; }
+  let w = null; try { w = window.SukhnaPactPanel.begin('Reading the BOM list from PACT'); } catch (e) { /* below */ }
+  if (!w) { $('planErr').textContent = 'PACT could not be opened in this Chrome. Reload the page and press Sync from PACT.'; return; }
+  state.syncing = true; $('syncBtn').disabled = true; $('planErr').textContent = ''; $('syncTxt').textContent = 'Reading the BOM list from PACT… (about half a minute)';
+  const step = (t) => { try { w.__panelStep(t); } catch (e) { /* closed */ } };
+  let ok = false, onMsg = null;
   try {
-    const r = await fetch('/api/sync-costing?report=bom', { method: 'POST' });
-    const q = await r.json().catch(() => ({}));
-    if (!r.ok || !q.ok) throw new Error(q.error || ('sync could not be queued (HTTP ' + r.status + ')'));
-    while (Date.now() - t0 < 5 * 60 * 1000) {
-      await new Promise((res) => setTimeout(res, 10000));
-      $('syncTxt').textContent = 'Syncing from PACT… ' + Math.round((Date.now() - t0) / 1000) + ' s (usually 1–3 min)';
-      const j = await fetchBomFeed().catch((e) => { if (e.signIn) throw e; return null; });
-      if (j && j.synced_at && j.synced_at !== before) { state.syncing = false; applyFeed(j); renderPlan(); alert('BOMs updated: ' + state.boms.length + ' BOMs from PACT.'); return; }
-      const la = j && j.last_attempt;
-      if (la && la.synced_at && la.synced_at > (before || '')) throw new Error('PACT sync failed: ' + (la.error || la.status || 'no data'));
+    step('Opening PACT in this Chrome…');
+    await window.SukhnaPactLabels.login(w, step);
+    if (typeof w.sukhnaBom !== 'function') {
+      const code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text();
+      w.sukhnaPmrJob = undefined;   // an older robot left in a kept PACT would stop this one loading
+      const sc = w.document.createElement('script'); sc.textContent = code; w.document.head.appendChild(sc);
     }
-    throw new Error('PACT sync is taking longer than 5 minutes; the list updates on its own, reload the page later.');
-  } catch (e) { if (e.signIn) askSignIn(); else $('planErr').textContent = String(e.message || e); }
-  finally {
-    state.syncing = false; $('syncBtn').disabled = false;
-    $('syncTxt').textContent = state.syncedAt ? 'BOMs synced from PACT ' + new Date(state.syncedAt).toLocaleString() + ' · auto-sync daily 4:00 AM' : 'BOM list not synced yet';
+    if (typeof w.sukhnaBom !== 'function') throw new Error('could not start in the PACT window');
+    onMsg = (e) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) step(e.data.sukhnaPactStep.text); };
+    w.addEventListener('message', onMsg);
+    const r = await Promise.race([w.sukhnaBom(), (async () => { while (!w.closed) await new Promise((res) => setTimeout(res, 1000)); return { ok: false, error: 'the PACT window was closed' }; })()]);
+    if (!r || !r.ok) throw new Error((r && r.error) || 'PACT stopped');
+    const j = { data: r.data, synced_at: new Date().toISOString(), by: state.operator || 'web', rows: r.rows };
+    const n = transformBomIdeal(j.data).length;
+    if (n < 100) throw new Error('PACT gave only ' + n + ' usable BOMs; the list was not changed');
+    let kept = true; await bomSave(j).catch(() => { kept = false; });
+    state.syncing = false; applyFeed(j); renderPlan(); ok = true;
+    if (!kept) $('planErr').textContent = 'This browser did not keep the BOM list (storage is off or full): it will be read from PACT again when the page is opened.';
+    else if (!auto) alert('BOMs updated: ' + state.boms.length + ' BOMs from PACT.');
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    $('planErr').textContent = 'BOM list not updated: ' + msg + (state.boms.length ? '. The list of ' + new Date(state.syncedAt).toLocaleString() + ' stays in use.' : '. Press Sync from PACT to try again.');
+  } finally {
+    if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
+    try { w.__keep(ok); } catch (e) { /* closed */ }
+    try { w.close(); } catch (e) { /* closed */ }
+    state.syncing = false; $('syncBtn').disabled = false; $('syncTxt').textContent = syncText();
   }
-}
-// The product list sits behind the same e-mail-code sign-in as Costing (12 h). Without it the page only said
-// "BOM feed 401" and nobody could plan (owner 2026-12-22), so say what to do and come back here afterwards.
-function askSignIn() {
-  $('planErr').innerHTML = 'The product list needs your e-mail code sign-in (lasts 12 hours). <a href="/tools-login?next=' + encodeURIComponent('/pmr/index.html') + '" style="font-weight:700;text-decoration:underline">Sign in</a>';
-  if (!state.syncing) $('syncTxt').textContent = 'BOM list not loaded: sign in first';
 }
 async function loadBoms() {
   state.loading = true; $('planErr').textContent = ''; $('bomCount').textContent = 'Loading BOMs…'; renderPlan();
   try {
-    const j = await fetchBomFeed();
-    applyFeed(j);
-  } catch (e) { if (e.signIn) askSignIn(); else $('planErr').textContent = String(e.message || e); $('bomCount').textContent = ''; }
+    const j = await bomRead();
+    if (j && Array.isArray(j.data) && j.data.length > 1) applyFeed(j); else $('bomCount').textContent = '';
+  } catch (e) { $('bomCount').textContent = ''; }
   finally { state.loading = false; renderPlan(); }
+  if (!state.boms.length || bomStale()) await syncFromPact(true);
 }
 
 // ---------- plan table ----------
@@ -491,6 +517,7 @@ function toggleSec(code) {
 async function submitPlan() {
   if (!state.rows.length) { alert('Add at least one product.'); return; }
   if (!state.date) { alert('Pick a production date.'); return; }
+  if (state.syncing) { alert('The BOM list is being read from PACT. Submit when it has finished.'); return; }
   // Owner 2026-12-19: post in this Chrome, not on AWS (much faster). PACT is opened now, inside the click, or Chrome
   // blocks the window.
   let plan;
@@ -634,6 +661,7 @@ async function progressSure(id, body) {
 // PACT folder for the day's jobs (made if missing)
 function jobFolder(iso) { return ddmmyyyy(iso) + ' Created by AI'; }
 async function postInChrome(id, w0, resume) {
+  if (state.syncing && !w0) { alert('The BOM list is being read from PACT. Post when it has finished.'); return; }
   if (state.running) { alert('PACT is already posting a submission in this Chrome.'); if (w0) w0.close(); return; }
   const w = w0 || openPactForPmr(); if (!w) return;
   state.running = id; renderSubmitted();
@@ -722,8 +750,13 @@ function boot() {
   if (!state.boms.length) loadBoms(); else renderPlan();
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePicker(); });
-// A tab left open overnight picks up the 4:00 AM BOM sync when it is looked at again.
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && state.operator && !state.syncing) fetchBomFeed().then((j) => { applyFeed(j); renderPlan(); }).catch(() => {}); });
+// A tab left open overnight: take the list another tab of this Chrome has read since; read PACT again when it is a day old.
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !state.operator || state.syncing || state.running || state.busy || state.loading) return;
+  const j = await bomRead();
+  if (j && Array.isArray(j.data) && j.synced_at && j.synced_at !== state.syncedAt) { applyFeed(j); renderPlan(); }
+  if ($('plan').style.display !== 'none' && (!state.boms.length || bomStale()) && !state.syncing && !state.running) syncFromPact(true);
+});
 boot();
 </script>
 <script src="/pmr/production.js"></script>
