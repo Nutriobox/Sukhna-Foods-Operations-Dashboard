@@ -1505,6 +1505,61 @@ class FillRules(unittest.TestCase):
         self.assertEqual(S.save_add_by_place(lines), (1264.5, 483.0))   # screen px of the 13:53 run
         self.assertIsNone(S.save_add_by_place(lines[:2]))
 
+    def test_reprint_ref_and_request(self):   # owner 2026-12-23 "add the reprint option same as fg"
+        self.assertEqual(S.reprint_ref("DASH-SP-99004578030029"), ("4578", 29))
+        for bad in ("DASH-SP-99004578030000", "DASH-SP-99000000030001", "DASH-SP-99004578020000", "DASH-SP-639", None):
+            self.assertIsNone(S.reprint_ref(bad))
+        self.assertIsNone(S.sticker_test_doc("DASH-SP-99004578030029"))   # not the sample test
+        self.assertIsNone(S.job_test("DASH-SP-99004578030029"))           # never a job test (no draft, no post)
+        dev = "911d2096-2405-43e9-bc19-c84346ae85c7"
+        good = {"doc": "SSP-26-27/4578", "status": "pending", "at_s": 1000, "device": dev, "layout": "Large Label", "id": "x"}
+        self.assertEqual(S.reprint_request(good, "4578", 1060), {"device": dev, "layout": "Large Label", "id": "x"})
+        for ch, num in (({}, "4579"), ({"status": "done"}, "4578"), ({"at_s": 0}, "4578"), ({"at_s": None}, "4578"),
+                        ({"device": "x"}, "4578"), ({"layout": "FG Label"}, "4578"), ({"doc": "FGRN-26-27/4578"}, "4578")):
+            with self.assertRaises(S.Stop):
+                S.reprint_request(dict(good, **ch), num, 1000 if "at_s" not in ch else 5000)
+        with self.assertRaises(S.Stop):
+            S.reprint_request(None, "4578", 1000)
+
+    def test_first_labels(self):
+        pic = b"PRINT 1,1\r\n" + b"\x00" * 5   # 16 bytes of picture that look like a command
+        one = b"CLS\r\nBITMAP 0,0,2,8,1," + pic + b"\r\nPRINT 1,1\r\n"
+        job = b"SIZE 101.6 mm,100 mm\r\nGAP 3 mm,0 mm\r\n" + one * 3
+        for n in (1, 2, 3):
+            cut, have = S.first_labels(job, n)
+            self.assertEqual((have, cut), (3, b"SIZE 101.6 mm,100 mm\r\nGAP 3 mm,0 mm\r\n" + one * n))
+        self.assertEqual(S.first_labels(job, 4), (None, 3))
+        self.assertEqual(S.first_labels(b"CLS\r\nPRINT 2,1\r\n", 1), (None, 2))   # cannot be cut inside one PRINT
+        self.assertEqual(S.first_labels(b"", 1), (None, 0))
+
+    def test_sticker_reprint_sends_only_the_count(self):
+        import label_paper
+        one = b"CLS\r\nPRINT 1,1\r\n"
+        real, put, got, made = S.sticker_test, label_paper.queue_job, [], {"ok": True, "queue": {"device": "d"}}
+
+        def fake(num, out_dir, log, to_screen=False, conf=None, label=None):
+            self.assertEqual((num, to_screen, conf["device"], conf["layout"], label), ("4578", True, "d", "Large Label", "SSP-4578"))
+            try:
+                label_paper.queue_job(one * 3, "d", label, "big", log)
+            except Exception:
+                pass   # the relay thread logs it
+            return {"sticker": dict(made)}
+        label_paper.queue_job = stand = lambda data, *a: got.append(data) or "path"
+        S.sticker_test = fake
+        req = {"device": "d", "layout": "Large Label"}
+        try:
+            self.assertEqual(S.sticker_reprint("4578", 2, req, "", lambda m: None)["path"], "path")
+            self.assertEqual(got, [one * 2])
+            self.assertIs(label_paper.queue_job, stand)
+            with self.assertRaises(S.Stop):   # more than PACT made: nothing goes out
+                S.sticker_reprint("4578", 5, req, "", lambda m: None)
+            made.update(ok=False, error="voucher not opened")
+            with self.assertRaises(S.Stop):
+                S.sticker_reprint("4578", 5, req, "", lambda m: None)
+            self.assertEqual(len(got), 1)
+        finally:
+            S.sticker_test, label_paper.queue_job = real, put
+
     def test_carton_sticker_parts(self):   # owner 2026-12-23: stickers for Secondary as FG
         self.assertEqual(S.doc_number("SSP-26-27/4591"), "4591")
         self.assertEqual(S.doc_number(None), "")

@@ -3441,7 +3441,134 @@ def sticker_test_to_screen(ref):
     return bool(m and m.group(2) == "2")
 
 
-def sticker_test(num, out_dir, log, to_screen=False):
+# ---- Reprint from the Secondary page (owner 2026-12-23: "add the reprint option same as fg"). The page writes the
+# request (screen, how many, which PACT layout) to _robot/sp/reprints/<ref>.json and sends the command "dry" with a ref
+# that carries the voucher number and the count. The robot opens that POSTED voucher by its number, lets PACT make its own
+# stickers and puts the first N in the chosen screen's queue. Nothing is typed into a voucher, saved or posted.
+REPRINT_RE = re.compile(r"^DASH-SP-99(\d{6})03(\d{4})$")
+REPRINT_DIR = "_robot/sp/reprints"
+REPRINT_MAX_AGE = 900   # s: an older request is not printed any more
+
+
+def reprint_ref(ref):
+    """Pure, tested. "DASH-SP-99004578030002" -> ("4578", 2); any other ref -> None."""
+    m = REPRINT_RE.match(str(ref or "").strip())
+    if not m or not int(m.group(1)) or not int(m.group(2)):
+        return None
+    return str(int(m.group(1))), int(m.group(2))
+
+
+def reprint_request(doc, num, now):
+    """Pure, tested. The page's request file -> {"device", "layout", "id"}; Stop when it is not exactly this reprint."""
+    d = doc if isinstance(doc, dict) else {}
+    if doc_number(d.get("doc")) != num or not re.fullmatch(r"SSP-\d{2}-\d{2}/\d+", str(d.get("doc") or "")):
+        raise Stop("reprint request for voucher %s not found: nothing printed" % num)
+    if d.get("status") != "pending":
+        raise Stop("this reprint was already taken (%s): nothing printed again" % (d.get("status") or "no status"))
+    try:
+        age = now - float(d.get("at_s"))
+    except (TypeError, ValueError):
+        age = None
+    if age is None or age > REPRINT_MAX_AGE:
+        raise Stop("the reprint request is too old: press Reprint again")
+    if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", str(d.get("device") or "")):
+        raise Stop("reprint request without a screen: nothing printed")
+    if d.get("layout") not in SP_LAYOUTS:
+        raise Stop("reprint request with an unknown sticker type %r: nothing printed" % d.get("layout"))
+    return {"device": d["device"], "layout": d["layout"], "id": d.get("id")}
+
+
+def first_labels(data, count):
+    """Pure, tested. PACT's printer job (TSPL, one PRINT per carton) -> (job with only the first `count` labels, labels in
+    the job). (None, n) when the job cannot be cut exactly there. Picture bytes are stepped over, never read as text."""
+    import label_paper
+    pos, have, cut = 0, 0, None
+    while True:
+        m = label_paper.PIC_RX.search(data, pos)
+        end = m.start() if m else len(data)
+        for x in re.finditer(rb"(?:^|(?<=\n))[ \t]*PRINT[ \t]+(\d+)(?:[ \t]*,[ \t]*(\d+))?[ \t]*(?:\r?\n|$)", data[pos:end], re.I):
+            have += int(x.group(1)) * int(x.group(2) or 1)
+            if have == count and cut is None:
+                cut = pos + x.end()
+        if not m:
+            break
+        pos = m.end() + int(m.group(3)) * int(m.group(4))
+    return (data[:cut] if cut else None), have
+
+
+def sticker_reprint(num, count, req, out_dir, log):
+    """The reprint run: posted voucher `num` -> PACT's sticker -> its first `count` labels in the screen's queue."""
+    import label_paper
+    put, sent = label_paper.queue_job, {}
+
+    def put_first(data, device, ref, size, log2):
+        job, have = first_labels(data, count)
+        if job is None:
+            sent["error"] = "PACT made %d sticker(s) for this voucher, %d asked: nothing printed" % (have, count)
+            raise Stop(sent["error"])
+        log2("reprint: %d of the voucher's %d sticker(s)" % (count, have))
+        try:
+            sent["path"] = put(job, device, ref, size, log2)
+        except Exception as e:
+            sent["error"] = "the stickers did not reach the screen's print queue (%s)" % str(e)[:120]
+            raise
+        return sent["path"]
+    label_paper.queue_job = put_first
+    try:
+        st = sticker_test(num, out_dir, log, True, conf={"device": req["device"], "layout": req["layout"],
+                                                         "printer": sp_sticker_conf(None)["printer"]}, label="SSP-%s" % num)["sticker"]
+        for _ in range(60):   # the relay hands the job over in its own thread
+            if sent or not st.get("ok") or not st.get("queue"):
+                break
+            time.sleep(0.5)
+    finally:
+        label_paper.queue_job = put
+    if not st.get("ok"):
+        raise Stop(st.get("error") or "PACT made no sticker")
+    if not st.get("queue"):
+        raise Stop("the sticker printer is not set up on the robot computer: nothing printed")
+    if not sent.get("path"):
+        raise Stop(sent.get("error") or "PACT's sticker did not reach the screen's print queue: nothing printed")
+    return {"sticker": st, "path": sent["path"]}
+
+
+def reprint_main(ref):
+    """One reprint run. The answer goes to the run's report and into the page's request file."""
+    num, count = reprint_ref(ref)
+    out_dir, log, notes = new_run_dir(ref)
+    res = {"ok": False, "mode": "reprint", "saved": False, "ref": ref, "writes": []}
+    js = doc = None
+    path = "%s/%s.json" % (REPRINT_DIR, ref)
+    try:
+        js = queue()
+        import robot_admin as RA
+        got = RA.get_json(path)
+        req = reprint_request(got, num, time.time())
+        doc = dict(got, status="running")
+        RA.put_json(path, doc)
+        log("REPRINT ONLY: %d sticker(s) of posted voucher SSP %s; nothing is typed, saved or posted" % (count, num))
+        res.update(sticker_reprint(num, count, req, out_dir, log))
+        res.update(ok=True, note="reprint: %d sticker(s) of SSP %s sent to the screen" % (count, num))
+    except Stop as e:
+        res["error"] = res["note"] = str(e)
+        log("reprint stopped: %s" % e)
+    except Exception:
+        res["error"] = traceback.format_exc().strip().splitlines()[-1]
+        log(traceback.format_exc())
+    if doc is not None:
+        try:
+            import robot_admin as RA
+            RA.put_json(path, dict(doc, status="done" if res["ok"] else "failed", file=res.get("path"),
+                                   note=str(res.get("note") or res.get("error") or "")[:300], done_at=now_iso()))
+        except Exception as e:
+            log("reprint answer not written: %s" % e)
+    if js is not None:
+        res["log"] = notes[-60:]
+        upload_run(js, ref, res, out_dir, log)
+    return finish_run(res, notes, out_dir)
+
+
+def sticker_test(num, out_dir, log, to_screen=False, conf=None, label=None):
     """Sticker test: the Stock Secondary Packing form opened, posted voucher `num` shown, Barcode -> PDF. No screen
     print (the queue is never used here), nothing typed into a voucher, nothing posted."""
     key, form = form_of("")
@@ -3463,10 +3590,12 @@ def sticker_test(num, out_dir, log, to_screen=False):
     FD.close_fg_tabs(w)
     FD.open_fg_receipt(w, log)
     saved = sp_sticker_conf
-    if not to_screen:
+    if conf:   # a reprint: the screen and layout asked on the page, not stickers.json
+        globals()["sp_sticker_conf"] = lambda doc: dict(conf)
+    elif not to_screen:
         globals()["sp_sticker_conf"] = lambda doc: dict(saved(doc), device="")   # PDF only in a test
     try:
-        st = sp_sticker(w, FD, D, "SSP-26-27/%s" % num, {"ref": "SP-STICKER-SAMPLE-%s" % num}, out_dir, log)
+        st = sp_sticker(w, FD, D, "SSP-26-27/%s" % num, {"ref": label or "SP-STICKER-SAMPLE-%s" % num}, out_dir, log)
     finally:
         globals()["sp_sticker_conf"] = saved
         try:
@@ -4374,6 +4503,8 @@ def now_iso():
 
 def test_main(ref):
     """Test run (no save): nothing claimed, queue untouched, stops at Link Info (Close)."""
+    if reprint_ref(ref):
+        return reprint_main(ref)
     out_dir, log, notes = new_run_dir(ref)
     res = {"ok": False, "mode": "check", "saved": False, "ref": ref, "writes": []}
     js = None
