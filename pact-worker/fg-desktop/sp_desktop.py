@@ -1302,7 +1302,7 @@ def fd(form):
     FD.Stop = Stop
     if hasattr(FD, "paste") and not getattr(FD, "_sp_typed", False):   # 23 Dec DASH-SP-610: no clipboard (see typed_keys)
         FD._sp_paste_clip = FD.paste
-        FD.paste = lambda text, *a, **k: FD.D.keys(typed_keys(text))
+        FD.paste = lambda text, *a, **k: sp_clip_paste(FD, text)   # owner 23 Dec "apply copy and paste": checked clipboard
         FD._sp_typed = True
     return FD
 
@@ -1412,10 +1412,11 @@ def draft_look(look, w, form_el, FD, D, out_dir, log, fast=False):
                        "left for a person, nothing saved" % look["pop_up"][:160])
     D.shot(os.path.join(out_dir, "3d-draft-line.jpg"), w.rectangle())
     t = time.time()
-    try:
-        look["doc"] = FD.doc_state(w)
-    except Exception as e:
-        log("Doc No / status not read: %s" % e)
+    if not fast:   # owner 23 Dec (speed): the filled run reads Doc No / status just before Post, not here (~15 s)
+        try:
+            look["doc"] = FD.doc_state(w)
+        except Exception as e:
+            log("Doc No / status not read: %s" % e)
     secs = {"doc": round(time.time() - t, 1)}; t = time.time()
     if fast:   # step 3: line 1's alias code and Qty from one screen read (the full read took 96 s)
         got = row1_from_ocr(D.ocr_rect(w.rectangle()))
@@ -1828,7 +1829,7 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         % (plan["Qty"], plan["Mfg.Date"], plan["Exp.Date"], want_lot))
     if STAFF_22DEC:   # staff 22 Dec: Batch Allocation first, before ManualBatch and Qty
         try:
-            FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
+            FD.set_batch_allocation(w, int(row["batch"]), out_dir, log, search=True)
         except Exception as e:
             raise Stop("Batch Allocation Batch %s not chosen (%s): nothing typed on the line, nothing saved" % (row["batch"], e))
         out["batch_allocation"] = "Batch %d chosen" % int(row["batch"])
@@ -2071,7 +2072,7 @@ def finish_fill(w, FD, D, row, plan, out, out_dir, log, tick):
         pass   # chosen first, as staff do; not chosen a second time
     else:
       try:
-        FD.set_batch_allocation(w, int(row["batch"]), out_dir, log)
+        FD.set_batch_allocation(w, int(row["batch"]), out_dir, log, search=True)
         out["batch_allocation"] = "Batch %d chosen" % int(row["batch"])
       except Exception as e:
         out["batch_allocation"] = "not chosen: %s" % e
@@ -2235,6 +2236,7 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
     real_set = FD.set_batch_allocation
 
     def set_and_check(*a, **k):
+        k.setdefault("search", True)   # owner 23 Dec: paste the batch name, never scroll the list
         out = real_set(*a, **k)
         FD.nap(3.0)
         again = problem("batch-set")
