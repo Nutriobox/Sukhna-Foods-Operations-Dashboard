@@ -156,6 +156,66 @@ class StopStart(unittest.TestCase):
         self.assertTrue(self.old.endswith("PAUSED-%s.json" % W.RA.MODULE))
 
 
+class ServerScope(unittest.TestCase):
+    """Owner 2026-12-23: screen-to-server segregation; nothing changes until _robot/servers.json exists."""
+    D1, D2 = "sukhna-dev-1-ls", "sukhna-dev-2-ls"
+
+    def setUp(self):
+        self.keep = (dict(W.SCOPE), dict(W.STATE), W.RA.load_scope, W.sb, W.RA.STATUS_PATH, W.RA.COMMAND_PATH, W.log)
+        W.log = lambda m: None
+        for k in ("scope_ok", "scope_at", "scope_said", "screens", "screens_at"):
+            W.STATE.pop(k, None)
+        W.SCOPE.clear(); W.SCOPE.update(W.RA.LEGACY)
+
+    def tearDown(self):
+        scope, state, W.RA.load_scope, W.sb, W.RA.STATUS_PATH, W.RA.COMMAND_PATH, W.log = self.keep
+        W.SCOPE.clear(); W.SCOPE.update(scope)
+        W.STATE.clear(); W.STATE.update(state)
+
+    def test_no_file_is_as_before(self):
+        W.RA.load_scope = lambda: dict(W.RA.LEGACY)
+        self.assertTrue(W.refresh_scope())
+        self.assertEqual(W.qfilter(), "")
+        self.assertTrue(W.mine_device("24cbff2b-5270-4c5c-91b2-4738b2671895"))
+        self.assertEqual(W.status_doc()["server"], None)
+        self.assertFalse(W.status_doc()["segregation"])
+
+    def test_unknown_until_first_read(self):
+        def boom():
+            raise OSError("network")
+        W.RA.load_scope = boom
+        self.assertFalse(W.refresh_scope())            # nothing may be reported, read or taken yet
+        self.assertFalse(W.STATE.get("scope_ok"))
+        W.RA.load_scope = lambda: {"server": self.D2, "home": False, "enforce": True, "homes": {"fg": self.D1}}
+        self.assertTrue(W.refresh_scope(force=True))
+        self.assertEqual(W.qfilter(), "&server=eq.sukhna-dev-2-ls")
+        self.assertIn("@sukhna-dev-2-ls/status.json", W.RA.STATUS_PATH)
+        W.RA.load_scope = boom                         # a later blip keeps the known scope
+        self.assertTrue(W.refresh_scope(force=True))
+        self.assertEqual(W.SCOPE["server"], self.D2)
+
+    def test_reprint_requests_by_screen(self):
+        rows = [{"device_id": "24CBFF2B-5270-4c5c-91b2-4738b2671895", "server": self.D1},
+                {"device_id": "911d2096-2405-43e9-bc19-c84346ae85c7", "server": self.D2}]
+        W.sb = lambda method, path, body=None: rows
+        W.SCOPE.update({"server": self.D1, "home": True, "enforce": True, "homes": {"fg": self.D1}})
+        self.assertTrue(W.mine_device("24cbff2b-5270-4c5c-91b2-4738b2671895"))     # MIS Screen -> dev-1
+        self.assertFalse(W.mine_device("911d2096-2405-43e9-bc19-c84346ae85c7"))    # Cold Section is dev-2's
+        self.assertTrue(W.mine_device("36423e37-7c7a-4e36-8df9-f8ceb9a2b34f"))     # not mapped: the home robot, as before
+        self.assertTrue(W.mine_device(None))
+        W.SCOPE.update({"server": self.D2, "home": False})
+        self.assertFalse(W.mine_device("24cbff2b-5270-4c5c-91b2-4738b2671895"))
+        self.assertTrue(W.mine_device("911d2096-2405-43e9-bc19-c84346ae85c7"))
+        self.assertFalse(W.mine_device("36423e37-7c7a-4e36-8df9-f8ceb9a2b34f"))
+
+    def test_mapping_unreadable_means_not_now(self):
+        def boom(method, path, body=None):
+            raise OSError("network")
+        W.sb = boom
+        W.SCOPE.update({"server": self.D1, "home": True, "enforce": True, "homes": {}})
+        self.assertFalse(W.mine_device("24cbff2b-5270-4c5c-91b2-4738b2671895"))    # never guessed
+
+
 if __name__ == "__main__":
     unittest.main()
 

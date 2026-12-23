@@ -140,6 +140,8 @@ def watch_step(W):
             continue
         d = W.RA.get_json("%s/%s" % (QUEUE_DIR, o["name"]))
         if isinstance(d, dict) and d.get("status") == "pending":
+            if hasattr(W, "mine_device") and not W.mine_device(d.get("device_id")):
+                continue   # another server's screen (owner 2026-12-23): left for that server's robot
             docs.append(d)
         else:
             seen.add(o["name"])   # finished or unreadable: not fetched again

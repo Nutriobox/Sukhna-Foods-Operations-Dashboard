@@ -54,6 +54,80 @@ def _read_module():
 MODULE = _read_module()
 STATUS_PATH = "_robot/%s/status.json" % MODULE
 COMMAND_PATH = "_robot/%s/command.json" % MODULE
+
+# ---- Screen-to-server segregation (owner 2026-12-23: "MIS Screen -> sukhna-dev-1-ls, Cold Section ->
+# sukhna-dev-2-ls ... routing must be based on the originating screen's unique device ID") ----
+# _robot/servers.json in the private bucket (written by a person / Claude, never by a robot):
+#   {"hosts":   {"EC2AMAZ-VCVQVG2": "sukhna-dev-1-ls", "EC2AMAZ-RP2TKB1": "sukhna-dev-2-ls"},   Windows name -> server
+#    "home":    {"fg": "sukhna-dev-1-ls", "sp": "sukhna-dev-2-ls"},     where each module's robot ran before
+#    "enforce": false | true | {"fg": true, "sp": false}}               the switch, per module if wanted
+# The queue rows carry `server` (sql/screen_servers.sql; the site fills it from the submitting screen).
+#   * No file, or this box not listed            -> everything exactly as before (LEGACY).
+#   * Listed, switch off: the module's HOME robot works exactly as before; a robot of that module on the OTHER box
+#     takes nothing at all (it would otherwise post the home box's challans).
+#   * Listed, switch on: a robot asks the database only for its own server's rows. Rows with no server (a screen
+#     that is not mapped, a plain browser) stay with the module's home robot, as before.
+# A robot on a box that is not its module's home reports under _robot/<module>@<server>/ so the four robots
+# never write each other's status or read each other's commands.
+SERVERS_CONF = "_robot/servers.json"
+LEGACY = {"server": None, "home": True, "enforce": False, "homes": {}}
+
+
+def scope_of(conf, host, module):
+    """Pure, tested. servers.json + this box's Windows name + module -> {"server", "home", "enforce", "homes"}."""
+    if not isinstance(conf, dict):
+        return dict(LEGACY)
+    raw = conf.get("hosts") if isinstance(conf.get("hosts"), dict) else {}   # anything else = no box listed
+    hosts = {str(k).strip().upper(): str(v).strip() for k, v in raw.items()}
+    server = hosts.get(str(host or "").strip().upper()) or None
+    if not server:
+        return dict(LEGACY)
+    homes = {str(k): str(v) for k, v in (conf.get("home") or {}).items()} if isinstance(conf.get("home"), dict) else {}
+    enf = conf.get("enforce")
+    on = enf.get(module) is True if isinstance(enf, dict) else enf is True
+    return {"server": server, "home": homes.get(module) in (None, server), "enforce": on, "homes": homes}
+
+
+def robot_dir(scope, module):
+    """Pure, tested. The robot's folder under _robot/: the home robot keeps <module>, another box's gets <module>@<server>."""
+    scope = scope or LEGACY
+    return module if scope.get("home", True) or not scope.get("server") else "%s@%s" % (module, scope["server"])
+
+
+def queue_filter(scope, module=None):
+    """Pure, tested. What this robot may read of a module's queue (its own module by default):
+    "" = every row (as before), None = no row at all, else a PostgREST filter on the `server` column."""
+    scope = scope or LEGACY
+    server = scope.get("server")
+    if not server:
+        return ""
+    home = scope.get("home", True) if module is None else (scope.get("homes") or {}).get(module) in (None, server)
+    if not scope.get("enforce"):
+        return "" if home else None
+    return "&or=(server.eq.%s,server.is.null)" % server if home else "&server=eq.%s" % server
+
+
+def mine(scope, item_server):
+    """Pure, tested. A print-only request (reprint) whose screen maps to `item_server` (None = not mapped):
+    is it this robot's? Same rule as queue_filter."""
+    scope = scope or LEGACY
+    if not scope.get("server"):
+        return True
+    if not scope.get("enforce") or item_server is None:
+        return bool(scope.get("home", True))
+    return item_server == scope["server"]
+
+
+def load_scope():
+    """This robot's scope now. No servers.json (404) = LEGACY. Network trouble raises: the caller keeps what it had."""
+    return scope_of(get_json(SERVERS_CONF), os.environ.get("COMPUTERNAME", ""), MODULE)
+
+
+def apply_scope(scope):
+    """Point this robot's status / command files at its own folder (see robot_dir)."""
+    global STATUS_PATH, COMMAND_PATH
+    d = robot_dir(scope, MODULE)
+    STATUS_PATH, COMMAND_PATH = "_robot/%s/status.json" % d, "_robot/%s/command.json" % d
 REPO = "Nutriobox/Sukhna-Foods-Operations-Dashboard"
 DEFAULT_BRANCH = "feat/wip-daily-entry"
 VERSION_FILE = os.path.join(HERE, "VERSION.json")

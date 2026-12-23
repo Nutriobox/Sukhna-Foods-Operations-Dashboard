@@ -146,5 +146,95 @@ class StopStartCommands(unittest.TestCase):
         self.assertEqual(handled - set(RA.COMMANDS), set())
 
 
+class ScreenServers(unittest.TestCase):
+    """Owner 2026-12-23: MIS Screen -> sukhna-dev-1-ls, Cold Section -> sukhna-dev-2-ls, by the screen, not the module."""
+    D1, D2 = "sukhna-dev-1-ls", "sukhna-dev-2-ls"
+
+    def conf(self, enforce=False):
+        return {"hosts": {"EC2AMAZ-VCVQVG2": self.D1, "ec2amaz-rp2tkb1": self.D2},
+                "home": {"fg": self.D1, "sp": self.D2}, "enforce": enforce}
+
+    def sc(self, host, module, enforce=False):
+        return RA.scope_of(self.conf(enforce), host, module)
+
+    def test_no_file_or_unknown_box_is_as_before(self):
+        for conf, host in ((None, "EC2AMAZ-VCVQVG2"), ({}, "EC2AMAZ-VCVQVG2"), ("junk", "X"), (self.conf(True), "SOME-OTHER-PC"),
+                           (self.conf(True), ""), ({"hosts": "junk", "enforce": True}, "EC2AMAZ-VCVQVG2")):
+            s = RA.scope_of(conf, host, "fg")
+            self.assertEqual((s["server"], s["home"], s["enforce"]), (None, True, False))
+            self.assertEqual(RA.queue_filter(s), "")                 # every row, exactly as today
+            self.assertEqual(RA.robot_dir(s, "fg"), "fg")
+            self.assertTrue(RA.mine(s, self.D2))
+        self.assertEqual(RA.queue_filter(None), "")
+        self.assertEqual(RA.robot_dir(None, "sp"), "sp")
+
+    def test_box_names_any_case(self):
+        self.assertEqual(self.sc("ec2amaz-vcvqvg2", "fg")["server"], self.D1)
+        self.assertEqual(self.sc("EC2AMAZ-RP2TKB1", "sp")["server"], self.D2)
+
+    def test_switch_off_home_robots_work_as_before(self):
+        fg1, sp2 = self.sc("EC2AMAZ-VCVQVG2", "fg"), self.sc("EC2AMAZ-RP2TKB1", "sp")
+        for s, m in ((fg1, "fg"), (sp2, "sp")):
+            self.assertTrue(s["home"])
+            self.assertEqual(RA.queue_filter(s), "")
+            self.assertEqual(RA.robot_dir(s, m), m)                  # same status / command files as today
+            self.assertTrue(RA.mine(s, self.D1) and RA.mine(s, self.D2) and RA.mine(s, None))
+
+    def test_switch_off_second_robot_takes_nothing(self):
+        fg2, sp1 = self.sc("EC2AMAZ-RP2TKB1", "fg"), self.sc("EC2AMAZ-VCVQVG2", "sp")
+        for s in (fg2, sp1):
+            self.assertFalse(s["home"])
+            self.assertIsNone(RA.queue_filter(s))                    # else it would post the home box's challans
+            self.assertFalse(RA.mine(s, s["server"]) or RA.mine(s, None))
+        self.assertEqual(RA.robot_dir(fg2, "fg"), "fg@sukhna-dev-2-ls")   # never the home robot's files
+        self.assertEqual(RA.robot_dir(sp1, "sp"), "sp@sukhna-dev-1-ls")
+
+    def test_switch_on_each_robot_only_its_own_server(self):
+        fg1, fg2 = self.sc("EC2AMAZ-VCVQVG2", "fg", True), self.sc("EC2AMAZ-RP2TKB1", "fg", True)
+        sp1, sp2 = self.sc("EC2AMAZ-VCVQVG2", "sp", True), self.sc("EC2AMAZ-RP2TKB1", "sp", True)
+        # home robots: their server + rows with no server (unmapped screen, plain browser: as before)
+        self.assertEqual(RA.queue_filter(fg1), "&or=(server.eq.sukhna-dev-1-ls,server.is.null)")
+        self.assertEqual(RA.queue_filter(sp2), "&or=(server.eq.sukhna-dev-2-ls,server.is.null)")
+        # second robots: their server only
+        self.assertEqual(RA.queue_filter(fg2), "&server=eq.sukhna-dev-2-ls")
+        self.assertEqual(RA.queue_filter(sp1), "&server=eq.sukhna-dev-1-ls")
+        # no challan can match two FG robots, nor two Secondary robots
+        for a, b in ((fg1, fg2), (sp1, sp2)):
+            for item in (self.D1, self.D2, None):
+                self.assertEqual([RA.mine(a, item), RA.mine(b, item)].count(True), 1, item)
+        self.assertTrue(RA.mine(fg1, self.D1) and RA.mine(fg2, self.D2) and RA.mine(fg1, None))
+        self.assertFalse(RA.mine(fg1, self.D2) or RA.mine(fg2, self.D1) or RA.mine(fg2, None))
+
+    def test_other_modules_queue_seen_from_this_box(self):
+        # the Secondary robot waits for FG challans of ITS OWN box only
+        sp2, sp1 = self.sc("EC2AMAZ-RP2TKB1", "sp", True), self.sc("EC2AMAZ-VCVQVG2", "sp", True)
+        self.assertEqual(RA.queue_filter(sp2, "fg"), "&server=eq.sukhna-dev-2-ls")
+        self.assertEqual(RA.queue_filter(sp1, "fg"), "&or=(server.eq.sukhna-dev-1-ls,server.is.null)")
+        self.assertEqual(RA.queue_filter(self.sc("EC2AMAZ-RP2TKB1", "sp"), "fg"), None)   # switch off: dev-2 has no FG of its own
+        self.assertEqual(RA.queue_filter(RA.scope_of(None, "x", "sp"), "fg"), "")         # no file: as today (all FG)
+
+    def test_switch_per_module(self):
+        conf = dict(self.conf(), enforce={"fg": True, "sp": False})
+        self.assertTrue(RA.scope_of(conf, "EC2AMAZ-VCVQVG2", "fg")["enforce"])
+        self.assertFalse(RA.scope_of(conf, "EC2AMAZ-RP2TKB1", "sp")["enforce"])
+        self.assertFalse(RA.scope_of(dict(self.conf(), enforce="yes"), "EC2AMAZ-VCVQVG2", "fg")["enforce"])   # only true switches it on
+
+    def test_wip_and_modules_without_a_home_are_untouched(self):
+        s = RA.scope_of(self.conf(True), "EC2AMAZ-VCVQVG2", "wip")
+        self.assertTrue(s["home"])
+        self.assertEqual(RA.robot_dir(s, "wip"), "wip")
+
+    def test_apply_scope_paths(self):
+        old = (RA.STATUS_PATH, RA.COMMAND_PATH)
+        try:
+            RA.apply_scope({"server": self.D2, "home": False, "enforce": False, "homes": {}})
+            self.assertEqual(RA.STATUS_PATH, "_robot/%s@sukhna-dev-2-ls/status.json" % RA.MODULE)
+            self.assertEqual(RA.COMMAND_PATH, "_robot/%s@sukhna-dev-2-ls/command.json" % RA.MODULE)
+            RA.apply_scope(dict(RA.LEGACY))
+            self.assertEqual((RA.STATUS_PATH, RA.COMMAND_PATH), old)
+        finally:
+            RA.STATUS_PATH, RA.COMMAND_PATH = old
+
+
 if __name__ == "__main__":
     unittest.main()

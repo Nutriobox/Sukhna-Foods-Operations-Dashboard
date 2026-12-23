@@ -135,6 +135,61 @@ def fg_busy_rows(rows):
     return any((r or {}).get("status") in ("pending", "processing") for r in rows or [])
 
 
+# ---- Screen-to-server segregation (robot_admin.scope_of): this robot's server and what it may take ----
+SCOPE = dict(RA.LEGACY)
+SCOPE_EVERY = 60
+
+
+def refresh_scope(force=False):
+    """Read _robot/servers.json at most every SCOPE_EVERY s. True once the scope is known (also when there is no
+    file = as before). Until the first successful read nothing is reported, read or taken: a robot that does not
+    know its box yet must not act as the home robot."""
+    if not force and STATE.get("scope_ok") and time.time() - STATE.get("scope_at", 0) < SCOPE_EVERY:
+        return True
+    try:
+        new = RA.load_scope()
+    except Exception as e:
+        if not STATE.get("scope_said"):
+            log("server file not readable (%r): %s" % (e, "keeps the last one" if STATE.get("scope_ok") else "waits, nothing taken"))
+            STATE["scope_said"] = True
+        return bool(STATE.get("scope_ok"))
+    STATE["scope_at"], STATE["scope_said"] = time.time(), False
+    if new != SCOPE or not STATE.get("scope_ok"):
+        SCOPE.clear(); SCOPE.update(new)
+        RA.apply_scope(SCOPE)
+        log("server scope: %s" % ("as before (no server file, or this box is not listed)" if not SCOPE.get("server") else
+            "server %s, %s robot of module %s, segregation %s" % (SCOPE["server"], "home" if SCOPE["home"] else "second",
+                                                                RA.MODULE, "ON" if SCOPE["enforce"] else "off")))
+    STATE["scope_ok"] = True
+    return True
+
+
+def qfilter(module=None):
+    """PostgREST filter on `server` for this robot ("" = as before, None = nothing may be taken)."""
+    return RA.queue_filter(SCOPE, module)
+
+
+def screen_server(device_id):
+    """The server a screen (print_devices.id) is mapped to in screen_servers; None = not mapped. Cached 60 s.
+    Raises when the table cannot be read."""
+    if time.time() - STATE.get("screens_at", 0) > 60 or "screens" not in STATE:
+        rows = sb("GET", "screen_servers?select=device_id,server") or []
+        STATE["screens"] = {str(r.get("device_id") or "").lower(): r.get("server") for r in rows}
+        STATE["screens_at"] = time.time()
+    return STATE["screens"].get(str(device_id or "").lower())
+
+
+def mine_device(device_id):
+    """A print-only request from this screen: is it this robot's to do? Not sure (table unreadable) = no, this round."""
+    if not SCOPE.get("server") or not SCOPE.get("enforce"):
+        return RA.mine(SCOPE, None)
+    try:
+        return RA.mine(SCOPE, screen_server(device_id))
+    except Exception as e:
+        log("screen_servers not readable (%r): request left for the next round" % (e,))
+        return False
+
+
 def wait_for_fg(why):
     """SP only: wait (polling) while FG has a challan waiting or being posted, at most FG_FIRST_MAX s."""
     if RA.MODULE not in YIELD_TO_FG:
@@ -142,7 +197,8 @@ def wait_for_fg(why):
     t0, said = time.time(), False
     while time.time() - t0 < FG_FIRST_MAX:
         try:
-            rows = sb("GET", "fg_pact_queue?select=status&status=in.(pending,processing)&limit=1") or []
+            # segregation on: only this server's FG challans count (the other box's FG is not this PACT's business)
+            rows = sb("GET", "fg_pact_queue?select=status&status=in.(pending,processing)&limit=1" + (qfilter("fg") or "")) or []
         except Exception:
             return
         if not fg_busy_rows(rows):
@@ -251,7 +307,7 @@ RECEIPTS = {"fg": "pact_fg_receipts?select=entries", "wip": "pact_wip_receipts?s
 
 def unconfirmed():
     return sb("GET", QUEUE + "?select=id,ref,job_name,batch,qty,note&status=eq.done&pact_doc=is.null"
-                     "&note=like.*%s*" % CONFIRM_TAG.replace(" ", "%20").replace(":", "")) or []
+                     "&note=like.*%s*" % CONFIRM_TAG.replace(" ", "%20").replace(":", "") + (qfilter() or "")) or []
 
 
 def confirm_numbers():
@@ -451,8 +507,9 @@ SELF_EVERY = 60
 def self_check_rows():
     since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
     cols = "id,ref,status,note,pact_doc,finished_at,updated_at"
-    a = sb("GET", "%s?select=%s&status=eq.done&pact_doc=is.null&created_at=gte.%s&note=like.*to%%20confirm*" % (QUEUE, cols, since)) or []
-    b = sb("GET", "%s?select=%s&status=eq.failed&pact_doc=is.null&created_at=gte.%s&note=like.POSTED*" % (QUEUE, cols, since)) or []
+    own = qfilter() or ""   # segregation on: only this server's challans are checked
+    a = sb("GET", "%s?select=%s&status=eq.done&pact_doc=is.null&created_at=gte.%s&note=like.*to%%20confirm*" % (QUEUE, cols, since) + own) or []
+    b = sb("GET", "%s?select=%s&status=eq.failed&pact_doc=is.null&created_at=gte.%s&note=like.POSTED*" % (QUEUE, cols, since) + own) or []
     return a + b
 
 
@@ -532,6 +589,7 @@ def status_doc():
         "armed": os.path.exists(ARM_FILE), "pact_open": pact_running(), "poster": STATE.get("poster"), "pact_turn": True,
         "busy_ref": STATE["busy_ref"], "busy_since": STATE["busy_since"],
         "paused": pz is not None, "paused_at": (pz or {}).get("at"),
+        "server": SCOPE.get("server"), "home": SCOPE.get("home"), "segregation": bool(SCOPE.get("enforce")),
         "version": RA.version(), "latest": STATE["latest"],
         "last_command": STATE["last_command"], "last_auto": STATE["last_auto"], "last_job": STATE["last_job"],
     }
@@ -539,6 +597,9 @@ def status_doc():
 
 def heartbeat_loop():
     while True:
+        if not STATE.get("scope_ok"):   # not before this robot knows its own status folder
+            time.sleep(2)
+            continue
         try:
             if time.time() - STATE["latest_checked"] > LATEST_EVERY:
                 STATE["latest_checked"] = time.time()
@@ -726,6 +787,9 @@ def main():
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     idle_said = False
     while True:
+        if not refresh_scope():   # which server is this box? Until known: no status, no command, no challan
+            time.sleep(POLL)
+            continue
         try:
             handle_command(mutex)
         except Exception as e:
@@ -754,6 +818,16 @@ def main():
             if STATE.get("pause_said"):
                 log("started again from the dashboard: running")
                 STATE["pause_said"] = False
+            own = qfilter()
+            if own is None:
+                # a robot of this module on the box that is not its home, with the segregation switch off: it must
+                # not take the home box's challans, so it takes nothing (status and commands still work)
+                if not STATE.get("second_said"):
+                    log("second %s robot on %s, segregation off: takes no challan or reprint" % (RA.MODULE, SCOPE.get("server")))
+                    STATE["second_said"] = True
+                time.sleep(POLL)
+                continue
+            STATE["second_said"] = False
             if ROBOT.get("poster"):
                 try:
                     poster = poster_of(sb("GET", "wip_robot_settings?id=eq.1&select=*"))
@@ -791,7 +865,7 @@ def main():
                 except Exception as e:
                     log("receipt number check: %r" % (e,))
             held = held_keys(unconfirmed()) if RA.MODULE in RECEIPTS else set()
-            pend = sb("GET", "%s?select=id,ref,status,job_name,batch,qty,note&status=eq.pending&order=id.asc&limit=20" % QUEUE)
+            pend = sb("GET", "%s?select=id,ref,status,job_name,batch,qty,note&status=eq.pending&order=id.asc&limit=20" % QUEUE + own)
             row = pick_free(pend, held)
             if not row and pick(pend) and not STATE.get("held_said"):
                 log("pending challan waits: its job + batch has a saved receipt whose number is not confirmed yet")

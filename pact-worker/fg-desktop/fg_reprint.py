@@ -112,6 +112,8 @@ def watch_step(W):
         return False
     conf = W.RA.get_json(DIRECT_CONF)
     for job in jobs:
+        if hasattr(W, "mine_device") and not W.mine_device(job.get("device_id")):
+            continue   # another server's screen (owner 2026-12-23: screen-to-server segregation)
         ref = job["ref"]
         if W.sb("GET", "print_requests?select=id&ref=eq.%s&status=neq.cancelled&limit=1" % ref):
             # its stickers went to the screen's own app: the FG page has already put the same job in that screen's
