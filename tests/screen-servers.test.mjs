@@ -50,3 +50,30 @@ test("loadServers: one read for the mapped ids; any problem records nothing", as
   assert.deepEqual(await S.loadServers([MIS], async () => ({ ok: false, json: async () => ({}) })), [null]);   // table not there yet
   assert.deepEqual(await S.loadServers([MIS], async () => { throw new Error("network"); }), [null]);
 });
+
+const CONF = (enforce) => ({ hosts: { "EC2AMAZ-VCVQVG2": "sukhna-dev-1-ls", "EC2AMAZ-RP2TKB1": "sukhna-dev-2-ls" }, home: { fg: "sukhna-dev-1-ls", sp: "sukhna-dev-2-ls" }, enforce });
+const D1 = "sukhna-dev-1-ls", D2 = "sukhna-dev-2-ls";
+
+test("robot bar: no file, switch off or bad file = the module's robot and the whole queue, as before", () => {
+  for (const conf of [null, undefined, "junk", {}, CONF(false), CONF("yes"), { enforce: true }, { enforce: true, home: { fg: "elsewhere" } }])
+    for (const srv of [D1, D2, null, "x"])
+      assert.deepEqual(S.robotScope(conf, "fg", srv), { dir: "fg", filter: "", server: null, home: true });
+});
+
+test("robot bar, switch on: each screen gets its own server's robot and rows", () => {
+  assert.deepEqual(S.robotScope(CONF(true), "fg", D1), { dir: "fg", filter: "&or=(server.eq.sukhna-dev-1-ls,server.is.null)", server: D1, home: true });
+  assert.deepEqual(S.robotScope(CONF(true), "fg", D2), { dir: "fg@sukhna-dev-2-ls", filter: "&server=eq.sukhna-dev-2-ls", server: D2, home: false });
+  assert.deepEqual(S.robotScope(CONF(true), "sp", D2), { dir: "sp", filter: "&or=(server.eq.sukhna-dev-2-ls,server.is.null)", server: D2, home: true });
+  assert.deepEqual(S.robotScope(CONF(true), "sp", D1), { dir: "sp@sukhna-dev-1-ls", filter: "&server=eq.sukhna-dev-1-ls", server: D1, home: false });
+  // a browser / an unmapped screen: the module's home robot, as before
+  assert.equal(S.robotScope(CONF(true), "fg", null).dir, "fg");
+  assert.equal(S.robotScope(CONF(true), "sp", "junk").dir, "sp");
+});
+
+test("robot bar: the switch per module; WIP and modules without a home never change", () => {
+  const c = CONF({ fg: true, sp: false });
+  assert.equal(S.robotScope(c, "fg", D2).dir, "fg@sukhna-dev-2-ls");
+  assert.equal(S.robotScope(c, "sp", D1).dir, "sp");
+  assert.deepEqual(S.robotScope(CONF(true), "wip", D2), { dir: "wip", filter: "", server: null, home: true });
+  assert.deepEqual(S.robotScope(CONF(true), "mr", D1), { dir: "mr", filter: "", server: null, home: true });
+});
