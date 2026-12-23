@@ -7,6 +7,9 @@
  *   window.sukhnaPmrPost({ jobNo, docName, batchNo, batchQty, docDate:"dd/mm/yyyy" })
  *       -> { ok, pmrNo, lines, error }           PMR through PACT's Link (all BOM lines at once), then Post.
  *
+ *   window.sukhnaVoucher({ kind, location, head, lines, file })   (Closing Stock > PACT Posting)
+ *       -> { ok, voucher, posted, failed, error }   Scrap / Excess voucher: Import, batch per line, Post.
+ *
  * Steps are sent with postMessage({ sukhnaPactStep:{ text } }) for the dashboard's timer card.
  */
 (function () {
@@ -835,6 +838,341 @@
     } catch (e) {
       rptReply[7] = null;
       return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
+    }
+  };
+  // ---------- Scrap / Excess voucher (Closing Stock > PACT Posting; owner 2026-12-23: "import it through PACT Chrome") ----------
+  // What PACT's Import (Actions > Import) does on the web (23-12 test): it loads the sheet into the OPEN voucher (a second
+  // import adds to the first), every column has to be mapped by hand each time, and it does not take the batch: Post
+  // answers "Batch Number not defined for some products at row 1" with Batch No mapped to BatchNo and to BatchNumber.
+  // The batch is given line by line in PACT's own "Generate Batch Numbers" box, which opens when the line's quantity is
+  // confirmed:
+  //   scrap  (stock out): the batches PACT can issue, one row per batch + receipt voucher; type the quantity on that row
+  //   excess (stock in) : line 1 of the box has a list of the product's batches; choose the batch, type the quantity
+  // Then Post; PACT numbers the voucher itself ("Saved as SDE-26-27/1228 [Posted]").
+  // Batches that expired more than about six months before the voucher date are not in the scrap list at all.
+  //   window.sukhnaVoucher({ kind:"cons"|"exc", location:"Factory", head:{ "Damage Type":"Sorting", "Batch Allocation":"Batch 1" } | { "Credit":"Production Wip" },
+  //                          lines:[{code,name,wh,qty,batch,doc}],
+  //                          file: async function(indexes) -> { name, bytes } })      the sheet for those lines, in order
+  //     -> { ok, voucher, posted:[index], failed:[{i,reason}], error }
+  // A line PACT cannot take (batch not offered, not enough balance) is left out and reported; the rest is posted.
+  var docSave = null;
+  (function () {
+    var P = XMLHttpRequest.prototype, open = P.open;
+    P.open = function (m, u) {
+      if (/SetTempInvDocument/i.test(String(u))) this.addEventListener('load', function () {
+        try { var r = ((JSON.parse(this.responseText).Tables || [])[0] || [])[0] || {}; docSave = { msg: String(r.ErrorMessage || '').replace(/\s+/g, ' ').trim(), voucher: String(r.VoucherNo || '') }; }
+        catch (e) { docSave = { msg: 'PACT did not answer the save', voucher: '' }; }
+      });
+      return open.apply(this, arguments);
+    };
+  })();
+  // PACT is still loading: a new voucher page keeps asking the server for several seconds after it shows (its Link
+  // list alone is about 7 MB), and when that ends it sets the boxes at the top again. An import done before that lost
+  // Damage Type and Batch Allocation (23-12: "Select Damage Type * at Extra Fields" at Post). Wait for it to go quiet.
+  var xhrOpen = 0, xhrLast = Date.now();
+  (function () {
+    var P = XMLHttpRequest.prototype, send = P.send;
+    P.send = function () {
+      xhrOpen++; var done = false;
+      this.addEventListener('loadend', function () { if (!done) { done = true; xhrOpen = Math.max(0, xhrOpen - 1); xhrLast = Date.now(); } });
+      return send.apply(this, arguments);
+    };
+  })();
+  var netQuiet = async function (quietMs, maxMs) {
+    for (var t0 = Date.now(); Date.now() - t0 < maxMs;) { if (xhrOpen === 0 && Date.now() - xhrLast >= quietMs) return true; await sleep(150); }
+    return false;
+  };
+  var V_FORMS = {
+    cons: { tile: 'PRODXVAR SCRAP DAMAGE EXPIRY', re: /^PRODXVAR SCRAP DAMAGE EXPIRY$/i, qty: 'ScrapQty', word: 'scrap', head: ['Damage Type', 'Batch Allocation'],
+      map: { 'Doc date': 'Document Date', 'Location': 'Location', 'Warehouse': 'Warehouse', 'Product name': 'Product Name', 'Unit': 'Units', 'Scrap qty': 'ScrapQty', 'Batch No': 'BatchNumber', 'Batch Allocation': 'Batch Allocation *', 'Damage Type': 'Damage Type *' } },
+    exc: { tile: 'Excess of Stock', re: /^Excess of Stock$/i, qty: 'Qty', word: 'excess', head: ['Credit'],
+      map: { 'Doc date': 'Document Date', 'Credit': 'Credit', 'Location': 'Location', 'Warehouse': 'Warehouse', 'Product name': 'Product Name', 'Unit': 'Units', 'Qty': 'Qty', 'Batch No': 'BatchNumber' } }
+  };
+  var vNum = function (t) { var n = parseFloat(String(t == null ? '' : t).replace(/,/g, '')); return isNaN(n) ? 0 : n; };
+  var vQty = function (n) { return String(Math.round(n * 100) / 100); };
+  var vOut = function (e) { return !e.closest('modal-container') && !e.closest('.pactdailog'); };
+  var vHdr = function (root) { return qa('.slick-header-column', root).filter(function (h) { return root || vOut(h); }).map(function (h) { return (h.textContent || '').trim(); }); };
+  var vCol = function (name, root) { var i = vHdr(root).indexOf(name); if (i < 0) fail('PACT: column "' + name + '" is not on the screen'); return i; };
+  var vRows = function () { return qa('.slick-row').filter(function (r) { return vOut(r) && r.querySelector('.slick-cell.l1'); }).sort(function (a, b) { return parseFloat(a.style.top) - parseFloat(b.style.top); }); };
+  var vVp = function () { return qa('.slick-viewport').filter(function (e) { return vOut(e) && e.getBoundingClientRect().width > 300; })[0] || null; };
+  var vRowNow = function (n) { return vRows().find(function (r) { return cellText(r, 0) === String(n); }) || null; };
+  // line n of the voucher, scrolled into the part of the grid PACT has drawn
+  var vLine = async function (n) {
+    var r = vRowNow(n); if (r) return r;
+    var vp = vVp(), any = vRows()[0], rh = (any && any.offsetHeight) || 18;
+    if (vp) { await scrollGrid(vp, Math.max(0, (n - 3) * rh)); r = vRowNow(n); }
+    if (!r && vp) { for (var y = 0; !r && y <= vp.scrollHeight; y += Math.max(40, vp.clientHeight - 2 * rh)) { await scrollGrid(vp, y); r = vRowNow(n); } }
+    return r;
+  };
+  var vFilled = function (r) { return !!(r && (cellText(r, 1) || cellText(r, 2) || cellText(r, 3))); };
+  var vDocNo = function () {
+    var s = q('app-voucher-no select'), i = q('app-voucher-no input');
+    var pre = s && s.options[s.selectedIndex] ? s.options[s.selectedIndex].text.trim() : '', no = i ? String(i.value || '').trim() : '';
+    return pre && no ? pre + no : '';
+  };
+  // a box at the top of the voucher (Damage Type, Batch Allocation, Credit): what it holds now
+  var vHeadBox = function (name) {
+    var l = qa('label').find(function (e) { return vOut(e) && norm(e.textContent).replace(/\s*\*$/, '') === norm(name); });
+    if (!l) return null;
+    var p = l.parentElement; for (var i = 0; i < 3 && p && !p.querySelector('input, select'); i++) p = p.parentElement;
+    return (p && p.querySelector('input, select')) || null;
+  };
+  var vHead = function (name) {
+    var e = vHeadBox(name); if (!e) return null;
+    return String(e.tagName === 'SELECT' ? ((e.options[e.selectedIndex] || {}).text || '') : (e.value || '')).trim();
+  };
+  // The import looks these names up but a newly opened voucher does not show them (23-12: both boxes stayed empty and
+  // Post said "Select Damage Type * at Extra Fields"); they are chosen here from PACT's own list.
+  var vSetHead = async function (name, text) {
+    var inp = vHeadBox(name); if (!inp) fail('PACT: the box "' + name + '" is not on the voucher');
+    if (norm(vHead(name)) === norm(text)) return;
+    inp.focus(); inp.click(); setVal(inp, text); inp.dispatchEvent(new KeyboardEvent('keyup', { key: text.slice(-1), bubbles: true }));
+    try { await pick(text, 8000); }
+    catch (e) { keyEv(inp, 'keydown', 'Escape'); fail('"' + text + '" is not in PACT\'s list of ' + name + '. Correct it in the voucher details.'); }
+    await until(function () { return norm(vHead(name)) === norm(text); }, 5000, name + ' ' + text);
+  };
+  var vHeadMissing = function (F) { return (F.head || []).filter(function (h) { return !vHead(h); }); };
+  var vBox = function () { return modal(/Generate Batch Numbers/); };
+  var vEsc = async function () { var a = document.activeElement; if (a && a !== document.body) { keyEv(a, 'keydown', 'Escape'); keyEv(a, 'keyup', 'Escape'); } await sleep(200); };
+  var vBoxClose = async function () {
+    var m = vBox();
+    if (m) { var b = byText('button', /^Close$/i, m); if (b) realClick(b); await until(function () { return !vBox(); }, 5000, 'x').catch(function () { /* */ }); }
+    await vEsc();
+  };
+  var vNote = function (m) { var x = /Added:\s*Batch Numbers\s*([\d.,]+)\s*of\s*([\d.,]+)/i.exec(m.innerText || ''); return x ? [vNum(x[1]), vNum(x[2])] : null; };
+  var vType = function (ed, text) {
+    ed.focus(); setVal(ed, text); ed.dispatchEvent(new KeyboardEvent('keyup', { key: text.slice(-1), bubbles: true })); ed.dispatchEvent(new Event('change', { bubbles: true }));
+    keyEv(ed, 'keydown', 'Tab'); keyEv(ed, 'keyup', 'Tab');
+  };
+  // a blank voucher of this kind; Excess first asks which location's numbers to use
+  var vFresh = async function (F, location) {
+    await closeForms(); await vBoxClose();
+    var ib = qa('.pactdailog').find(function (x) { return x.querySelector('input[type=file]'); });
+    if (ib) { var c = byText('button', /^Cancel$/i, ib); if (c) realClick(c); await sleep(400); }
+    if (tabTitle(F.tile)) await closeTab(F.tile).catch(function () { /* cleared with New below */ });
+    await openTile(F.tile, F.re);
+    await until(function () { return modal(/Voucher Prefix/) || (headerBtn(/^Post$/) && vHdr().indexOf(F.qty) >= 0); }, 25000, 'the ' + F.word + ' voucher');
+    await sleep(500);
+    var pm = modal(/Voucher Prefix/);
+    if (pm) {
+      var inp = q('input', pm); if (!inp) fail('PACT: the voucher location box was not found');
+      inp.focus(); inp.click(); setVal(inp, location); inp.dispatchEvent(new KeyboardEvent('keyup', { key: location.slice(-1), bubbles: true }));
+      await pick(location, 10000);
+      realClick(await until(function () { return byText('button', /^Ok$/i, pm); }, 3000, 'Ok'));
+      await until(function () { return !modal(/Voucher Prefix/); }, 10000, 'the voucher numbers of ' + location);
+    }
+    await until(function () { return vDocNo() && vHdr().indexOf(F.qty) >= 0 && vRows().length; }, 20000, 'the voucher number');
+    if (vRows().some(vFilled)) {   // a voucher left half-filled by a stopped run
+      realClick(headerBtn(/^New$/));
+      await until(function () { return !vRows().some(vFilled); }, 10000, 'a blank voucher');
+      await sleep(500);
+    }
+    await sleep(400); await netQuiet(2000, 60000);
+  };
+  var vImport = async function (F, file, lines, idx) {
+    var n = idx.length;
+    var act = qa('span, a, li, div').find(function (e) { return e.children.length <= 1 && (e.textContent || '').trim() === 'Import' && vOut(e); });
+    if (!act) {   // the Actions strip is folded away
+      var strip = qa('span').find(function (e) { return e.children.length === 0 && (e.textContent || '').trim() === 'Actions' && !/subtitle/.test(e.className); });
+      if (strip) { realClick(strip); await sleep(500); }
+      act = await until(function () { return qa('span, a, li, div').find(function (e) { return e.children.length <= 1 && (e.textContent || '').trim() === 'Import' && vOut(e); }); }, 8000, 'Import under Actions');
+    }
+    realClick(act);
+    var box = await until(function () { return qa('.pactdailog').find(function (x) { return x.querySelector('input[type=file]'); }); }, 10000, "PACT's Import box");
+    var inp = Array.prototype.find.call(box.querySelectorAll('input[type=file]'), function (e) { return /xls/i.test(e.accept || ''); });
+    if (!inp) fail("PACT: the file box of Import was not found");
+    var dt = new DataTransfer(); dt.items.add(new File([file.bytes], file.name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    inp.files = dt.files; inp.dispatchEvent(new Event('change', { bubbles: true }));
+    await until(function () { return gridRows(box).length > 0; }, 20000, 'PACT to read the sheet');
+    await sleep(500);
+    var vp = qa('.slick-viewport', box)[0];
+    var findRow = async function (name) {
+      var hit = function () { return gridRows(box).find(function (r) { return norm(cellText(r, 0)) === norm(name); }); };
+      var r = hit();
+      for (var y = 0; !r && vp && y <= vp.scrollHeight; y += 60) { vp.scrollTop = y; await sleep(220); r = hit(); }
+      return r;
+    };
+    for (var name in F.map) {
+      var row = await findRow(name); if (!row) fail('the sheet has no column "' + name + '"');
+      realClick(row.querySelector('.slick-cell.l1'));
+      var sel = await until(function () { return qa('select', box).find(function (s) { return s.closest('.slick-cell'); }); }, 3000, 'the field list of ' + name);
+      var want = norm(F.map[name]), k = -1;
+      Array.prototype.forEach.call(sel.options, function (o, j) { if (norm(o.text) === want) k = j; });   // the last one of that name (owner: Batch No = the last entry)
+      if (k < 0) fail('PACT Import has no field "' + F.map[name] + '"');
+      sel.selectedIndex = k; sel.dispatchEvent(new Event('change', { bubbles: true }));
+      await sleep(180);
+    }
+    if (vp) { vp.scrollTop = 0; await sleep(250); }
+    var first = gridRows(box)[0]; if (first) { realClick(first.querySelector('.slick-cell.l0')); await sleep(350); }
+    for (var nm in F.map) {   // every choice must be on the list before Ok
+      var rr = await findRow(nm), c1 = rr && rr.querySelector('.slick-cell.l1'), s1 = c1 && c1.querySelector('select');
+      var got = norm(s1 ? s1.options[s1.selectedIndex].text : (c1 ? c1.textContent : ''));
+      if (got !== norm(F.map[nm])) fail('PACT Import did not keep the field of "' + nm + '"');
+    }
+    realClick(byText('button', /^Ok$/i, box));
+    await until(function () { return !qa('.pactdailog').some(function (x) { return x.querySelector('input[type=file]'); }); }, 20000, 'the Import box to close');
+    // the lines come in one by one, each with its own look-ups
+    var codeCol = vCol('Product Code'), qtyCol = vCol(F.qty), t0 = Date.now(), last = null, limit = 30000 + n * 4000;
+    for (;;) {
+      last = await vLine(n);
+      if (last && cellText(last, codeCol) && vNum(cellText(last, qtyCol)) > 0) break;
+      if (Date.now() - t0 > limit) fail('PACT loaded only part of the sheet (line ' + n + ' did not arrive)');
+      await sleep(400);
+    }
+    // PACT fills the boxes at the top (Damage Type, Batch Allocation, Credit) after the lines. Touching a line before
+    // that stops it: the first robot run posted with both boxes empty ("Select Damage Type * at Extra Fields", 23-12).
+    await netQuiet(1500, 45000);
+    await sleep(600);
+    if (vFilled(await vLine(n + 1))) fail('PACT has more lines on the voucher than the sheet');
+    for (var j = 0; j < n; j++) {
+      var L = lines[idx[j]], r2 = await vLine(j + 1);
+      if (!r2) fail('line ' + (j + 1) + ' is missing in PACT');
+      if (L.code && norm(cellText(r2, codeCol)) !== norm(L.code)) fail('line ' + (j + 1) + ' in PACT is ' + cellText(r2, codeCol) + ', not ' + L.code);
+      if (Math.abs(vNum(cellText(r2, qtyCol)) - L.qty) > 0.006) fail('line ' + (j + 1) + ' in PACT has quantity ' + cellText(r2, qtyCol) + ', not ' + L.qty);
+    }
+  };
+  // confirm the quantity of line n: PACT opens its batch box
+  var vOpenBox = async function (n, qcol, qty) {
+    var row = await vLine(n); if (!row) fail('line ' + n + ' is not on the voucher');
+    for (var t = 0; ; t++) {
+      realClick(row.querySelector('.slick-cell.l' + qcol));
+      var ed = await until(function () { var r = vRowNow(n); return r && r.querySelector('.slick-cell.l' + qcol + ' input'); }, 2500, 'x').catch(function () { return null; });
+      if (ed) { vType(ed, qty); break; }
+      if (t >= 2) fail('the quantity of line ' + n + ' did not open');
+      await sleep(400); row = await vLine(n);
+    }
+    var m = await until(vBox, 20000, "PACT's batch box");
+    await sleep(600);
+    return m;
+  };
+  var vBoxSave = async function (m, qty, what) {
+    var nt = vNote(m);
+    if (!nt || Math.abs(nt[0] - qty) > 0.006) fail('PACT counted ' + (nt ? nt[0] : 'nothing') + ' of ' + qty + ' for ' + what);
+    realClick(byText('button', /^Save$/i, m));
+    await until(function () { return !vBox(); }, 10000, 'the batch box to close');
+    await vEsc();
+  };
+  // scrap: type the quantity against the batch (and its receipt voucher) in PACT's list of batches it can issue
+  var vAllocOut = async function (n, qcol, L) {
+    var m = await vOpenBox(n, qcol, vQty(L.qty));
+    var bC = vCol('Batch Number', m), dC = vCol('Voucher No', m), balC = vCol('BalQty', m), qC = vCol('Quantity', m);
+    var vp = qa('.slick-viewport', m)[0], found = [], seen = {};
+    for (var y = 0; ; y += 150) {
+      if (vp) await scrollGrid(vp, y);
+      gridRows(m).forEach(function (r) {
+        if (cellText(r, bC) !== L.batch) return;
+        var k = cellText(r, 0); if (seen[k]) return; seen[k] = 1;
+        found.push({ no: k, doc: cellText(r, dC), bal: vNum(cellText(r, balC)), y: y });
+      });
+      if (!vp || vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2 || y > 200000) break;
+    }
+    if (!found.length) fail('PACT does not offer batch ' + L.batch + ' in ' + L.wh + ' for scrap (not in stock there, or expired too long ago for this voucher date)');
+    var exact = found.filter(function (f) { return L.doc && f.doc === L.doc; }), use = exact.length ? exact : found;
+    var have = use.reduce(function (s, f) { return s + f.bal; }, 0);
+    if (have + 0.006 < L.qty) fail('PACT has only ' + vQty(have) + ' of batch ' + L.batch + ' in ' + L.wh + ', not ' + vQty(L.qty));
+    var left = L.qty;
+    for (var i = 0; i < use.length && left > 0.004; i++) {
+      var f = use[i], take = Math.min(left, f.bal); if (take <= 0.004) continue;
+      var rowOf = function () { return gridRows(m).find(function (r) { return cellText(r, 0) === f.no; }); };
+      if (vp) await scrollGrid(vp, f.y);
+      var r1 = rowOf(); if (!r1) fail('batch ' + L.batch + ' was not found again in PACT\'s list');
+      realClick(r1.querySelector('.slick-cell.l' + qC));
+      var ed = await until(function () { var r = rowOf(); return r && r.querySelector('.slick-cell.l' + qC + ' input'); }, 3000, 'the batch quantity');
+      var before = (vNote(m) || [0])[0];
+      vType(ed, vQty(take));
+      await until(function () { var x = vNote(m); return x && Math.abs(x[0] - before - take) < 0.006; }, 5000, 'PACT to count the batch quantity');
+      left -= take;
+    }
+    await vBoxSave(m, L.qty, 'batch ' + L.batch);
+  };
+  // excess: choose the batch on line 1 of the box, then its quantity
+  var vAllocIn = async function (n, qcol, L) {
+    var m = await vOpenBox(n, qcol, vQty(L.qty));
+    var bC = vCol('Batch Number', m), qC = vCol('Quantity', m);
+    var r0 = function () { return gridRows(m)[0]; };
+    await until(r0, 8000, 'the batch box lines');
+    realClick(r0().querySelector('.slick-cell.l' + bC));
+    var sel = await until(function () { var r = r0(); return r && r.querySelector('.slick-cell.l' + bC + ' select'); }, 5000, 'the batch list');
+    await until(function () { return sel.options.length > 0; }, 5000, 'the batches of the product').catch(function () { /* none */ });
+    var k = Array.prototype.findIndex.call(sel.options, function (o) { return (o.text || '').trim() === L.batch; });
+    if (k < 0) fail('batch ' + L.batch + ' is not in PACT\'s batch list of this product');
+    sel.selectedIndex = k; sel.dispatchEvent(new Event('change', { bubbles: true })); await sleep(250);
+    keyEv(sel, 'keydown', 'Tab'); keyEv(sel, 'keyup', 'Tab'); await sleep(500);
+    if (cellText(r0(), bC) !== L.batch && !(r0().querySelector('.slick-cell.l' + bC + ' select'))) fail('PACT did not keep batch ' + L.batch);
+    var ed = r0().querySelector('.slick-cell.l' + qC + ' input');
+    if (!ed) { realClick(r0().querySelector('.slick-cell.l' + qC)); ed = await until(function () { return r0().querySelector('.slick-cell.l' + qC + ' input'); }, 3000, 'the batch quantity'); }
+    vType(ed, vQty(L.qty));
+    await until(function () { var x = vNote(m); return x && Math.abs(x[0] - L.qty) < 0.006; }, 5000, 'PACT to count the batch quantity');
+    await vBoxSave(m, L.qty, 'batch ' + L.batch);
+  };
+  var vPost = async function (F) {
+    docSave = null;
+    var seen = [], mo = new MutationObserver(function (ms) { ms.forEach(function (x) { x.addedNodes.forEach(function (nd) { var t = String(nd.innerText || nd.textContent || '').replace(/\s+/g, ' ').trim(); if (t && t.length < 300) seen.push(t); }); }); });
+    mo.observe(document.body, { childList: true, subtree: true });
+    try {
+      var miss = vHeadMissing(F); if (miss.length) fail(miss.join(' and ') + ' is empty on the voucher');
+      realClick(await until(function () { return headerBtn(/^Post$/); }, 5000, 'Post'));
+      var bad = /not defined|not selected|required|cannot|can't|invalid|mandatory|^(select|enter|choose)\b|please (enter|select|check)|insufficient|negative|exceed|not allowed|not available|already exist|should|must be|duplicate/i, t0 = Date.now(), warn = '';
+      for (;;) {
+        if (docSave) break;
+        warn = seen.find(function (t) { return bad.test(t) && !/please wait/i.test(t); }) || '';
+        if (warn && Date.now() - t0 > 1500) break;
+        var eb = errBox(); if (eb) { warn = (eb.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200); break; }
+        if (Date.now() - t0 > 120000) fail('PACT did not answer the Post within 2 minutes; check the ' + F.word + ' vouchers in PACT before posting again');
+        await sleep(150);
+      }
+      if (!docSave) fail('PACT did not post the voucher: ' + warn);
+      if (!/saved/i.test(docSave.msg) || !docSave.voucher) fail('PACT did not save the voucher: ' + (docSave.msg || 'no answer'));
+      return docSave;
+    } finally { mo.disconnect(); }
+  };
+  window.sukhnaVoucher = async function (p) {
+    var res = { ok: false, voucher: '', posted: [], failed: [], error: '' }, F = V_FORMS[p && p.kind];
+    try {
+      if (!F) fail('voucher kind missing');
+      var lines = (p.lines || []).map(function (l) { return { code: String(l.code || ''), name: String(l.name || ''), wh: String(l.wh || ''), batch: String(l.batch || '').trim(), doc: String(l.doc || '').trim(), qty: Math.round(Number(l.qty) * 100) / 100 }; });
+      if (!lines.length) fail('no lines to post');
+      lines.forEach(function (l, i) { if (!(l.qty > 0) || !l.batch) fail('line ' + (i + 1) + ' has no quantity or no batch'); });
+      var location = String(p.location || 'Factory'), idx = lines.map(function (_, i) { return i; }), failed = {};
+      var alloc = p.kind === 'exc' ? vAllocIn : vAllocOut;
+      for (var pass = 1; ; pass++) {
+        step('Opening the ' + F.word + ' voucher in PACT');
+        await vFresh(F, location);
+        step('Loading ' + idx.length + ' line' + (idx.length === 1 ? '' : 's') + ' into PACT' + (pass > 1 ? ' (without the lines PACT refused)' : ''));
+        var file = await p.file(idx.slice());
+        if (!file || !file.bytes) fail('the voucher sheet could not be made');
+        await vImport(F, file, lines, idx);
+        for (var hi = 0; hi < F.head.length; hi++) {
+          var want = String((p.head && p.head[F.head[hi]]) || '').trim();
+          if (want) await vSetHead(F.head[hi], want);
+        }
+        var miss = vHeadMissing(F); if (miss.length) fail(miss.join(' and ') + ' is empty: fill it in the voucher details');
+        var qcol = vCol(F.qty), bad = [];
+        for (var j = 0; j < idx.length; j++) {
+          var L = lines[idx[j]];
+          step('Batch ' + (j + 1) + ' of ' + idx.length + ': ' + L.name + ' ' + L.batch);
+          try { await alloc(j + 1, qcol, L); }
+          catch (e) { await vBoxClose(); bad.push(idx[j]); failed[idx[j]] = String((e && e.message) || e).replace(/^PACT: /, ''); }
+        }
+        if (!bad.length) break;
+        idx = idx.filter(function (i) { return bad.indexOf(i) < 0; });
+        if (!idx.length || pass >= 2) {   // nothing left, or PACT refused a line it took a minute ago: post nothing
+          var nb = headerBtn(/^New$/); if (nb) { realClick(nb); await sleep(800); }
+          if (idx.length) fail('PACT changed its mind about a batch between two tries; nothing was posted');
+          break;
+        }
+      }
+      res.failed = Object.keys(failed).map(function (k) { return { i: +k, reason: failed[k] }; });
+      if (!idx.length) { res.error = 'PACT could not take any line: ' + res.failed[0].reason; return res; }
+      step('Posting the ' + F.word + ' voucher');
+      var sv = await vPost(F);
+      res.ok = true; res.voucher = sv.voucher; res.posted = idx;
+      return res;
+    } catch (e) {
+      try { await vBoxClose(); } catch (x) { /* */ }
+      res.error = String((e && e.message) || e);
+      if (res.failed.length === 0 && typeof failed === 'object') res.failed = Object.keys(failed || {}).map(function (k) { return { i: +k, reason: failed[k] }; });
+      return res;
     }
   };
 })();
