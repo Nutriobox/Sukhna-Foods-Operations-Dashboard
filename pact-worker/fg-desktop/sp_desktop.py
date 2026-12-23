@@ -1307,6 +1307,26 @@ def fd(form):
     return FD
 
 
+def sp_clip_paste(FD, text):
+    """The one box that needs a real paste: the consumption window's Warehouse (23 Dec DASH-SP-610: typed letter by
+    letter, PACT's auto-complete box cleared it on Tab; pasted at once on 22 Dec it was taken). The clipboard is set
+    and checked just before Ctrl+V (a viewer's remote screen may change it); the caller reads the box back after."""
+    import win32clipboard
+    for _ in range(3):
+        win32clipboard.OpenClipboard()
+        try:
+            win32clipboard.EmptyClipboard()
+            win32clipboard.SetClipboardText(text, win32clipboard.CF_UNICODETEXT)
+        finally:
+            win32clipboard.CloseClipboard()
+        if FD.clip_has(text):
+            FD.D.keys("^a^v")
+            return "pasted (clipboard checked)"
+        time.sleep(0.4)
+    FD.D.keys(typed_keys(text))
+    return "typed (clipboard kept changing)"
+
+
 def typed_keys(text):
     """Pure, tested. Text -> keys for pywinauto's send_keys, typed key by key (spaces and its special signs escaped).
     23 Dec DASH-SP-610: while a person had dev-2 open in the browser's remote screen, that screen's clipboard replaced
@@ -2173,7 +2193,7 @@ def sp_packing_ok(FD, D, orig, w, pk, batch, out_dir, log):
         log("consumption Warehouse: Expand failed (%s), clicking the arrow" % e)
         D.click(cr - 8, (ct + cb) / 2)
     FD.nap(1.5)
-    how = FD.paste_once(PMC_WAREHOUSE); FD.nap(1.2)
+    how = sp_clip_paste(FD, PMC_WAREHOUSE); FD.nap(1.2)
     pop = split_lines(D.ocr(int(cl), int(cb + 2), int(cl + 430), int(cb + 240)))
     D.shot(os.path.join(out_dir, "11b-consumption-warehouse-list.jpg"), R)
     hit = warehouse_hit(pop, PMC_WAREHOUSE)
@@ -2583,7 +2603,7 @@ def pmc_header_warehouse(FD, D, R, out_dir, log, tag):
         log("consumption Warehouse: Expand failed (%s), clicking the arrow" % e)
         D.click(cr - 8, (ct + cb) / 2)
     FD.nap(1.5)
-    how = FD.paste_once(PMC_WAREHOUSE); FD.nap(1.2)
+    how = sp_clip_paste(FD, PMC_WAREHOUSE); FD.nap(1.2)
     pop = split_lines(D.ocr(int(cl), int(cb + 2), int(cl + 430), int(cb + 240)))
     D.shot(os.path.join(out_dir, "%s-warehouse-list.jpg" % tag), R)
     hit = warehouse_hit(pop, PMC_WAREHOUSE)
