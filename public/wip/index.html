@@ -271,6 +271,15 @@
   #wipLock .lk.ok h4{color:#15803d}
   #wipLock .spin{width:30px;height:30px;border:3px solid #dcfce7;border-top-color:#0b7a3b;border-radius:50%;margin:0 auto 12px;animation:wipspin .8s linear infinite}
   @keyframes wipspin{to{transform:rotate(360deg)}}
+  /* Secondary reprint: steps and running time in the lock window (owner 2026-12-23) */
+  #wipLock .rptime{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums;margin:6px 0 10px}
+  #wipLock .rpsteps{list-style:none;margin:0 0 12px;padding:0;text-align:left;display:inline-block}
+  #wipLock .rpsteps li{padding:3px 0;color:#9aa29b}
+  #wipLock .rpsteps li:before{content:"\25CB";display:inline-block;width:22px}
+  #wipLock .rpsteps li.now{color:#111827;font-weight:700}
+  #wipLock .rpsteps li.now:before{content:"\25CF";color:#0b7a3b}
+  #wipLock .rpsteps li.past{color:#15803d}
+  #wipLock .rpsteps li.past:before{content:"\2713"}
   #wipLock button{margin-top:14px}
   /* OK in the middle of every popup (Done, errors), like "Printer is not connected" (owner 2026-12-07). */
   #wipLock .lk > button{margin:18px auto 0;min-width:140px;justify-content:center}
@@ -2054,29 +2063,77 @@
         }
         var box = document.getElementById('fgPrSet'); if (box) box.remove();
         var name = wipRfpShort(x.doc), where = String(d.device || 'the screen').replace(/[&<>"]/g, '');
-        wipLockShow('ok', 'Reprint queued', 'The robot opens ' + name + ' in PACT and prints ' + n + ' sticker' + (n === 1 ? '' : 's') + ' on ' + where + ' (about 2 minutes). Nothing is posted.', true);
-        spRpWatch(d.id, d.ref, name, 0);
+        spRpLock({ id: d.id, ref: d.ref, name: name, n: n, where: where });
       });
   }
-  // Asks every 10 s (up to ~8 min) how the reprint went and says it once.
-  function spRpWatch(id, ref, name, n){
-    if (n > 48){ if (!wipLockBusy && !document.getElementById('wipLock')) wipLockShow('err', name + ': no answer', 'The robot has not answered. Check the stickers at the screen before you press Reprint again. Nothing was posted.', true); return; }
+  /* The screen is locked while the reprint runs (owner 2026-12-23): running time, the step the robot is on, a Close
+     button and a longest wait. Close / the longest wait only unlock the screen: the robot goes on, and its answer still
+     comes up when nothing else is open. */
+  var SP_RP = { every: 3000, lock: 5 * 60000, unsure: 60000, stop: 10 * 60000 };   // ms: ask, longest lock, no word from the screen, give up
+  function spRpClock(ms){ var t = Math.max(0, Math.floor(ms / 1000)); return Math.floor(t / 60) + ':' + ('0' + t % 60).slice(-2); }
+  function spRpLock(run){
+    var one = run.n === 1 ? '' : 's', steps = [['wait', 'Waiting for the robot'], ['open', 'Opening ' + run.name + ' in PACT'],
+      ['make', 'PACT is making the stickers'], ['print', 'Printing on ' + run.where]];
+    run.t0 = Date.now(); run.stage = 'wait'; run.locked = true; run.misses = 0;
+    wipLockBusy = true;
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    wipLockShow('busy', 'Reprinting ' + run.n + ' sticker' + one, '<div class="rptime" id="rpTime">0:00</div><ul class="rpsteps" aria-live="polite">'
+      + steps.map(function(p){ return '<li data-s="' + p[0] + '">' + p[1] + '</li>'; }).join('') + '</ul>'
+      + '<div id="rpNote"></div><div>Usually 1&ndash;2 minutes. The screen unlocks by itself after ' + Math.round(SP_RP.lock / 60000) + ' minutes at the latest.<br>Nothing is posted in PACT.</div>'
+      + '<button type="button" class="btn" id="rpClose">Close</button><div style="margin-top:6px">Close only unlocks this screen; the robot still prints.</div>');
+    document.getElementById('rpClose').onclick = function(){ spRpFree(run); wipLockHide(); };
+    spRpDraw(run);
+    run.tick = setInterval(function(){
+      if (Date.now() - run.t0 < SP_RP.lock){ spRpDraw(run); return; }
+      spRpFree(run);
+      wipLockShow('err', run.name + ': still running', 'It is taking longer than ' + Math.round(SP_RP.lock / 60000) + ' minutes, so the screen is unlocked. The answer comes up here when the robot gives it. Do not press Reprint again before that. Nothing was posted.', true);
+    }, 1000);
+    spRpAsk(run);
+  }
+  function spRpFree(run){ clearInterval(run.tick); if (run.locked){ run.locked = false; wipLockBusy = false; } }
+  function spRpDraw(run){
+    var t = document.getElementById('rpTime'), seen = false; if (!t || !run.locked) return;
+    t.textContent = spRpClock(Date.now() - run.t0);
+    document.getElementById('rpNote').textContent = run.misses > 2 ? 'No connection to the server; still trying.' : '';
+    if (run.drawn === run.stage) return;
+    run.drawn = run.stage;
+    document.querySelectorAll('#wipLock .rpsteps li').forEach(function(li){
+      var now = li.getAttribute('data-s') === run.stage; if (now) seen = true;
+      li.className = now ? 'now' : seen ? '' : 'past';
+    });
+  }
+  // Says the result once: at once when this reprint holds the lock, else as soon as nothing else is open.
+  function spRpSay(run, kind, title, sub){
+    if (!run.locked && (wipLockBusy || document.getElementById('wipLock') || document.getElementById('fgPrSet'))){ setTimeout(function(){ spRpSay(run, kind, title, sub); }, 3000); return; }
+    var took = ' (' + spRpClock((run.end || Date.now()) - run.t0) + ')';
+    spRpFree(run);
+    wipLockShow(kind, run.name + ': ' + title + (kind === 'ok' ? took : ''), sub + ' Nothing was posted or changed in PACT.', true);
+    if (kind === 'ok'){ var lk = document.querySelector('#wipLock .lk'); setTimeout(function(){ if (lk && lk.isConnected) wipLockHide(); }, 4000); }   // printed: unlocks by itself
+  }
+  function spRpAsk(run){
     setTimeout(function(){
-      fetch('/api/sp-reprint?id=' + encodeURIComponent(id) + '&ref=' + encodeURIComponent(ref), { cache: 'no-store' })
+      fetch('/api/sp-reprint?id=' + encodeURIComponent(run.id) + '&ref=' + encodeURIComponent(run.ref), { cache: 'no-store' })
         .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
         .then(function(d){
-          var again = function(){ spRpWatch(id, ref, name, n + 1); }, cl = function(t){ return String(t || '').replace(/[&<>"]/g, ''); };
-          if (wipLockBusy || document.getElementById('wipLock')){ again(); return; }   // never over another message
-          if (d && d.ok && d.status === 'failed'){ wipLockShow('err', name + ': not printed', cl(d.note || 'no reason given') + '. Nothing was posted or changed in PACT.', true); return; }
-          if (d && d.ok && d.status === 'done'){
-            var sc = d.screen, where = cl(d.device || 'the screen');
-            if (sc && sc.status === 'printed'){ wipLockShow('ok', name + ': printed', 'Printed on ' + where + '. Nothing was posted.', true); return; }
-            if (sc && sc.status === 'failed'){ wipLockShow('err', name + ': not printed', where + ' did not print it: ' + cl(sc.note || 'no reason given') + '. Check the printer there, then press Reprint again. Nothing was posted.', true); return; }
-            if (n > 44){ wipLockShow('ok', name + ': sent', 'Sent to ' + where + ', which has not confirmed the print yet. Nothing was posted.', true); return; }
+          var cl = function(t){ return String(t || 'no reason given').replace(/[&<>"]/g, '').replace(/[.\s]+$/, ''); }, now = Date.now();
+          if (!(d && d.ok && d.stage)) run.misses++;
+          else {
+            run.misses = 0; run.end = now;
+            if (d.stage === 'printed'){ spRpSay(run, 'ok', 'printed', 'Printed on ' + run.where + '.'); return; }
+            if (d.stage === 'failed'){
+              if (d.status === 'failed') spRpSay(run, 'err', 'not printed', cl(d.note) + '.');
+              else spRpSay(run, 'err', 'not printed', run.where + ' did not print it: ' + cl(d.screen && d.screen.note) + '. Check the printer there, then press Reprint again.');
+              return;
+            }
+            run.stage = d.stage;
+            if (d.stage === 'print' && !run.sent) run.sent = now;
           }
-          again();
+          spRpDraw(run);
+          if (run.sent && now - run.sent > SP_RP.unsure){ spRpSay(run, 'err', 'sent, print not confirmed', 'The stickers are waiting for ' + run.where + ', which has not confirmed the print. They print when that screen and its printer are on, so do not press Reprint again before you check there.'); return; }
+          if (now - run.t0 > SP_RP.stop){ spRpSay(run, 'err', 'no answer', 'The robot has not answered. Check the stickers at the screen before you press Reprint again.'); return; }
+          spRpAsk(run);
         });
-    }, 10000);
+    }, SP_RP.every);
   }
   // Print settings (printer names / IPs etc. are settings, not code: owner 2026-12-11)
   function fgPrintSettings(){

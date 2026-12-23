@@ -2,7 +2,7 @@
  * Secondary Packing: reprint PACT's carton stickers (owner 2026-12-23: "add the reprint option same as fg").
  *
  *   GET                 -> { ok, device_id, layouts }     the screen Secondary stickers go to now
- *   GET  ?id=<uuid>&ref=DASH-SP-99...  -> { ok, status: pending|running|done|failed, note, device, screen }
+ *   GET  ?id=<uuid>&ref=DASH-SP-99...  -> { ok, status: pending|running|done|failed, stage, note, device, screen }
  *   POST { doc:"SSP-26-27/4578", count, device_id, layout } -> { ok, id, ref, device, qty }
  *
  * The robot on the Secondary computer opens the POSTED voucher by its number and lets PACT make its own stickers;
@@ -10,7 +10,7 @@
  * Secondary Packing only: FG and WIP keep their own print routes.
  */
 import { SERVICE_KEY, SUPABASE_URL, configured, goodSnapshots, json, rest, sinceIso } from "@/lib/sp-store";
-import { MAX_COUNT, SP_LAYOUTS, SSP_RE, UUID_RE, findVoucher, finYear, reprintRef, robotBusy } from "@/lib/sp-reprint";
+import { MAX_COUNT, SP_LAYOUTS, SSP_RE, UUID_RE, findVoucher, finYear, reprintRef, reprintStage, robotBusy } from "@/lib/sp-reprint";
 
 export const dynamic = "force-dynamic";
 
@@ -51,12 +51,12 @@ export async function GET(req: Request) {
       const last = ((await readJson("_robot/sp/status.json"))?.last_command || null) as { id?: string; ok?: boolean; result?: string } | null;
       if (last && last.id === d.command_id && last.ok === false) { status = "failed"; note = String(last.result || "the robot stopped").slice(0, 300); }
     }
-    let screen: unknown = null;
+    let screen: { status?: string; note?: string } | null = null;
     if (status === "done" && d.file) {
       const r = await rest(`print_requests?select=status,note&file_path=eq.${encodeURIComponent(String(d.file))}&limit=1`);
-      screen = r.ok ? ((await r.json()) as unknown[])[0] || null : null;
+      screen = r.ok ? ((await r.json()) as { status?: string; note?: string }[])[0] || null : null;
     }
-    return json({ ok: true, status, note, device: d.device_name, screen });
+    return json({ ok: true, status, stage: reprintStage(status, d.step, screen?.status), note, device: d.device_name, screen });
   } catch {
     return json({ ok: false, error: "unavailable" });
   }

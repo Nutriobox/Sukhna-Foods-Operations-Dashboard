@@ -28,3 +28,15 @@ test("a waiting or running robot command is never replaced", () => {
   assert.equal(R.robotBusy({ id: "a", at: t(3600) }, { id: "b", at: t(900), ok: true }, now), false);  // old, robot was off
   assert.equal(R.robotBusy(null, null, now), false);
 });
+test("the lock window's step follows the robot, then the screen", () => {
+  const S = R.reprintStage;
+  assert.equal(S("pending", undefined, null), "wait");
+  assert.equal(S("running", undefined, null), "open");   // robot without steps
+  assert.equal(S("running", "open", null), "open");
+  assert.equal(S("running", "make", null), "make");
+  assert.equal(S("done", "make", null), "print");
+  assert.equal(S("done", "make", "sending"), "print");
+  assert.equal(S("done", "make", "printed"), "printed");
+  assert.equal(S("done", "make", "failed"), "failed");
+  assert.equal(S("failed", "open", null), "failed");
+});

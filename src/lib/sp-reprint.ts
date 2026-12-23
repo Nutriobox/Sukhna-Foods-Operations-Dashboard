@@ -40,3 +40,12 @@ export function robotBusy(command: Cmd, last: Cmd, now: number): boolean {
   if (!command?.id || command.id === last?.id) return false;
   return now - Date.parse(String(command.at || "")) < 3 * 60000; // sent a moment ago, not taken yet
 }
+
+/** Where a reprint is now, for the page's lock window: wait -> open -> make -> print -> printed | failed. */
+export type ReprintStage = "wait" | "open" | "make" | "print" | "printed" | "failed";
+export function reprintStage(status: string, step: unknown, screenStatus: unknown): ReprintStage {
+  if (status === "failed") return "failed";
+  if (status === "done") return screenStatus === "printed" ? "printed" : screenStatus === "failed" ? "failed" : "print";
+  if (status === "running") return step === "make" ? "make" : "open";
+  return "wait";
+}
