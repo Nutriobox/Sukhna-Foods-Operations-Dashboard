@@ -180,9 +180,9 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     ping(n == null ? "Could not check for new bills." : n ? `${n} new bill${n > 1 ? "s" : ""}` : "No new bills");
   }
 
-  function ping(msg: string) {
+  function ping(msg: string, ms = 2300) {
     setToast({ msg, show: true });
-    window.setTimeout(() => setToast((t) => ({ ...t, show: false })), 2300);
+    window.setTimeout(() => setToast((t) => (t.msg === msg ? { ...t, show: false } : t)), ms); // a newer message stays its own time
   }
 
   // Read an uploaded Sales Order spreadsheet (xlsx/xls/csv) fully in the browser
@@ -230,7 +230,22 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
         setBills((prev) => prev.map((b) => (b.id === nb.id ? { ...b, id } : b)));
         setPactId((p) => (p === nb.id ? id : p));
       }
+      if (!error) storeBillFile(nb);
     } catch { ping("Added on this device (couldn't reach Supabase)."); }
+  }
+
+  // A copy of the added bill's scan in BILL_INVOICE_ROOT_LOCATION: vendor / financial year / month / date_invoice.
+  async function storeBillFile(b: Bill) {
+    const d = /^(\d{2})-(\w{3})-(\d{4})$/.exec(b.dateFull || "");
+    const month = d ? MONTHS.indexOf(d[2]) + 1 : 0;
+    if (!b.scanUrl || !d || !month) return; // typed in by hand: there is no file
+    let r: { ok?: boolean; file?: string; error?: string; reason?: string } = {};
+    try {
+      r = await (await fetch("/api/bill-file", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scanUrl: b.scanUrl, vendor: b.vendor, invoice: b.invoice, date: `${d[3]}-${String(month).padStart(2, "0")}-${d[1]}` }) })).json();
+    } catch { /* reported below */ }
+    if (r.reason === "cloud") return; // the live site has no such folder
+    if (r.ok) ping("Bill added. File saved: " + r.file, 6000);
+    else ping("Bill added, but its file was not saved in the bills folder: " + (r.error || "no answer from the app."), 10000);
   }
 
   async function persist(b: Bill) {

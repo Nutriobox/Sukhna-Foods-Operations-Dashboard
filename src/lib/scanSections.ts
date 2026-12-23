@@ -110,6 +110,19 @@ export async function pdfPageImage(b64: string, page: number): Promise<ScanImage
   return { b64: out, mt: "image/jpeg", pages, page: n, digital };
 }
 
+/** One page (from 1) of a PDF as a PDF of its own. A PDF with a single page is returned as it is. */
+export async function pdfOnePage(bytes: Uint8Array, page: number): Promise<Uint8Array> {
+  const m = await mupdf();
+  const doc = m.Document.openDocument(bytes, "application/pdf");
+  const out = new m.PDFDocument();
+  try {
+    const pages: number = doc.countPages();
+    if (pages < 2) return bytes;
+    out.graftPage(0, doc, Math.min(Math.max(1, page), pages) - 1);
+    return Buffer.from(out.saveToBuffer("compress").asUint8Array());
+  } finally { out.destroy(); doc.destroy(); }
+}
+
 // Phone photos are often taken sideways, and sideways digits are misread one by one. Asked first, on the small page.
 export const TOP_PROMPT =
   "Look at this photo of a printed bill. Which edge of the IMAGE does the TOP of the printed page (letterhead, first line of text) point to? " +
