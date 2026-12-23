@@ -697,6 +697,31 @@ async function postInChrome(id, w0, resume) {
     onMsg = (e) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) step(e.data.sukhnaPactStep.text); };
     w.addEventListener('message', onMsg);
     const guard = (pr) => Promise.race([pr, (async () => { while (!w.closed) await new Promise((r) => setTimeout(r, 1000)); return { ok: false, error: 'the PACT window was closed' }; })()]);
+    // Several PACT windows at once (owner 23-12-2026: 50 minutes for 41 PMRs, wanted in 15). A product's job and its
+    // PMRs are done in the same window ("for any product job and pmr need to be do in same tabs"); the day's one job
+    // folder is made here first, once. This page keeps every number (one writer). Without the extra windows it goes
+    // on below, one by one, as before.
+    let lanesUsed = 0;
+    const folder = jobFolder(row.production_date || p.group.productionDate);
+    const lanes = splitLanes(jobs, pmrs.filter((x) => !done.has(x.jobBomCode + '#' + x.batchNo)), laneCount(), jobNo);
+    if (lanes.length > 1) {
+      try {
+        if (jobs.some((j) => !jobNo[j.bomCode])) {
+          step('Job folder ' + folder);
+          if (typeof w.sukhnaFolder !== 'function') throw new Error('reload this page (Ctrl+F5): the PACT robot is an older copy');
+          const fr = await guard(w.sukhnaFolder({ folder, prodDate }));
+          if (!fr || !fr.ok) throw new Error('Job folder ' + folder + ': ' + ((fr && fr.error) || 'PACT stopped'));
+        }
+        lanesUsed = (await runLanes(id, lanes, { jobNo, docDate, prodDate, folder, reuse: (row.attempts || 0) > 1, step, isClosed: () => w.closed,
+          defs: Object.fromEntries(jobs.map((j) => [j.bomCode, { bomName: j.bomName, docName: j.docName, batches: j.batches, outputs: (j.outputs && j.outputs.length ? j.outputs : (state.byCode[j.bomCode] || {}).outputs) || [] }])),
+          onJob: async (bomCode, no, name) => { jobNo[bomCode] = no; n++; await progressSure(id, { op: 'job', bomCode, jobNo: no, note: 'progress:' + pct() + '|Job ' + no + ' made for ' + name }); loadSubmitted(); },
+          onPosted: async (b, no) => {
+            done.add(b.bomCode + '#' + b.batchNo); n++;
+            await progressSure(id, { op: 'pmr', bomCode: b.bomCode, batchNo: b.batchNo, pmrNo: no, note: 'progress:' + pct() + '|' + no + ' posted (' + b.bomName + ' batch ' + b.batchNo + ')' });
+            loadSubmitted();
+          } })).windows;
+      } catch (e) { if (!e.popups) throw e; $('laneTxt').style.color = '#c0392b'; $('laneTxt').textContent = POPUP_HELP + ' This run goes on in the one window.'; }
+    }
     for (const j of jobs) {
       if (jobNo[j.bomCode]) continue;
       step('Job ' + (Object.keys(jobNo).length + 1) + '/' + jobs.length + ': ' + j.bomName);
@@ -706,19 +731,6 @@ async function postInChrome(id, w0, resume) {
       jobNo[j.bomCode] = r.jobNo; n++;
       await progressSure(id, { op: 'job', bomCode: j.bomCode, jobNo: r.jobNo, note: 'progress:' + pct() + '|Job ' + r.jobNo + ' made for ' + j.bomName });
       loadSubmitted();
-    }
-    // Several PACT windows at once (owner 23-12-2026: 50 minutes for 41 PMRs, wanted in 15). Each window gets whole
-    // jobs; this window keeps every number (one writer). Without the extra windows it goes on below, one by one.
-    let lanesUsed = 0;
-    const lanes = splitLanes(jobs, pmrs.filter((x) => !done.has(x.jobBomCode + '#' + x.batchNo)), laneCount());
-    if (lanes.length > 1) {
-      try {
-        lanesUsed = (await runLanes(id, lanes, { jobNo, docDate, step, isClosed: () => w.closed, onPosted: async (b, no) => {
-          done.add(b.bomCode + '#' + b.batchNo); n++;
-          await progressSure(id, { op: 'pmr', bomCode: b.bomCode, batchNo: b.batchNo, pmrNo: no, note: 'progress:' + pct() + '|' + no + ' posted (' + b.bomName + ' batch ' + b.batchNo + ')' });
-          loadSubmitted();
-        } })).windows;
-      } catch (e) { if (!e.popups) throw e; $('laneTxt').style.color = '#c0392b'; $('laneTxt').textContent = POPUP_HELP + ' This run goes on in the one window.'; }
     }
     for (const j of jobs) {
       for (const b of pmrs.filter((x) => x.jobBomCode === j.bomCode).sort((a, c) => a.batchNo - c.batchNo)) {
@@ -772,12 +784,14 @@ function paintLanes() {
   if (!sel.options.length) sel.innerHTML = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => '<option value="' + n + '">' + n + '</option>').join('');
   sel.value = String(laneCount());
   const cores = navigator.hardwareConcurrency || 0;
-  $('laneTxt').style.color = ''; $('laneTxt').textContent = laneCount() > 1 ? 'Whole jobs are shared out over the windows; they cover the screen until posting ends. Allow pop-ups for this site.' + (cores && laneCount() > cores ? ' This computer has ' + cores + ' processor threads: more windows than that will not be faster.' : '') : '1 = one PMR after another, as before.';
+  $('laneTxt').style.color = ''; $('laneTxt').textContent = laneCount() > 1 ? 'Each product (its job and all its PMRs) goes to one window, biggest first into the window with the least work; they cover the screen until posting ends. Allow pop-ups for this site.' + (cores && laneCount() > cores ? ' This computer has ' + cores + ' processor threads: more windows than that will not be faster.' : '') : '1 = one PMR after another, as before.';
 }
 // whole jobs per window: the biggest first, each into the window with the least work so far
-function splitLanes(jobs, pmrs, n) {
+// Work of a product in seconds, as measured on one PACT window: 30 for its job if still to be made, and for every PMR
+// 12 + 1.1 for each line. The window count is never more than the number of products.
+function splitLanes(jobs, pmrs, n, jobNo) {
   const work = (b) => 12 + 1.1 * ((b.lines || []).length);
-  const groups = jobs.map((j) => { const ps = pmrs.filter((x) => x.jobBomCode === j.bomCode).sort((a, c) => a.batchNo - c.batchNo); return { j, ps, w: ps.reduce((t, b) => t + work(b), 0) }; }).filter((g) => g.ps.length).sort((a, b) => b.w - a.w);
+  const groups = jobs.map((j) => { const ps = pmrs.filter((x) => x.jobBomCode === j.bomCode).sort((a, c) => a.batchNo - c.batchNo); return { j, ps, w: ps.reduce((t, b) => t + work(b), (jobNo || {})[j.bomCode] ? 0 : 30) }; }).filter((g) => g.ps.length).sort((a, b) => b.w - a.w);
   const lanes = Array.from({ length: Math.max(1, Math.min(n, groups.length)) }, () => ({ w: 0, items: [] }));
   groups.forEach((g) => {
     const L = lanes.reduce((a, b) => (b.w < a.w ? b : a)); L.w += g.w;
@@ -807,6 +821,7 @@ async function runLanes(id, lanes, o) {
     s.last = Date.now();
     const b = s.items[m.i] || {}, ack = (what, ok, error) => send({ t: 'ack', k: s.k, i: m.i, what, ok, error });
     if (m.t === 'ready') s.ready = true;
+    else if (m.t === 'job') one(() => o.onJob(b.bomCode, m.jobNo, b.bomName)).then(() => ack('job', true), (er) => { ack('job', false); fail('saving job ' + m.jobNo + ' here: ' + String((er && er.message) || er)); });
     else if (m.t === 'before') one(() => (o.dry ? null : progressSure(id, { op: 'pmr', bomCode: b.bomCode, batchNo: b.batchNo, pmrNo: 'unconfirmed ' + m.no }))).then(() => ack('before', true), (er) => ack('before', false, String((er && er.message) || er)));
     else if (m.t === 'posted') { s.n++; s.ms += m.ms || 0; one(() => o.onPosted(b, m.pmrNo)).then(() => ack('posted', true), (er) => { ack('posted', false); fail('saving ' + m.pmrNo + ' here: ' + String((er && er.message) || er)); }); }
     else if (m.t === 'refused') one(() => (o.dry ? null : progressSure(id, { op: 'pmr', bomCode: b.bomCode, batchNo: b.batchNo, pmrNo: '' }).catch(() => {}))).then(() => ack('refused', true));
@@ -820,7 +835,7 @@ async function runLanes(id, lanes, o) {
     o.step('Opening ' + st.length + ' PACT windows…');
     for (const tEnd = Date.now() + (window.__laneWait || 25000); Date.now() < tEnd && !st.every((s) => s.ready);) await nap(300);
     if (!st.every((s) => s.ready)) { send({ t: 'stop' }); const e1 = new Error('the extra windows did not open'); e1.popups = true; throw e1; }
-    st.forEach((s) => send({ t: 'work', k: s.k, items: s.items, jobNo: o.jobNo, docDate: o.docDate, dry: !!o.dry }));
+    st.forEach((s) => send({ t: 'work', k: s.k, items: s.items, jobNo: o.jobNo, docDate: o.docDate, dry: !!o.dry, defs: o.defs || {}, folder: o.folder || '', prodDate: o.prodDate || '', reuse: !!o.reuse }));
     const watch = setInterval(() => {
       if (o.isClosed && o.isClosed()) fail('stopped on the main PMR page');
       st.forEach((s) => { if (!s.end && Date.now() - s.last > 150000) { s.end = true; fail('PACT window ' + (s.k + 1) + ' stopped answering (was it closed?)'); } });
@@ -836,7 +851,7 @@ async function runLanes(id, lanes, o) {
 async function speedTest(id) {
   if (state.running || state.syncing) { alert('PACT is busy in this Chrome. Try when it has finished.'); return; }
   const it = state.items.find((x) => x.id === id), p = (it && it.payload) || {}, jobNo = Object.fromEntries((((it || {}).result || {}).jobs || []).filter((j) => j.jobNo).map((j) => [j.bomCode, j.jobNo]));
-  const lanes = splitLanes((p.jobs || []).filter((j) => jobNo[j.bomCode]), p.pmrs || [], laneCount()); lanes.forEach((l) => { l.items = l.items.slice(0, 3); });
+  const lanes = splitLanes((p.jobs || []).filter((j) => jobNo[j.bomCode]), p.pmrs || [], laneCount(), jobNo); lanes.forEach((l) => { l.items = l.items.slice(0, 3); });
   if (lanes.length < 2) { alert('This plan has only one job: a speed test needs two or more.'); return; }
   if (!confirm('Speed test with ' + lanes.length + ' PACT windows.\n\nEach window prepares up to 3 PMRs of this plan and stops before Post. Nothing is posted or saved in PACT.\nThe windows cover the screen for about 3 minutes. Start?')) return;
   state.running = 'test'; renderSubmitted(); const all = (p.pmrs || []).length;
@@ -876,7 +891,16 @@ async function laneBoot() {
     let cur = ''; w.addEventListener('message', (e) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) say(cur + e.data.sukhnaPactStep.text); });
     const gone = (async () => { while (!w.closed) await nap(1000); return { ok: false, error: 'PACT was closed in ' + name }; })();
     for (let i = 0; i < work.items.length && !stop; i++) {
-      const b = work.items[i]; cur = (i + 1) + '/' + work.items.length + ' ' + b.bomName + ' batch ' + b.batchNo + ' · '; say(cur + 'starting');
+      const b = work.items[i];
+      if (!work.jobNo[b.bomCode]) {   // this product's job first, in this same window
+        const d = work.defs[b.bomCode] || {}; cur = 'Job ' + b.bomName + ' · '; say(cur + 'starting');
+        if (work.dry || !work.folder) { send({ t: 'error', i, msg: 'the job of ' + b.bomName + ' is not in PACT yet' }); break; }
+        const jr = await Promise.race([w.sukhnaPmrJob({ bomCode: b.bomCode, bomName: b.bomName, docName: b.docName, batches: d.batches, prodDate: work.prodDate, folder: work.folder, outputs: d.outputs || [], reuse: !!work.reuse, noFolder: true }), gone]);
+        if (!jr || !jr.ok || !jr.jobNo) { send({ t: 'error', i, msg: 'Job: ' + ((jr && jr.error) || 'PACT stopped') }); break; }
+        const ja = await ask({ t: 'job', i, jobNo: jr.jobNo }).catch(() => null); if (!ja || !ja.ok) { stop = true; break; }
+        work.jobNo[b.bomCode] = jr.jobNo;
+      }
+      cur = (i + 1) + '/' + work.items.length + ' ' + b.bomName + ' batch ' + b.batchNo + ' · '; say(cur + 'starting');
       const r = await Promise.race([w.sukhnaPmrPost({ jobNo: work.jobNo[b.bomCode], docName: b.docName, batchNo: b.batchNo, batchQty: b.batchQty || 1, docDate: work.docDate, lines: b.lines || [], dryRun: !!work.dry,
         beforePost: async (no) => { const a = await ask({ t: 'before', i, no }); if (!a.ok) throw new Error(a.error || 'the number could not be saved'); } }), gone]);
       if (r && r.ok) { const a = await ask({ t: 'posted', i, pmrNo: r.pmrNo, ms: r.ms || 0 }).catch(() => null); if (!a || !a.ok) stop = true; continue; }
