@@ -197,7 +197,8 @@ class ShowReceipt(unittest.TestCase):
         self.assertIn("within %d s" % R.OPEN_WAIT, str(e.exception))
         self.assertIn("nothing posted", str(e.exception))
         self.assertLess(p.t, R.OPEN_WAIT + 10)
-        self.assertLess(R.OPEN_WAIT + 240, R.RUN_TIMEOUT)  # the sticker step still has time after the longest wait
+        self.assertLess(R.OPEN_WAIT + 240, R.RUN_TIMEOUT)
+        self.assertIn("too slow right now", str(e.exception))  # the sticker step still has time after the longest wait
 
     def test_number_typed_twice_at_most(self):
         p = FakePact(never=True)                           # PACT answers but never shows the receipt
@@ -238,6 +239,164 @@ class ShowReceipt(unittest.TestCase):
             p.show()
         self.assertEqual(p.clicked, [])
         self.assertIn("left open", str(e.exception))
+
+
+class COMError(Exception):
+    pass
+
+
+class ElementNotFoundError(Exception):
+    pass
+
+
+class Waits:
+    """Stand-ins for a PACT that is frozen for `frozen` seconds of the clock, then answers."""
+    Stop = Stop
+
+    def __init__(self, frozen=0):
+        self.t, self.frozen_until, self.logs, self.notes = 0.0, frozen, [], []
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+    def pact_window(self):
+        if self.t < self.frozen_until:
+            raise ElementNotFoundError("{'title_re': 'PACT RevenU.*'}")
+        return "w%d" % self.t
+
+    def dialogs(self, w):
+        return []
+
+    def P(self, total=600):
+        return R.Patience(self, self, self.logs.append, total=total, clock=self.clock, sleep=self.sleep,
+                          progress=self.notes.append)
+
+
+class Waiting(unittest.TestCase):
+    def test_busy_errors(self):
+        self.assertTrue(R.is_busy_error(COMError(-2146233083)))           # 23 Dec, FGRN 9190: line-1 read
+        self.assertTrue(R.is_busy_error(ElementNotFoundError("x")))
+        self.assertFalse(R.is_busy_error(ValueError("x")))
+        self.assertFalse(R.is_busy_error(KeyError("Qty")))
+
+    def test_sticker_error_busy(self):
+        for e in ("(-2146233083, None, (None, None, None, 0, None))", "{'title_re': 'PACT RevenU.*'}", "",
+                  "PACT's Print window (FG Label) did not open", None):
+            self.assertTrue(R.sticker_error_busy(e), e)
+        for e in ("Print Qty cell for FGO1297 not read in PACT's Barcode window; closed, no sticker",
+                  "our receipt (item X, lot Y, qty 3) not found at 9190: check its number in PACT"):
+            self.assertFalse(R.sticker_error_busy(e), e)
+
+    def test_wait_until_pact_answers(self):
+        x = Waits(frozen=120)
+        self.assertEqual(x.P().wait("reading line 1"), "w120")
+        self.assertTrue(any("answers again" in m for m in x.logs))
+        self.assertTrue(x.notes and "do not press Reprint" in x.notes[0])   # the page says why it takes long
+
+    def test_budget_used_up(self):
+        x = Waits(frozen=10 ** 6)
+        with self.assertRaises(Stop) as e:
+            x.P(total=300).wait("reading line 1")
+        self.assertIn("too slow right now", str(e.exception))
+        self.assertIn("reading line 1", str(e.exception))
+        self.assertLess(x.t, 310)
+
+    def test_budget_shared(self):
+        x = Waits(frozen=250)
+        P = x.P(total=300)
+        P.wait("opening")
+        x.frozen_until = x.t + 100                 # a second freeze: only ~50 s of the budget is left
+        with self.assertRaises(Stop):
+            P.wait("sticker")
+
+    def test_run_again_after_freeze(self):
+        x = Waits()
+        calls = []
+
+        def read(w):
+            calls.append(w)
+            if len(calls) == 1:
+                x.frozen_until = x.t + 60
+                raise COMError(-2146233083)
+            return {"Qty": "63"}
+        self.assertEqual(x.P().run("reading line 1", read, "w0"), {"Qty": "63"})
+        self.assertEqual(len(calls), 2)
+        self.assertNotEqual(calls[1], "w0")          # the window was found again after the freeze
+
+    def test_real_error_not_retried(self):
+        x = Waits()
+        calls = []
+
+        def read(w):
+            calls.append(w)
+            raise KeyError("Qty")
+        with self.assertRaises(KeyError):
+            x.P().run("reading line 1", read, "w0")
+        self.assertEqual(len(calls), 1)
+
+
+class StickerRetry(unittest.TestCase):
+    def setUp(self):
+        self.x = Waits()
+        self.runs = []
+
+    def F(self, results):
+        x, runs = self.x, self.runs
+
+        class F:
+            Stop = Stop
+
+            @staticmethod
+            def pact_sticker(w, doc, out_dir, log, want=None):
+                runs.append(w)
+                r = results[min(len(runs), len(results)) - 1]
+                for m in r.get("logs", []):
+                    log(m)
+                return dict(r["out"])
+        return F
+
+    def go(self, results):
+        PX = type("PX", (), {"_close_window": staticmethod(lambda x, D, log: None)})
+        return R.sticker_with_retry(self.F(results), self.x, PX, self.x.P(), "w0", "26-27/9190", ".", self.x.logs.append, {})
+
+    def test_ok_first_time(self):
+        st = self.go([{"out": {"ok": True, "printed_direct": True}}])
+        self.assertTrue(st["ok"])
+        self.assertEqual(len(self.runs), 1)
+
+    def test_freeze_before_print_tried_again(self):
+        st = self.go([{"out": {"ok": False, "error": "(-2146233083, None, (None, None, None, 0, None))"},
+                       "logs": ["sticker: Qty cell clicked, Alt+Shift+L (FG Label, 3 sticker(s))"]},
+                      {"out": {"ok": True, "printed_direct": True}}])
+        self.assertTrue(st["ok"])
+        self.assertEqual(len(self.runs), 2)
+
+    def test_never_again_after_print_started(self):
+        # PACT froze AFTER the Windows Print OK: a second run could print the stickers twice
+        st = self.go([{"out": {"ok": False, "error": "(-2146233083, None, None)"},
+                       "logs": ["Windows Print window: printer TSC-SMALL chosen and checked; OK pressed"]},
+                      {"out": {"ok": True, "printed_direct": True}}])
+        self.assertFalse(st.get("ok"))
+        self.assertEqual(len(self.runs), 1)
+        self.assertIn("Check the screen first", st["error"])
+
+    def test_real_error_not_tried_again(self):
+        st = self.go([{"out": {"ok": False, "error": "Print Qty cell for FGO1297 not read in PACT's Barcode window"}},
+                      {"out": {"ok": True}}])
+        self.assertFalse(st.get("ok"))
+        self.assertEqual(len(self.runs), 1)
+
+    def test_tries_limited(self):
+        st = self.go([{"out": {"ok": False, "error": ""}}])
+        self.assertFalse(st.get("ok"))
+        self.assertEqual(len(self.runs), R.STICKER_TRIES)
+
+    def test_times_fit(self):
+        self.assertLessEqual(R.OPEN_WAIT, R.PACT_WAIT_TOTAL)
+        self.assertGreaterEqual(R.RUN_TIMEOUT - R.PACT_WAIT_TOTAL, 400)   # left for the work itself
 
 
 if __name__ == "__main__":

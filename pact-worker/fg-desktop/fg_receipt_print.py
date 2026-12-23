@@ -27,8 +27,14 @@ QUEUE_DIR = "_robot/fg/receipt-prints"
 BUCKET = "fg-robot"
 DIRECT_CONF = "_robot/fg/direct-printers.json"
 SITE = "https://opsdashboard.sukhnafoods.com"
-RUN_TIMEOUT = 720        # was 300: the wait below must fit, plus PACT making up to a few hundred stickers
+RUN_TIMEOUT = 1080       # 18 min (was 300, then 720): PACT_WAIT_TOTAL of waiting plus the work itself
 OPEN_WAIT = 420          # PACT may freeze this long opening a posted receipt (see show_receipt)
+PACT_WAIT_TOTAL = 600    # all waits for a frozen PACT in one reprint together (open, line-1 read, sticker)
+STICKER_TRIES = 3        # the sticker step is run again only while nothing has gone to the printer yet
+SLOW_NOTE = ("PACT on the robot box is too slow right now (it stopped answering for minutes). "
+             "No sticker or slip was made. Please press Reprint again later.")
+# a log line of the sticker step that means PACT's print was started: from then on it is never run again
+SENT_RX = re.compile(r"Windows Print window: printer .* OK pressed|PACT sticker sent to|printed straight to|PDF made", re.I)
 MAX_AGE_S = 30 * 60      # a request older than this is not run any more (the person has moved on)
 MAX_COUNT = 500
 LAYOUTS = ("AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small")
@@ -186,7 +192,8 @@ def watch_step(W):
             except OSError:
                 pass
     except subprocess.TimeoutExpired:
-        res = {"error": "the run was stopped after %d s (nothing was posted)" % RUN_TIMEOUT}
+        res = {"error": "Stopped after %d minutes: PACT on the robot box is too slow right now. Check the screen: "
+                        "if nothing printed, press Reprint again later. Nothing was posted." % (RUN_TIMEOUT // 60)}
     finally:
         W.STATE["busy_ref"] = W.STATE["busy_since"] = None
     if not res.get("ok"):
@@ -230,8 +237,9 @@ def show_receipt(F, D, PX, no, log, wait=OPEN_WAIT, clock=time.time, sleep=time.
     t0, typed, typed_at, formed, focused, waiting = clock(), 0, 0.0, False, False, None
     while True:
         if clock() - t0 > wait:
-            raise F.Stop("PACT did not show receipt %s within %d s%s (nothing printed, nothing posted)"
-                         % (no, wait, ": PACT was not answering" if waiting else ""))
+            if waiting:
+                raise F.Stop("%s (PACT did not show receipt %s within %d s: not answering; nothing posted)" % (SLOW_NOTE, no, wait))
+            raise F.Stop("PACT did not show receipt %s within %d s (nothing printed, nothing posted)" % (no, wait))
         try:
             w = D.pact_window()
             if not focused:
@@ -292,6 +300,93 @@ def show_receipt(F, D, PX, no, log, wait=OPEN_WAIT, clock=time.time, sleep=time.
             sleep(3.0)
 
 
+def is_busy_error(e):
+    """Pure, tested. An exception that means PACT's window did not answer (frozen PACT), not a real problem."""
+    names = {type(e).__name__} | {c.__name__ for c in type(e).__mro__}
+    return bool(names & {"ElementNotFoundError", "TimeoutError", "COMError", "ElementNotEnabled"})
+
+
+BUSY_TEXT = re.compile(r"-2146233083|-2147220991|-2147417846|'title_re'|'auto_id'|COMError|did not open|not answer|timed?\s*out", re.I)
+
+
+def sticker_error_busy(err):
+    """Pure, tested. The sticker step's own error text looks like a frozen PACT (worth one more try)."""
+    t = str(err if err is not None else "").strip()
+    return not t or bool(BUSY_TEXT.search(t))
+
+
+class Patience:
+    """One reprint's budget for waiting on a frozen PACT (tested with stand-ins). wait(step) blocks until PACT's
+    window answers again and returns it; when the budget is used up it stops with SLOW_NOTE (a clear message)."""
+
+    def __init__(self, F, D, log, total=PACT_WAIT_TOTAL, clock=time.time, sleep=time.sleep, progress=None):
+        self.F, self.D, self.log, self.clock, self.sleep = F, D, log, clock, sleep
+        self.end = clock() + total
+        self.progress = progress or (lambda m: None)
+
+    def left(self):
+        return max(0, int(self.end - self.clock()))
+
+    def wait(self, step):
+        t0 = self.clock()
+        self.log("PACT is not answering while %s: waiting for it (%d s of waiting left)" % (step, self.left()))
+        while True:
+            if self.clock() >= self.end:
+                raise self.F.Stop("%s (PACT was not answering while %s)" % (SLOW_NOTE, step))
+            try:
+                w = self.D.pact_window()
+                self.D.dialogs(w)            # a UIA call: fails while PACT's own window is frozen
+                self.log("PACT answers again after %d s (%s)" % (self.clock() - t0, step))
+                return w
+            except Exception:
+                pass
+            self.progress("PACT on the robot box is slow and not answering (%s). The robot is waiting: %d s so far. "
+                          "Please do not press Reprint again." % (step, self.clock() - t0))
+            self.sleep(3.0)
+
+    def run(self, step, fn, w):
+        """fn(w) again after every frozen-PACT error, with the window found again; real errors pass through."""
+        while True:
+            try:
+                return fn(w)
+            except self.F.Stop:
+                raise
+            except Exception as e:
+                if not is_busy_error(e):
+                    raise
+                w = self.wait(step)
+
+
+def sticker_with_retry(F, D, PX, P, w, doc, out_dir, log, want):
+    """F.pact_sticker (shared with FG posting, not changed) run again after a frozen PACT, but ONLY while nothing
+    has been sent to the printer in this reprint (SENT_RX on its log): never two sets of stickers. Tested."""
+    sent = []
+
+    def slog(m):
+        log(m)
+        if SENT_RX.search(m):
+            sent.append(m)
+    st = {}
+    for n in range(STICKER_TRIES):
+        st = F.pact_sticker(w, doc, out_dir, slog, want=want) or {}
+        if st.get("ok"):
+            return st
+        if sent:
+            st["error"] = ("PACT stopped answering after the stickers were sent to print. Check the screen first: "
+                           "press Reprint again only if nothing printed. (%s)" % st.get("error"))
+            return st
+        if n == STICKER_TRIES - 1 or not sticker_error_busy(st.get("error")):
+            return st
+        log("sticker step stopped by a frozen PACT (%s): nothing sent to print yet, tried again" % st.get("error"))
+        w = P.wait("making the sticker")
+        try:
+            for x in list(D.dialogs(w))[::-1]:   # a Barcode / Print window left open by the frozen try
+                PX._close_window(x, D, log)
+        except Exception:
+            pass
+    return st
+
+
 def run(req):
     """One run on the box: opens the posted receipt, checks it, prints its sticker when asked. Prints one JSON line."""
     import fg_desktop as F
@@ -300,6 +395,30 @@ def run(req):
 
     def log(m):
         notes.append(time.strftime("%H:%M:%S ") + m)
+
+    said = [0.0]
+
+    def progress(msg, force=False):
+        """The FG page shows the request's note while it is pending: the person sees why it takes long."""
+        if not force and time.time() - said[0] < 30:
+            return
+        said[0] = time.time()
+        try:
+            import robot_admin as RA
+            path = "%s/%s.json" % (QUEUE_DIR, req["id"])
+            d = RA.get_json(path)
+            if isinstance(d, dict) and d.get("status") == "pending":
+                d["note"] = str(msg)[:300]
+                d["progress_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                RA.put_json(path, d)
+        except Exception as e:
+            log("progress note not written: %s" % str(e)[:100])
+
+    def plog(m):
+        log(m)
+        if "not answering" in m:
+            progress("PACT on the robot box is slow and not answering (opening the receipt). The robot is waiting. "
+                     "Please do not press Reprint again.")
 
     out_dir = os.path.join(D.SHOTS, "receipt-print-%s-%s" % (req["no"], time.strftime("%Y%m%d-%H%M%S")))
     os.makedirs(out_dir, exist_ok=True)
@@ -313,13 +432,27 @@ def run(req):
             % (req["id"][:8], req["what"], doc, req["code"], req["qty"]))
         F.FAST = True
         import pact_explore as PX
-        w = show_receipt(F, D, PX, req["no"], log)   # waits while PACT is frozen; the receipt is then on the form
+        progress("The robot is opening receipt %s in PACT." % req["no"], force=True)
+        P = Patience(F, D, log, progress=progress)
+        # waits while PACT is frozen; the receipt is then on the form
+        w = show_receipt(F, D, PX, req["no"], plog, wait=min(OPEN_WAIT, P.left()))
         want = {"code": req["code"], "lot": None, "any_lot": True, "qty": req["qty"], "exact": True, "skip": [],
                 "max_no": req["no"]}
-        own = F.find_own_receipt(w, str(req["no"]), want, log)
+        holder = [w]
+
+        def checked(win):
+            holder[0] = win
+            return F.find_own_receipt(win, str(req["no"]), want, log)
+        own = P.run("checking the receipt", checked, w)
+        w = holder[0]
         if str(own).strip() != str(req["no"]):
             raise F.Stop("receipt %s not on screen (PACT shows %s)" % (req["no"], own))
-        line = F.line_one_plain(w)[0] or {}
+
+        def line_one(win):
+            holder[0] = win
+            return F.line_one_plain(win)[0] or {}
+        line = P.run("reading line 1", line_one, w)
+        w = holder[0]
         lot_raw = str(line.get("BatchNo") or "").strip()
         values = {"doc": "FGRN-" + doc, "product": str(line.get("Product Name") or "").strip(),
                   "uom": str(line.get("Units") or "").strip(), "batch_no": lot_raw,
@@ -337,10 +470,14 @@ def run(req):
             want2 = {"code": req["code"], "lot": lot, "qty": req["qty"], "exact": True, "skip": [], "max_no": req["no"],
                      "small": req["count"] if req.get("small") else 0, "layout": req["layout"],
                      "ref": "FGRN-%d" % req["no"], "device": req["device"], "count": n if n is not None else 0}
-            st = F.pact_sticker(w, doc, out_dir, log, want=want2)
+            progress("Receipt %s is open. PACT is making %d sticker(s) now." % (req["no"], req["count"]), force=True)
+            st = sticker_with_retry(F, D, PX, P, w, doc, out_dir, log, want2)
             res["sticker"] = st
             if not (isinstance(st, dict) and st.get("ok")):
-                raise F.Stop("sticker not made: %s" % ((st or {}).get("error") or "no reason given"))
+                err = str((st or {}).get("error") or "")
+                if "sent to print" not in err and sticker_error_busy(err):
+                    raise F.Stop("%s (sticker step: %s)" % (SLOW_NOTE, err[:120] or "no answer"))
+                raise F.Stop("sticker not made: %s" % (err or "no reason given"))
             if not st.get("printed_direct"):
                 raise F.Stop("PACT made the sticker but it did not go to the screen (%s)" % (st.get("direct_skipped") or "no route"))
             res["note"] = "%d sticker(s) of %s sent to the screen" % (req["count"], doc)
@@ -348,8 +485,10 @@ def run(req):
     except F.Stop as e:
         res["error"] = str(e)
         log("receipt print stopped: %s" % e)
-    except Exception:
+    except Exception as e:
         res["error"] = traceback.format_exc().strip().splitlines()[-1]
+        if is_busy_error(e):
+            res["error"] = "%s (%s)" % (SLOW_NOTE, res["error"][:120])
         log(traceback.format_exc())
     res["log"] = notes[-60:]
     try:
