@@ -10,7 +10,7 @@ import { rowToBill } from "@/lib/data";
 import { keyOf, sameBillNo } from "@/lib/historyMatch";
 import { isoDate, libraryStatus, nearInvoice } from "@/lib/purchaseInvoice";
 import { matchSupplier } from "@/lib/suppliers";
-import { validate } from "@/lib/validate";
+import { BUYER_GST, validate } from "@/lib/validate";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
@@ -75,6 +75,7 @@ export async function GET(req: Request) {
       const { b } = x, date = isoDate(b.dateFull);
       const stamp = b.scanUrl ? stampOf.get(b.scanUrl) || null : null;
       const failed = validate(b).checks.filter((c) => c.status === "fail").map((c) => ({ label: c.label, detail: c.detail }));
+      if (keyOf(b.vendorGst) === keyOf(BUYER_GST)) failed.push({ label: "Vendor GSTIN", detail: "this is our own GSTIN, so the vendor was probably misread" });
       const same = (no: unknown) => keyOf(no) === keyOf(b.invoice);
       const { status, reasons } = libraryStatus({
         voided: b.voided, uploaded: x.uploaded, pactDocs: x.docs, failed, hasScan: !!b.scanUrl, stamp, posting: posting.has(b.id),
