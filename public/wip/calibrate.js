@@ -1,5 +1,5 @@
 /* "Calibrate Printer" button beside Settings on the FG and Secondary Packing pages (owner 2026-12-24); not on WIP.
-   Lists the sticker printers connected now, sends the calibration to the chosen one only, then says success or failure.
+   Lists our printers (TSC 1, 2, 3 with model and serial), sends the calibration to the chosen one only, then says success or failure.
    The printer finds the label length and gap by itself, so no size is asked. Server: /api/printer-calibrate.
    Nothing here touches PACT or the robots. */
 (function(){
@@ -19,22 +19,27 @@
   function reason(d){ return !d ? 'the dashboard server was not reached. Check the internet and try again.' : d.why || WHY[d.error] || 'the server could not do it (' + (d.error || 'error') + '). Try again.'; }
   function say(kind, html){ note = '<div class="calmsg ' + kind + '" role="status">' + html + '</div>'; paint(); }
   function box(){ return document.getElementById('calBox'); }
-  function find(k){ return ((data && data.printers) || []).filter(function(p){ return p.key === k; })[0] || null; }
+  function find(k){ return ((data && data.printers) || []).filter(function(p){ return p.serial === k; })[0] || null; }
 
   function paint(){
     var el = box(); if (!el) return;
-    var ps = (data && data.printers) || [], mine = screenId(), dis = busy ? ' disabled' : '';
+    var ps = (data && data.printers) || [], un = (data && data.unnamed) || [], mine = screenId(), dis = busy ? ' disabled' : '';
+    var where = function(x){ return esc(x.screen) + (x.device_id === mine ? ' (this screen)' : ''); };
     el.innerHTML = '<div class="box" role="dialog" aria-modal="true" aria-labelledby="calTitle"><h3 id="calTitle">Calibrate Printer</h3>'
-      + '<div class="hint">Choose the printer. It feeds a few blank labels, measures the label size by itself and stops. Only the chosen printer is calibrated.</div>'
-      + (!data ? '<p class="hint">Looking for connected printers…</p>'
-        : !ps.length ? '<p class="bad">No sticker printer is connected now. Check that the printer is on, its USB cable is in, and the Sukhna Print app is open on that screen.</p>'
-        : ps.map(function(p, i){
-          return '<div class="calrow' + (p.key === pick ? ' on' : '') + (p.can ? '' : ' no') + '"><label><input type="radio" name="calPick" value="' + i + '"' + (p.key === pick ? ' checked' : '') + (p.can ? dis : ' disabled') + ' onchange="calPick(' + i + ')">'
-            + '<span><b>' + esc(p.role || 'Role not set') + '</b> <span class="good">Connected</span><br><span class="hint">' + esc(p.name) + ' on ' + esc(p.screen) + (p.device_id === mine ? ' (this screen)' : '') + '</span>'
-            + (p.can ? '' : '<br><span class="bad">' + esc(p.why) + '</span>') + '</span></label>'
-            + '<select aria-label="Role of ' + esc(p.name) + ' on ' + esc(p.screen) + '"' + dis + ' onchange="calRole(' + i + ',this.value)"><option value="">Set role…</option>'
-            + (data.roles || []).map(function(r){ return '<option' + (r === p.role ? ' selected' : '') + '>' + esc(r) + '</option>'; }).join('') + '</select></div>';
-        }).join(''))
+      + '<div class="hint">Select the printer, then press Calibrate. It feeds a few blank labels, measures the label size by itself and stops. No other printer is calibrated.</div>'
+      + (!data ? '<p class="hint">Looking for printers…</p>'
+        : (ps.length ? '<table><thead><tr><th></th><th>Printer</th><th>Model</th><th>Serial no.</th><th>Status</th></tr></thead><tbody>' + ps.map(function(p, i){
+            return '<tr class="' + (p.serial === pick ? 'on' : '') + (p.can ? '' : ' no') + '"' + (p.can && !busy ? ' onclick="calPick(' + i + ')"' : '') + '><td><input type="radio" name="calPick" aria-label="' + esc(p.name + ' ' + p.serial) + '"' + (p.serial === pick ? ' checked' : '') + (p.can ? dis : ' disabled') + '></td>'
+              + '<td><b>' + esc(p.name) + '</b></td><td>' + esc(p.model) + '</td><td>' + esc(p.serial) + '</td><td>'
+              + (p.key ? '<span class="good">Connected</span> <span class="hint">' + where(p) + '</span> <button type="button" class="lnk"' + dis + ' onclick="event.stopPropagation();calForget(' + i + ')" title="Another printer is plugged in there now: choose again which one it is">Change</button>'
+                : '<span class="hint">Not connected</span>') + (p.why ? '<br><span class="bad">' + esc(p.why) + '</span>' : '') + '</td></tr>';
+          }).join('') + '</tbody></table>' : '')
+        + un.map(function(u, i){
+            return '<div class="calnew"><b>' + esc(u.model || 'TSC') + ' printer on ' + where(u) + '</b> ' + (u.why ? '<span class="bad">' + esc(u.why) + '</span>'
+              : !u.fits.length ? '<span class="bad">It is none of the printers in the list.</span>'
+              : 'Which one is it? <span class="hint">Read the serial number on the printer.</span><div class="calfits">' + u.fits.map(function(n){
+                  var p = find(n); return '<button type="button" class="btn"' + dis + ' onclick="calName(' + i + ',\'' + esc(n) + '\')">' + esc(p.name) + ' &middot; ' + esc(n) + '</button>'; }).join('') + '</div>') + '</div>';
+          }).join(''))
       + note
       + '<div class="acts"><button type="button" class="btn"' + dis + ' onclick="calLoad()">Refresh list</button><button type="button" class="btn" onclick="calClose()">Close</button>'
       + '<button type="button" class="btn prim"' + (busy || !find(pick) ? ' disabled' : '') + ' onclick="calSend()">' + (busy ? 'Working…' : 'Calibrate') + '</button></div></div>';
@@ -44,9 +49,9 @@
     var me = ++run; data = null; if (!keep) note = ''; paint();
     return ask(API).then(function(d){
       if (me !== run || !box()) return;
-      data = d && d.ok ? d : { printers: [], roles: [] };
+      data = d && d.ok ? d : { printers: [], unnamed: [] };
       var can = data.printers.filter(function(p){ return p.can; }), own = can.filter(function(p){ return p.device_id === screenId(); });
-      if (!can.some(function(p){ return p.key === pick; })) pick = own.length === 1 ? own[0].key : can.length === 1 ? can[0].key : '';
+      if (!can.some(function(p){ return p.serial === pick; })) pick = own.length === 1 ? own[0].serial : '';
       if (!(d && d.ok)) say('bad', 'The printer list could not be read: ' + esc(reason(d))); else paint();
     });
   }
@@ -58,24 +63,26 @@
     busy = false; pick = ''; load();
   };
   window.calClose = function(){ run++; busy = false; var el = box(); if (el) el.remove(); };
-  window.calPick = function(i){ var p = data && data.printers[i]; if (p && p.can && !busy){ pick = p.key; note = ''; paint(); } };
-  window.calRole = function(i, role){
-    var p = data && data.printers[i]; if (!p || busy) return;
+  window.calPick = function(i){ var p = data && data.printers[i]; if (p && p.can && !busy){ pick = p.serial; note = ''; paint(); } };
+  function name(key, serial){
+    if (busy) return;
     var me = run; busy = true; paint();
-    ask(API, { action: 'role', key: p.key, role: role }).then(function(d){
+    ask(API, { action: 'name', key: key, serial: serial }).then(function(d){
       if (me !== run) return;
-      busy = false;
-      note = d && d.ok ? '' : '<div class="calmsg bad" role="status">Role not saved: ' + esc(reason(d)) + '</div>';
+      busy = false; pick = d && d.ok ? serial : pick;
+      note = d && d.ok ? '' : '<div class="calmsg bad" role="status">Not saved: ' + esc(reason(d)) + '</div>';
       load(true);
     });
-  };
+  }
+  window.calName = function(i, serial){ var u = data && data.unnamed[i]; if (u) name(u.key, serial); };
+  window.calForget = function(i){ var p = data && data.printers[i]; if (p && p.key) name(p.key, ''); };
   window.calSend = function(){
     var p = find(pick); if (!p || !p.can || busy) return;
-    var me = run, who = '<b>' + esc(p.role || p.name) + '</b> on ' + esc(p.screen), t0 = Date.now();
+    var me = run, who = '<b>' + esc(p.name) + '</b> (' + esc(p.model + ', ' + p.serial) + ') on ' + esc(p.screen), t0 = Date.now();
     busy = true; say('wait', 'Sending to ' + who + '…');
     var end = function(ok, html){ if (me !== run) return; busy = false; say(ok ? 'good' : 'bad', html); };
     var fail = function(why){ end(false, '<b>Failed:</b> ' + who + ' was not calibrated: ' + esc(why)); };
-    ask(API, { action: 'calibrate', key: p.key }).then(function(d){
+    ask(API, { action: 'calibrate', serial: p.serial, key: p.key }).then(function(d){
       if (!(d && d.ok)) return fail(reason(d));
       (function look(){
         ask(API + '?id=' + d.id).then(function(s){

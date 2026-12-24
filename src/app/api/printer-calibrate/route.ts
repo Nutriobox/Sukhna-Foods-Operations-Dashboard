@@ -2,18 +2,17 @@
  * "Calibrate Printer" of the FG and Secondary Packing pages (owner 2026-12-24): one sticker printer finds its label
  * length and gap again by itself. See src/lib/printer-calibrate.ts.
  *
- *   GET                                       -> { ok, roles, printers: [{ key, device_id, screen, name, role, can, why }] }
+ *   GET                                       -> { ok, printers: [{ serial, name, model, key, screen, can, why }], unnamed }
  *   GET  ?id=<n>                              -> { ok, status: waiting|done|failed, note }
- *   POST { action:"calibrate", key }          -> { ok, id, screen, name }
- *   POST { action:"role", key, role }         -> { ok }        role "" = none
+ *   POST { action:"calibrate", serial, key }  -> { ok, id }    key = where the page saw it
+ *   POST { action:"name", key, serial }       -> { ok }        which printer is plugged in there; "" = not known
  *
  * Only the screen of the chosen printer gets the command, as one job in its own print queue. No PACT, no robot, no WIP.
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { DEVICES, ONLINE_S, REQUESTS } from "@/lib/print-devices";
 import {
-  CALIBRATE_TSPL, REF_PREFIX, ROLES, ROLES_FILE, WAIT_S, answerFor, calPrinters, cleanRoles, setRole,
-  type CalPrinter, type Roles, type Screen,
+  CALIBRATE_TSPL, NAMES_FILE, REF_PREFIX, WAIT_S, answerFor, calPrinters, cleanNames, setName, type Names, type Screen,
 } from "@/lib/printer-calibrate";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
@@ -22,16 +21,16 @@ const BUCKET = "fg-robot";
 const h = (extra: Record<string, string> = {}) => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra });
 type Row = { id: number; status: string; note: string | null; created_at: string };
 
-/** Saved roles; null = could not be read (never saved over then). A file that does not exist yet = no roles. */
-async function readRoles(): Promise<Roles | null> {
-  const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${ROLES_FILE}?t=${Date.now()}`, { headers: h(), cache: "no-store" });
-  if (r.ok) return cleanRoles(await r.json());
+/** Saved names; null = could not be read (never saved over then). A file that does not exist yet = no names. */
+async function readNames(): Promise<Names | null> {
+  const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${NAMES_FILE}?t=${Date.now()}`, { headers: h(), cache: "no-store" });
+  if (r.ok) return cleanNames(await r.json());
   const t = await r.text();
   return r.status === 404 || /not.?found/i.test(t) ? {} : null;
 }
-async function printersNow(roles: Roles): Promise<CalPrinter[] | null> {
+async function printersNow(names: Names): Promise<ReturnType<typeof calPrinters> | null> {
   const r = await sb(`${DEVICES}?select=id,name,kind,last_seen,printers&active=eq.true&order=name.asc`);
-  return r.ok ? calPrinters((await r.json()) as Screen[], roles, Date.now(), ONLINE_S) : null;
+  return r.ok ? calPrinters((await r.json()) as Screen[], names, Date.now(), ONLINE_S) : null;
 }
 const withdraw = (id: number, note: string) => sb(`${REQUESTS}?id=eq.${id}&status=in.(queued,sending)`, {
   method: "PATCH", headers: { Prefer: "return=representation" },
@@ -42,8 +41,8 @@ export async function GET(req: Request) {
   try {
     const q = new URL(req.url).searchParams.get("id");
     if (q === null) {
-      const roles = await readRoles(), printers = await printersNow(roles || {});
-      return printers ? json({ ok: true, roles: ROLES, printers }) : json({ ok: false, error: "unavailable" });
+      const now = await printersNow((await readNames()) || {});
+      return now ? json({ ok: true, ...now }) : json({ ok: false, error: "unavailable" });
     }
     const id = Number(q);
     if (!Number.isInteger(id) || id < 1) return json({ ok: false, error: "bad_input" }, 400);
@@ -66,23 +65,24 @@ export async function POST(req: Request) {
   let b: Record<string, unknown>;
   try { b = (await req.json()) as Record<string, unknown>; } catch { return json({ ok: false, error: "bad_json" }, 400); }
   try {
-    const roles = await readRoles(), printers = await printersNow(roles || {});
-    if (!printers) return json({ ok: false, error: "unavailable" });
-    const p = printers.find((x) => x.key === String(b?.key || ""));
-    if (!p) return json({ ok: false, error: "not_connected_now" }, 409);
+    const names = await readNames(), now = await printersNow(names || {});
+    if (!now) return json({ ok: false, error: "unavailable" });
+    const key = String(b?.key || ""), serial = String(b?.serial || "");
 
-    if (b.action === "role") {
+    if (b.action === "name") {
       const g = await requireAdmin(req);
       if (g.ok === false) return json({ ok: false, error: g.error }, g.status);
-      const role = String(b.role || "");
-      if (role && !(ROLES as readonly string[]).includes(role)) return json({ ok: false, error: "bad_role" }, 400);
-      if (!roles) return json({ ok: false, error: "unavailable" });
-      const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${ROLES_FILE}`, { method: "POST",
-        headers: h({ "content-type": "application/json", "x-upsert": "true", "cache-control": "no-cache" }), body: JSON.stringify(setRole(roles, p.key, role)) });
+      const there = serial ? now.unnamed.some((u) => u.key === key && u.fits.includes(serial)) : now.printers.some((p) => p.key && p.key === key);
+      if (!there) return json({ ok: false, error: "not_connected_now" }, 409);
+      if (!names) return json({ ok: false, error: "unavailable" });
+      const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${NAMES_FILE}`, { method: "POST",
+        headers: h({ "content-type": "application/json", "x-upsert": "true", "cache-control": "no-cache" }), body: JSON.stringify(setName(names, key, serial)) });
       return json(r.ok ? { ok: true } : { ok: false, error: "not_stored" });
     }
 
     if (b.action === "calibrate") {
+      const p = now.printers.find((x) => x.serial === serial && x.key && x.key === key);
+      if (!p) return json({ ok: false, error: "not_connected_now" }, 409);
       if (!p.can) return json({ ok: false, error: "cannot", why: p.why }, 409);
       // one at a time per screen; one left behind (page closed, screen switched off) is withdrawn first
       const o = await sb(`${REQUESTS}?select=id,status,note,created_at&device_id=eq.${p.device_id}&ref=like.${REF_PREFIX}*&status=in.(queued,sending)`);
@@ -96,11 +96,11 @@ export async function POST(req: Request) {
       const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${file}`, { method: "POST", headers: h({ "content-type": "application/octet-stream" }), body: bytes });
       if (!up.ok) return json({ ok: false, error: "not_stored" });
       // kind "fg" = the kind every screen app prints; the ref keeps it apart from challans. size only tells the
-      // Windows app which of its printer settings to use.
+      // Windows app which of its printer settings to use; it is not sent to the printer.
       const ins = await sb(REQUESTS, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({
-        device_id: p.device_id, kind: "fg", ref: REF_PREFIX + stamp, size: /^Small/.test(p.role || "") ? "small" : "big", file_path: file, bytes: bytes.length }) });
+        device_id: p.device_id, kind: "fg", ref: REF_PREFIX + stamp, size: "big", file_path: file, bytes: bytes.length }) });
       if (!ins.ok) return json({ ok: false, error: "no_queue" });
-      return json({ ok: true, id: ((await ins.json()) as Row[])[0].id, screen: p.screen, name: p.name });
+      return json({ ok: true, id: ((await ins.json()) as Row[])[0].id });
     }
     return json({ ok: false, error: "bad_input" }, 400);
   } catch { return json({ ok: false, error: "unavailable" }); }
