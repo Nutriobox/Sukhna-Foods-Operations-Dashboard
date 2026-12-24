@@ -41,8 +41,10 @@ function pactInPanel(): boolean { return !!(panel() && panel().inPanel()); }
 /** Starts the kept PACT in the background on the screens, so the first print does not wait for PACT to load. */
 export function warmPact() { try { panel()?.warm(); } catch { /* not on a screen */ } }
 
-export function openPactWindow(title?: string): Window | null {
-  if (pactInPanel()) return panel().begin(title || "Working in PACT");
+export function openPactWindow(title?: string, limit?: number): Window | null {
+  // On every PC too (owner 2026-12-24: "I don't want to see this page, I want time counting"): PACT works hidden
+  // behind a card with a timer and Cancel, shown only for the login. The separate window is only for when the panel did not load.
+  if (panel()) return panel().begin(title || "Working in PACT", limit);
   const n = Math.floor(Math.random() * 6);
   return window.open(PACT_PAGE, `pact-si-${Date.now()}`, `popup=yes,width=1480,height=1000,left=${20 + n * 40},top=${10 + n * 30}`);
 }
@@ -71,7 +73,8 @@ async function login(w: Window, onStep: (s: string) => void) {
     if (st && st.login && since > 2000) {
       // In the screens' panel, PACT's own page presses Log in (see /PACTALLUSUREWEB/index.html); pressing here too
       // raced it and PACT answered 500 (2026-12-19). Wait for it, then ask a person if still on the login.
-      if ((w as any).__isPanel && since < 60000) { /* PACT's page is logging in */ }
+      // On a PC with no saved PACT login there is nothing to wait for: ask sooner.
+      if ((w as any).__isPanel && since < (st.filled || pactInPanel() ? 60000 : 15000)) { /* PACT's page is logging in */ }
       else if (st.filled && !(w as any).__isPanel && pressed < 3 && Date.now() - lastPress > 6000 && !asked) {
         pressed++; lastPress = Date.now();
         onStep("Logging in to PACT…");
@@ -79,7 +82,7 @@ async function login(w: Window, onStep: (s: string) => void) {
       } else if (!st.filled || pressed >= 3 || (w as any).__isPanel) {
         if (!asked && (w as any).__isPanel) (w as any).__panelShow("Log in to PACT (tick Remember me). It continues by itself.");
         asked = true;
-        onStep("Log in to PACT in the window that opened (tick Remember me). It continues by itself.");
+        onStep((w as any).__isPanel ? "Log in to PACT (tick Remember me). It continues by itself." : "Log in to PACT in the window that opened (tick Remember me). It continues by itself.");
       }
     }
     if (since > (asked ? 5 * 60000 : 90000)) throw new Error(asked ? "nobody logged in to PACT within 5 minutes" : "PACT did not open within 90 s");

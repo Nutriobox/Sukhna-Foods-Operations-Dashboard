@@ -16,7 +16,8 @@ export type PactProduct = {
   scanBatches?: boolean;           // PACT "Scan Batches" flag
 };
 
-export const CATALOG = catalog as PactProduct[];
+// "ShouldDelete" is a leftover test item in the PACT master, never a product to buy.
+export const CATALOG = (catalog as PactProduct[]).filter((p) => p.code !== "ShouldDelete");
 const BY_NAME = new Map(CATALOG.map((p) => [p.name, p]));
 export const productByName = (name: string) => BY_NAME.get(name);
 export const productCode = (name: string): string => (BY_NAME.get(name)?.code || "");
@@ -119,7 +120,7 @@ export function canonUnit(u: string | null | undefined): string {
     pkt: ["pkt", "pkts", "packet", "packets", "pack", "packs"],
     bag: ["bag", "bags", "sack", "sacks"],
     box: ["box", "boxes"],
-    pcs: ["pcs", "pc", "piece", "pieces", "pces", "nos", "no", "number", "unit", "units"],
+    pcs: ["pcs", "pc", "piece", "pieces", "pces", "nos", "no", "number", "unit", "units", "count", "counts"],
     carton: ["carton", "cartons", "ctn", "cartoon"],
     bottle: ["bottle", "bottles", "btl"],
     can: ["can", "cans"],

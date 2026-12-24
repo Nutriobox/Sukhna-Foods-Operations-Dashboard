@@ -34,8 +34,8 @@ export function toBill(x: any, history: BillHistory | null, warnings: string[], 
     const gst = r2((net * rate) / 100);
     return {
       name: it.name, hsn: it.hsn || match?.hsn || "", qty: it.qty, uom, price: it.price, net,
-      taxRate: `${rate}%`, gst, gross: r2(net + gst), uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}),
-      ...(prod ? { pactCode: match!.code, pactProduct: prod.name, pactUnit: match!.pack || (pactPack(prod, it.qty, uom)?.unit ?? ""), ...(match!.auto ? { autoPick: true } : {}) } : match ? { review: true } : {}),
+      taxRate: `${rate}%`, gst, gross: r2(net + gst), uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}), ...(it.exp ? { exp: it.exp } : {}),
+      ...(prod ? { pactCode: match!.code, pactProduct: prod.name, pactUnit: match!.pack || (pactPack(prod, it.qty, uom, it.name)?.unit ?? ""), ...(match!.auto ? { autoPick: true } : {}) } : match ? { review: true } : {}),
     };
   });
   const sum = (k: "net" | "gst") => r2(items.reduce((s: number, it: { net: number; gst: number }) => s + it[k], 0));

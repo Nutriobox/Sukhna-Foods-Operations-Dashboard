@@ -60,6 +60,13 @@ function sameWord(a: string, b: string): boolean {
   return x.slice(i + 1) === (x.length === y.length ? y.slice(i + 1) : y.slice(i));
 }
 
+/** Do two product names have any word in common? "Measuring Mug, 1 L" and "1 Boiled Egg" do not. Sizes do not count. */
+export function shareWord(a: string, b: string): boolean {
+  const words = (s: string) => tokens(s).filter((w) => !/^\d/.test(w));
+  const q = words(b);
+  return words(a).some((x) => q.some((y) => sameWord(x, y) || (Math.min(x.length, y.length) >= 3 && (x.startsWith(y) || y.startsWith(x)))));
+}
+
 const unitKey = (u: string) => {
   const k = String(u || "").toLowerCase().replace(/\(.*$/, "").replace(/[^a-z]/g, "").replace(/s$/, "");
   return ({ kilogram: "kg", kgm: "kg", gm: "g", gram: "g", ltr: "l", litre: "l", lt: "l", packet: "pkt", pack: "pkt", pac: "pkt", btl: "bottle", pc: "nos", piece: "nos", no: "nos" } as Record<string, string>)[k] || k;

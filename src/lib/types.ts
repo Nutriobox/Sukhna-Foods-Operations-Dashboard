@@ -14,8 +14,10 @@ export type Item = {
   pactCode?: string;    // PACT product code chosen with "Add bill" (names are not unique in PACT)
   pactQty?: number;     // quantity in pactUnit, counted by hand, when the bill gives only a weight
   autoPick?: boolean;   // product picked by the automatic check, not known from past purchases
+  skip?: boolean;       // not a PACT item (a tool, a mug): the bill is posted without this line
   review?: boolean;     // read from a scan and not found in the purchase history: pick the product before posting
   mfg?: string;         // manufactured date (YYYY-MM-DD) entered with "Add bill"
+  exp?: string;         // expiry date (YYYY-MM-DD) read from the bill
   pactDocNo?: string;
   pactBatch?: string;   // PACT batch number made at posting (for the 50 x 50 stickers)
   pactMfg?: string;     // DD/MM/YYYY
@@ -42,6 +44,7 @@ export type Bill = {
   scanUrl?: string;
   items: Item[];
   voided: boolean;
+  addedAt?: string; // when it was added here (set by the database, never written back)
 };
 
 export type CheckStatus = "pass" | "fail" | "na";

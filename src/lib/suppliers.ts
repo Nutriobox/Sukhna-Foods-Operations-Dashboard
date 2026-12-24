@@ -22,7 +22,18 @@ export type Supplier = {
 const SUP = SUPPLIERS as Supplier[];
 export const ALL_SUPPLIERS = SUP;
 
-const normGst = (g: string) => (g || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+// PACT and the bill reader mix up look-alikes (PACT has Om Solution as 09AAEF0..., the bill says 09AAEFO...). A GSTIN
+// is always 2 digits, 5 letters, 4 digits, 1 letter, so in those places O/0, I/1, S/5 and B/8 can only be one of the two.
+const normGst = (g: string) => {
+  const s = (g || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (s.length !== 15) return s;
+  return [...s].map((c, i) => (i > 11 ? c : (i > 1 && i < 7) || i === 11 ? ({ "0": "O", "1": "I", "5": "S", "8": "B" } as Record<string, string>)[c] || c : ({ O: "0", I: "1", S: "5", B: "8" } as Record<string, string>)[c] || c)).join("");
+};
+/** Both GSTINs are complete and they are different companies' (one company's branches share the middle ten). */
+export function otherCompany(a: string, b: string): boolean {
+  const x = normGst(a), y = normGst(b);
+  return x.length === 15 && y.length === 15 && x.slice(2, 12) !== y.slice(2, 12);
+}
 
 const BY_GST = new Map<string, Supplier>();
 for (const s of SUP) {

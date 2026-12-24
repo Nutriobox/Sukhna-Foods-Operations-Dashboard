@@ -108,3 +108,10 @@ test("PACT holds only the last part of a long bill number", () => {
   assert.ok(!sameBillNo("123/345", "345"));
   assert.ok(!sameBillNo("", ""));
 });
+test("names with no word in common are noticed", async () => {
+  const { shareWord } = await import("../src/lib/historyMatch.ts");
+  assert.equal(shareWord("Measuring Mug, 1 L", "1 Boiled Egg"), false);
+  assert.equal(shareWord("Oil 1 L", "Vinegar 1 L"), false);
+  assert.equal(shareWord("Maggi - Coconut Milk Powder, 1 Kg", "Coconut Milk Powder"), true);
+  assert.equal(shareWord("FRESH EGGS", "Egg (1 Crate)"), true);
+});

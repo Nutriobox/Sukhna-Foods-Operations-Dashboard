@@ -29,6 +29,7 @@ export function rowToBill(r: any): Bill {
     note: r.note || undefined,
     scanUrl: r.scan_url || undefined,
     voided: !!r.voided,
+    addedAt: r.created_at || undefined,
     items: (r.items || []) as Bill["items"],
   };
 }

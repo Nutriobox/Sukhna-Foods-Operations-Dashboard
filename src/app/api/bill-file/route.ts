@@ -1,12 +1,14 @@
 import path from "node:path";
 import { SUPABASE_URL, json } from "@/lib/wip-entries";
 import { billPath, storeBill } from "@/lib/billFiles";
+import { saveInDrive } from "@/lib/billDriveFolder";
 import { pdfOnePage } from "@/lib/scanSections";
 
 /**
  * Called when a bill is added: copies its scan into BILL_INVOICE_ROOT_LOCATION (see lib/billFiles.ts).
  * POST { scanUrl, vendor, date: "yyyy-mm-dd", invoice } -> { ok, file, added }
- * Works where the app runs on a computer with that folder; a cloud server (Vercel) has no such folder.
+ * Also saved in Google Drive when BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE is set: { drive: { ok, url, error } }.
+ * The PC folder works where the app runs on a computer with that folder; a cloud server (Vercel) has no such folder.
  */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,12 +16,18 @@ export const maxDuration = 60;
 
 const EXT: Record<string, string> = { pdf: ".pdf", jpg: ".jpg", jpeg: ".jpg", png: ".png", webp: ".webp" };
 
+function problem(e: unknown, root: string): string {
+  const code = (e as NodeJS.ErrnoException)?.code;
+  return code === "ENOENT" || code === "EPERM" || code === "EACCES" || code === "EROFS" ? `Cannot write in ${root}. Check that the folder or drive exists and is not read-only.` : String((e as Error)?.message || e).slice(0, 200);
+}
+
 export async function POST(req: Request) {
   const root = (process.env.BILL_INVOICE_ROOT_LOCATION || "").trim();
-  if (!root && process.env.VERCEL) return json({ ok: false, reason: "cloud" }); // no folders there: nothing to report
-  if (!root) return json({ ok: false, error: "BILL_INVOICE_ROOT_LOCATION is not set in .env.local." });
+  const toDrive = !!(process.env.BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE || "").trim();
+  if (!root && process.env.VERCEL && !toDrive) return json({ ok: false, reason: "cloud" }); // no folders there: nothing to report
+  if (!root && !toDrive) return json({ ok: false, error: "BILL_INVOICE_ROOT_LOCATION is not set in .env.local." });
   // In double quotes "\n" of C:\new is read as a new line.
-  if (/[\u0000-\u001f]/.test(root) || !path.isAbsolute(root)) return json({ ok: false, error: "BILL_INVOICE_ROOT_LOCATION must be a full folder path without quotes, like D:/Bills." });
+  if (root && (/[\u0000-\u001f]/.test(root) || !path.isAbsolute(root))) return json({ ok: false, error: "BILL_INVOICE_ROOT_LOCATION must be a full folder path without quotes, like D:/Bills." });
 
   const b = await req.json().catch(() => null);
   const where = billPath(String(b?.vendor || ""), String(b?.date || ""), String(b?.invoice || ""));
@@ -33,9 +41,13 @@ export async function POST(req: Request) {
     let bytes: Uint8Array = Buffer.from(await r.arrayBuffer());
     const page = Number(/#page=(\d+)/.exec(scanUrl)?.[1]);
     if (ext === ".pdf" && page) bytes = await pdfOnePage(bytes, page); // one PDF, several bills
-    return json({ ok: true, ...(await storeBill(path.normalize(root), where, ext, bytes)) });
+    // Both at once; a problem with one never stops the other.
+    const [pc, drive] = await Promise.all([
+      root ? storeBill(path.normalize(root), where, ext, bytes).then((x) => ({ ok: true, ...x }), (e) => ({ ok: false, error: problem(e, root) })) : { ok: true },
+      saveInDrive(process.env, where, ext, bytes),
+    ]);
+    return json({ ...pc, ...(drive ? { drive } : {}) }, pc.ok ? 200 : 500);
   } catch (e) {
-    const code = (e as NodeJS.ErrnoException)?.code;
-    return json({ ok: false, error: code === "ENOENT" || code === "EPERM" || code === "EACCES" || code === "EROFS" ? `Cannot write in ${root}. Check that the folder or drive exists and is not read-only.` : String((e as Error)?.message || e).slice(0, 200) }, 500);
+    return json({ ok: false, error: problem(e, root) }, 500);
   }
 }

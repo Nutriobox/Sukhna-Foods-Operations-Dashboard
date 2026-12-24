@@ -3,11 +3,12 @@
  * shared: the script sends Google's signed proof of who runs it, and only the folder's owner is accepted, from the first
  * script that called. That account gets nothing else here.
  *   POST { action: "list" }                      -> { ok, jobs }   bills to copy or rename (src/lib/billDrive.ts)
+ *   POST { action: "data" }                      -> { ok, head, rows }   the bills' items, for the Google Sheet
  *   POST { action: "file", id }                  -> the bill's scan as a PDF
  *   POST { action: "saved", id, fileId, name, folder }
  */
 import { rowToBill } from "@/lib/data";
-import { DRIVE_FROM, driveJobs, type Saved } from "@/lib/billDrive";
+import { DATA_HEAD, DRIVE_FROM, driveJobs, driveRows, type Saved } from "@/lib/billDrive";
 import { keyOf } from "@/lib/historyMatch";
 import { scanPdf } from "@/lib/scanPdf";
 import { matchSupplier } from "@/lib/suppliers";
@@ -33,7 +34,7 @@ export async function POST(req: Request) {
   try {
     if (!(await allowed(req))) return json({ ok: false, error: "Not allowed." }, 401);
     const b = await req.json().catch(() => ({}));
-    if (b?.action === "list") {
+    if (b?.action === "list" || b?.action === "data") {
       const [bills, saved] = await Promise.all([
         sb(`bills?select=*&created_at=gte.${encodeURIComponent(DRIVE_FROM + "T00:00:00+05:30")}&order=id.desc&limit=1000`),
         sb("bill_drive_files?select=bill_id,file_id,name&order=bill_id.desc&limit=1000"),
@@ -41,9 +42,10 @@ export async function POST(req: Request) {
       if (!bills.ok || !saved.ok) throw new Error("database");
       const rows = ((await bills.json()) as Record<string, unknown>[]).map((r) => {
         const x = rowToBill(r);
-        return { id: x.id, received: String(r.created_at), vendor: x.vendor, vendorKey: keyOf(matchSupplier(x.vendorGst, x.vendor).supplier?.name || x.vendor), invoice: x.invoice || "", voided: !!x.voided, hasScan: !!x.scanUrl };
+        return { id: x.id, received: String(r.created_at), vendor: x.vendor, vendorKey: keyOf(matchSupplier(x.vendorGst, x.vendor).supplier?.name || x.vendor), invoice: x.invoice || "", voided: !!x.voided, hasScan: !!x.scanUrl, bill: x };
       });
-      return json({ ok: true, jobs: driveJobs(rows, (await saved.json()) as Saved[]) });
+      const files = (await saved.json()) as Saved[];
+      return json(b.action === "data" ? { ok: true, head: DATA_HEAD, rows: driveRows(rows, files) } : { ok: true, jobs: driveJobs(rows, files) });
     }
     const id = Number(b?.id);
     if (!Number.isInteger(id)) return json({ ok: false, error: "bad request" }, 400);

@@ -2,6 +2,8 @@
  * Which bills go to the Drive folder "Sukhna Purchase", and under which name (owner 2026-12-23: a folder with the current
  * date, the PDF named with the invoice number). Pure functions. Test: tests/bill-drive.test.mjs
  */
+import type { Bill } from "./types";
+
 export const DRIVE_FROM = "2026-12-23"; // bills received before this day are not copied
 export type DriveBill = { id: number; received: string; vendor: string; vendorKey: string; invoice: string; voided: boolean; hasScan: boolean };
 export type Saved = { bill_id: number; file_id: string; name: string };
@@ -13,23 +15,37 @@ const plain = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
 export const dayIST = (iso: string) => new Date(Date.parse(iso) + 330 * 60000).toISOString().slice(0, 10);
 export const fileName = (b: DriveBill) => `${clean(b.invoice) || "No invoice no - bill " + b.id} - ${clean(b.vendor).slice(0, 60) || "Unknown vendor"}.pdf`;
 
-/** One PDF per invoice, oldest bill first: the same invoice entered twice is not copied twice. */
-export function driveJobs(bills: DriveBill[], saved: Saved[]): Job[] {
-  const files = new Map(saved.map((s) => [Number(s.bill_id), s]));
-  const groups = new Map<string, DriveBill[]>();
+/** One bill per invoice, oldest first: the same invoice entered twice counts once. */
+export function driveBills<B extends DriveBill>(bills: B[], saved: Saved[]): B[] {
+  const files = new Set(saved.map((s) => Number(s.bill_id)));
+  const groups = new Map<string, B[]>();
   for (const b of [...bills].sort((x, y) => x.id - y.id)) {
     if (!b.hasScan || dayIST(b.received) < DRIVE_FROM) continue;
     const no = plain(b.invoice), key = no ? `${b.vendorKey}|${no}` : `#${b.id}`;
     groups.set(key, [...(groups.get(key) || []), b]);
   }
+  const picked: B[] = [];
+  groups.forEach((g) => { const b = g.find((x) => files.has(x.id)) || g.find((x) => !x.voided); if (b) picked.push(b); });
+  return picked.sort((a, b) => a.id - b.id);
+}
+
+/** The PDFs still to be copied or renamed. */
+export function driveJobs(bills: DriveBill[], saved: Saved[]): Job[] {
+  const files = new Map(saved.map((s) => [Number(s.bill_id), s]));
   const jobs: Job[] = [];
-  groups.forEach((g) => {
-    const b = g.find((x) => files.has(x.id)) || g.find((x) => !x.voided);
-    if (!b) return;
+  driveBills(bills, saved).forEach((b) => {
     const has = files.get(b.id), name = fileName(b);
     if (!has || has.name !== name) jobs.push({ id: b.id, folder: dayIST(b.received), name, fileId: has?.file_id || null });
   });
-  return jobs.sort((a, b) => a.id - b.id);
+  return jobs;
+}
+
+export const DATA_HEAD = ["Received", "Vendor", "GSTIN", "Invoice no", "Bill date", "Item", "HSN", "Qty", "Unit", "Rate", "Amount", "GST rate", "GST", "Total", "PACT product", "PACT voucher", "Bill PDF"];
+/** The bills as rows for the Google Sheet "Sukhna Purchase data", one row per item, newest bill first. */
+export function driveRows(bills: (DriveBill & { bill: Bill })[], saved: Saved[]): (string | number)[][] {
+  const files = new Map(saved.map((s) => [Number(s.bill_id), s.file_id]));
+  return driveBills(bills, saved).reverse().flatMap((b) => b.bill.items.map((i) => [dayIST(b.received), b.vendor, b.bill.vendorGst || "", b.invoice, b.bill.dateFull || "", i.name, i.hsn || "", i.qty, i.uom, i.price ?? "", i.net, i.taxRate || "", i.gst, i.gross,
+    i.pactProduct || "", i.pactDocNo || "", files.has(b.id) ? `https://drive.google.com/file/d/${files.get(b.id)}/view` : ""]));
 }
 
 /** EXIF orientation of a JPEG (1 when none): phone photos are often stored sideways. */

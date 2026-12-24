@@ -62,6 +62,22 @@ A file that is already there is not copied again. Do this once, signed in to the
 Optional: `drive/README.md` already files every bill (emailed or not) by date and invoice number in Sukhna Purchase.
 With both on, that folder holds each emailed scan twice.
 
+## 5. Added bills in a Google Drive folder
+
+Every bill added in the dashboard is saved in the PC folder (`BILL_INVOICE_ROOT_LOCATION`) and in the Drive folder whose
+share link is in `BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE`. Google refuses a user name and password for Drive, so a script does it:
+
+1. Share the folder with the account that will run the script, as **Editor**, and sign in to that account.
+2. https://script.google.com > **New project**, replace everything with `bill-folder.gs`.
+3. **Project Settings** > **Script properties**: `INGEST_SECRET` with the value of `.env.local`.
+4. Choose **setup** > **Run** > allow access. The log says "Ready".
+5. **Deploy > New deployment** > gear > **Web app**. **Execute as: Me**, **Who has access: Anyone**. Copy the Web app URL.
+6. Set `GOOGLE_DRIVE_SCRIPT_URL=<Web app URL>` in `.env.local`.
+
+With `IS_INVOICE_QA_TEST_DATA=YES` the bills go to `QA_TESTING_DATA` inside that folder; with anything else to the folder itself.
+
+Use this or `drive/bill-drive.gs` for one folder, not both: each would save its own copy.
+
 ## What the Gmail labels mean
 
 - **Bill sent**: every page is in the dashboard.

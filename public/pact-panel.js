@@ -3,7 +3,10 @@
  * for every print cost ~35 s (21 MB of PACT to load, then its start-up and login) before the voucher even opened.
  * Now one PACT frame is kept per page, hidden and logged in, and reused for every print; it is started early
  * (SukhnaPactPanel.warm(), called when the bills page opens) so the first print does not wait either.
- * While a print runs, the page is paused behind a card with the step and a timer; "Show PACT" shows PACT.
+ * While a print runs, the page is paused behind a card with the step, a timer and Cancel (owner 2026-12-24: only Cancel).
+ * begin(title, limit): the timer counts down from that many seconds and then goes away; the run itself is never cut off,
+ * because stopping PACT in the middle of a save can leave a voucher nobody knows about (owner 2026-12-24: 30 sec for a bill).
+ * PACT itself is shown only when somebody has to log in.
  * After a run that failed, the frame is thrown away so the next run starts from a clean PACT. */
 (function () {
   if (window.SukhnaPactPanel) return;
@@ -29,9 +32,9 @@
     bar.style.cssText = "display:flex;align-items:center;gap:10px;padding:8px 12px;background:#1E4221;color:#fff;font:600 14px " + FONT;
     var barText = document.createElement("span"); barText.style.cssText = "flex:1"; barText.textContent = "PACT";
     var barTime = document.createElement("span"); barTime.style.cssText = "font-variant-numeric:tabular-nums;opacity:.85";
-    var hideBtn = document.createElement("button");
-    hideBtn.textContent = "Hide PACT"; hideBtn.style.cssText = "border:0;border-radius:7px;padding:6px 12px;font:600 13px " + FONT + ";cursor:pointer";
-    bar.appendChild(barText); bar.appendChild(barTime); bar.appendChild(hideBtn);
+    var stopBtn = document.createElement("button");
+    stopBtn.textContent = "Cancel"; stopBtn.style.cssText = "border:0;border-radius:7px;padding:6px 12px;font:600 13px " + FONT + ";cursor:pointer";
+    bar.appendChild(barText); bar.appendChild(barTime); bar.appendChild(stopBtn);
     var f = document.createElement("iframe");
     f.style.cssText = "flex:1;border:0;width:100%;background:#fff";
     f.src = URL_;
@@ -44,17 +47,14 @@
       '<div data-k="title" style="font-weight:700;font-size:17px;color:#1E4221"></div>' +
       '<div data-k="time" style="font:700 40px ' + FONT + ';font-variant-numeric:tabular-nums;margin:10px 0 4px;color:#111">0:00</div>' +
       '<div data-k="step" style="min-height:38px;color:#4b5563;line-height:1.4"></div>' +
-      '<div style="font-size:12px;color:#9ca3af;margin:6px 0 16px">Please wait. The screen is paused until this finishes.</div>' +
+      '<div data-k="note" style="font-size:12px;color:#9ca3af;margin:6px 0 16px">Please wait. The screen is paused until this finishes.</div>' +
       '<div style="display:flex;gap:10px;justify-content:center">' +
-      '<button data-k="show" style="border:1px solid #1E4221;background:#fff;color:#1E4221;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Show PACT</button>' +
       '<button data-k="cancel" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Cancel</button></div>';
     wrap.appendChild(box); wrap.appendChild(card);
     document.body.appendChild(wrap);
     var p = { wrap: wrap, box: box, f: f, card: card, barText: barText, barTime: barTime, run: null,
       q: function (k) { return card.querySelector('[data-k="' + k + '"]'); } };
-    hideBtn.onclick = function () { hide(); };
-    p.q("show").onclick = function () { show(); };
-    p.q("cancel").onclick = function () { if (p.run) p.run.end(false); };
+    p.q("cancel").onclick = stopBtn.onclick = function () { if (p.run) p.run.end(false); };
     return p;
   }
   function kbd(on) { try { P.f.contentWindow.__sukhnaSetKbd(on); } catch (e) { /* not loaded yet */ } }
@@ -68,16 +68,22 @@
 
   /** One run (a print or a post): pauses the page and returns a Window-like handle on the kept PACT.
    *  handle.close() ends the run; it keeps PACT for the next run if the run went well (handle.__keep(true)). */
-  function begin(title) {
+  function begin(title, limit) {
     if (!alive()) { drop(); P = build(); }
     if (P.run) P.run.end(false);
     var p = P, t0 = Date.now(), gone = false, keep = false;
     p.q("title").textContent = title || "Working in PACT";
     p.q("step").textContent = "Opening PACT\u2026";
-    p.q("time").textContent = "0:00"; p.barTime.textContent = "";
+    function clock(s) { return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
+    p.q("time").textContent = clock(limit || 0); p.q("time").style.display = ""; p.barTime.textContent = "";
+    p.q("note").textContent = "Please wait. The screen is paused until this finishes.";
     hide(); p.wrap.style.visibility = "visible"; p.wrap.style.pointerEvents = "auto";
     var tick = setInterval(function () {
-      var s = Math.floor((Date.now() - t0) / 1000), t = Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2);
+      var s = Math.floor((Date.now() - t0) / 1000), t = clock(limit ? Math.max(0, limit - s) : s);
+      if (limit && s >= limit) {
+        t = ""; p.q("time").style.display = "none";
+        p.q("note").textContent = "PACT is still working and needs a little longer. Please keep this page open.";
+      }
       p.q("time").textContent = t; p.barTime.textContent = t;
     }, 1000);
     var run = { end: function (ok) {

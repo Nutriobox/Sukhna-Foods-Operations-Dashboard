@@ -4,8 +4,9 @@ import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } fr
 import type { Bill, Item } from "@/lib/types";
 import { validate, allUploaded, canUpload, BUYER_GST, BUYER_NAME } from "@/lib/validate";
 import type { BillHistory } from "@/lib/stockHistory";
-import type { LineMatch } from "@/lib/historyMatch";
-import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, idealWarehouse, type PactLine } from "@/lib/pact";
+import { shareWord, type LineMatch } from "@/lib/historyMatch";
+import { billOfVoucher, billsWithoutVoucher, photoName, photoOf, photoPage, vouchersOfBill, PHOTO_DIR, type Found } from "@/lib/voucherBill";
+import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
 import { chargeGstRate } from "@/lib/charges";
 import { vendorGstin } from "@/lib/buyer";
 import { sameBill } from "@/lib/sameBill";
@@ -18,7 +19,7 @@ import { Icon } from "./icons";
 import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
-import { matchSupplier, ALL_SUPPLIERS, PRINTED_NAME_BY_GST } from "@/lib/suppliers";
+import { matchSupplier, otherCompany, ALL_SUPPLIERS, PRINTED_NAME_BY_GST } from "@/lib/suppliers";
 const normGstKey = (g: string) => String(g || "").replace(/\s+/g, "").toUpperCase();
 import { openPactWindow, runInPact, listInPact, LABEL_LAYOUTS, getLabelLayout, setLabelLayout, labelsLib, warmPact } from "@/lib/pactInPage";
 import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, type PactSiVoucher, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
@@ -234,18 +235,19 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     } catch { ping("Added on this device (couldn't reach Supabase)."); }
   }
 
-  // A copy of the added bill's scan in BILL_INVOICE_ROOT_LOCATION: vendor / financial year / month / date_invoice.
+  // A copy of the added bill's scan in BILL_INVOICE_ROOT_LOCATION, and in Google Drive when that is set up: vendor / financial year / month / date_invoice.
   async function storeBillFile(b: Bill) {
     const d = /^(\d{2})-(\w{3})-(\d{4})$/.exec(b.dateFull || "");
     const month = d ? MONTHS.indexOf(d[2]) + 1 : 0;
     if (!b.scanUrl || !d || !month) return; // typed in by hand: there is no file
-    let r: { ok?: boolean; file?: string; error?: string; reason?: string } = {};
+    let r: { ok?: boolean; file?: string; error?: string; reason?: string; drive?: { ok: boolean; qa?: boolean; error?: string } } = {};
     try {
       r = await (await fetch("/api/bill-file", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scanUrl: b.scanUrl, vendor: b.vendor, invoice: b.invoice, date: `${d[3]}-${String(month).padStart(2, "0")}-${d[1]}` }) })).json();
     } catch { /* reported below */ }
     if (r.reason === "cloud") return; // the live site has no such folder
-    if (r.ok) ping("Bill added. File saved: " + r.file, 6000);
-    else ping("Bill added, but its file was not saved in the bills folder: " + (r.error || "no answer from the app."), 10000);
+    const good = [r.ok && r.file ? r.file : "", r.drive?.ok ? (r.drive.qa ? "Google Drive, folder QA_TESTING_DATA (test data)" : "Google Drive") : ""].filter(Boolean).join(" and in ");
+    const bad = [r.ok ? "" : "Not saved in the bills folder: " + (r.error || "no answer from the app."), r.drive && !r.drive.ok ? "Not saved in Google Drive: " + (r.drive.error || "no answer.") : ""].filter(Boolean).join(" ");
+    ping(["Bill added.", good && `File saved: ${good}.`, bad].filter(Boolean).join(" "), bad ? 10000 : 6000);
   }
 
   async function persist(b: Bill) {
@@ -505,7 +507,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
           : siPage === "home"
           ? <SiHome pending={bills.filter((x) => !x.voided && !x.items.every((it) => it.uploaded)).length} onBills={() => setSiPage("bills")} onAdd={() => setAddChoice(true)} onInbox={() => setSiPage("inbox")} />
           : siPage === "bills"
-          ? <SiBills />
+          ? <SiBills bills={bills} onOpen={openModal} />
           : (
         <div className="content">
           {/* KPIs */}
@@ -734,6 +736,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
 
   const itemUpBtn = (i: number) => {
     const it = b.items[i];
+    if (it.skip) return <span className="up-dash">Left out of PACT</span>;
     if (it.uploaded) return <span className="up-done"><Icon n="check" size={12} />Uploaded</span>;
     if (b.voided) return <span className="up-dash">—</span>;
     if (!fiveOkLocal) return <button className="mini" disabled title="All 5 checks must pass (open Upload to PACT to verify or override the stamp)"><Icon n="upload" size={11} />Upload</button>;
@@ -855,7 +858,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
   );
 }
 
-type Batch = { id: number; mfg: string; qty: number | "" };
+type Batch = { id: number; mfg: string; exp: string; qty: number | "" };   // exp "" = PACT sets it from the product's shelf life
 
 const fmtQty = (n: number) => Number(n.toFixed(3)).toLocaleString("en-IN");
 
@@ -910,7 +913,9 @@ async function fetchStamp(scan: string): Promise<StampCheck> {
 // Searchable, alphabetically-sorted dropdown that always opens DOWNWARD.
 // Rendered into a body portal (position:fixed) so it is never clipped by the
 // scrolling modal, unlike a native <select> whose direction the browser picks.
-function Combobox({ value, options, onChange, disabled, placeholder, codeFor }: { value: string; options: string[]; onChange: (v: string) => void; disabled?: boolean; placeholder?: string; codeFor?: (o: string) => string }) {
+// `first` = the likeliest choices, shown at the top until something is typed. Without them the list starts with
+// "1 Boiled Egg", and a stray click put that on a bill (owner 2026-12-24).
+function Combobox({ value, options, first, onChange, disabled, placeholder, codeFor }: { value: string; options: string[]; first?: string[]; onChange: (v: string) => void; disabled?: boolean; placeholder?: string; codeFor?: (o: string) => string }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [rect, setRect] = useState<{ left: number; top?: number; bottom?: number; width: number; maxH?: number } | null>(null);
@@ -921,7 +926,7 @@ function Combobox({ value, options, onChange, disabled, placeholder, codeFor }: 
   // closest matches are at the top (starts-with > word-start > contains).
   const filtered = useMemo(() => {
     const t = q.trim().toLowerCase();
-    if (!t) return sorted;
+    if (!t) return first?.length ? [...first, ...sorted.filter((o) => !first.includes(o))] : sorted;
     const rank = (o: string) => {
       const name = o.toLowerCase();
       const code = (codeFor ? codeFor(o) : "").toLowerCase();
@@ -935,7 +940,7 @@ function Combobox({ value, options, onChange, disabled, placeholder, codeFor }: 
       .filter((x) => x.r < 99)
       .sort((a, b) => a.r - b.r || a.o.localeCompare(b.o, "en", { sensitivity: "base" }))
       .map((x) => x.o);
-  }, [sorted, q, codeFor]);
+  }, [sorted, q, codeFor, first]);
   // Opens below the box, or above it when the on-screen keyboard (or the screen edge) leaves too little room.
   const place = () => {
     const r = btnRef.current?.getBoundingClientRect(); if (!r) return;
@@ -979,6 +984,31 @@ function Combobox({ value, options, onChange, disabled, placeholder, codeFor }: 
   );
 }
 
+/** The vouchers of the synced Stock Inward report, kept 5 minutes. Asked for on the Stock Inward home page already: in the
+ *  inbox the stamp checks of all bills fill the browser's queue and this would wait behind them. null = not available. */
+let siKept: { at: number; list: Promise<SiVoucher[] | null> } | null = null;
+function siReport(): Promise<SiVoucher[] | null> {
+  if (siKept && Date.now() - siKept.at < 5 * 60e3) return siKept.list;
+  const list = fetch("/api/si-list?days=60", { priority: "high" } as RequestInit).then((r) => r.json()).then((d) => (d.ok ? (d.vouchers as SiVoucher[]) : null)).catch(() => null);
+  siKept = { at: Date.now(), list };
+  list.then((l) => { if (!l) siKept = null; });
+  return list;
+}
+
+/** The PACT items whose name is like the name on the bill, best first. Finished goods (FG codes) are made here, hardly ever bought. */
+const isMade = (name: string, code = productCode(name)) => /^FG/i.test(code);
+const likeNames = (billName: string) => [...new Set(candidates(billName, 0.5, 40).map((c) => c.name))].filter((n) => shareWord(billName, n) && !isMade(n)).slice(0, 6);
+
+// A line whose product is not in PACT's item list: nothing to convert until one is picked.
+const NO_PRODUCT: PactProduct = { name: "", units: [], levels: {}, printLevel: null };
+// The PACT unit of a bill line: the one saved on it, else worked out from the product's pack sizes, else the bill's own.
+const unitFor = (it: Item, prod: PactProduct, own: string | null): string =>
+  it.pactUnit || (it.pactCode ? pactPack(prod, it.qty, it.uom, it.name)?.unit : "") || (it.pactUnit === "" ? "" : own || "");
+
+const dmyToIso = (d?: string) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || ""); return m ? `${m[3]}-${m[2]}-${m[1]}` : ""; };
+// The expiry read from the bill. Bills added before 24 Dec 2026 have it only in the note: used when it can only be this item's.
+const billExp = (b: Bill, it: Item): string => dmyToIso(it.pactExp) || it.exp || (b.items.length === 1 ? (/\bEXP: (\d{4}-\d{2}-\d{2})(?!.*\bEXP: )/.exec(b.note || "")?.[1] || "") : "");
+
 function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill; onClose: () => void; onConfirm: () => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void }) {
   const [vEdit, setVEdit] = useState<string | null>(null);   // PACT voucher correction (posted bills)
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
@@ -990,21 +1020,38 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const supplierNames = useMemo(() => ALL_SUPPLIERS.map((sp) => sp.name), []);
   const chosenSup = useMemo(() => ALL_SUPPLIERS.find((sp) => sp.name === selSupplierName) || null, [selSupplierName]);
   const allNames = useMemo(() => CATALOG.map((p) => p.name), []);
+  const likes = useMemo(() => b.items.map((it) => likeNames(it.name)), [b]);
+  // Is this bill in PACT already? Looked up in the synced Stock Inward report (up to an hour old).
+  const [inPact, setInPact] = useState<SiVoucher[]>([]);
+  const [ackInPact, setAckInPact] = useState(false);
+  const [pactAsked, setPactAsked] = useState<"" | "done" | "failed">("");
+  useEffect(() => {
+    if (b.voided || b.items.every((it) => it.uploaded)) return;
+    let on = true;
+    const late = setTimeout(() => { if (on) setPactAsked((a) => a || "failed"); }, 10000);   // never hold a bill back for long
+    siReport().then((l) => {
+      if (!on) return;
+      if (l) setInPact(l.filter((v) => billOfVoucher(v, [b], (x) => matchSupplier(x.vendorGst, x.vendor).supplier?.name || x.vendor)));
+      setPactAsked(l ? "done" : "failed");
+    });
+    return () => { on = false; clearTimeout(late); };
+  }, [b]);
+  const [nameOk, setNameOk] = useState<Record<number, string>>({});   // odd product a person said is right
   const today = new Date().toISOString().slice(0, 10);
 
   const [batches, setBatches] = useState<Record<number, Batch[]>>(() =>
-    Object.fromEntries(b.items.map((it, i) => [i, [{ id: 0, mfg: it.mfg || today, qty: 0 }]]))
+    Object.fromEntries(b.items.map((it, i) => [i, [{ id: 0, mfg: dmyToIso(it.pactMfg) || it.mfg || today, exp: billExp(b, it), qty: 0 }]]))
   );
   const [editing, setEditing] = useState<Record<number, boolean>>({});
   const [selProduct, setSelProduct] = useState<Record<number, string>>(() =>
-    Object.fromEntries(b.items.map((it, i) => [i, it.pactProduct || lines[i].product])));
+    Object.fromEntries(b.items.map((it, i) => [i, it.pactProduct || (it.review && !lines[i].confidence ? "" : lines[i].product)])));
   // Product for line i: the code picked with "Add bill" wins (PACT names are not unique),
   // as long as the line still shows that product.
   const prodFor = (i: number, billName: string) =>
     (b.items[i].pactCode && selProduct[i] === b.items[i].pactProduct ? productByCode(b.items[i].pactCode) : undefined)
-    || productByName(selProduct[i]) || matchProduct(billName).product;
+    || productByName(selProduct[i]) || (selProduct[i] ? matchProduct(billName).product : NO_PRODUCT);
   const [selUnit, setSelUnit] = useState<Record<number, string>>(() =>
-    Object.fromEntries(b.items.map((it, i) => [i, it.pactUnit ?? (lines[i].unit || "")])));
+    Object.fromEntries(b.items.map((it, i) => [i, selProduct[i] ? unitFor(it, prodFor(i, lines[i].billName), lines[i].unit) : ""])));
   // Packaging level + manual packing size are per batch row, keyed `${i}:${batchId}`.
   const [selLevel, setSelLevel] = useState<Record<string, string>>({});
   const [packEdit, setPackEdit] = useState<Record<string, string | undefined>>({});
@@ -1034,20 +1081,30 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     setSelProduct((s) => ({ ...s, [i]: name }));
     // Keep the code in step with the product, and a pick settles a line flagged for review.
     const it = b.items[i];
-    patchItem(b.id, i, { pactProduct: name, pactCode: name === it.pactProduct && it.pactCode ? it.pactCode : productByName(name)?.code || undefined, review: undefined, autoPick: undefined, pactQty: undefined });
+    patchItem(b.id, i, { pactProduct: name, pactCode: name === it.pactProduct && it.pactCode ? it.pactCode : productByName(name)?.code || undefined, review: undefined, autoPick: undefined, pactQty: undefined, skip: undefined });
+    // The new product may not come in the old unit: work it out again.
+    const np = productByName(name);
+    if (np && !np.units.some((u) => canonUnit(u) === canonUnit(selUnit[i]))) {
+      const u = pactPack(np, it.qty, it.uom, it.name)?.unit || "";
+      setSelUnit((s) => ({ ...s, [i]: u }));
+      patchItem(b.id, i, { pactUnit: u });
+    }
     // Reset this item's per-row packaging so it re-derives from the new product.
     setSelLevel((s) => { const c = { ...s }; Object.keys(c).forEach((k) => { if (k.startsWith(`${i}:`)) delete c[k]; }); return c; });
     setPackEdit((s) => { const c = { ...s }; Object.keys(c).forEach((k) => { if (k.startsWith(`${i}:`)) delete c[k]; }); return c; });
   };
 
   // Lines whose number of packs still has to be counted: the bill gives only a weight.
-  const uncounted = b.items.filter((it, i) => { const p = prodFor(i, lines[i].billName); return needsCount(p, it.uom, selUnit[i] || "") && lineFactor(p, it, selUnit[i]) == null; }).length;
-  const unmatched = b.items.filter((_, i) => !selUnit[i]).length + uncounted;
+  const uncounted = b.items.filter((it, i) => { const p = prodFor(i, lines[i].billName); return !it.skip && needsCount(p, it.uom, selUnit[i] || "", it.name) && lineFactor(p, it, selUnit[i]) == null; }).length;
+  const left = b.items.filter((it) => it.skip), allLeft = left.length === b.items.length;   // lines not going to PACT
+  const unmatched = b.items.filter((it, i) => !it.skip && !selUnit[i]).length + uncounted;
   const datesReady = Object.values(batches).every((arr) => arr.every((bt) => !!bt.mfg));
+  const expBad = (x: Batch) => !!x.exp && !!x.mfg && x.exp <= x.mfg;
+  const expOK = b.items.every((it, i) => it.skip || !(batches[i] || []).some(expBad));
   const allUp = b.items.every((it) => it.uploaded);
   const qtyAllOK = b.items.every((itm, i2) => {
     const bs2 = batches[i2] || [];
-    if (bs2.length <= 1) return true;
+    if (bs2.length <= 1 || itm.skip) return true;
     const q = lines[i2].qty;
     const prod2 = prodFor(i2, lines[i2].billName);
     const f2 = lineFactor(prod2, itm, selUnit[i2] || "");
@@ -1056,8 +1113,10 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     return dq != null && Math.abs(sum2 - dq) < 0.0001;
   });
   const supplierOk = chosenSup != null || ackNoSupplier;
-  const toReview = b.items.filter((it) => it.review && !it.uploaded).length;
-  const canConfirm = (!duplicate || ackDuplicate) && toReview === 0 && unmatched === 0 && datesReady && !allUp && qtyAllOK && supplierOk;
+  const oddName = (i: number) => { const it = b.items[i], p = selProduct[i]; return !!p && !it.skip && !it.uploaded && nameOk[i] !== p && isMade(p, prodFor(i, lines[i].billName).code) && !shareWord(lines[i].billName, p); };
+  const odd = b.items.filter((_, i) => oddName(i)).length;
+  const toReview = odd + b.items.filter((it) => it.review && !it.uploaded && !it.skip).length;
+  const canConfirm = !allLeft && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && toReview === 0 && unmatched === 0 && datesReady && expOK && !allUp && qtyAllOK && supplierOk;
 
   // Posting works like WIP (owner 2026-12-16): the bill goes into the PACT queue (/api/si-inbox) and
   // the Stock Inward robot on the PACT PC (pact-worker/si_agent.js, run-si-local.bat) posts it in the
@@ -1066,6 +1125,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const [pushDone, setPushDone] = useState<string>("");
   const pollRef = useRef(0);
   // Timer (owner 2026-12-16): how long since Confirm & Post was pressed.
+  const PUSH_SECS = 30;   // the timer counts down from this (owner 2026-12-24); the posting itself is not cut off
   const [pushStart, setPushStart] = useState<number>(0);
   const [, setTick] = useState(0);
   useEffect(() => { if (!pushing) return; const t = setInterval(() => setTick((x) => x + 1), 1000); return () => clearInterval(t); }, [pushing]);
@@ -1075,6 +1135,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   function buildJob(dryRun: boolean): PactStockInwardJob | string {
     const items: PactStockInwardItem[] = [];
     for (let i = 0; i < lines.length; i++) {
+      if (b.items[i].skip) continue;
       const l = lines[i];
       const prod = prodFor(i, l.billName);
       const code = prod.code || productCode(prod.name);
@@ -1084,7 +1145,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
       const unit = selUnit[i] || "";
       const l1u = prod.levels.L1 ? prod.levels.L1.u : (prod.units[0] || unit);
       const uf = lineFactor(prod, b.items[i], unit);
-      if (uf == null && needsCount(prod, b.items[i].uom, unit)) return `Line ${i + 1}: enter how many ${unit} came. The bill gives only ${b.items[i].qty} ${b.items[i].uom}.`;
+      if (uf == null && needsCount(prod, b.items[i].uom, unit, b.items[i].name)) return `Line ${i + 1}: enter how many ${unit} came. The bill gives only ${b.items[i].qty} ${b.items[i].uom}.`;
       const purchaseQty = l.qty != null ? l.qty * (uf ?? 1) : 0;
       const packSize = convFactor(prod, unit, l1u);
       const baseQty = Math.round(purchaseQty * (packSize ?? 1) * 1000) / 1000;
@@ -1093,9 +1154,10 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
       const lvl = (Object.keys(prod.levels) as ("L1" | "L2" | "L3")[]).find((k) => canonUnit(prod.levels[k]!.u) === canonUnit(unit));
       const mfg = isoToDMY(bs[0]?.mfg || "");
       if (!mfg) return `Line ${i + 1}: manufactured date missing.`;
+      const exp = isoToDMY(bs[0]?.exp || "");
       items.push(lvl
-        ? { code, name: prod.name, unitLevel: lvl, unit: prod.levels[lvl]!.u, qty: Math.round(purchaseQty * 1000) / 1000, baseQty, mfgDate: mfg }
-        : { code, name: prod.name, unitLevel: "L1", unit: l1u, qty: baseQty, baseQty, mfgDate: mfg });
+        ? { code, name: prod.name, unitLevel: lvl, unit: prod.levels[lvl]!.u, qty: Math.round(purchaseQty * 1000) / 1000, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) }
+        : { code, name: prod.name, unitLevel: "L1", unit: l1u, qty: baseQty, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) });
     }
     const supplier = chosenSup ? chosenSup.name : b.vendor;
     const billDate = dateFullToDMY(b.dateFull);
@@ -1122,7 +1184,8 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string }[] | null | undefined) {
     const byLine = new Map((batches || []).map((x) => [Number(x.line), x]));
     try {
-      b.items.forEach((_it, i) => { const x = byLine.get(i + 1); patchItem(b.id, i, { ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}) }); });
+      let line = 0;   // PACT numbers only the lines it was given
+      b.items.forEach((it, i) => { if (it.skip) return; const x = byLine.get(++line); patchItem(b.id, i, { ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}) }); });
     } catch { /* ignore */ }
     setTimeout(onConfirm, 3500);
   }
@@ -1138,7 +1201,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
     // Post in THIS Chrome from the web app itself (owner 2026-12-16: "all settings in the web app only"):
     // PACT opens in its own window under this site's address and this page fills it (src/lib/pactInPage.ts).
-    const w = openPactWindow("Posting the bill to PACT");
+    const w = openPactWindow("Posting the bill to PACT", PUSH_SECS);
     if (!w) { setPushing(false); setPushErr("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     const fin = await runInPact(w, job, say);
     setPushing(false);
@@ -1155,7 +1218,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
 
   return (
     <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="pmodal">
+      <div className="pmodal full">
         <div className="phead">
           <span className="pbadge"><Icon n="upload" size={15} /></span>
           <div className="pttl">
@@ -1169,6 +1232,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
           <div className="pmi"><span className="pmk">Party name{chosenSup ? <span className="pedit"> · PACT master</span> : <span className="ureview" title="Pick the PACT supplier this bill belongs to."><Icon n="alert" size={11} />select supplier</span>}</span>
             <Combobox value={selSupplierName} options={supplierNames} disabled={allUp} onChange={(v) => setSelSupplierName(v)} placeholder="Search supplier…" />
             <span className="pfrom">from bill: {b.vendor}</span>
+            {chosenSup && !allUp && otherCompany(chosenSup.gstin, b.vendorGst) && <span className="ureview" style={{ marginTop: 4 }} title={`GST on the bill: ${b.vendorGst}. GST of ${chosenSup.name} in PACT: ${chosenSup.gstin}.`}><Icon n="alert" size={11} />Not the supplier on this bill</span>}
           </div>
           <div className="pmi"><span className="pmk">Party GST</span><span className="pmv tnum">{chosenSup ? chosenSup.gstin : (b.vendorGst || "—")}</span></div>
           <div className="pmi"><span className="pmk">Bill number</span><span className="pmv">{b.invoice}</span></div>
@@ -1199,10 +1263,10 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
             const levelKeys = Object.keys(prod.levels);
             const l1Uom = prod.levels.L1 ? prod.levels.L1.u : (prod.units[0] || "—");
             const unit = selUnit[i] || "";
-            const matched = !!unit;
+            const matched = !!unit, none = !selProduct[i], other = !none && !shareWord(l.billName, selProduct[i]);
             const unitInMaster = !!unit && prod.units.some((u) => canonUnit(u) === canonUnit(unit));
             const factor = lineFactor(prod, it, unit);
-            const count = needsCount(prod, it.uom, unit);
+            const count = needsCount(prod, it.uom, unit, it.name);
             const dispQty = l.qty != null && (factor != null || !count) ? l.qty * (factor ?? 1) : null;
             const packSize = convFactor(prod, unit, l1Uom);            // L1 base units per purchase unit
             const receiptQty = dispQty != null ? dispQty * (packSize ?? 1) : null;  // Packing Size x Purchase Qty (L1)
@@ -1212,17 +1276,33 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
             const batchSum = bs.reduce((a, x) => a + (typeof x.qty === "number" ? x.qty : 0), 0);
             const qtyOK = !splitMode || (effQty != null && Math.abs(batchSum - effQty) < 0.0001);
             const prodOpts = allNames; // always search the full PACT product master
+            if (it.skip) return (
+              <div key={i} className="pcard left">
+                <div className="pcard-top">
+                  <span className="pnum">{i + 1}</span>
+                  <div className="pprod">
+                    <div className="pname">{l.billName}<span className="pmatch">Left out of PACT</span></div>
+                    <div className="pfrom">{fmtQty(it.qty)} {it.uom} · ₹{inr(it.gross)} with GST. It stays on the bill here, but is not posted to PACT.</div>
+                  </div>
+                </div>
+                {!done && <div className="pcard-foot"><button className="pmini" disabled={pushing} onClick={() => patchItem(b.id, i, { skip: undefined })}>Put back</button></div>}
+              </div>
+            );
             return (
               <div key={i} className={"pcard" + (matched ? "" : " err") + (done ? " done" : "")}>
                 <div className="pcard-top">
                   <span className="pnum">{i + 1}</span>
                   <div className="pprod">
-                    <div className="pname">{selProduct[i]}
+                    <div className="pname">{selProduct[i] || l.billName}
                       {done
                         ? <span className="pmatch ok"><Icon n="check" size={11} />Uploaded to PACT</span>
+                        : none
+                          ? <span className="pmatch bad"><Icon n="alert" size={11} />Not in PACT&rsquo;s item list</span>
                         : matched
                           ? b.items[i].review
                             ? <span className="pmatch bad"><Icon n="alert" size={11} />Best guess, no sure match in past purchases. Pick the product below</span>
+                            : other
+                            ? oddName(i) ? <span className="pmatch bad"><Icon n="alert" size={11} />Wrong product?</span> : <span className="pmatch warn" title="The PACT name and the name on the bill have no word in common"><Icon n="alert" size={11} />Different name from the bill, please check</span>
                             : <span className="pmatch ok"><Icon n="check" size={11} />{b.items[i].autoPick ? "Picked automatically, please check" : "PACT match"}{!b.items[i].autoPick && l.confidence && selProduct[i] === l.product ? ` · ${l.confidence}%` : ""}</span>
                           : <span className="pmatch bad"><Icon n="alert" size={11} />Unit not matched</span>}
                     </div>
@@ -1233,7 +1313,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
                 {/* Product line — purchase fields */}
                 <div className="pgrid">
                   <div className="pf"><span className="pk">Product Name{ed ? <span className="pedit"> · full master</span> : ""}</span>
-                    <Combobox value={selProduct[i]} options={prodOpts} disabled={done} onChange={(v) => pickProduct(i, v)} placeholder="Search product or code…" codeFor={productCode} />
+                    <Combobox value={selProduct[i]} options={prodOpts} first={likes[i]} disabled={done} onChange={(v) => pickProduct(i, v)} placeholder="Search product or code…" codeFor={productCode} />
                   </div>
                   <div className="pf"><span className="pk">Purchase Unit{unit && !unitInMaster ? <span className="ureview" title="This unit is not one of the product's PACT units (e.g. Gms / Kg / Bags). Click Edit to pick a PACT unit."><Icon n="alert" size={11} />review</span> : ""}</span>
                     {ed
@@ -1254,7 +1334,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
                   <div className="pf"><span className="pk">GST Amount</span><span className="pv tnum">{it.gst != null ? "₹" + inr(it.gst) : "—"}</span></div>
                 </div>
 
-                {/* Manufacturing batches (Split on the right) */}
+                {/* Manufacturing batches: made and expiry date side by side (owner 2026-12-24) */}
                 <div className="pbatchbar">
                   <span className="pbl">Manufacturing batch{bs.length > 1 ? "es" : ""}</span>
                   <button className="psplit" disabled={done || !matched} onClick={() => split(i)} title={matched ? "Duplicate this batch row" : "Pick a purchase unit first"}><Icon n="copy" size={12} />Split</button>
@@ -1271,6 +1351,9 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
                     <div className="pbatch6" key={bt.id}>
                       <div className="pf"><span className="pk">Manufactured Date</span>
                         <input type="date" className="pdate" value={bt.mfg} disabled={done} onChange={(e) => setBatch(i, bi, { mfg: e.target.value })} />
+                      </div>
+                      <div className="pf"><span className="pk">Expiry Date{!done && (expBad(bt) ? <span className="ureview"><Icon n="alert" size={11} />before mfg</span> : bt.exp && bt.exp < today ? <span className="ureview"><Icon n="alert" size={11} />expired</span> : !bt.exp ? <span className="pedit" style={{ whiteSpace: "nowrap" }}> · optional</span> : "")}</span>
+                        <input type="date" className="pdate" aria-label="Expiry Date" value={bt.exp} disabled={done} title="Left blank, PACT works it out from the product's shelf life" onChange={(e) => setBatch(i, bi, { exp: e.target.value })} />
                       </div>
                       <div className="pf"><span className="pk">Quantity / Mfg Date</span>
                         {qtyEditable
@@ -1297,10 +1380,17 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
                 })}
                 {splitMode && !qtyOK && <div className="perr"><Icon n="alert" size={14} />Batch quantities add up to {fmtQty(batchSum)} {unit}, but purchase quantity is {fmtQty(effQty ?? 0)} {unit}. They must match before upload.</div>}
 
-                {!matched && <div className="perr"><Icon n="alert" size={14} />No purchase unit matched for "{b.items[i].uom}" — click Edit to pick one from the master. Upload is blocked until then.</div>}
+                {none && <div className="perr"><Icon n="alert" size={14} />PACT has no item like &ldquo;{l.billName}&rdquo; ({it.qty} {it.uom} on the bill). If it is there under another name, pick it in Product Name; otherwise add it in PACT first, or press &ldquo;Leave out of PACT&rdquo; to post the bill without it.</div>}
+                {!done && other && (oddName(i) || likes[i].length > 0) && <div className="perr" style={{ flexWrap: "wrap" }}><Icon n="alert" size={14} />
+                  <span>The bill says &ldquo;{l.billName}&rdquo;, but the chosen product is &ldquo;{selProduct[i]}&rdquo;{isMade(selProduct[i], prod.code) ? ", which is made here and not usually bought" : ""}.</span>
+                  {likes[i].slice(0, 2).map((n) => <button key={n} type="button" className="pmini" disabled={pushing} onClick={() => pickProduct(i, n)}>Use {n}</button>)}
+                  {oddName(i) && <button type="button" className="pmini" disabled={pushing} onClick={() => setNameOk((m) => ({ ...m, [i]: selProduct[i] }))}>{selProduct[i]} is right</button>}
+                </div>}
+                {!matched && !none && !oddName(i) && <div className="perr"><Icon n="alert" size={14} />No purchase unit matched for "{b.items[i].uom}" — click Edit to pick one from the master. Upload is blocked until then.</div>}
 
                 {/* Per-item action — Edit (centred) */}
                 <div className="pcard-foot center">
+                  {!done && (none || other || it.review) && <button className="pmini" disabled={pushing} title="Post the bill without this item" onClick={() => patchItem(b.id, i, { skip: true })}>Leave out of PACT</button>}
                   <button className="pmini" disabled={done} onClick={() => setEditing((s) => ({ ...s, [i]: !s[i] }))}><Icon n="edit" size={12} />{editing[i] ? "Done" : "Edit"}</button>
                   {done && <span className="up-done"><Icon n="check" size={12} />Uploaded</span>}
                 </div>
@@ -1317,8 +1407,10 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
         </div>
 
         <div className="pfoot">
-          <span className={"pstatus " + (unmatched > 0 || toReview > 0 || !qtyAllOK ? "bad" : allUp ? "ok" : !datesReady ? "warn" : !supplierOk ? "warn" : "ok")}>
-            {unmatched > 0
+          <span className={"pstatus " + (allLeft || unmatched > 0 || toReview > 0 || !qtyAllOK || (inPact.length > 0 && !ackInPact && !allUp) ? "bad" : allUp ? "ok" : !datesReady || !expOK ? "warn" : !supplierOk ? "warn" : "ok")}>
+            {allLeft
+              ? <><Icon n="alert" size={16} />Every item is left out, so there is nothing to post</>
+              : unmatched > 0
               ? <><Icon n="alert" size={16} />{unmatched} item{unmatched > 1 ? "s" : ""} not matched — upload blocked</>
               : toReview > 0
               ? <><Icon n="alert" size={16} />Pick the PACT product for {toReview} item{toReview > 1 ? "s" : ""} — upload blocked</>
@@ -1326,16 +1418,29 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
                 ? <><Icon n="check" size={16} />All items uploaded</>
                 : !datesReady
                   ? <><Icon n="alert" size={16} />Select a manufactured date for every batch</>
+                  : !expOK
+                    ? <><Icon n="alert" size={16} />The expiry date must be after the manufactured date</>
                   : !qtyAllOK
                     ? <><Icon n="alert" size={16} />Split quantities must equal the purchase quantity</>
+                    : !pactAsked
+                      ? <><Icon n="refresh" size={16} />Checking if this bill is in PACT already…</>
+                    : inPact.length > 0 && !ackInPact
+                      ? <><Icon n="alert" size={16} />This bill looks to be in PACT already — upload blocked</>
                     : !supplierOk
                       ? <><Icon n="alert" size={16} />Supplier not in PACT master — confirm below to push</>
-                      : <><Icon n="shield" size={16} />All items matched · ready to push</>}
+                      : <><Icon n="shield" size={16} />{left.length ? `Ready to push without ${left.length} item${left.length > 1 ? "s" : ""} (₹${inr(left.reduce((a, x) => a + x.gross, 0))} not posted)` : "All items matched · ready to push"}</>}
           </span>
           {duplicate && !allUp && (
             <label className="pstatus warn" style={{ maxWidth: 470, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>
               <input type="checkbox" checked={ackDuplicate} onChange={(e) => setAckDuplicate(e.target.checked)} />
               <Icon n="alert" size={16} />{duplicate}. Tick only if this is a different delivery.
+            </label>
+          )}
+          {pactAsked === "failed" && !inPact.length && !allUp && !pushDone && <span className="pstatus warn" style={{ maxWidth: 420 }}><Icon n="alert" size={16} />Could not check if this bill is in PACT already. Look in PACT first.</span>}
+          {inPact.length > 0 && !allUp && !pushDone && (
+            <label className="pstatus bad" style={{ maxWidth: 520, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <input type="checkbox" checked={ackInPact} onChange={(e) => setAckInPact(e.target.checked)} />
+              <Icon n="alert" size={16} /><span>Already in PACT? {inPact.slice(0, 2).map((v) => `${v.docNo} of ${v.date.split("-").reverse().join("/")}: ${v.lines.slice(0, 3).map((x) => `${x.name} ${fmtQty(x.uom && x.qty != null ? x.qty : x.baseQty)} ${x.uom || "base"}`).join(", ")}${v.lines.length > 3 ? ` +${v.lines.length - 3} more` : ""}`).join(" · ")}. Tick only if this is different stock.</span>
             </label>
           )}
           {!sup.supplier && (
@@ -1346,7 +1451,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
           )}
           {(pushing || pushSteps.length > 0) && (
             <span className="pstatus" style={{ maxWidth: 460, flexDirection: "column", alignItems: "flex-start", gap: 2, fontSize: 12 }} title={pushSteps.join("\n")}>
-              <b>PACT{pushing && pushStart ? ` · ${elapsed(pushStart)}` : ""}</b>
+              <b>PACT{pushing && pushStart ? (Date.now() - pushStart < PUSH_SECS * 1000 ? ` · 0:${String(Math.ceil(PUSH_SECS - (Date.now() - pushStart) / 1000)).padStart(2, "0")}` : " · finishing") : ""}</b>
               <span>{pushSteps[pushSteps.length - 1] || "Sending…"}</span>
             </span>
           )}
@@ -1380,11 +1485,11 @@ function labelRowFor(it: Item) {
     const l1 = prod.levels.L1 ? prod.levels.L1.u : (prod.units[0] || "");
     // A row is printable only when its Purchase Unit is an actual PACT master unit
     // (same REVIEW test as the modal). If in review the whole row is blanked out.
-    const unit = it.pactUnit || l.unit;
+    const unit = unitFor(it, prod, l.unit) || l.unit;
     const masterUnit = unit ? prod.units.find((u) => canonUnit(u) === canonUnit(unit)) : undefined;
     // Blank the row ONLY when the purchase unit isn't a PACT master unit — the exact
     // same REVIEW test the Upload-to-PACT modal uses (no extra conversion conditions).
-    const ok = !!masterUnit && packYnum != null && packYnum > 0 && !(needsCount(prod, it.uom, masterUnit) && lineFactor(prod, it, masterUnit) == null);
+    const ok = !!masterUnit && packYnum != null && packYnum > 0 && !(needsCount(prod, it.uom, masterUnit, it.name) && lineFactor(prod, it, masterUnit) == null);
     // Purchase qty in the chosen unit (mirror the modal: fall back to x1 when the bill
     // unit can't be converted, e.g. Pcs -> Pkt).
     const qtyInUnit = ok ? it.qty * (lineFactor(prod, it, masterUnit as string) ?? 1) : null;
@@ -1405,9 +1510,10 @@ function labelRowFor(it: Item) {
     return { product: prod.name, ok, purchaseUnit: ok ? (masterUnit as string) : "", purchaseQty, pkgUom, pkgSize: packYnum != null ? String(packYnum) : "", l1, labels };
 }
 
-function PrintLabel({ b, printed, onClose, onPrinted }: { b: Bill; printed?: boolean; onClose: () => void; onPrinted: (id: number) => void }) {
+function PrintLabel({ b: bill, printed, onClose, onPrinted }: { b: Bill; printed?: boolean; onClose: () => void; onPrinted: (id: number) => void }) {
   // Per-item label data, with the invoice qty auto-converted into the PACT
   // packaging unit (same convFactor logic as the Upload to PACT modal).
+  const b = useMemo(() => ({ ...bill, items: bill.items.filter((it) => !it.skip) }), [bill]);   // no labels for lines left out of PACT
   const rows = useMemo(() => b.items.map((it) => labelRowFor(it)), [b]);
   // PACT batch numbers for the stickers: on the bill already, or from the robot's record of this bill.
   const [pb, setPb] = useState<Record<number, { batch: string; mfg: string; exp: string }>>({});
@@ -2651,18 +2757,19 @@ function SalesOrderStatus({ order, onClose }: { order: SalesOrder; onClose: () =
   );
 }
 
-type DraftItem = { name: string; hsn: string; qty: string; uom: string; price: string; rate: string; mfg: string; net?: string; match?: LineMatch; pactCode?: string; pactUnit?: string; count?: string };
+type DraftItem = { name: string; hsn: string; qty: string; uom: string; price: string; rate: string; mfg: string; exp?: string; net?: string; match?: LineMatch; pactCode?: string; pactUnit?: string; count?: string };
 // The PACT unit and quantity of a scanned line: the unit picked by hand, else worked out from the pack sizes.
 // The unit to count in when the bill gives only a weight: the one picked, else the product's single piece.
-function countUnit(it: { uom: string; pactUnit?: string }, prod: { levels: LevelMap }) {
+function countUnit(it: { name?: string; uom: string; pactUnit?: string }, prod: { levels: LevelMap }) {
   const unit = it.pactUnit || prod.levels.L1?.u || "";
-  return needsCount(prod, it.uom, unit) ? unit : "";
+  if (!it.pactUnit && /^(gm|gram|g|kg|ml|l|ltr)s?$/i.test(unit) && !/^(gm|gram|g|kg|ml|l|ltr)s?\.?$/i.test(it.uom.trim())) return ""; // pieces of unknown size: pick the pack first, nobody counts grams
+  return needsCount(prod, it.uom, unit, it.name) ? unit : "";
 }
-function draftPack(it: { qty: string; uom: string; pactUnit?: string; count?: string }, prod: { levels: LevelMap }) {
+function draftPack(it: { name?: string; qty: string; uom: string; pactUnit?: string; count?: string }, prod: { levels: LevelMap }) {
   const qty = parseFlexNum(it.qty), counted = countUnit(it, prod);
   if (counted) return parseFlexNum(it.count) > 0 ? { unit: counted, qty: parseFlexNum(it.count) } : null;
-  if (!it.pactUnit) return pactPack(prod, qty, it.uom);
-  return { unit: it.pactUnit, qty: qty * (convFactor(prod, it.uom, it.pactUnit) ?? 1) };
+  if (!it.pactUnit) return pactPack(prod, qty, it.uom, it.name);
+  return { unit: it.pactUnit, qty: qty * (lineFactor(prod, { name: it.name, qty, uom: it.uom }, it.pactUnit) ?? 1) };
 }
 const sizeText = (n: number, base: string) => { const b = canonUnit(base); return n >= 1000 && (b === "gm" || b === "ml") ? `${fmtQty(n / 1000)} ${b === "gm" ? "Kg" : "Ltr"}` : `${fmtQty(n)} ${base}`; };
 type DraftCharge = { label: string; amount: string; rate?: string };
@@ -2750,9 +2857,39 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
 }
 
 // The uploaded or emailed file itself, above the fields read from it. Shown from the browser's own copy, so it is there while the bill is still being read.
-function BillPreview({ file, page }: { file: File; page: number }) {
+// A file for /api/extract-bill, with large photos made smaller.
+async function fileToPayload(file: File): Promise<{ fileBase64: string; mimeType: string }> {
+  const rawUrl = await new Promise<string>((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ""));
+    fr.onerror = () => reject(fr.error || new Error("read_failed"));
+    fr.readAsDataURL(file);
+  });
+  if (!file.type.startsWith("image/") || file.size < 1_800_000) {
+    return { fileBase64: rawUrl, mimeType: file.type || "image/jpeg" };
+  }
+  // Shrink large phone photos client-side so base64 stays well below the API body limit.
+  return await new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 2000;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.width * scale));
+      c.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = c.getContext("2d");
+      if (!ctx) { resolve({ fileBase64: rawUrl, mimeType: file.type }); return; }
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      resolve({ fileBase64: c.toDataURL("image/jpeg", 0.85), mimeType: "image/jpeg" });
+    };
+    img.onerror = () => resolve({ fileBase64: rawUrl, mimeType: file.type });
+    img.src = rawUrl;
+  });
+}
+
+function BillPreview({ file, page, startOpen }: { file: File; page: number; startOpen?: boolean }) {
   // Beside the form there is room to show the bill at once; on a small screen it waits for a click.
-  const [view, setView] = useState<"closed" | "open" | "max">(() => (window.innerWidth >= 1100 ? "open" : "closed"));
+  const [view, setView] = useState<"closed" | "open" | "max">(() => (startOpen || window.innerWidth >= 1100 ? "open" : "closed"));
   const max = view === "max";
   const [zoom, setZoom] = useState(false);
   const [turn, setTurn] = useState(0);
@@ -2859,34 +2996,6 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
     const file = e.target.files?.[0];
     if (file) { setDrive(null); await handleScan(file); }
     if (fileRef.current) fileRef.current.value = "";
-  }
-  async function fileToPayload(file: File): Promise<{ fileBase64: string; mimeType: string }> {
-    const rawUrl = await new Promise<string>((resolve, reject) => {
-      const fr = new FileReader();
-      fr.onload = () => resolve(String(fr.result || ""));
-      fr.onerror = () => reject(fr.error || new Error("read_failed"));
-      fr.readAsDataURL(file);
-    });
-    if (!file.type.startsWith("image/") || file.size < 1_800_000) {
-      return { fileBase64: rawUrl, mimeType: file.type || "image/jpeg" };
-    }
-    // Shrink large phone photos client-side so base64 stays well below the API body limit.
-    return await new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 2000;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const c = document.createElement("canvas");
-        c.width = Math.max(1, Math.round(img.width * scale));
-        c.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = c.getContext("2d");
-        if (!ctx) { resolve({ fileBase64: rawUrl, mimeType: file.type }); return; }
-        ctx.drawImage(img, 0, 0, c.width, c.height);
-        resolve({ fileBase64: c.toDataURL("image/jpeg", 0.85), mimeType: "image/jpeg" });
-      };
-      img.onerror = () => resolve({ fileBase64: rawUrl, mimeType: file.type });
-      img.src = rawUrl;
-    });
   }
   async function handleScan(file: File) {
     setErr(""); setBusy(true); setScanName(file.name); setScanFile(file);
@@ -2995,6 +3104,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
         price: it.price == null || it.price === "" ? "" : String(parseFlexNum(it.price)),
         rate: it.rate == null || it.rate === "" ? String(history?.items?.[i]?.gst ?? "") : String(parseFlexNum(it.rate)),
         mfg: parseFlexDate(it.mfg),
+        exp: parseFlexDate(it.exp) || undefined,
         net: it.net == null || it.net === "" ? undefined : String(parseFlexNum(it.net)),
       })));
     } else {
@@ -3059,7 +3169,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
       otherCharges: charges.filter((c) => c.label.trim() || num(c.amount)).map((c) => ({ label: c.label.trim(), amount: num(c.amount), ...(chargeGst(c) ? { gst: Math.round(chargeGst(c) * 100) / 100 } : {}) })),
       note: note.trim() || undefined,
       scanUrl: scanUrl || undefined,
-      items: items.map((it) => { const l = line(it); return { name: it.name.trim(), hsn: it.hsn.trim(), qty: num(it.qty), uom: it.uom.trim() || "Nos", price: it.price === "" ? null : num(it.price), net: Math.round(l.net * 100) / 100, taxRate: `${num(it.rate)}%`, gst: Math.round(l.gst * 100) / 100, gross: Math.round(l.gross * 100) / 100, uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}), ...(it.pactCode && productByCode(it.pactCode) ? { pactCode: it.pactCode, pactProduct: productByCode(it.pactCode)!.name, pactUnit: draftPack(it, productByCode(it.pactCode)!)?.unit ?? "", ...(countUnit(it, productByCode(it.pactCode)!) && num(it.count || "") > 0 ? { pactQty: num(it.count || "") } : {}), ...(it.match?.auto && it.pactCode === it.match.code ? { autoPick: true } : {}) } : it.match ? { review: true } : {}) }; }),
+      items: items.map((it) => { const l = line(it); return { name: it.name.trim(), hsn: it.hsn.trim(), qty: num(it.qty), uom: it.uom.trim() || "Nos", price: it.price === "" ? null : num(it.price), net: Math.round(l.net * 100) / 100, taxRate: `${num(it.rate)}%`, gst: Math.round(l.gst * 100) / 100, gross: Math.round(l.gross * 100) / 100, uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}), ...(it.exp ? { exp: it.exp } : {}), ...(it.pactCode && productByCode(it.pactCode) ? { pactCode: it.pactCode, pactProduct: productByCode(it.pactCode)!.name, pactUnit: draftPack(it, productByCode(it.pactCode)!)?.unit ?? "", ...(countUnit(it, productByCode(it.pactCode)!) && num(it.count || "") > 0 ? { pactQty: num(it.count || "") } : {}), ...(it.match?.auto && it.pactCode === it.match.code ? { autoPick: true } : {}) } : it.match ? { review: true } : {}) }; }),
       voided: false,
     };
   }
@@ -4287,6 +4397,8 @@ function StickerRollButton() {
 // ---------------------------------------------------------------- Stock Inward home (owner 2026-12-18)
 // First page: two keys. "See all bills" = the vouchers in PACT (with print). "Add bill" = photo or manual.
 function SiHome({ pending, onBills, onAdd, onInbox }: { pending: number; onBills: () => void; onAdd: () => void; onInbox: () => void }) {
+  useEffect(() => { siReport(); }, []);
+  useEffect(() => { labelsLib().catch(() => {}); }, []);   // also before the stamp checks: a posting, and its Cancel, wait for this file
   // Screens: start the kept PACT now (hidden, logs in by itself) so Print labels does not wait for PACT to load.
   useEffect(() => { let n = 0; const t = setInterval(() => { if ((window as any).SukhnaPactPanel || ++n > 20) { clearInterval(t); warmPact(); } }, 500); return () => clearInterval(t); }, []);
   return (
@@ -4311,9 +4423,200 @@ function SiHome({ pending, onBills, onAdd, onInbox }: { pending: number; onBills
 // "See all bills": Stock Inward vouchers from PACT's "List Of Stock Inward Reports Detailed" (the synced
 // copy the Rate dashboard uses, /api/si-list), last 15 days, shown at once. Print = open PACT in this
 // Chrome, SEARCH that voucher number, check it is the one on screen, then Barcode with the chosen layout.
-type SiVoucher = { docNo: string; date: string; supplier: string; billNo: string; value: number; lines: { code: string; name: string; uom?: string; qty?: number; baseQty: number; rate: number; value: number; batch?: string; labels?: number | null }[] };
+type SiVoucher = { key?: string /* "bill-12": a bill of this dashboard, not a voucher */; docNo: string; date: string; supplier: string; billNo: string; value: number; lines: { code: string; name: string; uom?: string; qty?: number; baseQty: number; rate: number; value: number; batch?: string; labels?: number | null }[] };
 const SI_BILLS_KEY = "si-bills-v1";
-function SiBills() {
+// Preview of a voucher (owner 2026-12-24): the scanned bill on the left, what is in PACT on the right.
+// `own` = a bill of this dashboard with no voucher in the list: everything shown is from the bill itself.
+function VoucherPreview({ v, found, photo, own, onPhoto, onClose }: { v: SiVoucher; found: Found<Bill> | null; photo: string; own?: Bill; onPhoto: (f: File) => Promise<string>; onClose: () => void }) {
+  const url = photo || found?.bill.scanUrl || "";
+  const fromBill = !photo && found ? found : null;   // the picture (if any) comes from a bill in this dashboard
+  const postedAs = fromBill && !fromBill.sure ? fromBill.bill.items.find((i) => i.pactDocNo)?.pactDocNo : "";
+  const pick = useRef<HTMLInputElement>(null);
+  const [saving, setSaving] = useState(false);
+  const [perr, setPerr] = useState("");
+  const add = async (f?: File | null) => {
+    if (!f || saving) return;
+    setPerr("");
+    if (!/^image\/(jpeg|png|webp)$|^application\/pdf$/.test(f.type)) { setPerr("Choose a photo (JPG, PNG) or a PDF."); return; }
+    setSaving(true);
+    setPerr(await onPhoto(f));
+    setSaving(false);
+  };
+  const [file, setFile] = useState<File | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFile(null); setFailed(false);
+    if (!url) return;
+    let on = true;
+    fetch(url.split("#")[0]).then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.blob(); })
+      .then((b) => { if (on) setFile(new File([b], decodeURIComponent(url.split(/[?#]/)[0].split("/").pop() || "bill"), { type: b.type })); })
+      .catch(() => { if (on) setFailed(true); });
+    return () => { on = false; };
+  }, [url]);
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector(".bepv.max")) onClose(); };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [onClose]);
+  const money = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  const info: [string, string][] = own ? [["Supplier", v.supplier], ["Bill no", own.invoice], ["Bill date", own.dateFull], ["Total with GST", money(own.grandTotal)], ["PACT", v.docNo]]
+    : [["Supplier", v.supplier], ["Bill no in PACT", v.billNo || "—"], ["PACT date", v.date.split("-").reverse().join("/")], ["Value in PACT", money(v.value)],
+    ...(found ? [["Bill no on the bill", found.bill.invoice], ["Bill date", found.bill.dateFull], ["Bill total with GST", money(found.bill.grandTotal)]] as [string, string][] : [])];
+  return (
+    <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="pmodal beside look" role="dialog" aria-label={"Bill of " + v.docNo}>
+        <div className="phead">
+          <span className="pbadge"><Icon n="eye" size={15} /></span>
+          <div className="pttl"><h2>{own ? `${v.supplier} · ${own.invoice}` : v.docNo}</h2></div>
+          <input ref={pick} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" hidden onChange={(e) => { add(e.target.files?.[0]); e.target.value = ""; }} />
+          {url && !own && !fromBill?.sure && <button className="btn btn-ghost" style={{ padding: "6px 12px", fontSize: 12 }} disabled={saving} onClick={() => pick.current?.click()}><Icon n="image" size={13} />{saving ? "Saving…" : "Change photo / PDF"}</button>}
+          <button className="mclose" onClick={onClose} aria-label="Close"><Icon n="x" size={16} /></button>
+        </div>
+        <div className="pbody">
+          {!url && own && <div className="nopic" style={{ cursor: "default" }}><Icon n="image" size={34} /><b>No picture of this bill</b><small>It was added without a photo.</small></div>}
+          {!url && !own && <button type="button" className="nopic" disabled={saving} onClick={() => pick.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); add(e.dataTransfer.files?.[0]); }}>
+            <Icon n="image" size={34} /><b>{saving ? "Saving the picture…" : "Add photo / PDF of this bill"}</b>
+            <small>No picture of this bill is saved yet. Click here or drop the file. After that, Preview shows it to everyone.</small>
+          </button>}
+          {url && (file ? <BillPreview file={file} page={Number(/#page=(\d+)/.exec(url)?.[1] || 1)} startOpen />
+            : <div className="bepv"><div className="mailbox-e">{failed ? "The scan could not be loaded. Check the internet connection and open it again." : "Loading the bill…"}</div></div>)}
+          <div className="bedata">
+            {perr && <div className="perr" style={{ marginTop: 0 }}><Icon n="alert" size={14} />{perr}</div>}
+            {url && fromBill && !fromBill.sure && <div className="perr" style={{ marginTop: 0, background: "#fff7ed", color: "#b45309", borderColor: "#fed7aa" }}><Icon n="alert" size={14} />Found by supplier and bill number. Check that it is the same bill.{postedAs ? ` It was also posted as ${postedAs}.` : ""}</div>}
+            <div className="pmeta" style={{ borderRadius: 12, border: "1px solid var(--border)" }}>{info.map(([k, x]) => <div className="pmi" key={k}><span className="pmk">{k}</span><span className="pmv">{x}</span></div>)}</div>
+            <div style={{ overflowX: "auto" }}><table className="lbltbl">
+              <thead><tr><th>{own ? "Item on the bill" : "Item in PACT"}</th><th>Qty</th><th>Unit</th><th>Batch</th><th>Labels</th><th>Value</th></tr></thead>
+              <tbody>{v.lines.map((l, i) => <tr key={i}><td className="nm">{l.name}</td><td className="tnum">{fmtQty(l.uom && l.qty != null ? l.qty : l.baseQty)}</td><td>{l.uom || "base"}</td><td>{l.batch || "—"}</td><td className="tnum">{l.labels ?? "—"}</td><td className="tnum">{money(l.value)}</td></tr>)}</tbody>
+            </table></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The bill's photo in the list; with the mouse on it the whole bill shows large, no click (owner 2026-12-24). The storage makes the smaller copies. */
+function BillThumb({ url, onOpen }: { url: string; onOpen: () => void }) {
+  const [bad, setBad] = useState(false);
+  const file = url.split("#")[0], pdf = /\.pdf$/i.test(file);
+  const copy = (w: number, q: number) => file.includes("/storage/v1/object/public/") ? file.replace("/storage/v1/object/public/", "/storage/v1/render/image/public/") + `?width=${w}&height=${Math.round(w * 1.4)}&resize=contain&quality=${q}` : file;
+  const small = copy(240, 60);
+  const [left, setLeft] = useState(0);   // left edge of the small photo while the large one shows beside it
+  const [pdfUrl, setPdfUrl] = useState("");
+  const wait = useRef<ReturnType<typeof setTimeout>>();
+  const hide = () => { clearTimeout(wait.current); setLeft(0); };
+  useEffect(() => () => clearTimeout(wait.current), []);
+  useEffect(() => {
+    if (!left) return;
+    const off = () => setLeft(0);
+    window.addEventListener("scroll", off, true);
+    return () => window.removeEventListener("scroll", off, true);
+  }, [left]);
+  useEffect(() => {
+    if (!left || !pdf) return;
+    let on = true, made = "";
+    fetch(file).then((r) => (r.ok ? r.blob() : Promise.reject())).then((b) => { if (on) { made = URL.createObjectURL(new Blob([b], { type: "application/pdf" })); setPdfUrl(made); } }).catch(() => { if (on) setBad(true); });
+    return () => { on = false; setPdfUrl(""); if (made) URL.revokeObjectURL(made); };
+  }, [left, pdf, file]);
+  const page = /#page=(\d+)/.exec(url)?.[1] || "1";
+  return (<>
+    {left > 0 && !(bad && !pdf) && createPortal(
+      <div className="bigbill" style={{ position: "fixed", top: 12, bottom: 12, right: window.innerWidth - left + 12, width: Math.min(760, left - 24), zIndex: 90, pointerEvents: "none", background: "#fff", border: "1px solid #d0d5dd", borderRadius: 12, boxShadow: "0 18px 50px rgba(16,24,40,.35)", padding: 8, display: "grid", placeItems: "center", fontSize: 13, color: "#667085" }}>
+        {pdf ? (pdfUrl ? <iframe src={`${pdfUrl}#page=${page}&view=Fit&toolbar=0&navpanes=0`} title="The bill" style={{ width: "100%", height: "100%", border: 0 }} /> : bad ? "The bill could not be loaded." : "Loading the bill…")
+          /* the small copy fills the space until the large one is there */
+          : <div role="img" aria-label="The bill, large" style={{ width: "100%", height: "100%", background: `url("${copy(1200, 75)}") center/contain no-repeat, url("${small}") center/contain no-repeat` }} />}
+      </div>, document.body)}
+    <button type="button" onClick={() => { hide(); onOpen(); }} onPointerEnter={(e) => { if (e.pointerType !== "mouse") return; const x = e.currentTarget.getBoundingClientRect().left; if (x > 300) wait.current = setTimeout(() => setLeft(x), 150); }} onPointerLeave={hide} aria-label="See the picture of the bill" style={{ width: 96, height: 124, flex: "none", padding: 0, border: "1px solid #d0d5dd", borderRadius: 8, background: "#f2f4f7", overflow: "hidden", cursor: "zoom-in", display: "grid", placeItems: "center", fontSize: 11, fontWeight: 700, color: "#b42318" }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      {pdf ? "PDF" : bad ? <Icon n="image" size={18} /> : <img src={small} alt="" loading="lazy" onError={() => setBad(true)} style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: "top" }} />}
+    </button>
+  </>);
+}
+
+type ManyRow = { id: string; file: File; page: number; state: "reading" | "saved" | "choose" | "had" | "failed"; text: string; docNo?: string; first?: string[] };
+
+/** Many bill photos / PDFs at once: each page is read and put on its voucher; what is not certain is chosen by a person. */
+function ManyPictures({ vouchers, hasPic, onPhoto, onClose, files }: { vouchers: SiVoucher[]; hasPic: (docNo: string) => boolean; onPhoto: (docNo: string, f: File, page: number) => Promise<string>; onClose: () => void; files: File[] }) {
+  const [rows, setRows] = useState<ManyRow[]>([]);
+  const [busy, setBusy] = useState(true);
+  const put = (r: ManyRow) => setRows((l) => (l.some((x) => x.id === r.id) ? l.map((x) => (x.id === r.id ? r : x)) : [...l, r]));
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    const given = new Set<string>();   // vouchers that got a picture in this run
+    const readPage = async (file: File, at: number, page: number, body: object): Promise<number> => {
+      const row = { id: at + "-" + page, file, page };
+      put({ ...row, state: "reading", text: "Reading…" });
+      try {
+        const j = await (await fetch("/api/extract-bill", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, page }) })).json();
+        const x = j.bill, pages = Number(j.pages) || 1;
+        if (!j.ok || !(x?.vendor || x?.invoice)) { put({ ...row, state: "choose", text: "Could not be read" }); return pages; }
+        const name = matchSupplier(x.vendorGst || "", x.vendor || "").supplier?.name || x.vendor || "";
+        const m = vouchersOfBill({ vendor: x.vendor || "", invoice: x.invoice || "", date: x.invoiceDate || "", totals: [Number(x.taxable) || 0, Number(x.grandTotal) || 0] }, vouchers, name);
+        const says = `${name || "Supplier not read"} · bill ${x.invoice || "not read"}`;
+        if (m.sure.length !== 1) { put({ ...row, state: "choose", text: says, first: [...m.sure, ...m.likely].map((v) => v.docNo) }); return pages; }
+        const docNo = m.sure[0].docNo;
+        if (hasPic(docNo) || given.has(docNo)) { put({ ...row, state: "had", text: says, docNo }); return pages; }
+        given.add(docNo);
+        const bad = await onPhoto(docNo, file, page);
+        if (bad) given.delete(docNo);
+        put(bad ? { ...row, state: "failed", text: bad } : { ...row, state: "saved", text: says, docNo });
+        return pages;
+      } catch { put({ ...row, state: "choose", text: "Could not be read" }); return 1; }
+    };
+    const one = async (file: File, at: number) => {
+      const fail = (text: string) => put({ id: at + "-1", file, page: 1, state: "failed", text });
+      if (!/^image\/(jpeg|png|webp)$|^application\/pdf$/.test(file.type)) return fail("Not a photo (JPG, PNG) or PDF");
+      if (file.type === "application/pdf" && file.size > 3_000_000) return fail("PDF larger than 3 MB: open Preview of its voucher and add it there");
+      const body = await fileToPayload(file);
+      const pages = await readPage(file, at, 1, body);
+      for (let p = 2; p <= Math.min(pages, 30); p++) await readPage(file, at, p, body);
+    };
+    const queue = files.map((f, i) => [f, i] as const);
+    const work = async () => { for (let q = queue.shift(); q; q = queue.shift()) await one(q[0], q[1]).catch(() => {}); };
+    Promise.all([work(), work()]).then(() => setBusy(false));
+  }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  const choose = async (r: ManyRow, docNo: string) => {
+    if (!docNo) return;
+    put({ ...r, state: "reading", text: "Saving…" });
+    const bad = await onPhoto(docNo, r.file, r.page);
+    put(bad ? { ...r, text: bad } : { ...r, state: "saved", docNo });
+  };
+  const label = (v: SiVoucher) => `${v.docNo} · ${v.supplier} · ${v.billNo || "no bill no"} · ${inr(v.value)}`;
+  const n = (s: ManyRow["state"]) => rows.filter((r) => r.state === s).length;
+  const look = { reading: ["#475467", ""], saved: ["#067647", "Saved on "], choose: ["#b45309", ""], had: ["#475467", "Already has a picture: "], failed: ["#b42318", "Not saved"] } as const;
+  return (
+    <div className="overlay show">
+      <div className="pmodal" role="dialog" aria-label="Add bill pictures" style={{ maxWidth: 980 }}>
+        <div className="phead">
+          <span className="pbadge"><Icon n="image" size={15} /></span>
+          <div className="pttl"><h2>Add bill pictures</h2><div className="sub">{busy ? "Reading the bills. Please keep this window open." : `${n("saved")} saved${n("choose") ? ` · ${n("choose")} need you to choose the voucher` : ""}${n("had") ? ` · ${n("had")} already had a picture` : ""}${n("failed") ? ` · ${n("failed")} not saved` : ""}`}</div></div>
+          <button className="mclose" onClick={onClose} disabled={busy} aria-label="Close"><Icon n="x" size={16} /></button>
+        </div>
+        <div className="pbody">
+          <table className="lbltbl" style={{ width: "100%" }}>
+            <thead><tr><th>File</th><th>Bill</th><th>Voucher</th></tr></thead>
+            <tbody>{rows.map((r) => (
+              <tr key={r.id}>
+                <td className="nm" style={{ maxWidth: 240, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.file.name}>{r.file.name}{r.page > 1 ? ` · page ${r.page}` : ""}</td>
+                <td>{r.text}</td>
+                <td style={{ color: look[r.state][0] }}>{r.state === "choose"
+                  ? <select value="" onChange={(e) => choose(r, e.target.value)} aria-label={"Voucher for " + r.file.name} style={{ padding: "6px 8px", border: "1px solid #d0d5dd", borderRadius: 8, fontSize: 12, maxWidth: 380 }}>
+                      <option value="">Choose the voucher…</option>
+                      {!!r.first?.length && <optgroup label="Probably">{vouchers.filter((v) => r.first!.includes(v.docNo)).map((v) => <option key={v.docNo} value={v.docNo}>{label(v)}</option>)}</optgroup>}
+                      <optgroup label="All vouchers in the list">{vouchers.filter((v) => !r.first?.includes(v.docNo)).map((v) => <option key={v.docNo} value={v.docNo}>{label(v)}</option>)}</optgroup>
+                    </select>
+                  : <>{look[r.state][1]}{r.docNo || ""}</>}</td>
+              </tr>))}</tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SiBills({ bills, onOpen }: { bills: Bill[]; onOpen: (id: number) => void }) {
   // Screens: start the kept PACT now (hidden, logs in by itself) so Print labels does not wait for PACT to load.
   useEffect(() => { let n = 0; const t = setInterval(() => { if ((window as any).SukhnaPactPanel || ++n > 20) { clearInterval(t); warmPact(); } }, 500); return () => clearInterval(t); }, []);
   const [data, setData] = useState<{ synced_at: string; from: string; to: string; vouchers: SiVoucher[] } | null>(() => {
@@ -4353,28 +4656,81 @@ function SiBills() {
     setNote((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? (r.labelVia === "bridge" ? "Labels sent to the printer" + took : "Labels ready: choose the label printer and press Print") : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
   }
 
+  const [look, setLook] = useState<SiVoucher | null>(null);   // voucher shown by Preview
+  const closeLook = useCallback(() => setLook(null), []);
   const all = data ? data.vouchers : [];
-  const suppliers = useMemo(() => [...new Set(all.map((v) => v.supplier))].sort(), [all]);
+  const names = useMemo(() => new Map(bills.map((b) => [b.id, matchSupplier(b.vendorGst, b.vendor).supplier?.name || b.vendor])), [bills]);
+  // Only what is in PACT is listed (owner 2026-12-24); bills not posted yet are in the Invoice Inbox. A bill posted from
+  // here that the PACT report does not have (posted since the last sync, or older than the report) gets a row of its own.
+  const own = useMemo(() => {
+    const m = new Map<string, { bill: Bill }>(), rows: SiVoucher[] = [];
+    if (!data) return { m, rows };
+    const day = (ms: number) => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 10);   // India time
+    for (const b of billsWithoutVoucher(data.vouchers, bills, (x) => names.get(x.id) || x.vendor)) {
+      const doc = billVoucher(b.items);
+      if (!doc || !b.items.some((i) => i.uploaded)) continue;   // the voucher number is the proof that PACT has it
+      const key = "bill-" + b.id;
+      m.set(key, { bill: b });
+      const at = Date.parse(b.addedAt || "") || Date.now();
+      rows.push({ docNo: doc,
+        key, date: day(at), supplier: names.get(b.id) || b.vendor, billNo: b.invoice, value: b.grandTotal,
+        lines: b.items.map((i) => ({ code: i.pactCode || "", name: i.name, uom: i.uom, qty: i.qty, baseQty: i.qty, rate: i.price || 0, value: i.net, batch: i.pactBatch, labels: null })) });
+    }
+    rows.sort((a, b) => b.date.localeCompare(a.date) || Number(b.key!.slice(5)) - Number(a.key!.slice(5)));
+    return { m, rows };
+  }, [data, bills, names]);
+  const rows = useMemo(() => [...own.rows, ...(data?.vouchers || [])].sort((a, b) => b.date.localeCompare(a.date)), [own, data]);
+  const found = useMemo(() => {
+    return new Map((data?.vouchers || []).map((v) => [v.docNo, billOfVoucher(v, bills, (b) => names.get(b.id) || b.vendor)]));
+  }, [data, bills, names]);
+  const [many, setMany] = useState<File[] | null>(null);   // files chosen with "Add bill pictures"
+  const manyRef = useRef<HTMLInputElement>(null);
+  const [photos, setPhotos] = useState<string[]>([]);   // file names of the pictures added in Preview
+  useEffect(() => {
+    supabase?.storage.from("scans").list(PHOTO_DIR, { limit: 1000, sortBy: { column: "created_at", order: "desc" } }).then(({ data: l }) => { if (l) setPhotos((p) => [...new Set([...p, ...l.map((x) => x.name)])]); });
+  }, []);
+  const photoUrl = (docNo: string) => { const n = photoOf(docNo, photos); return n && supabase ? supabase.storage.from("scans").getPublicUrl(PHOTO_DIR + "/" + n).data.publicUrl + (photoPage(n) > 1 ? "#page=" + photoPage(n) : "") : ""; };
+  const addPhoto = async (docNo: string, f: File, page = 1): Promise<string> => {
+    if (!supabase) return "The database isn't connected, so the picture can't be saved.";
+    const name = photoName(docNo, f.name, Date.now(), page);
+    try {
+      const { error } = await supabase.storage.from("scans").upload(PHOTO_DIR + "/" + name, f, { contentType: f.type });
+      if (error) return "The picture was not saved: " + error.message;
+    } catch (e) { return "The picture was not saved: " + String(e).slice(0, 120); }
+    setPhotos((p) => [...p, name]);
+    return "";
+  };
+  const picOf = (v: SiVoucher) => (v.key ? own.m.get(v.key)?.bill.scanUrl : photoUrl(v.docNo) || found.get(v.docNo)?.bill.scanUrl) || "";
+  const [show, setShow] = useState<"" | "yes" | "no">("");
+  const suppliers = useMemo(() => [...new Set(rows.map((v) => v.supplier))].sort(), [rows]);
   const list = useMemo(() => {
     const ql = q.trim().toLowerCase();
-    return all.filter((v) => (!sup || v.supplier === sup) && (!ql || v.docNo.toLowerCase().includes(ql) || v.supplier.toLowerCase().includes(ql) || v.billNo.toLowerCase().includes(ql)
+    return rows.filter((v) => (!sup || v.supplier === sup) && (!ql || v.docNo.toLowerCase().includes(ql) || v.supplier.toLowerCase().includes(ql) || v.billNo.toLowerCase().includes(ql)
       || v.lines.some((l) => l.code.toLowerCase().includes(ql) || l.name.toLowerCase().includes(ql))));
-  }, [all, q, sup]);
+  }, [rows, q, sup]);
   const inr = (n: number) => "₹" + Math.round(n).toLocaleString("en-IN");
+  const inPact = list.filter((v) => !v.key);
   const dmy = (d: string) => (/^\d{4}-\d{2}-\d{2}/.test(d) ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : d);
   const today = all.length ? all[0].date : "";
-  const kp: [string, string][] = [["Vouchers", String(list.length)], ["Suppliers", String(new Set(list.map((v) => v.supplier)).size)], ["Value", inr(list.reduce((a, v) => a + v.value, 0))], ["Latest day", String(list.filter((v) => v.date === today).length)]];
+  const kp: [string, string][] = [["Vouchers in PACT", String(inPact.length)], ["Suppliers", String(new Set(list.map((v) => v.supplier)).size)], ["Value in PACT", inr(inPact.reduce((a, v) => a + v.value, 0))], ["Latest day in PACT", String(inPact.filter((v) => v.date === today).length)]];
   const th: React.CSSProperties = { textAlign: "left", padding: "10px 12px", fontSize: 12, color: "#475467", fontWeight: 600, borderBottom: "1px solid #eaecf0", background: "#f9fafb", position: "sticky", top: 0, zIndex: 1 };
   const td: React.CSSProperties = { padding: "10px 12px", fontSize: 13, borderBottom: "1px solid #f2f4f7", verticalAlign: "top" };
+  const tdm: React.CSSProperties = { ...td, verticalAlign: "middle" };
+  const fits = (v: SiVoucher, s: string) => (s ? !!picOf(v) === (s === "yes") : true);
+  const shown = list.filter((v) => fits(v, show));
+  const opt = (s: string, t: string) => <option value={s}>{t} ({list.filter((v) => fits(v, s)).length})</option>;
   return (
     <div className="content">
       <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
-        <h1 style={{ fontSize: 22, margin: 0, color: "#101828" }}>All bills · Stock Inward in PACT</h1>
+        <h1 style={{ fontSize: 22, margin: 0, color: "#101828" }}>All bills</h1>
         <span style={{ color: "#667085", fontSize: 13 }}>{data ? `Double-click a bill for its items · ${dmy(data.from)} to ${dmy(data.to)} · PACT report synced ${new Date(data.synced_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : loading ? "Loading…" : ""}</span>
         <span style={{ flex: 1 }} />
+        <input ref={manyRef} type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf" hidden onChange={(e) => { const l = [...(e.target.files || [])]; e.target.value = ""; if (l.length) setMany(l); }} />
+        <button className="btn btn-print" style={{ padding: "7px 13px", fontSize: 13 }} disabled={!data} onClick={() => manyRef.current?.click()} title="Choose many photos or PDFs of bills: each one is put on its own voucher"><Icon n="image" size={14} />Add bill pictures</button>
         <button className="mini" disabled={loading} onClick={load}>{loading ? "Loading…" : "Reload"}</button>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 12, marginBottom: 14 }}>
+      {many && <ManyPictures files={many} vouchers={all} hasPic={(d) => !!(photoUrl(d) || found.get(d)?.bill.scanUrl)} onPhoto={addPhoto} onClose={() => setMany(null)} />}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, marginBottom: 14 }}>
         {kp.map(([k, v]) => <div key={k} style={{ background: "#fff", border: "1px solid #eaecf0", borderRadius: 12, padding: "12px 16px" }}><div style={{ fontSize: 12, color: "#667085" }}>{k}</div><div style={{ fontSize: 22, fontWeight: 700, color: "#101828" }}>{v}</div></div>)}
       </div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
@@ -4382,35 +4738,50 @@ function SiBills() {
         <select value={sup} onChange={(e) => setSup(e.target.value)} style={{ padding: "9px 10px", border: "1px solid #d0d5dd", borderRadius: 8, maxWidth: 260 }}>
           <option value="">All suppliers</option>{suppliers.map((x) => <option key={x} value={x}>{x}</option>)}
         </select>
+        <select value={show} onChange={(e) => setShow(e.target.value as typeof show)} aria-label="Which bills" style={{ padding: "9px 10px", border: "1px solid #d0d5dd", borderRadius: 8 }}>
+          {opt("", "All bills")}{opt("yes", "With picture")}{opt("no", "No picture yet")}
+        </select>
         <LabelLayoutSelect />
       </div>
       {err && <div style={{ marginBottom: 10, padding: "8px 12px", borderRadius: 8, fontSize: 13, background: "#fef3f2", color: "#b42318" }}>{err}</div>}
       <div style={{ background: "#fff", border: "1px solid #eaecf0", borderRadius: 12, overflow: "auto", maxHeight: "calc(100vh - 330px)" }}>
         <table style={{ width: "100%", borderCollapse: "collapse" }}>
-          <thead><tr><th style={th}>Voucher</th><th style={th}>Date</th><th style={th}>Supplier</th><th style={th}>Bill no</th><th style={{ ...th, textAlign: "right" }}>Items</th><th style={{ ...th, textAlign: "right" }}>Labels</th><th style={{ ...th, textAlign: "right" }}>Value</th><th style={th}>Print</th></tr></thead>
+          <colgroup>{[12, 9, 17, 12, 5, 6, 9, 18, 12].map((w, k) => <col key={k} style={{ width: w + "%" }} />)}</colgroup>
+          <thead><tr><th style={th}>Voucher</th><th style={th}>Date</th><th style={th}>Supplier</th><th style={th}>Bill no</th><th style={{ ...th, textAlign: "right" }}>Items</th><th style={{ ...th, textAlign: "right" }}>Labels</th><th style={{ ...th, textAlign: "right" }}>Value</th><th style={{ ...th, paddingLeft: 28 }}>Bill picture</th><th style={th}>Print</th></tr></thead>
           <tbody>
-            {list.slice(0, 400).map((v) => {
-              const isOpen = open === v.docNo, n = note[v.docNo];
+            {shown.slice(0, 400).map((v) => {
+              const id = v.key || v.docNo, isOpen = open === id, n = v.key ? "" : note[v.docNo], pic = picOf(v), mine = v.key ? own.m.get(v.key) : undefined;
               return (
-                <Fragment key={v.docNo}>
-                  <tr style={{ cursor: "pointer", background: isOpen ? "#f5faf5" : undefined, userSelect: "none" }} title="Double-click to see the items" onDoubleClick={() => setOpen(isOpen ? null : v.docNo)}>
-                    <td style={{ ...td, fontWeight: 600, color: "#1E4221", whiteSpace: "nowrap" }}>{isOpen ? "▾ " : "▸ "}{v.docNo}</td>
-                    <td style={{ ...td, whiteSpace: "nowrap" }}>{dmy(v.date)}</td>
-                    <td style={td}>{v.supplier}</td>
-                    <td style={td}>{v.billNo || <span style={{ color: "#98a2b3" }}>—</span>}</td>
-                    <td style={{ ...td, textAlign: "right" }}>{v.lines.length}</td>
-                    <td style={{ ...td, textAlign: "right" }}>{v.lines.some((l) => l.labels != null) ? v.lines.reduce((a, l) => a + (l.labels || 0), 0) : <span style={{ color: "#98a2b3" }}>—</span>}</td>
-                    <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap" }}>{inr(v.value)}</td>
-                    <td style={{ ...td, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
-                      <select value={lay[v.docNo] || ""} onChange={(e) => setLay((m) => ({ ...m, [v.docNo]: e.target.value }))} title="Label layout for this voucher" style={{ padding: "5px 6px", border: "1px solid #d0d5dd", borderRadius: 8, fontSize: 12, marginRight: 6 }}>
+                <Fragment key={id}>
+                  <tr style={{ cursor: "pointer", background: isOpen ? "#f5faf5" : undefined, userSelect: "none" }} title="Double-click to see the items" onDoubleClick={() => setOpen(isOpen ? null : id)}>
+                    <td style={{ ...tdm, fontWeight: 600, color: "#1E4221", whiteSpace: "nowrap" }}>{isOpen ? "▾ " : "▸ "}{v.docNo}</td>
+                    <td style={{ ...tdm, whiteSpace: "nowrap" }}>{dmy(v.date)}{mine && <div style={{ fontSize: 11, color: "#667085" }}>posted from here</div>}</td>
+                    <td style={tdm}>{v.supplier}</td>
+                    <td style={tdm}>{v.billNo || <span style={{ color: "#98a2b3" }}>—</span>}</td>
+                    <td style={{ ...tdm, textAlign: "right" }}>{v.lines.length}</td>
+                    <td style={{ ...tdm, textAlign: "right" }}>{v.lines.some((l) => l.labels != null) ? v.lines.reduce((a, l) => a + (l.labels || 0), 0) : <span style={{ color: "#98a2b3" }}>—</span>}</td>
+                    <td style={{ ...tdm, textAlign: "right", whiteSpace: "nowrap" }}>{inr(v.value)}{mine && <div style={{ fontSize: 11, color: "#667085" }}>with GST</div>}</td>
+                    <td title="" style={{ ...tdm, whiteSpace: "nowrap", paddingLeft: 28 }} onClick={(e) => e.stopPropagation()}>
+                      <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+                      {pic ? <BillThumb key={pic} url={pic} onOpen={() => setLook(v)} /> : <div style={{ width: 96, height: 56, flex: "none", boxSizing: "border-box", border: "1px dashed #d0d5dd", borderRadius: 8, background: "#f9fafb", color: "#667085", fontSize: 11, display: "flex", alignItems: "center", justifyContent: "center" }}>No picture yet</div>}
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
+                      <button className="btn btn-ghost" style={{ padding: "6px 12px", fontSize: 12 }} onClick={() => setLook(v)} title={pic ? "See the picture of the bill" : "No picture yet"}><Icon n="eye" size={13} />Preview</button>
+                      {pic && <span style={{ fontSize: 11, color: "#067647" }}>Picture saved</span>}
+                      </div>
+                      </div>
+                    </td>
+                    <td title="" style={{ ...tdm, whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                      {mine ? <button className="btn btn-ghost" style={{ padding: "6px 12px", fontSize: 12 }} onClick={() => onOpen(mine.bill.id)} title="Open this bill: its picture and data"><Icon n="file" size={13} />Open bill</button> : <div style={{ display: "inline-flex", flexDirection: "column", gap: 6 }}>
+                        <button className="btn btn-print" style={{ padding: "6px 12px", fontSize: 12 }} disabled={!!busy} onClick={() => print(v)} title="Opens PACT, searches this voucher and prints its labels (Actions > Barcode)"><Icon n="printer" size={13} />{busy === v.docNo ? "Printing…" : "Print labels"}</button>
+                      <select value={lay[v.docNo] || ""} onChange={(e) => setLay((m) => ({ ...m, [v.docNo]: e.target.value }))} title="Label layout for this voucher" style={{ padding: "5px 6px", border: "1px solid #d0d5dd", borderRadius: 8, fontSize: 12, width: "100%" }}>
                         <option value="">{getLabelLayout() || "Layout…"}</option>
                         {LABEL_LAYOUTS.map((x) => <option key={x} value={x}>{x}</option>)}
                       </select>
-                      <button className="btn btn-print" style={{ padding: "6px 12px", fontSize: 12 }} disabled={!!busy} onClick={() => print(v)} title="Opens PACT, searches this voucher and prints its labels (Actions > Barcode)"><Icon n="printer" size={13} />{busy === v.docNo ? "Printing…" : "Print labels"}</button>
+                      </div>}
                       {n && <div style={{ fontSize: 11, marginTop: 4, maxWidth: 240, whiteSpace: "normal", color: /^Not|blocked|Choose/.test(n) ? "#b42318" : /Labels (ready|sent)/.test(n) ? "#067647" : "#475467" }}>{n}</div>}
                     </td>
                   </tr>
-                  {isOpen && <tr><td colSpan={8} style={{ padding: "2px 16px 14px", background: "#fcfdfc", borderBottom: "1px solid #eaecf0" }}>
+                  {isOpen && <tr><td colSpan={9} style={{ padding: "2px 16px 14px", background: "#fcfdfc", borderBottom: "1px solid #eaecf0" }}>
                     <table style={{ width: "100%", borderCollapse: "collapse" }}>
                       <thead><tr>{["Item", "UOM", "Qty", "Batch", "Labels to print"].map((h, k) => <th key={h} style={{ ...th, position: "static", background: "transparent", fontSize: 11, textAlign: k === 2 || k === 4 ? "right" : "left" }}>{h}</th>)}</tr></thead>
                       <tbody>
@@ -4427,11 +4798,12 @@ function SiBills() {
                 </Fragment>
               );
             })}
-            {!list.length && <tr><td colSpan={8} style={{ ...td, textAlign: "center", color: "#667085", padding: 30 }}>{loading ? "Loading…" : data ? "No voucher matches." : ""}</td></tr>}
+            {!shown.length && <tr><td colSpan={9} style={{ ...td, textAlign: "center", color: "#667085", padding: 30 }}>{loading ? "Loading…" : data ? "No bill matches." : ""}</td></tr>}
           </tbody>
         </table>
       </div>
-      {list.length > 400 && <p style={{ color: "#667085", fontSize: 12 }}>Showing the first 400 of {list.length}. Search to narrow it down.</p>}
+      {shown.length > 400 && <p style={{ color: "#667085", fontSize: 12 }}>Showing the first 400 of {shown.length}. Search to narrow it down.</p>}
+      {look && <VoucherPreview v={look} own={look.key ? own.m.get(look.key)?.bill : undefined} found={look.key ? null : found.get(look.docNo) || null} photo={look.key ? picOf(look) : photoUrl(look.docNo)} onPhoto={(f) => addPhoto(look.docNo, f)} onClose={closeLook} />}
     </div>
   );
 }
