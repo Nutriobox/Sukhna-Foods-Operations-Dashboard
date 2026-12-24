@@ -22,3 +22,11 @@ test("a full newest copy is used as it is, and a failed read changes nothing", a
   assert.equal(await withSiDetails(old, async () => { throw new Error("offline"); }), old);
   assert.equal(await withSiDetails(old, async () => new Response("[]")), old);
 });
+
+test("vouchers older than the short copy's first day are kept from the full copy; newer ones it lacks are not", () => {
+  const H = ["Doc No", "Doc Date", "Account Name", "Product Code", "Base Qty", "PurchaseRate", "Value"], D = ["Bill No", "Product Name", "Purchase Units", "Approve Qty", "Batch No", "No Of Labels"];
+  const row = (n, d) => ["STI/" + n, d + "T00:00:00", "V", "RM1", 10, "1", 10];
+  const full = [[...H, ...D], [...row(1, "2026-12-10"), "B1", "X", "Kg", 1, "L1", 1], [...row(2, "2026-12-14"), "B2", "X", "Kg", 1, "L2", 2], [...row(3, "2026-12-15"), "B3", "X", "Kg", 1, "L3", 3]];
+  const out = fillSiDetails([H, row(2, "2026-12-14"), row(4, "2026-12-16")], full);
+  assert.deepEqual(out.slice(1).map((r) => [r[0], r[7]]), [["STI/1", "B1"], ["STI/2", "B2"], ["STI/4", ""]]);
+});
