@@ -20,6 +20,8 @@
  */
 import { layoutOf, smallOf } from "@/lib/fg-print";
 import { deviceIdOf } from "@/lib/print-devices";
+import { cleanPick } from "@/lib/printer-calibrate";
+import { noteChoice } from "@/lib/printer-choice";
 import { loadServers } from "@/lib/screen-servers";
 import {
   ENTRIES, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, fgQueueOn, fgRefFor,
@@ -56,12 +58,12 @@ export async function POST(req: Request) {
   } catch {
     return json({ ok: false, error: "bad_json" }, 400);
   }
-  if (body?.action === "retry") return retry(Number(body.entry_id));
+  if (body?.action === "retry") return retry(Number(body.entry_id), (body as { printer?: unknown }).printer);
   if (body?.action === "update") return update(Number(body.entry_id), Number(body.qty));
 
   const date = typeof body?.date === "string" ? body.date : "";
   if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
-  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { stickers?: unknown; small_stickers?: unknown; device_id?: unknown; sticker_layout?: unknown })[]) : [];
+  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { stickers?: unknown; small_stickers?: unknown; device_id?: unknown; sticker_layout?: unknown; printer?: unknown })[]) : [];
   const rows = toRows(date, "fg", raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
   const stickers = raw.map((e) => stickersOf(e.stickers));
@@ -76,6 +78,8 @@ export async function POST(req: Request) {
 
   const saved = await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
+  // owner 2026-12-24: the printer chosen in the popup, noted before the challan is queued so the robot cannot be first
+  await Promise.all(saved.map((r, i) => { const pick = cleanPick(raw[i]?.printer); return pick ? noteChoice(fgRefFor(r.id), pick) : null; }));
   // owner 2026-12-23 (stage 1, record only): the robot box of the submitting screen goes on the queue row
   const queued = fgQueueOn() ? await queueFgEntries(saved, await loadServers(devices as (string | null)[], sb)) : false;
   if (queued) await addFgPrintJobs(saved, stickers as (number | null)[], smalls as (number | null)[], devices as (string | null)[], layouts as (string | null)[]);
@@ -101,10 +105,12 @@ async function queueRow(entryId: number) {
   return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null }[])[0] || null;
 }
 
-async function retry(entryId: number) {
+async function retry(entryId: number, printer?: unknown) {
   if (!fgQueueOn()) return json({ ok: false, error: "disabled" }, 400);
   if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
   try {
+    const pick = cleanPick(printer);
+    if (pick) await noteChoice(fgRefFor(entryId), pick);
     const q = await queueRow(entryId);
     if (!q) {
       const e = await entryById(entryId);

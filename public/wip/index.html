@@ -363,7 +363,25 @@
   #wipSet{clear:both;background:#fff;border:1px solid #e6e9e6;border-radius:12px;padding:10px 14px;margin:8px 0 12px}
   #wipSet .sctl{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}#wipSet .sctl .rsw{margin:0}#wipSet .sctl:empty,#wipSetPf:empty,#wipSetHelp:empty,#wipDayNote:empty{display:none}#wipDayNote:empty + .pfrow{margin-top:9px}
   #wipSet .qbtn{font-size:11.5px;border-radius:7px;padding:3px 10px;margin:0}#wipSetPf{margin-top:8px;font-size:12.5px}#wipSetHelp{margin:8px 0 0}
-  @media print{#wipSetBtn,#wipSet{display:none!important}}
+  /* Calibrate Printer, beside Settings on FG and Secondary Packing (owner 2026-12-24); code in calibrate.js */
+  #calBtn{float:right;margin:-3px 0 4px 12px;font:inherit;font-size:11.5px;font-weight:800;border:1px solid #cfd8d1;background:#fff;color:#075c2c;border-radius:7px;padding:3px 10px;cursor:pointer}
+  /* The sticker printer popup (owner 2026-12-24), code in printer-pick.js; above the reprint boxes */
+  #prPick{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:10000;display:flex;align-items:center;justify-content:center}
+  #prPick .box{background:#fff;border-radius:14px;padding:18px 20px;width:min(460px,94vw);max-height:90vh;overflow:auto;font-size:14px}
+  #prPick h3{margin:0 0 4px;font-size:18px}#prPick .hint{color:#6b7280;font-size:12.5px;margin:0 0 10px}#prPick .bad{color:#b91c1c;font-weight:700;line-height:1.45}
+  #prPick .pr{display:flex;align-items:center;gap:12px;border:2px solid #e2e8e4;border-radius:12px;padding:13px 14px;margin:8px 0;cursor:pointer}
+  #prPick .pr.on{border-color:var(--brand);background:#f0fdf4}#prPick .pr.no{opacity:.6;cursor:default}
+  #prPick .pr input{width:22px;height:22px;flex:none;margin:0}#prPick .pr span{flex:1;min-width:0}#prPick .pr b{display:block;font-size:16px}
+  #prPick .pr small{color:#6b7280;font-size:12px;overflow-wrap:anywhere}#prPick .pr em{color:#b91c1c;font-style:normal}#prPick .pr i{color:#15803d;font-style:normal;font-weight:700;font-size:12px}
+  #prPick .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}#prPick .acts button:disabled{opacity:.45;cursor:default}
+  #calBox{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:9999;display:flex;align-items:center;justify-content:center}
+  #calBox .box{background:#fff;border-radius:14px;padding:18px 20px;width:min(640px,94vw);max-height:90vh;overflow:auto;font-size:13px}#calBox h3{margin:0 0 4px}
+  #calBox .hint{color:#6b7280;font-size:11.5px}#calBox .good{color:#15803d}#calBox .bad{color:#b91c1c}
+  #calBox table{width:100%;border-collapse:collapse;margin-top:12px}#calBox th{text-align:left;font-size:11.5px;color:#6b7280;padding:4px 8px}#calBox td{padding:9px 8px;border-top:1px solid #e6e9e6}#calBox tr[onclick]{cursor:pointer}#calBox tr.on td{background:#f3f9f5}#calBox tr.no td:not(:last-child){color:#6b7280}
+  #calBox .calnew{border:1px solid #f3d9b8;background:#fffaf2;border-radius:10px;padding:9px 11px;margin-top:10px}#calBox .calfits{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}#calBox .lnk{font:inherit;font-size:11.5px;color:#075c2c;background:none;border:0;padding:0;text-decoration:underline;cursor:pointer}#calBox .caluse{border:1px solid #e6e9e6;border-radius:10px;padding:9px 11px;margin-top:10px}#calBox .caluse label{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px}#calBox .caluse select{font:inherit;font-size:12px;padding:4px 6px;border:1px solid #cfd8d1;border-radius:7px;background:#fff;max-width:62%}#calBox .caluse .hint{margin-top:8px}
+  #calBox .calmsg{margin-top:12px;border-radius:10px;padding:9px 11px;background:#f3f4f6}#calBox .calmsg.good{background:#ecfdf3}#calBox .calmsg.bad{background:#fef2f2}
+  #calBox .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}#calBox .btn:disabled{opacity:.5;cursor:default}
+  @media print{#wipSetBtn,#wipSet,#calBtn,#calBox{display:none!important}}
   @media (max-width:680px){.field{grid-template-columns:1fr;gap:5px}.cards3{grid-template-columns:1fr}}
 </style>
 </head>
@@ -442,6 +460,7 @@
       <!-- ===== PAGE 2: WIP entry sheet for the selected date ===== -->
       <div id="wipEntry" style="display:none">
         <button type="button" id="wipSetBtn" aria-expanded="false" aria-controls="wipSet" onclick="wipSetOpen()" title="Settings, PACT report and help">Settings</button>
+        <button type="button" id="calBtn" style="display:none" onclick="calOpen()" title="One sticker printer measures its label size and gap again">Calibrate Printer</button>
         <div id="wipPrintHead">
           <h2 id="wipPrintTitle" style="margin:0 0 2px;font-size:18px">Sukhna &mdash; WIP sheet (sample draft)</h2>
           <div id="wipPrintDate" style="font-size:13px;color:#555"></div>
@@ -1223,6 +1242,7 @@
   function wipSetFill(){
     var live = !wipIsSample;
     wipSetOpen(false);
+    document.getElementById('calBtn').style.display = (WK === 'fg' || WK === 'sp') && live ? '' : 'none';
     document.getElementById('wipSetHelp').innerHTML = '';
     document.getElementById('wipSetCtl').innerHTML = (WK === 'wip' && live ? '<span class="rsw" id="wipRobotSw"></span>' : '')
       + (WK === 'wip' && live ? '<button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '')
@@ -1609,7 +1629,9 @@
                    sticker_layout: kind === 'fg' && x.layout ? String(x.layout) : undefined,
                    // FG (owner 2026-12-18): the device whose app page submitted it gets the print.
                    // Secondary too (owner 2026-12-23): only recorded, so its robot box is known; WIP sends nothing
-                   device_id: (kind === 'fg' || kind === 'sp') && fgDevice() ? fgDevice().id : undefined };
+                   device_id: (kind === 'fg' || kind === 'sp') && fgDevice() ? fgDevice().id : undefined,
+                   // owner 2026-12-24: the sticker printer chosen in the popup (FG / Secondary only)
+                   printer: (kind === 'fg' || kind === 'sp') && x.printer ? x.printer : undefined };
         }) }) })
         .then(function(r){ return r.json().catch(function(){ return null; }); })
         .catch(function(){ return null; })
@@ -1644,7 +1666,7 @@
           (local[k] || []).forEach(function(e){
             if (!e || e.synced === true || !(isFinite(Number(e.qty)) && Number(e.qty) > 0)) return;
             if (!e.at) e.at = stamp;                 // old entries without a time: stamp once so they match after upload
-            pend.push({ k: k, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null, small: e.small || null, layout: e.layout || null });
+            pend.push({ k: k, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null, small: e.small || null, layout: e.layout || null, printer: e.printer || null });
           });
         });
         if (pend.length){ all[date] = local; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){} }
@@ -1965,6 +1987,10 @@
   var FG_RP_ROBOT_MS = 20 * 60 * 1000;   // the robot's own limit for one reprint is 18 min
   function fgReprint(id){
     if (wipLockBusy || fgRpBusy()) return;
+    fgPickPrinter({ device: (fgDevice() || {}).id, ref: 'DASH-FG-' + id, what: 'The stickers', go: 'Reprint' }, function(printer){ fgReprintGo(id, printer); });
+  }
+  function fgReprintGo(id, printer){
+    if (wipLockBusy || fgRpBusy()) return;
     var date = wipCurrentDate, name = fgRpName(id), info = null, sentSeen = 0;
     fgRpStart({ title: 'Reprinting stickers: ' + name, name: name + ' stickers', first: 'Sending the request', maxMs: FG_RP_ROBOT_MS, every: 8000,
       late: 'After 20 minutes there is still no result: the robot or PACT on the robot box is very slow right now. Check the screen: if nothing printed, press Reprint stickers again later. PACT was not touched.',
@@ -1985,7 +2011,7 @@
             : 'Waiting for the robot: it opens the receipt in PACT and makes the stickers' });
         });
       } });
-    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id }) })
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id, printer: printer || undefined }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok)){ fgRpEnd('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the reprint; try again. PACT is not touched.'); return; }
@@ -2079,8 +2105,13 @@
       if (!Number.isInteger(n) || n < 1 || n > 500){ err.textContent = 'Enter how many stickers, 1 to 500.'; return; }
       body.count = n; body.layout = document.getElementById('rc-type').value; body.small = document.getElementById('rc-size').value === 'small';
     }
-    if (wipLockBusy || fgRpBusy()) return;
-    var go = document.getElementById('rc-go'); go.disabled = true; err.textContent = '';
+    if (what !== 'stickers'){ fgRcptSendGo(x, what, body, dev); return; }
+    fgPickPrinter({ device: dev, what: 'The stickers', go: 'Print' }, function(printer){ if (printer) body.printer = printer; fgRcptSendGo(x, what, body, dev); });
+  }
+  function fgRcptSendGo(x, what, body, dev){
+    var err = document.getElementById('rc-err'), go = document.getElementById('rc-go');
+    if (!err || !go || wipLockBusy || fgRpBusy()) return;
+    go.disabled = true; err.textContent = '';
     var name = wipRfpShort(x.doc), kind = what === 'slip' ? 'slip' : 'stickers', rid = null, where = 'the screen';
     fgRpStart({ title: 'Reprinting ' + kind + ': ' + name, name: name + ' ' + kind, first: 'Sending the request', maxMs: FG_RP_ROBOT_MS, every: 8000,
       late: 'After 20 minutes the robot has not finished: PACT on the robot box is very slow right now. Check ' + where + ': if nothing printed, press Reprint again later. Nothing was posted.',
@@ -2163,8 +2194,14 @@
     var n = Number((document.getElementById('sr-count') || {}).value);
     if (!Number.isInteger(n) || n < 1 || n > max){ err.textContent = 'Enter how many stickers, 1 to ' + max + '.'; return; }
     if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
-    var go = document.getElementById('sr-go'); go.disabled = true; err.textContent = '';
-    fetch('/api/sp-reprint', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ doc: x.doc, count: n, device_id: dev, layout: document.getElementById('sr-type').value, origin: (fgDevice() || {}).id }) })
+    var layout = document.getElementById('sr-type').value;
+    fgPickPrinter({ device: dev, what: 'The carton stickers', go: 'Print' }, function(printer){ spRpSendGo(x, n, dev, layout, printer); });
+  }
+  function spRpSendGo(x, n, dev, layout, printer){
+    var err = document.getElementById('sr-err'), go = document.getElementById('sr-go');
+    if (!err || !go || go.disabled) return;
+    go.disabled = true; err.textContent = '';
+    fetch('/api/sp-reprint', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ doc: x.doc, count: n, device_id: dev, layout: layout, origin: (fgDevice() || {}).id, printer: printer || undefined }) })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok && d.id)){
@@ -2284,9 +2321,10 @@
   function fgDevices(){
     var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
     var tm = function(iso){ var x = iso ? new Date(iso) : null; return x && !isNaN(x) ? x.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never'; };
-    fetch('/api/print-devices?devices=1', { cache: 'no-store' })
-      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
-      .then(function(d){
+    var get = function(u){ return fetch(u, { cache: 'no-store' }).then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; }); };
+    Promise.all([get('/api/print-devices?devices=1'), get('/api/screen-printers?all=1')])
+      .then(function(a){
+        var d = a[0], named = (a[1] && a[1].screens) || {};   // sticker printers per screen, by the names given to them
         var list = (d && d.devices) || [];
         var cur = fgDevice();   // the screen this browser / phone sends its FG stickers to (owner 2026-12-22)
         var el = document.getElementById('fgPrSet'); if (el) el.remove();
@@ -2296,9 +2334,16 @@
           + (d && d.enabled === false ? '<p style="color:#b91c1c">Not set up yet: run sql/print_devices.sql in Supabase.</p>' : '')
           + (list.length ? '<table style="width:100%;margin:10px 0;border-collapse:collapse;font-size:12.5px">' + list.map(function(x){
               var pr = (x.printers || []).filter(function(p){ return /TSC|TVS/i.test(p.maker || p.name); });
+              var mine = named[x.id] || [];   // owner 2026-12-24: the sticker printers, each with its name and Rename
+              if (mine.length) pr = pr.filter(function(p){ return !/TSC/i.test(p.maker || '') && !/^TSC/i.test(p.name); });
+              var tag = function(on){ return ' <b style="color:' + (on ? '#15803d' : '#b91c1c') + '">' + (on ? 'connected' : 'not connected') + '</b>'; };
+              var cells = mine.map(function(p){ return '<div class="dvpr" data-dev="' + esc(x.id) + '" data-key="' + esc(p.key) + '" data-name="' + esc(p.custom ? p.name : '') + '" style="margin:2px 0">'
+                  + '<b>' + esc(p.name) + '</b>' + tag(p.connected) + (p.can_name ? ' <button type="button" class="qbtn" data-rn="1">Rename</button>' : '')
+                  + '<br><span style="color:#6b7280;font-size:11px">' + esc([p.model, p.serial].filter(Boolean).join(' \u00b7 ')) + '</span></div>'; })
+                .concat(pr.map(function(p){ return '<div style="margin:2px 0">' + esc(p.name) + tag(p.connected) + '</div>'; }));
               return '<tr style="border-top:1px solid #eee"><td style="padding:6px 4px"><b>' + esc(x.name) + '</b><br><span style="color:#6b7280">' + esc(x.kind) + ' &middot; ' + esc(x.app_version || '') + '</span></td>'
                 + '<td style="padding:6px 4px;color:' + (x.online ? '#15803d' : '#b91c1c') + '">' + (x.online ? 'Online' : 'Offline') + '<br><span style="color:#6b7280">seen ' + esc(tm(x.last_seen)) + '</span></td>'
-                + '<td style="padding:6px 4px">' + (pr.length ? pr.map(function(p){ return esc(p.name) + ' <b style="color:' + (p.connected ? '#15803d' : '#b91c1c') + '">' + (p.connected ? 'connected' : 'not connected') + '</b>'; }).join('<br>') : '<span style="color:#6b7280">no label printer</span>') + '</td>'
+                + '<td style="padding:6px 4px">' + (cells.length ? cells.join('') : '<span style="color:#6b7280">no label printer</span>') + '</td>'
                 + '<td style="padding:6px 4px;text-align:right"><button type="button" class="btn' + (cur && cur.id === x.id ? ' prim' : '') + '" '
                 + 'onclick="fgUseDevice(\'' + esc(x.id) + '\',\'' + esc(String(x.name || '').replace(/[\\\']/g, '')) + '\')" title="FG stickers you submit from this browser or phone print at this screen, on its own printer">'
                 + (cur && cur.id === x.id ? 'Printing here' : 'Print here') + '</button></td></tr>';
@@ -2312,7 +2357,27 @@
           + '<button type="button" class="btn" onclick="var e=document.getElementById(\'fgPrSet\'); if (e) e.remove();">Close</button></div>'
           + '<div id="dv-msg" style="margin-top:10px;font-size:14px"></div></div>';
         document.body.appendChild(el);
+        el.querySelectorAll('button[data-rn]').forEach(function(b){ b.onclick = function(){ fgPrinterRename(b.parentNode); }; });
       });
+  }
+  // Devices window: type a new name for one sticker printer of one screen; empty = the usual name again.
+  function fgPrinterRename(row){
+    var dev = row.getAttribute('data-dev'), key = row.getAttribute('data-key');
+    row.innerHTML = '<input maxlength="30" placeholder="e.g. Small Red" style="width:150px"> <button type="button" class="qbtn">Save</button> <button type="button" class="qbtn">Cancel</button>';
+    var input = row.querySelector('input'), btn = row.querySelectorAll('button');
+    input.value = row.getAttribute('data-name') || ''; input.focus();
+    btn[1].onclick = fgDevices;
+    btn[0].onclick = function(){
+      btn[0].disabled = true;
+      fetch('/api/screen-printers', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'name', device_id: dev, key: key, name: input.value }) })
+        .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+        .then(function(d){
+          if (d && d.ok){ fgDevices(); return; }
+          btn[0].disabled = false;
+          var msg = document.getElementById('dv-msg');
+          if (msg) msg.textContent = 'Name not saved: ' + (d && d.error === 'not_connected_now' ? 'that printer is not on this screen any more.' : d && d.error ? d.error : 'the server was not reached. Try again.');
+        });
+    };
   }
   /* The app is stored in parts (storage takes at most 50 MB a file): fetch them, join, check size + SHA-256, save. */
   function fgAppDownload(){
@@ -2576,6 +2641,25 @@
         return;
       }
     }
+    // owner 2026-12-24: FG and Secondary ask which printer of this screen prints the stickers, before anything is sent
+    var sig = wipSubmitSig(jIdx);
+    fgPickPrinter({ device: (fgDevice() || {}).id, what: WK === 'sp' ? 'The carton stickers' : 'The stickers', go: 'Submit & Print' }, function(printer){
+      if (wipLockBusy) return;
+      if (wipSubmitSig(jIdx) !== sig){ wipLockBusy = true; wipLockShow('err', 'Not submitted', 'The page changed while you chose the printer. Check the quantities and press Submit &amp; Print again. Nothing was sent.', true); return; }
+      wipJobSubmitGo(jIdx, printer);
+    });
+  }
+  // What Submit & Print would send for this job, to see that it did not change while the printer was being chosen.
+  function wipSubmitSig(jIdx){
+    return JSON.stringify([WK, wipCurrentDate, wipJobMode, wipJobRows.map(function(r, i){
+      return r.j === jIdx && r.dirty ? [r.key, r.batch, wipJobVal(i), WK === 'fg' ? fgSmallVal(i) : null, WK === 'fg' ? fgLayoutVal(i) : null] : null; }).filter(Boolean)]);
+  }
+  // FG and Secondary only, and only from a screen: the printer popup. WIP and a browser with no screen chosen: no question.
+  function fgPickPrinter(o, next){
+    if ((WK !== 'fg' && WK !== 'sp') || !(o.device || o.ref) || !window.pickPrinter){ next(null); return; }
+    window.pickPrinter(o, function(p){ if (p !== null) next(p || null); });   // Cancel: nothing happens
+  }
+  function wipJobSubmitGo(jIdx, printer){
     wipLockBusy = true;
     wipLockShow('busy', 'Submitting&hellip;', 'Saving the challan&hellip;');
     var date = wipCurrentDate;
@@ -2592,7 +2676,7 @@
       }
       if (!ids.length){ wipLockShow('err', 'Submission failed', 'Saved, but the challan did not come back from the server. Nothing was printed; refresh the page and check Punched ' + wkL() + '.', true); return; }
       wipWaitPact(ids, date, Date.now());
-    });
+    }, printer);
   }
   function wipSlipLine(r, e){ return { product: wipProductName(r.name), qty: Number(e.qty), unit: r.unit || '', at: e.at, batch: 'Batch ' + r.batch }; }
   // Wait until PACT has every challan in ids (Done), then print. Failed -> stop, no print.
@@ -2652,10 +2736,14 @@
   // Retry (owner 2026-12-05: manual only): same locked flow as Submit & Print for this challan.
   function wipQRetry(id){
     if (wipLockBusy) return;
+    fgPickPrinter({ device: (fgDevice() || {}).id, what: WK === 'sp' ? 'The carton stickers' : 'The stickers', go: 'Send to PACT' }, function(printer){ wipQRetryGo(id, printer); });
+  }
+  function wipQRetryGo(id, printer){
+    if (wipLockBusy) return;
     var f = wipRowOfEntry(id), date = wipCurrentDate;
     wipLockBusy = true;
     wipLockShow('busy', 'Submitting&hellip;', 'Sending this challan to PACT again&hellip;');
-    fetch(wkInbox(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'retry', entry_id: id }) })
+    fetch(wkInbox(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'retry', entry_id: id, printer: printer || undefined }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok)){ wipQMsg(f && f.r, 'Could not retry; try again.'); wipLockShow('err', 'Retry failed', 'The server did not take the retry. Nothing was sent or printed; try again.', true); return; }
@@ -2919,7 +3007,7 @@
     window.print();
     setTimeout(done, 1500);   // fallback for browsers without afterprint
   }
-  function wipJobSubmit(jIdx, done){
+  function wipJobSubmit(jIdx, done, printer){
     // Only batches with a NEW Challan typed since the last submit are added (no double counting).
     var entries = [], bad = false, over = '', now = new Date().toISOString(), touched = [];
     wipJobRows.forEach(function(r, i){
@@ -2936,7 +3024,7 @@
     if (over){ saved.textContent = over; if (done) done({ invalid: over }); return; }
     if (!touched.length){ saved.textContent = 'Enter a new Challan ' + wkL() + ' value first.'; if (done) done({ invalid: saved.textContent }); return; }
     touched.forEach(function(t){
-      var ent = { qty: t.v, at: now, pact: t.r.pact }; if (t.sm) ent.small = t.sm; if (t.lay) ent.layout = t.lay;
+      var ent = { qty: t.v, at: now, pact: t.r.pact }; if (t.sm) ent.small = t.sm; if (t.lay) ent.layout = t.lay; if (printer) ent.printer = printer;
       t.r.entries.push(ent); t.r.dirty = false;
       entries.push({ item_code: t.r.key, item_name: t.r.name, batch: t.r.batch, challan_wip: t.v, punched_wip: wipJobSum(t.r) });
     });
@@ -2956,7 +3044,7 @@
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
     var date = wipCurrentDate;
-    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay }; }), function(ok, refused){
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay, printer: printer || null }; }), function(ok, refused){
       refused = refused || [];
       touched.forEach(function(t){
         var k = t.r.key + '|' + t.r.batch;
@@ -3484,5 +3572,7 @@
   })();
 </script>
 <script src="/wip/fg-robot.js"></script>
+<script src="/wip/calibrate.js"></script>
+<script src="/wip/printer-pick.js"></script>
 </body>
 </html>

@@ -23,13 +23,15 @@ import {
   CODE_MINUTES, CODES, DEVICES, ONLINE_S, REQUESTS, cleanPrinters, codeUsable, deviceIdOf, deviceNameOf, hashToken,
   jobsToSend, newCode, newToken,
 } from "@/lib/print-devices";
+import { USE_FILE, canChoose, choiceFits, cleanUse, isStickerRef, printerForJob, screenTells, type Choice, type Use } from "@/lib/printer-calibrate";
+import { readChoice } from "@/lib/printer-choice";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
 const BUCKET = "fg-robot";
 
 type Device = { id: string; name: string; kind: string; active: boolean; last_seen: string | null; printers: unknown; app_version: string | null };
-type Job = { id: number; device_id: string; kind: string; ref: string | null; size: string; file_path: string; bytes: number | null; copies: number; status: string; updated_at: string; attempts: number };
+type Job = { id: number; device_id: string; kind: string; ref: string | null; size: string; file_path: string; bytes: number | null; copies: number; status: string; updated_at: string; attempts: number; created_at: string };
 
 async function rows<T>(path: string): Promise<T[] | null> {
   const r = await sb(path);
@@ -41,6 +43,19 @@ async function deviceOf(req: Request): Promise<Device | null> {
   if (t.length < 32) return null;
   const [d] = (await rows<Device>(`${DEVICES}?select=id,name,kind,active,last_seen,printers,app_version&token_hash=eq.${hashToken(t)}`)) || [];
   return d && d.active ? d : null;
+}
+/* Owner 2026-12-24 (printer popup): the printer chosen for a sticker decides which screen prints it and on which printer. */
+/** null = nothing chosen; undefined = could not be read now. */
+async function choiceFor(j: Job): Promise<Choice | null | undefined> {
+  if (!isStickerRef(j.ref)) return null;
+  const c = await readChoice(String(j.ref));
+  return c === undefined ? undefined : c && choiceFits(c, j) ? c : null;
+}
+/** Moves a job still waiting to the screen whose printer was chosen; true when this call moved it. */
+async function moveJob(j: Job, to: string): Promise<boolean> {
+  const r = await sb(`${REQUESTS}?id=eq.${j.id}&device_id=eq.${j.device_id}&status=eq.queued`, { method: "PATCH",
+    headers: { Prefer: "return=representation" }, body: JSON.stringify({ device_id: to, updated_at: new Date().toISOString() }) });
+  return r.ok && ((await r.json()) as unknown[]).length > 0;
 }
 async function signedUrl(path: string): Promise<string | null> {
   const r = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/${BUCKET}/${path}`, {
@@ -86,12 +101,34 @@ export async function GET(req: Request) {
       const mine = (await rows<Job>(`${REQUESTS}?select=*&device_id=eq.${dev.id}&status=in.(queued,sending)&order=id.asc&limit=20`)) || [];
       const out = [];
       const now = new Date().toISOString();
-      for (const j of jobsToSend(mine, Date.now())) {
+      const send = jobsToSend(mine, Date.now());
+      if (canChoose(dev)) {
+        // Secondary stickers are queued for the Secondary screen; one chosen for a printer here comes here
+        const others = (await rows<Job>(`${REQUESTS}?select=*&device_id=neq.${dev.id}&status=eq.queued&or=(ref.like.DASH-SP-*,ref.like.SSP-*)&order=id.asc&limit=10`)) || [];
+        for (const o of others) {
+          const c = await choiceFor(o);
+          if (c && c.device_id === dev.id && (await moveJob(o, dev.id))) send.push({ ...o, device_id: dev.id });
+        }
+      }
+      // Owner 2026-12-24 (several identical label printers on one screen): only for a screen whose app tells each
+      // printer's own serial, a job also says which printer it is for. Every other screen: exactly as before.
+      let use: Use | null = {};
+      if (send.length && screenTells(dev.printers)) {
+        const u = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${USE_FILE}?t=${Date.now()}`, {
+          headers: { apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}` }, cache: "no-store" });
+        use = u.ok ? cleanUse(await u.json()) : u.status === 404 || /not.?found/i.test(await u.text()) ? {} : null;
+        if (!use) return json({ ok: true, jobs: [] });   // not readable this time: the app asks again in 5 s
+      }
+      for (const j of send) {
+        const choice = await choiceFor(j);
+        if (choice === undefined) continue;   // not readable this time: asked again, never printed on a guess
+        if (choice && choice.device_id !== dev.id) { await moveJob(j, choice.device_id); continue; }
         const url = await signedUrl(j.file_path);
         if (!url) continue;
         await sb(`${REQUESTS}?id=eq.${j.id}&device_id=eq.${dev.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" },
           body: JSON.stringify({ status: "sending", attempts: j.attempts + 1, updated_at: now }) });
-        out.push({ id: j.id, kind: j.kind, ref: j.ref, size: j.size, copies: j.copies, bytes: j.bytes, url });
+        const printer = choice ? choice.serial : screenTells(dev.printers) ? printerForJob(j, use) : "";
+        out.push({ id: j.id, kind: j.kind, ref: j.ref, size: j.size, copies: j.copies, bytes: j.bytes, url, ...(printer ? { printer } : {}) });
       }
       return json({ ok: true, jobs: out });
     }

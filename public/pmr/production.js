@@ -181,7 +181,14 @@
   // ---------- Excel, in the owner's format ----------
   var colL = function (n) { var s = ''; while (n > 0) { var r = (n - 1) % 26; s = String.fromCharCode(65 + r) + s; n = (n - 1 - r) / 26; } return s; };
   var r3 = function (n) { return +(+n || 0).toFixed(4); };
-  P.workbook = function (ExcelJS, M) {
+  // kind: 'primary' = the production (batch) products only, 'secondary' = the secondary packing (carton) products only,
+  // anything else = the club file with both (owner 24-12-2026: three Excel files). A part file adds its material up
+  // from its own products; PACT's Club RM figures (issued, stock) are for the whole day and stay in the club file.
+  P.KIND = { primary: 'Primary', secondary: 'Secondary' };
+  P.workbook = function (ExcelJS, M, kind) {
+    var part = P.KIND[kind] || '';
+    if (part) { var some = M.products.filter(function (p) { return !!p.pack === (kind === 'secondary'); }); M = Object.assign({}, M, { products: some }); M.tot = P.totals(M, null, null); M.tot.src = 'part'; }
+    var partTx = part ? ' — ' + part.toUpperCase() + (kind === 'secondary' ? ' (cartons)' : ' (batches)') : '';
     var wb = new ExcelJS.Workbook(); wb.creator = 'Sukhna PMR'; wb.calcProperties = { fullCalcOnLoad: true };
     var NF = '#,##0.00;(#,##0.00);-', T = { style: 'thin', color: { argb: 'FFBFBFBF' } }, B = { left: T, right: T, top: T, bottom: T };
     var F = function (o) { return Object.assign({ name: 'Arial', size: 10 }, o || {}); };
@@ -203,10 +210,10 @@
     var s1 = wb.addWorksheet('Production Schedule', { pageSetup: land }), s2 = wb.addWorksheet('Consolidated RM', { pageSetup: land, views: [{ state: 'frozen', xSplit: 3, ySplit: 3 }] });
     // Total material of the day and the dairy order (PACT's Club RM Report when synced)
     if (M.tot && M.tot.list.length) {
-      var T2 = M.tot, club = T2.src === 'club', s3 = wb.addWorksheet('Total Material', { pageSetup: land, views: [{ state: 'frozen', ySplit: 3 }] }), s4 = wb.addWorksheet('Dairy Order', { pageSetup: land });
-      var srcTx = club ? 'Source: PACT Club RM Report' + (M.clubSynced ? ' (synced ' + M.clubSynced + ')' : '') + '. Stock = PACT Available Qty when it was read.' : T2.src === 'alloc' ? 'Source: PACT Job Batch Allocation - Report (Club RM Report not synced: no stock figures).' : 'NOT SYNCED: planned quantities (BOM x batches), not PACT figures.';
+      var T2 = M.tot, club = T2.src === 'club', s3 = wb.addWorksheet('Total Material', { pageSetup: land, views: [{ state: 'frozen', ySplit: 3 }] }), s4 = part && !T2.dairy.length ? null : wb.addWorksheet('Dairy Order', { pageSetup: land });
+      var srcTx = T2.src === 'part' ? (M.src === 'pact' ? 'Added up from the PACT PMR quantities of the ' + part.toLowerCase() + ' products in this file. PACT stock and issued figures are in the Club file.' : 'NOT SYNCED: planned quantities (BOM x batches), not PACT figures.') : club ? 'Source: PACT Club RM Report' + (M.clubSynced ? ' (synced ' + M.clubSynced + ')' : '') + '. Stock = PACT Available Qty when it was read.' : T2.src === 'alloc' ? 'Source: PACT Job Batch Allocation - Report (Club RM Report not synced: no stock figures).' : 'NOT SYNCED: planned quantities (BOM x batches), not PACT figures.';
       widths(s3, [6, 11, 42, 18, 8, 15, 15, 16, 15, 9]);
-      set(s3, 'A1', 'Total material required — production of ' + ddmm + ' — ' + T2.list.length + ' materials', { plain: 1, font: { bold: true, size: 13 } });
+      set(s3, 'A1', 'Total material required — production of ' + ddmm + partTx + ' — ' + T2.list.length + ' materials', { plain: 1, font: { bold: true, size: 13 } });
       set(s3, 'A2', srcTx, { plain: 1, font: { italic: true, size: 9, color: GREY } });
       ['S.No', 'RM Code', 'Material', 'Warehouse', 'Units', 'Required', 'Issued', 'PACT Stock', 'To Issue', 'PMRs'].forEach(function (h, i) { set(s3, colL(i + 1) + '3', h, { head: 1 }); });
       T2.list.forEach(function (m, i) {
@@ -215,6 +222,7 @@
         set(s3, 'F' + R, r3(m.req), { nf: NF, font: { bold: true } }); set(s3, 'G' + R, m.iss == null ? null : r3(m.iss), { nf: NF }); set(s3, 'H' + R, m.stock == null ? null : r3(m.stock), { nf: NF });
         set(s3, 'I' + R, m.iss == null ? null : fx('F' + R + '-G' + R, m.req - m.iss), { nf: NF }); set(s3, 'J' + R, m.pmrs || null, { al: 'center' });
       });
+      if (s4) {
       widths(s4, [6, 11, 38, 16, 8, 15, 15, 10, 16]);
       set(s4, 'A1', 'Dairy order — production of ' + ddmm, { plain: 1, font: { bold: true, size: 13 } });
       set(s4, 'A2', 'Dahi, Milk and Paneer Soft. ' + srcTx, { plain: 1, font: { italic: true, size: 9, color: GREY } });
@@ -225,17 +233,18 @@
         set(s4, 'F' + R, r3(m.req), { nf: NF }); set(s4, 'G' + R, m.req ? fx('F' + R + '/' + div, b.q) : 0, { nf: '#,##0.000', font: { bold: true } }); set(s4, 'H' + R, b.u, { al: 'center' }); set(s4, 'I' + R, m.stock == null ? null : r3(m.stock), { nf: NF });
       });
       if (!T2.dairy.length) set(s4, 'A4', 'No Dahi, Milk or Paneer Soft in the material of this date.', { plain: 1, font: { size: 10 } });
+      }
     }
 
     // one sheet per product
     M.products.forEach(function (p) {
       var ws = wb.addWorksheet(p.tab, { pageSetup: land, views: [{ state: 'frozen', xSplit: 3, ySplit: 6 }] });
-      var nb = p.batches.length, unit = p.pack ? 'carton' : 'batch', c0 = 9, tI = c0 + nb * 2, tU = tI + 1;
-      widths(ws, [6, 10, 38, 9, 16, 7, 12, 12].concat(Array(nb * 2 + 2).fill(11.5)));
+      var nb = p.batches.length, unit = p.pack ? 'carton' : 'batch', c0 = 7, cZ = c0 + nb * 2 - 1, num = function (v) { return String(Number(v) || 0); };
+      widths(ws, [6, 10, 38, 9, 16, 7].concat(Array(nb * 2).fill(11.5)));
       set(ws, 'A1', p.name + '  —  ' + p.total + ' ' + unit, { plain: 1, font: { bold: true, size: 13 } });
       set(ws, 'A2', 'Production date ' + ddmm + ' · BOM ' + p.bom.bomCode + ' · FP per batch (BOM header) ' + (p.bom.batchSize || '-') + ' ' + (p.bom.batchUom || '') + ' · Job ' + p.jobs.map(function (j) { return j.code || j.name; }).join(', ') + (p.pmrs && p.pmrs.length ? ' · ' + (p.pmrs.length > 2 ? p.pmrs[0] + ' to ' + p.pmrs[p.pmrs.length - 1].split('/').pop() : p.pmrs.join(', ')) : ''), { plain: 1, font: { italic: true, size: 9, color: GREY } });
       ws.getRow(4).height = 20;
-      ['S.No', 'RM Code', 'Raw Material', 'Stage', 'Warehouse', 'Units', 'Per Batch Issue (BOM)', 'Per Batch Used (BOM)'].forEach(function (h, i) {
+      ['S.No', 'RM Code', 'Raw Material', 'Stage', 'Warehouse', 'Units'].forEach(function (h, i) {
         var L = colL(i + 1); [4, 5, 6].forEach(function (r) { set(ws, L + r, r === 4 ? h : null, { head: 1 }); }); ws.mergeCells(L + '4:' + L + '6');
       });
       p.batches.forEach(function (b, k) {
@@ -244,53 +253,44 @@
         [a, z].forEach(function (L) { set(ws, L + '5', L === a ? b.q : null, { font: { color: BLUE }, fill: 'FFDDEBF7', al: 'center', nf: '0.00" × batch"' }); }); ws.mergeCells(a + '5:' + z + '5');
         set(ws, a + '6', 'Issue Qty', { head: 1 }); set(ws, z + '6', 'Used Qty', { head: 1 });
       });
-      var LI = colL(tI), LU = colL(tU);
-      [4, 5].forEach(function (r) { [LI, LU].forEach(function (L) { set(ws, L + r, r === 4 && L === LI ? 'TOTAL (' + p.total + ' ' + unit + ')' : null, { head: 1 }); }); });
-      ws.mergeCells(LI + '4:' + LU + '5'); set(ws, LI + '6', 'Issue Qty', { head: 1 }); set(ws, LU + '6', 'Used Qty', { head: 1 });
-      var cols = function (off, r) { return p.batches.map(function (_b, k) { return colL(c0 + k * 2 + off) + r; }).join(','); };
       var r = 7;
       p.lines.forEach(function (l, i) {
         set(ws, 'A' + r, i + 1, { al: 'center' }); set(ws, 'B' + r, l.code, { al: 'center' }); set(ws, 'C' + r, l.name, { al: 'left' });
         set(ws, 'D' + r, 'Stage ' + l.stage, { al: 'center' }); set(ws, 'E' + r, l.wh, { al: 'center' }); set(ws, 'F' + r, l.uom, { al: 'center' });
-        set(ws, 'G' + r, l.issue, { font: { color: BLUE }, nf: NF }); set(ws, 'H' + r, l.used, { font: { color: BLUE }, nf: NF });
         p.batches.forEach(function (b, k) {
           var a = colL(c0 + k * 2), z = colL(c0 + k * 2 + 1);
-          set(ws, a + r, l.offI[k] ? r3(l.iss[k]) : fx('$G' + r + '*' + a + '$5', l.iss[k]), l.offI[k] ? { nf: NF, fill: 'FFFCE4D6' } : { nf: NF });
-          set(ws, z + r, l.offU[k] ? r3(l.usd[k]) : fx('$H' + r + '*' + a + '$5', l.usd[k]), l.offU[k] ? { nf: NF, fill: 'FFFCE4D6' } : { nf: NF });
+          set(ws, a + r, l.offI[k] ? r3(l.iss[k]) : fx(num(l.issue) + '*' + a + '$5', l.iss[k]), l.offI[k] ? { nf: NF, fill: 'FFFCE4D6' } : { nf: NF });
+          set(ws, z + r, l.offU[k] ? r3(l.usd[k]) : fx(num(l.used) + '*' + a + '$5', l.usd[k]), l.offU[k] ? { nf: NF, fill: 'FFFCE4D6' } : { nf: NF });
         });
-        set(ws, LI + r, fx('SUM(' + cols(0, r) + ')', l.tI), { nf: NF, font: { bold: true } });
-        set(ws, LU + r, fx('SUM(' + cols(1, r) + ')', l.tU), { nf: NF, font: { bold: true } });
         r++;
       });
-      p.r0 = 7; p.r1 = r - 1; p.LI = LI; p.LU = LU; r++;
+      p.r0 = 7; p.r1 = r - 1; p.c0 = colL(c0); p.cZ = colL(cZ); r++;
       set(ws, 'A' + r, 'OUTPUT (ideal as per BOM)', { plain: 1, font: { bold: true } }); r++;
       p.out.forEach(function (o) {
-        for (var c = 1; c <= tU; c++) set(ws, colL(c) + r, null, { fill: 'FFFFF2CC' });
+        for (var c = 1; c <= cZ; c++) set(ws, colL(c) + r, null, { fill: 'FFFFF2CC' });
         set(ws, 'B' + r, o.code, { fill: 'FFFFF2CC', al: 'center' }); set(ws, 'C' + r, o.name + (o.kind === 'WIP' && !/WIP\s*$/i.test(o.name) ? ' WIP' : ''), { fill: 'FFFFF2CC' });
         set(ws, 'D' + r, 'Stage ' + o.stage + ' · ' + o.kind, { fill: 'FFFFF2CC' }); set(ws, 'F' + r, o.uom, { fill: 'FFFFF2CC', al: 'center' });
-        set(ws, 'G' + r, o.qty, { fill: 'FFFFF2CC', nf: NF, font: { color: BLUE } });
-        p.batches.forEach(function (b, k) { var a = colL(c0 + k * 2); set(ws, a + r, fx('$G' + r + '*' + a + '$5', o.qty * b.q), { fill: 'FFFFF2CC', nf: NF }); });
-        set(ws, LI + r, fx('SUM(' + cols(0, r) + ')', o.qty * p.total), { fill: 'FFFFF2CC', nf: NF, font: { bold: true } });
+        p.batches.forEach(function (b, k) { var a = colL(c0 + k * 2); set(ws, a + r, fx(num(o.qty) + '*' + a + '$5', o.qty * b.q), { fill: 'FFFFF2CC', nf: NF }); });
         o.row = r; r++;
       });
       r++;
-      set(ws, 'A' + r, 'Blue = per-batch qty from BOM master / batch factor (editable). Issue = Raw Qty (with wastage), Used = Usage Qty. Stage-2 WIP transfer line excluded (not a store issue).' + (M.src === 'pact' ? ' Orange = the PMR quantity in PACT is not BOM × batch.' : ''), { plain: 1, font: { italic: true, size: 9, color: GREY } });
+      set(ws, 'A' + r, 'Blue = batch factor (editable): each quantity is the BOM per-batch quantity × this factor. Issue = Raw Qty (with wastage), Used = Usage Qty. Stage-2 WIP transfer line excluded (not a store issue).' + (M.src === 'pact' ? ' Orange = the PMR quantity in PACT is not BOM × batch.' : ''), { plain: 1, font: { italic: true, size: 9, color: GREY } });
     });
 
     // Production Schedule
     widths(s1, [6, 44, 12, 12, 9, 14, 14, 10, 13, 13, 30]);
-    set(s1, 'A1', 'Production Schedule & RM Job Allocation — ' + ddmm, { plain: 1, font: { bold: true, size: 13 } });
-    set(s1, 'A2', (M.src === 'pact' ? 'Source: PACT Job Batch Allocation - Report of ' + ddmm + (M.synced ? ' (synced ' + M.synced + ')' : '') + '; per-batch columns from the Stage Wise BOM.' : 'NOT SYNCED: planned quantities (BOM x batches in the job names), not PACT PMR figures.'), { plain: 1, font: { italic: true, size: 9, color: GREY } });
+    set(s1, 'A1', 'Production Schedule & RM Job Allocation — ' + ddmm + partTx, { plain: 1, font: { bold: true, size: 13 } });
+    set(s1, 'A2', (M.src === 'pact' ? 'Source: PACT Job Batch Allocation - Report of ' + ddmm + (M.synced ? ' (synced ' + M.synced + ')' : '') + '; per-batch quantities from the Stage Wise BOM.' : 'NOT SYNCED: planned quantities (BOM x batches in the job names), not PACT PMR figures.'), { plain: 1, font: { italic: true, size: 9, color: GREY } });
     ['S.No', 'Product Name', 'BOM Code', 'Batches as per Production', 'WIP UOM', 'Ideal WIP / Batch', 'Total WIP (ideal)', 'FG UOM', 'Ideal FG / Batch', 'Total FG (ideal)', 'RM tab'].forEach(function (h, i) { set(s1, colL(i + 1) + '4', h, { head: 1 }); });
     s1.getRow(4).height = 32;
     var y = 5;
     M.products.forEach(function (p, i) {
-      var q = "'" + p.tab + "'!", link = function (o, L, v) { return o ? fx(q + L + o.row, v) : null; };
+      var q = "'" + p.tab + "'!", tot = function (o, v) { return o ? fx('SUMPRODUCT((' + q + '$' + p.c0 + '$6:$' + p.cZ + '$6="Issue Qty")*' + q + '$' + p.c0 + '$' + o.row + ':$' + p.cZ + '$' + o.row + ')', v) : null; };
       set(s1, 'A' + y, i + 1, { al: 'center' }); set(s1, 'B' + y, p.name, { al: 'left' }); set(s1, 'C' + y, p.bom.bomCode, { al: 'center' });
       set(s1, 'D' + y, p.total, { al: 'center' }); set(s1, 'E' + y, p.wip ? p.wip.uom : '', { al: 'center' });
-      set(s1, 'F' + y, link(p.wip, 'G', p.wip && p.wip.qty), { nf: NF, font: { color: GREEN } }); set(s1, 'G' + y, link(p.wip, p.LI, p.wip && p.wip.qty * p.total), { nf: NF, font: { color: GREEN } });
+      set(s1, 'F' + y, p.wip ? p.wip.qty : null, { nf: NF }); set(s1, 'G' + y, tot(p.wip, p.wip && p.wip.qty * p.total), { nf: NF, font: { color: GREEN } });
       set(s1, 'H' + y, p.fg ? p.fg.uom : '', { al: 'center' });
-      set(s1, 'I' + y, link(p.fg, 'G', p.fg && p.fg.qty), { nf: NF, font: { color: GREEN } }); set(s1, 'J' + y, link(p.fg, p.LI, p.fg && p.fg.qty * p.total), { nf: NF, font: { color: GREEN } });
+      set(s1, 'I' + y, p.fg ? p.fg.qty : null, { nf: NF }); set(s1, 'J' + y, tot(p.fg, p.fg && p.fg.qty * p.total), { nf: NF, font: { color: GREEN } });
       set(s1, 'K' + y, { text: p.tab, hyperlink: "#'" + p.tab + "'!A1" }, { font: { color: BLUE, underline: true } });
       y++;
     });
@@ -303,7 +303,7 @@
     // Consolidated RM
     var np = M.products.length, cI = 6 + np, cU = cI + 1;
     widths(s2, [6, 10, 40, 17, 7].concat(Array(np).fill(15), [14, 14]));
-    set(s2, 'A1', 'Consolidated RM Requirement — all ' + np + ' products — ' + ddmm, { plain: 1, font: { bold: true, size: 13 } });
+    set(s2, 'A1', 'Consolidated RM Requirement — ' + (part ? part.toLowerCase() + ': ' : 'all ') + np + (np === 1 ? ' product' : ' products') + ' — ' + ddmm, { plain: 1, font: { bold: true, size: 13 } });
     ['S.No', 'RM Code', 'Raw Material', 'Warehouse', 'Units'].concat(M.products.map(function (p) { return p.tab.replace(/^RM\d+ /, '') + ' Issue'; }), ['TOTAL Issue', 'TOTAL Used']).forEach(function (h, i) { set(s2, colL(i + 1) + '3', h, { head: 1 }); });
     s2.getRow(3).height = 45;
     var mats = {};
@@ -313,12 +313,12 @@
     var list = Object.keys(mats).map(function (k) { return mats[k]; }).sort(function (a, b) { return a.wh.localeCompare(b.wh) || a.name.localeCompare(b.name); });
     M.materials = list;
     list.forEach(function (m, i) {
-      var R = 4 + i, rng = function (p, L) { return "'" + p.tab + "'!$" + L + '$' + p.r0 + ':$' + L + '$' + p.r1; };
+      var R = 4 + i, sumOf = function (p, what) { var q = "'" + p.tab + "'!"; return 'SUMPRODUCT((' + q + '$B$' + p.r0 + ':$B$' + p.r1 + '=$B' + R + ')*(' + q + '$' + p.c0 + '$6:$' + p.cZ + '$6="' + what + '")*' + q + '$' + p.c0 + '$' + p.r0 + ':$' + p.cZ + '$' + p.r1 + ')'; };
       set(s2, 'A' + R, i + 1, { al: 'center' }); set(s2, 'B' + R, m.code, { al: 'center' }); set(s2, 'C' + R, m.name, { al: 'left' }); set(s2, 'D' + R, m.wh, { al: 'center' }); set(s2, 'E' + R, m.uom, { al: 'center' });
-      M.products.forEach(function (p, k) { set(s2, colL(6 + k) + R, fx('SUMIF(' + rng(p, 'B') + ',$B' + R + ',' + rng(p, p.LI) + ')', m.by[k] || 0), { nf: NF, font: { color: GREEN } }); });
+      M.products.forEach(function (p, k) { set(s2, colL(6 + k) + R, fx(sumOf(p, 'Issue Qty'), m.by[k] || 0), { nf: NF, font: { color: GREEN } }); });
       set(s2, colL(cI) + R, fx('SUM(F' + R + ':' + colL(5 + np) + R + ')', Object.keys(m.by).reduce(function (n, k) { return n + m.by[k]; }, 0)), { nf: NF, font: { bold: true } });
       var uses = M.products.filter(function (_p, k) { return m.by[k] != null; });
-      set(s2, colL(cU) + R, fx(uses.map(function (p) { return 'SUMIF(' + rng(p, 'B') + ',$B' + R + ',' + rng(p, p.LU) + ')'; }).join('+'), m.used), { nf: NF, font: { bold: true } });
+      set(s2, colL(cU) + R, fx(uses.map(function (p) { return sumOf(p, 'Used Qty'); }).join('+'), m.used), { nf: NF, font: { bold: true } });
     });
     return wb;
   };
@@ -435,9 +435,9 @@
     if (!w && !quiet) { try { w = window.SukhnaPactLabels.openWindow(ttl); } catch (e) { /* below */ } }
     if (!w) { say('Chrome blocked the PACT window. Allow pop-ups for this site and try again.'); return false; }
     var head = '', step = function (t) { try { if (w.__isPanel) w.__panelStep(head + t); } catch (e) { /* closed */ } };
-    var title0 = document.title, onVis = function () { document.title = document.hidden ? '\u23f8 Open this tab - PACT is waiting' : title0; };
+    var title0 = document.title, onVis = function () { document.title = document.hidden && !(window.sukhnaAwake && window.sukhnaAwake.ok()) ? '\u23f8 Open this tab - PACT is waiting' : title0; };
     document.addEventListener('visibilitychange', onVis);
-    state.running = 'ja';
+    state.running = 'ja'; if (window.sukhnaAwake) window.sukhnaAwake.on();   // full speed also when this tab is not in front
     try {
       await window.SukhnaPactLabels.login(w, step);
       var code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text(), sc = w.document.createElement('script');
@@ -477,7 +477,7 @@
     finally {
       if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
       try { if (w.__isPanel) w.__keep(ok); w.close(); } catch (e) { /* closed */ }
-      document.removeEventListener('visibilitychange', onVis); document.title = title0; state.running = null;
+      document.removeEventListener('visibilitychange', onVis); document.title = title0; state.running = null; if (window.sukhnaAwake) window.sukhnaAwake.off();
     }
     P.loading = false; await P.load();
     if (P.open) await P.show(P.open);
@@ -489,6 +489,21 @@
     if (!r.ok || !j.ok) throw new Error('could not save the report: ' + (j.error || 'HTTP ' + r.status));
   };
   P.syncOne = function (d) { P.open = d; return P.sync([d]); };
+  // After a posting run (owner 24-12-2026: "job allocation report is auto sync from pact once all job is posted so it
+  // is also updated"): the report the run has just read is saved, the Club RM Report and the jobs of the date are read
+  // in the same PACT window, and the tab is drawn again. Returns '' or the reason it could not.
+  P.afterPost = async function (w, guard, date, alloc) {
+    try {
+      var r = alloc && alloc.ok ? alloc : await guard(w.sukhnaAllocation({ date: date }));
+      if (!r || !r.ok) return (r && r.error) || 'PACT stopped';
+      if (!r.data) return 'PACT has no job folder for this date';
+      await post({ date: date, data: r.data });
+      if (typeof w.sukhnaClub === 'function') { var c = await guard(w.sukhnaClub({ date: date })); if (c && c.ok && c.data) await post({ date: date, club: c.data }); }
+      if (typeof w.sukhnaJobsOf === 'function') { var jr = await guard(w.sukhnaJobsOf({ date: date })); if (jr && jr.ok && jr.jobs) await post({ date: date, jobs: jr.jobs }).catch(function () { /* next sync */ }); }
+      try { P.cache = {}; P.loading = false; await P.load(); if (P.open) await P.show(P.open); } catch (e) { /* drawn at the next visit */ }
+      return '';
+    } catch (e) { return String((e && e.message) || e); }
+  };
 
   // ---------- auto-sync every hour (owner 2026-12-22: "add report autosync every hour") ----------
   // The reports are read in the operator's own Chrome, so this runs while this page is open and in front: every minute
@@ -597,7 +612,9 @@
       var on = P.open === d.date, M = on ? P.cache[d.date] : null, dd = d.date.split('-').reverse().join('-'), nj = d.jobs.filter(function (j) { return !P.isTest(j.name); }).length;
       var h = '<div class="pr-day" id="day' + d.date + '"><div class="pr-h"><button class="pr-f" onclick="PmrProduction.toggle(\'' + d.date + '\')">' + (on ? '📂' : '📁') + ' <b>' + dd + '</b><span class="muted">' + (nj ? ' · ' + nj + ' jobs' : '') +
         (d.synced ? ' · <span style="color:var(--ok)">synced ' + new Date(d.synced).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) + '</span>' : ' · not synced') + '</span></button>' +
-        '<button class="btn" onclick="PmrProduction.syncOne(\'' + d.date + '\')">⟳ Sync</button><button class="btn prim" id="xl' + d.date + '" onclick="PmrProduction.excel(\'' + d.date + '\')">⬇ Excel</button></div>';
+        '<button class="btn" onclick="PmrProduction.syncOne(\'' + d.date + '\')">⟳ Sync</button><button class="btn" id="xlp' + d.date + '" title="Excel of the primary production (batch) products only" onclick="PmrProduction.excel(\'' + d.date + '\',\'primary\')">⬇ Primary</button>' +
+        '<button class="btn" id="xls' + d.date + '" title="Excel of the secondary packing (carton) products only" onclick="PmrProduction.excel(\'' + d.date + '\',\'secondary\')">⬇ Secondary</button>' +
+        '<button class="btn prim" id="xl' + d.date + '" title="Excel with primary and secondary together" onclick="PmrProduction.excel(\'' + d.date + '\')">⬇ Club Excel</button></div>';
       if (on && P.dayErr) h += '<div class="pr-p err">' + esc(P.dayErr) + '</div>';
       else if (on && !M) h += '<div class="pr-p muted">Loading…</div>';
       else if (on) {
@@ -619,16 +636,18 @@
       return pr.catch(function () { return new Promise(function (ok, bad) { var s = document.createElement('script'); s.src = src; s.onload = function () { window.ExcelJS ? ok() : bad(new Error('x')); }; s.onerror = function () { bad(new Error('The Excel maker could not be loaded. Check the internet and try again.')); }; document.head.appendChild(s); }); });
     }, Promise.reject());
   };
-  P.excel = async function (date) {
+  P.excel = async function (date, kind) {
+    var part = P.KIND[kind] || '';
     if (!dayOf(date).synced) { if (confirm('This date is not synced yet.\n\nOK = read it from PACT first (about 30 seconds), then make the Excel\nCancel = make a plan-only Excel (BOM × batches)') && !(await P.syncOne(date))) return; }
-    var b = $('xl' + date); if (b) { b.disabled = true; b.textContent = 'Making…'; }
+    var b = $('xl' + (part ? kind.charAt(0) : '') + date), was = b && b.textContent; if (b) { b.disabled = true; b.textContent = 'Making…'; }
     try {
       await loadExcelJS();
       var M = await P.get(date); if (!M.products.length) throw new Error('No product on this date.');
-      var buf = await P.workbook(window.ExcelJS, M).xlsx.writeBuffer(), a = document.createElement('a');
+      if (part && !M.products.some(function (p) { return !!p.pack === (kind === 'secondary'); })) throw new Error(kind === 'secondary' ? 'No secondary packing (carton) job on this date.' : 'No primary (batch) job on this date.');
+      var buf = await P.workbook(window.ExcelJS, M, kind).xlsx.writeBuffer(), a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-      a.download = 'RM_Job_Allocation_' + date.split('-').reverse().join('-') + '.xlsx'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+      a.download = 'RM_Job_Allocation_' + (part ? part + '_' : '') + date.split('-').reverse().join('-') + '.xlsx'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
     } catch (e) { alert('Excel: ' + (e.message || e)); }
-    if (b) { b.disabled = false; b.textContent = '⬇ Excel'; }
+    if (b) { b.disabled = false; b.textContent = was; }
   };
 })();
