@@ -14,6 +14,8 @@
  * Secondary Packing only: FG and WIP keep their own print routes.
  */
 import { SERVICE_KEY, SUPABASE_URL, configured, goodSnapshots, json, rest, sinceIso } from "@/lib/sp-store";
+import { cleanPick } from "@/lib/printer-calibrate";
+import { noteChoice } from "@/lib/printer-choice";
 import { loadServers, robotScope, screenIdOf } from "@/lib/screen-servers";
 import { MAX_COUNT, SP_LAYOUTS, SSP_RE, UUID_RE, findVoucher, finYear, reprintRef, reprintStage, robotBusy } from "@/lib/sp-reprint";
 
@@ -111,6 +113,9 @@ export async function POST(req: Request) {
     if (robotBusy(command as Parameters<typeof robotBusy>[0], last, now.getTime()) || status?.busy_ref) return json({ ok: false, error: "robot_busy" }, 409);
     if (!Number.isFinite(seen) || now.getTime() - seen > 120000 || status?.pact_open === false) return json({ ok: false, error: "robot_offline" }, 409);
     const id = crypto.randomUUID(), command_id = crypto.randomUUID(), ref = reprintRef(m[2], count);
+    // owner 2026-12-24: the printer chosen in the popup (none chosen clears an earlier choice for this voucher)
+    const pick = cleanPick(b?.printer);
+    await noteChoice(`SSP-${Number(m[2])}`, pick && pick.device_id === device ? pick : null);
     const ok = (await putJson(`${DIR}/${ref}.json`, {
       id, command_id, status: "pending", doc: hit.doc, qty: hit.qty, job: hit.job, batch: hit.batch, count, layout,
       device, device_name: dev.name, at: now.toISOString(), at_s: Math.floor(now.getTime() / 1000), robot_dir: dir,

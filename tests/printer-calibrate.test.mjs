@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
-import { CALIBRATE_TSPL, answerFor, calPrinters, calScreens, cleanNames, cleanUse, modelOf, printerForJob, screenTells, serialOf, setName, setUse } from "../src/lib/printer-calibrate.ts";
+import { CALIBRATE_TSPL, answerFor, calPrinters, calScreens, canChoose, choiceFits, cleanChoice, cleanLabels, cleanNames, cleanPick, cleanUse, isStickerRef, modelOf, printerForJob, screenPrinters, screenTells, serialOf, setLabel, setName, setUse } from "../src/lib/printer-calibrate.ts";
 
 const NOW = Date.parse("2026-12-24T10:00:00Z"), at = (s) => new Date(NOW - s * 1000).toISOString();
 const BR = { name: "Sukhna Print Bridge", connected: true, maker: "", detail: "running" };
@@ -176,4 +176,48 @@ test("page: one button beside Settings, shown for FG and Secondary only; the two
   assert.match(html, /id="wipSetBtn"[^\n]*\n\s*<button type="button" id="calBtn" style="display:none"/);
   assert.match(html, /getElementById\('calBtn'\)\.style\.display = \(WK === 'fg' \|\| WK === 'sp'\) && live/);
   assert.doesNotMatch(bar, /calibrate/i);
+});
+
+/* ---- naming a screen's printers and the popup before a sticker (owner 2026-12-24) ---- */
+const DEV = "24cbff2b-5270-4c5c-91b2-4738b2671895";
+const TSC_S = (usb, serial) => ({ ...TSC, detail: "USB " + usb + " serial " + serial });
+
+test("only a screen whose app can send to one named printer is asked", () => {
+  assert.equal(canChoose({ kind: "android", app_version: "1.1.0" }), true);
+  assert.equal(canChoose({ kind: "android", app_version: "2.0" }), true);
+  for (const s of [{ kind: "android", app_version: "1.0.1" }, { kind: "windows", app_version: "1.1.0" }, { kind: "android", app_version: null }]) assert.equal(canChoose(s), false);
+});
+
+test("a screen's sticker printers: usual name, then the owner's; slip printers and the bridge are not listed", () => {
+  const s = { id: DEV, printers: [TVS, BR, TSC_S("1203:0272", S1), TSC_S("1203:0274", S2)] };
+  assert.deepEqual(screenPrinters(s, {}).map((p) => [p.name, p.serial, p.custom, p.can_name, p.why]), [["TSC 1", S1, false, true, ""], ["TSC 2", S2, false, true, ""]]);
+  const named = setLabel({}, DEV, S1, "Small Red");
+  assert.deepEqual(screenPrinters(s, named).map((p) => p.name), ["Small Red", "TSC 2"]);
+  assert.deepEqual(screenPrinters({ id: "other", printers: s.printers }, named).map((p) => p.name), ["TSC 1", "TSC 2"]);
+  assert.deepEqual(setLabel(named, DEV, S1, ""), {});
+  assert.match(screenPrinters({ id: DEV, printers: [{ ...TSC, detail: "USB 1203:0272 not allowed yet: tap OK on the box on this screen" }] }, {})[0].why, /tap OK/);
+});
+
+test("a name given before the app told serials is kept by the USB number, only while one printer has that number", () => {
+  const old = { id: DEV, printers: [{ ...TSC, name: "TSC printer" }, { ...TSC, name: "TSC printer", detail: "USB 1203:0274" }] };
+  const named = setLabel({}, DEV, "1203:0272", "Big Red");
+  assert.deepEqual(screenPrinters(old, named).map((p) => [p.name, p.key]), [["Big Red", "1203:0272"], ["TSC TE210", "1203:0274"]]);
+  assert.equal(screenPrinters({ id: DEV, printers: [TSC_S("1203:0272", S3)] }, named)[0].name, "Big Red");
+  const twins = screenPrinters({ id: DEV, printers: [TSC_S("1203:0272", S1), TSC_S("1203:0272", S3)] }, named);
+  assert.deepEqual(twins.map((p) => p.name), ["TSC 1", "TSC 3"]);
+  assert.deepEqual(screenPrinters({ id: DEV, printers: [TSC, TSC] }, {}).map((p) => p.can_name), [false, false]);
+  assert.deepEqual(cleanLabels({ [DEV]: { [S1]: " <b>Big</b>  ", "": "x", y: "" }, z: 4 }), { [DEV]: { [S1]: "b Big /b" } });
+});
+
+test("the choice: only a proper screen and serial; only for a sticker job made after it", () => {
+  assert.deepEqual(cleanPick({ device_id: DEV.toUpperCase(), serial: S1, extra: 1 }), { device_id: DEV, serial: S1 });
+  for (const bad of [null, {}, { device_id: DEV }, { device_id: "x", serial: S1 }, { device_id: DEV, serial: "a b" }]) assert.equal(cleanPick(bad), null);
+  assert.equal(cleanChoice({ device_id: DEV, serial: "", at: at(0) }), null);
+  for (const r of ["DASH-FG-12", "DASH-SP-3", "FGRN-9207", "SSP-4609"]) assert.equal(isStickerRef(r), true, r);
+  for (const r of ["DASH-FG-12-SLIP", "FGRN-26-27/9228-SLIP", "CALIBRATE-1@" + S1, "SI-1", "", null]) assert.equal(isStickerRef(r), false, String(r));
+  const c = cleanChoice({ device_id: DEV, serial: S1, at: at(100) });
+  assert.equal(choiceFits(c, { created_at: at(0) }), true);
+  assert.equal(choiceFits(c, { created_at: at(3600) }), false);                       // a job from before the choice
+  assert.equal(choiceFits(c, { created_at: new Date(NOW + 8 * 86400000).toISOString() }), false);
+  assert.equal(choiceFits(c, {}), false);
 });

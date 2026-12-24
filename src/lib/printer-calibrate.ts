@@ -144,6 +144,105 @@ export function printerForJob(job: { ref: string | null; size: string; device_id
 /** Pure, tested. Does this screen's app tell its printers' serials (so jobs for it may name a printer)? */
 export function screenTells(printers: unknown): boolean { return tellsSerials(list(printers)); }
 
+/* ---- Naming a screen's printers and choosing one for a sticker (owner 2026-12-24: "when staff submit one sort pop up
+   come and choose the printer", "show only which is physically connected on that screen only"). Only a screen whose
+   app can send to one named printer asks (Sukhna Print 1.1.0 on Android); every other screen prints as before. ---- */
+
+export const LABELS_FILE = "_print/screen-printer-names.json";   // { <screen id>: { <serial or USB id>: <name> } }
+export const CHOICE_DIR = "_print/choices";                      // <ref>.json = { device_id, serial, at }
+export const CHOICE_MAX_MS = 7 * 86400_000;                      // an older choice is not used any more
+export type Labels = Record<string, Record<string, string>>;
+export type Pick = { device_id: string; serial: string };
+export type Choice = Pick & { at: string };
+export type ScreenPrinter = { key: string; serial: string; model: string; name: string; custom: boolean; connected: boolean;
+  can_name: boolean; why: string };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const KEY = /^[^|<>"'\\\u0000-\u001f]{1,80}$/;
+
+/** Pure, tested. Can this screen's app send a job to one named printer? */
+export function canChoose(s: { kind?: string | null; app_version?: string | null }): boolean {
+  const m = /^(\d+)\.(\d+)/.exec(String(s.app_version || ""));
+  return s.kind === "android" && !!m && (Number(m[1]) > 1 || (Number(m[1]) === 1 && Number(m[2]) >= 1));
+}
+
+/** Pure, tested. The USB model number a screen reports, "1203:0272"; "" = not said. */
+export function usbOf(p: Reported): string {
+  const m = /\bUSB ([0-9a-f]{4}:[0-9a-f]{4})\b/i.exec(String(p.detail || ""));
+  return m ? m[1].toLowerCase() : "";
+}
+
+/** Pure, tested. A printer name a person typed: at most 30 characters, none that could break the page. */
+export function labelName(v: unknown): string {
+  return String(v ?? "").replace(/[\u0000-\u001f<>"'`\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 30).trim();
+}
+
+/** Pure, tested. The saved names, per screen. */
+export function cleanLabels(v: unknown): Labels {
+  const out: Labels = {};
+  if (v && typeof v === "object" && !Array.isArray(v))
+    for (const [id, m] of Object.entries(v as Record<string, unknown>)) {
+      if (!m || typeof m !== "object" || Array.isArray(m)) continue;
+      const one: Record<string, string> = {};
+      for (const [k, n] of Object.entries(m as Record<string, unknown>)) if (KEY.test(k) && labelName(n)) one[k] = labelName(n);
+      if (Object.keys(one).length) out[id] = one;
+    }
+  return out;
+}
+
+/** Pure, tested. Names (or, with "", un-names) one printer of one screen. Other screens are not touched. */
+export function setLabel(labels: Labels, device: string, key: string, name: string): Labels {
+  const out: Labels = { ...labels }, one = { ...(labels[device] || {}) };
+  if (labelName(name)) one[key] = labelName(name); else delete one[key];
+  if (Object.keys(one).length) out[device] = one; else delete out[device];
+  return out;
+}
+
+/** Pure, tested. The name given to a printer of a screen, "" = none. A name given before the app told serials is kept
+ *  by the USB model number, and counts only while one connected printer of that screen has that number. */
+export function labelFor(labels: Labels, device: string, p: Reported, all: unknown): string {
+  const mine = labels[device] || {}, serial = serialOf(p), usb = usbOf(p);
+  if (serial && mine[serial]) return mine[serial];
+  if (usb && mine[usb] && list(all).filter((x) => isSticker(x) && x.connected === true && usbOf(x) === usb).length <= 1) return mine[usb];
+  if (!serial && !usb && mine[p.name]) return mine[p.name];
+  return "";
+}
+
+/** Pure, tested. The sticker printers one screen reports, with their names. */
+export function screenPrinters(screen: { id: string; printers: unknown }, labels: Labels): ScreenPrinter[] {
+  const stickers = list(screen.printers).filter(isSticker);
+  return stickers.map((p) => {
+    const serial = serialOf(p), usb = usbOf(p), model = modelOf(p), key = serial || usb || p.name;
+    const given = labelFor(labels, screen.id, p, screen.printers);
+    const known = PRINTERS.find((x) => x.serial === serial);
+    return { key, serial, model, custom: !!given, connected: p.connected === true,
+      name: given || known?.name || (model ? "TSC " + model : p.name),
+      can_name: !!serial || stickers.filter((x) => (usbOf(x) || x.name) === (usb || p.name)).length === 1,
+      why: serial ? "" : /not allowed yet/i.test(p.detail || "") ? "not allowed yet: tap OK on the box on the screen"
+        : "serial number not read: is the printer switched on?" };
+  });
+}
+
+/** Pure, tested. The printer the page's popup chose: { device_id, serial }, else null. */
+export function cleanPick(v: unknown): Pick | null {
+  const q = (v && typeof v === "object" && !Array.isArray(v) ? v : {}) as Record<string, unknown>;
+  const device_id = String(q.device_id || ""), serial = String(q.serial || "");
+  return UUID.test(device_id) && new RegExp("^" + SERIAL + "$").test(serial) ? { device_id: device_id.toLowerCase(), serial } : null;
+}
+export function cleanChoice(v: unknown): Choice | null {
+  const pick = cleanPick(v), at = String((v as { at?: unknown } | null)?.at || "");
+  return pick && Number.isFinite(Date.parse(at)) ? { ...pick, at } : null;
+}
+export const choicePath = (ref: string) => CHOICE_DIR + "/" + String(ref).replace(/[^A-Za-z0-9-]/g, "_") + ".json";
+/** Pure, tested. A job that is a sticker of a challan or receipt. Slips, calibrations and SI labels are not. */
+export function isStickerRef(ref: string | null | undefined): boolean {
+  return /^(DASH-(FG|SP)-\d+|FGRN-\d+|SSP-\d+)$/.test(String(ref || ""));
+}
+/** Pure, tested. Was this choice made for this print job (made before it, and not long ago)? */
+export function choiceFits(c: Choice, job: { created_at?: string | null }): boolean {
+  const made = Date.parse(String(job.created_at || "")), at = Date.parse(c.at);
+  return Number.isFinite(made) && Number.isFinite(at) && made >= at - 30000 && made - at <= CHOICE_MAX_MS;
+}
+
 /** Pure, tested. Says which of our printers is plugged in at `key`; a printer is in one place only. "" = not known. */
 export function setName(names: Names, key: string, serial: string): Names {
   const out: Names = {};

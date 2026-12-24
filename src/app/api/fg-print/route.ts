@@ -29,6 +29,8 @@
  * bucket fg-robot, _print/settings.json. Robot read-back: fg-robot/<ref>/report.json ("slip").
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
+import { cleanPick } from "@/lib/printer-calibrate";
+import { noteChoice } from "@/lib/printer-choice";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip, type Values } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
@@ -274,7 +276,7 @@ type ScreenReq = { id: number; ref: string; device_id: string; status: string; n
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
   let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown;
-    what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown };
+    what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown; printer?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -318,6 +320,9 @@ export async function POST(req: Request) {
         const layout = typeof body.layout === "string" && RECEIPT_LAYOUTS.includes(body.layout) ? body.layout : "FG Label";
         if (!Number.isInteger(count) || count < 1 || count > 500) return json({ ok: false, error: "bad_count" }, 400);
         Object.assign(reqDoc, { count, layout, small: body.small === true });
+        // owner 2026-12-24: the printer chosen in the popup (none chosen clears an earlier choice for this receipt)
+        const pick = cleanPick(body.printer), no = Number(/(\d+)\s*$/.exec(hit.doc)?.[1]);
+        if (no) await noteChoice(`FGRN-${no}`, pick && pick.device_id === device ? pick : null);
       }
       const ok = await putJson(`${RECEIPT_DIR}/${reqDoc.id}.json`, reqDoc);
       return json({ ok, id: reqDoc.id, device: dev.name, qty: hit.qty });
@@ -408,6 +413,9 @@ export async function POST(req: Request) {
       const stuck = !!job && job.status === "pending" && !/^reprint/i.test(job.note || "")
         && !!q.finished_at && Date.now() - Date.parse(q.finished_at) > 3 * 60 * 1000;
       if (job && job.status === "pending" && !stuck) return json({ ok: true, status: "pending", unchanged: true, at: now });
+      // owner 2026-12-24: the printer chosen in the popup; the reprint then goes to that screen and printer
+      const pick = cleanPick(body.printer);
+      if (pick) await noteChoice(q.ref, pick);
       const r = job
         ? await sb(`${JOBS}?entry_id=eq.${entryId}&status=eq.${job.status}`, {
             method: "PATCH", headers: { Prefer: "return=minimal" },
@@ -420,7 +428,7 @@ export async function POST(req: Request) {
         `print_requests?select=device_id,kind,ref,entry_id,size,file_path,bytes&ref=eq.${encodeURIComponent(q.ref)}&status=neq.cancelled&order=id.desc&limit=1`)) || [];
       if (sr) {
         await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
-          body: JSON.stringify({ ...sr, status: "queued", note: "reprint requested on the FG page" }) });
+          body: JSON.stringify({ ...sr, ...(pick ? { device_id: pick.device_id } : {}), status: "queued", note: "reprint requested on the FG page" }) });
       }
       return json({ ok: r.ok, status: "pending", screen: !!sr, at: now });   // at: the page's reprint lock counts screen prints from here
     }

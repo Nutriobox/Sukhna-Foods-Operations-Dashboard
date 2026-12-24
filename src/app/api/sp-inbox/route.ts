@@ -13,6 +13,8 @@
  *   GET  ?date=YYYY-MM-DD -> { ok, enabled, items: { <entry_id>: { status, pact_doc, note, qty, attempts } } }
  * Nothing here touches PACT.
  */
+import { cleanPick } from "@/lib/printer-calibrate";
+import { noteChoice } from "@/lib/printer-choice";
 import { loadServers, screenIdOf } from "@/lib/screen-servers";
 import {
   ENTRIES, SP_QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, spQueueOn, spRefFor,
@@ -49,17 +51,19 @@ export async function POST(req: Request) {
   } catch {
     return json({ ok: false, error: "bad_json" }, 400);
   }
-  if (body?.action === "retry") return retry(Number(body.entry_id));
+  if (body?.action === "retry") return retry(Number(body.entry_id), (body as { printer?: unknown }).printer);
   if (body?.action === "update") return update(Number(body.entry_id), Number(body.qty));
 
   const date = typeof body?.date === "string" ? body.date : "";
   if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
-  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { device_id?: unknown })[]) : [];
+  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { device_id?: unknown; printer?: unknown })[]) : [];
   const rows = toRows(date, "sp", raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
 
   const saved = await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
+  // owner 2026-12-24: the printer chosen in the popup, noted before the challan is queued so the robot cannot be first
+  await Promise.all(saved.map((r, i) => { const pick = cleanPick(raw[i]?.printer); return pick ? noteChoice(spRefFor(r.id), pick) : null; }));
   // owner 2026-12-23 (stage 1, record only): the robot box of the submitting screen goes on the queue row.
   // A missing or odd device id records nothing; the challan is saved and queued exactly as before.
   const queued = spQueueOn() ? await queueSpEntries(saved, await loadServers(raw.map((e) => screenIdOf(e?.device_id)), sb)) : false;
@@ -85,10 +89,12 @@ async function queueRow(entryId: number) {
   return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null }[])[0] || null;
 }
 
-async function retry(entryId: number) {
+async function retry(entryId: number, printer?: unknown) {
   if (!spQueueOn()) return json({ ok: false, error: "disabled" }, 400);
   if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
   try {
+    const pick = cleanPick(printer);
+    if (pick) await noteChoice(spRefFor(entryId), pick);
     const q = await queueRow(entryId);
     if (!q) {
       const e = await entryById(entryId);
