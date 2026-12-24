@@ -85,8 +85,12 @@ export function calPrinters(screens: Screen[], names: Names, now: number, online
       if (!serial) continue;
       const mine = printers.find((x) => x.serial === serial);
       if (mine && !mine.key) Object.assign(mine, at, { key: printerKey(s, p), can: true, told: true });
+      // owner 2026-12-24 ("only physically present printer show, just like printing option"): a connected printer
+      // that told its own serial is listed and can be calibrated, also when it is not one of the three above
+      else if (!mine && !printers.some((x) => x.serial === serial))
+        printers.push({ name: "TSC " + (modelOf(p) || "printer"), model: modelOf(p), serial, ...at, key: printerKey(s, p), can: true, why: "", told: true });
       else unnamed.push({ ...at, key: printerKey(s, p), model: modelOf(p), fits: [], serial,
-        why: mine ? "Another connected printer also says serial " + serial + "." : "Its serial " + serial + " is not in the list." });
+        why: "Another connected printer also says serial " + serial + "." });
     }
   }
   for (const s of online) {

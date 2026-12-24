@@ -1,5 +1,7 @@
 /* "Calibrate Printer" button beside Settings on the FG and Secondary Packing pages (owner 2026-12-24); not on WIP.
-   Lists our printers (TSC 1, 2, 3 with model and serial), sends the calibration to the chosen one only, then says success or failure.
+   Lists only the sticker printers connected right now to the screen the page is on (owner 2026-12-24: "only physically
+   present printer show, just like printing option"); a browser with no screen chosen sees every connected one.
+   Sends the calibration to the chosen one only, then says success or failure.
    The printer finds the label length and gap by itself, so no size is asked. Server: /api/printer-calibrate.
    Nothing here touches PACT or the robots. */
 (function(){
@@ -20,6 +22,7 @@
   function say(kind, html){ note = '<div class="calmsg ' + kind + '" role="status">' + html + '</div>'; paint(); }
   function box(){ return document.getElementById('calBox'); }
   function find(k){ return ((data && data.printers) || []).filter(function(p){ return p.serial === k; })[0] || null; }
+  function known(k){ return ((data && data.all) || []).filter(function(p){ return p.serial === k; })[0] || { name: 'Printer', model: '' }; }   // also one not connected now
 
   function paint(){
     var el = box(); if (!el) return;
@@ -33,18 +36,19 @@
               + '<td><b>' + esc(p.name) + '</b></td><td>' + esc(p.model) + '</td><td>' + esc(p.serial) + '</td><td>'
               + (p.key ? '<span class="good">Connected</span> <span class="hint">' + where(p) + '</span>' + (p.told ? '' : ' <button type="button" class="lnk"' + dis + ' onclick="event.stopPropagation();calForget(' + i + ')" title="Another printer is plugged in there now: choose again which one it is">Change</button>')
                 : '<span class="hint">Not connected</span>') + (p.why ? '<br><span class="bad">' + esc(p.why) + '</span>' : '') + '</td></tr>';
-          }).join('') + '</tbody></table>' : '')
+          }).join('') + '</tbody></table>'
+          : un.length ? '' : '<p class="calmsg bad">No sticker printer is connected' + (mine ? ' on this screen' : '') + '. Plug one in or switch it on, wait a minute, then press Refresh list.</p>')
         + un.map(function(u, i){
             return '<div class="calnew"><b>' + esc(u.model || 'TSC') + ' printer on ' + where(u) + '</b> ' + (u.why ? '<span class="bad">' + esc(u.why) + '</span>'
               : !u.fits.length ? '<span class="bad">It is none of the printers in the list.</span>'
               : 'Which one is it? <span class="hint">Read the serial number on the printer.</span><div class="calfits">' + u.fits.map(function(n){
-                  var p = find(n); return '<button type="button" class="btn"' + dis + ' onclick="calName(' + i + ',\'' + esc(n) + '\')">' + esc(p.name) + ' &middot; ' + esc(n) + '</button>'; }).join('') + '</div>') + '</div>';
+                  var p = known(n); return '<button type="button" class="btn"' + dis + ' onclick="calName(' + i + ',\'' + esc(n) + '\')">' + esc(p.name) + ' &middot; ' + esc(n) + '</button>'; }).join('') + '</div>') + '</div>';
           }).join('')
         + ((data.screens) || []).map(function(x, i){
             var sel = function(size, label){
               return '<label>' + label + ' <select' + dis + ' onchange="calUse(' + i + ',\'' + size + '\',this.value)"><option value="">Not chosen</option>' + x.serials.map(function(n){
-                var p = find(n); return '<option value="' + esc(n) + '"' + (x[size] === n ? ' selected' : '') + '>' + esc(p.name + ' · ' + p.model + ' · ' + n) + '</option>'; }).join('')
-                + (x[size] && x.serials.indexOf(x[size]) < 0 ? '<option value="' + esc(x[size]) + '" selected>' + esc((find(x[size]) || { name: 'Printer' }).name + ' · ' + x[size]) + ' (not connected)</option>' : '') + '</select></label>';
+                var p = known(n); return '<option value="' + esc(n) + '"' + (x[size] === n ? ' selected' : '') + '>' + esc(p.name + ' · ' + p.model + ' · ' + n) + '</option>'; }).join('')
+                + (x[size] && x.serials.indexOf(x[size]) < 0 ? '<option value="' + esc(x[size]) + '" selected>' + esc(known(x[size]).name + ' · ' + x[size]) + ' (not connected)</option>' : '') + '</select></label>';
             };
             return '<div class="caluse"><b>Stickers on ' + esc(x.name) + (x.device_id === mine ? ' (this screen)' : '') + '</b>' + sel('big', 'Big 100 x 100 print on') + sel('small', 'Small 50 x 50 print on')
               + '<div class="hint">A sticker prints only on the printer chosen here. With more than one printer on the screen, a size with no printer chosen is not printed.</div></div>';
@@ -59,6 +63,12 @@
     return ask(API).then(function(d){
       if (me !== run || !box()) return;
       data = d && d.ok ? d : { printers: [], unnamed: [], screens: [] };
+      // only what is physically connected, and on a screen only that screen's own printers
+      var id = screenId(), here = function(x){ return !id || x.device_id === id; };
+      data.all = data.printers || [];
+      data.printers = data.all.filter(function(p){ return p.key && here(p); });
+      data.unnamed = (data.unnamed || []).filter(here);
+      data.screens = (data.screens || []).filter(here);
       var can = data.printers.filter(function(p){ return p.can; }), own = can.filter(function(p){ return p.device_id === screenId(); });
       if (!can.some(function(p){ return p.serial === pick; })) pick = own.length === 1 ? own[0].serial : '';
       if (!(d && d.ok)) say('bad', 'The printer list could not be read: ' + esc(reason(d))); else paint();

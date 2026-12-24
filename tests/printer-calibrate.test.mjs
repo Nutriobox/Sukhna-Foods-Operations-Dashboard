@@ -60,10 +60,11 @@ test("a screen whose app reads the serials: all three printers placed by themsel
   assert.equal(screenTells(MIS([["TE244", ""]]).printers), true); assert.equal(screenTells([TSC, BR]), false);
 });
 
-test("serial screen: an unread or unknown printer is shown with the reason, never named by a person", () => {
+test("serial screen: an unread printer is shown with the reason; one that told a serial not in our list is listed and can be calibrated", () => {
   const got = cal([MIS([["TE244", S1], ["TE244", ""], ["TE244", "TEAT0000001"]])]);
   assert.equal(got.printers[0].can, true); assert.equal(got.printers[2].key, "");
-  assert.deepEqual(got.unnamed.map((u) => [u.fits.length, /not read|not in the list/.test(u.why)]), [[0, true], [0, true]]);
+  assert.deepEqual(got.unnamed.map((u) => [u.fits.length, /not read/.test(u.why)]), [[0, true]]);
+  assert.deepEqual([got.printers.length, got.printers[3].serial, got.printers[3].name, got.printers[3].can, got.printers[3].told, got.printers[3].device_id], [4, "TEAT0000001", "TSC TE244", true, true, "m"]);
   assert.equal(cal([MIS([["TE244", S1]])], { "m|TSC TE244|USB 1203:0272 serial TEAT26160179": S3 }).printers[0].told, true);   // a saved name cannot overrule the printer
   const two = cal([MIS([["TE244", S1]]), { ...MIS([["TE244", S1]]), id: "x", name: "X" }]);
   assert.equal(two.printers[0].device_id, "m"); assert.match(two.unnamed[0].why, /also says serial/);
@@ -118,18 +119,27 @@ const LIST = (printers, unnamed = []) => ({ ok: true, printers, unnamed });
 test("dialog: name, model and serial listed; select, then only that one is calibrated; success said", async () => {
   let st = "waiting";
   const p = await page((u, b) => (b ? { ok: true, id: 7 } : /id=7/.test(u) ? { ok: true, status: st, note: "" } : LIST([T(1), T(2, OFF), T(3)])));
-  for (const t of ["TSC 1", "TSC 2", "TSC 3", "TE244", "TE210", S1, S2, S3, "Not connected"]) assert.ok(p.html().includes(t), t);
-  p.w.calSend(); p.w.calPick(1); p.w.calSend(); await tick(); assert.deepEqual(p.posts(), []);   // nothing selected / not connected
-  p.w.calPick(2); p.w.calSend(); p.w.calSend(); await tick();
+  for (const t of ["TSC 1", "TSC 3", "TE244", S1, S3]) assert.ok(p.html().includes(t), t);
+  for (const t of ["TSC 2", "TE210", S2, "Not connected"]) assert.ok(!p.html().includes(t), t);   // not plugged in anywhere = not shown
+  p.w.calSend(); p.w.calPick(5); p.w.calSend(); await tick(); assert.deepEqual(p.posts(), []);   // nothing selected
+  p.w.calPick(1); p.w.calSend(); p.w.calSend(); await tick();
   assert.deepEqual(p.posts(), [{ action: "calibrate", serial: S3, key: "k3" }]);                  // pressed twice = sent once
   assert.match(p.html(), /Sending to <b>TSC 3/);
   st = "done"; await p.next(); assert.match(p.html(), /Success:/); assert.equal(p.timers.length, 0);
 });
 
 test("dialog: this screen's own printer is selected first; a refused one cannot be selected", async () => {
-  const p = await page(() => LIST([T(1, { can: false, why: "This screen has 4" }), T(2), T(3)]), "d2"), sel = () => /aria-label="(TSC \d)[^>]* checked/.exec(p.html())[1];
+  const p = await page(() => LIST([T(1, { device_id: "d2", screen: "Scr 2", can: false, why: "This screen has 4" }), T(2), T(3)]), "d2"), sel = () => /aria-label="(TSC \d)[^>]* checked/.exec(p.html())[1];
   assert.equal(sel(), "TSC 2"); assert.match(p.html(), /Scr 2 \(this screen\)/); assert.match(p.html(), /This screen has 4/);
-  p.w.calPick(0); assert.equal(sel(), "TSC 2"); p.w.calPick(2); assert.equal(sel(), "TSC 3");
+  p.w.calPick(0); assert.equal(sel(), "TSC 2");
+  assert.ok(!p.html().includes("TSC 3"));   // connected to another screen: not shown on this one
+});
+
+test("dialog: a screen with no sticker printer says so; a browser with no screen chosen sees every connected one", async () => {
+  const none = await page(() => LIST([T(1), T(2, OFF), T(3)]), "d9");
+  assert.match(none.html(), /No sticker printer is connected on this screen/); assert.doesNotMatch(none.html(), /TSC 1|TSC 3/);
+  const all = await page(() => LIST([T(1), T(2, OFF), T(3)]));
+  assert.match(all.html(), /TSC 1/); assert.match(all.html(), /TSC 3/); assert.doesNotMatch(all.html(), /No sticker printer/);
 });
 
 test("dialog: a printer not named yet is asked about once, then selected; Change asks again", async () => {
