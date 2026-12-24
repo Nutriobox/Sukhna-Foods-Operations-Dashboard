@@ -161,7 +161,7 @@ const KEY = /^[^|<>"'\\\u0000-\u001f]{1,80}$/;
 
 /** Pure, tested. Can this screen's app send a job to one named printer? */
 export function canChoose(s: { kind?: string | null; app_version?: string | null }): boolean {
-  const m = /^(\d+)\.(\d+)/.exec(String(s.app_version || ""));
+  const m = /(\d+)\.(\d+)/.exec(String(s.app_version || ""));   // the apps report "android 1.1.0"
   return s.kind === "android" && !!m && (Number(m[1]) > 1 || (Number(m[1]) === 1 && Number(m[2]) >= 1));
 }
 
