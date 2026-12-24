@@ -161,16 +161,50 @@ class ServerScope(unittest.TestCase):
     D1, D2 = "sukhna-dev-1-ls", "sukhna-dev-2-ls"
 
     def setUp(self):
+        import tempfile
         self.keep = (dict(W.SCOPE), dict(W.STATE), W.RA.load_scope, W.sb, W.RA.STATUS_PATH, W.RA.COMMAND_PATH, W.log)
+        self.second, self.d = W.SECOND_FILE, tempfile.mkdtemp()
+        W.SECOND_FILE = os.path.join(self.d, "SECOND-ROBOT.json")   # never the robot's own folder
         W.log = lambda m: None
-        for k in ("scope_ok", "scope_at", "scope_said", "screens", "screens_at"):
+        for k in ("scope_ok", "scope_at", "scope_said", "screens", "screens_at", "second_lost_said"):
             W.STATE.pop(k, None)
         W.SCOPE.clear(); W.SCOPE.update(W.RA.LEGACY)
 
     def tearDown(self):
+        import shutil
         scope, state, W.RA.load_scope, W.sb, W.RA.STATUS_PATH, W.RA.COMMAND_PATH, W.log = self.keep
+        W.SECOND_FILE = self.second
+        shutil.rmtree(self.d, ignore_errors=True)
         W.SCOPE.clear(); W.SCOPE.update(scope)
         W.STATE.clear(); W.STATE.update(state)
+
+    def test_second_robot_never_falls_back_to_as_before(self):
+        self.assertTrue(W.scope_safe(dict(W.RA.LEGACY), False))        # a home robot: no file = as before
+        self.assertFalse(W.scope_safe(dict(W.RA.LEGACY), True))       # was a second robot: waits
+        self.assertTrue(W.scope_safe({"server": self.D1, "home": False}, True))
+        second = {"server": self.D1, "home": False, "enforce": False, "homes": {"sp": self.D2}}
+        W.RA.load_scope = lambda: dict(second)
+        self.assertFalse(os.path.exists(W.SECOND_FILE))
+        self.assertTrue(W.refresh_scope())
+        self.assertTrue(os.path.exists(W.SECOND_FILE))                # remembered on the box
+        self.assertIsNone(W.qfilter())                                # switch off: takes nothing
+        W.RA.load_scope = lambda: dict(W.RA.LEGACY)                   # the server file is deleted
+        self.assertFalse(W.refresh_scope(force=True))
+        self.assertFalse(W.STATE.get("scope_ok"))                     # no status, no command, no challan
+        self.assertFalse(W.refresh_scope())                           # ... and stays so, also after a restart:
+        W.SCOPE.clear(); W.SCOPE.update(W.RA.LEGACY); W.STATE.pop("scope_ok", None)
+        self.assertFalse(W.refresh_scope(force=True))
+        W.RA.load_scope = lambda: dict(second)                        # the file is back
+        self.assertTrue(W.refresh_scope(force=True))
+        self.assertIn("@sukhna-dev-1-ls/status.json", W.RA.STATUS_PATH)
+
+    def test_home_robot_writes_no_second_marker(self):
+        W.RA.load_scope = lambda: {"server": self.D1, "home": True, "enforce": False, "homes": {"fg": self.D1}}
+        self.assertTrue(W.refresh_scope())
+        self.assertFalse(os.path.exists(W.SECOND_FILE))
+        W.RA.load_scope = lambda: dict(W.RA.LEGACY)                   # file deleted = rollback: as before
+        self.assertTrue(W.refresh_scope(force=True))
+        self.assertEqual(W.qfilter(), "")
 
     def test_no_file_is_as_before(self):
         W.RA.load_scope = lambda: dict(W.RA.LEGACY)

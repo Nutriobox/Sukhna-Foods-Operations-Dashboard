@@ -138,6 +138,16 @@ def fg_busy_rows(rows):
 # ---- Screen-to-server segregation (robot_admin.scope_of): this robot's server and what it may take ----
 SCOPE = dict(RA.LEGACY)
 SCOPE_EVERY = 60
+# Written once this folder's robot has run as a box's SECOND robot of its module (not the module's home box).
+# Such a robot must never fall back to "as before": without the server file it would be a second HOME robot
+# (same status folder, same commands, same challans as the real one). Removed only by a person.
+SECOND_FILE = os.path.join(HERE, "SECOND-ROBOT.json")
+
+
+def scope_safe(new, was_second):
+    """Pure, tested. May this robot work under the scope just read? A robot that has been a second robot may not
+    work under "as before" (server file missing, or this box no longer listed): it waits instead."""
+    return bool((new or {}).get("server")) or not was_second
 
 
 def refresh_scope(force=False):
@@ -154,6 +164,20 @@ def refresh_scope(force=False):
             STATE["scope_said"] = True
         return bool(STATE.get("scope_ok"))
     STATE["scope_at"], STATE["scope_said"] = time.time(), False
+    if not scope_safe(new, os.path.exists(SECOND_FILE)):
+        if not STATE.get("second_lost_said"):
+            log("this folder is a box's second %s robot, but the server file is missing or does not list this box: "
+                "waits, nothing reported or taken" % RA.MODULE)
+            STATE["second_lost_said"] = True
+        STATE["scope_ok"] = False
+        return False
+    STATE["second_lost_said"] = False
+    if new.get("server") and not new.get("home") and not os.path.exists(SECOND_FILE):
+        try:
+            with open(SECOND_FILE, "w", encoding="utf-8") as f:
+                json.dump({"server": new["server"], "module": RA.MODULE, "at": now_iso()}, f)
+        except OSError as e:
+            log("second-robot marker not written: %r" % (e,))
     if new != SCOPE or not STATE.get("scope_ok"):
         SCOPE.clear(); SCOPE.update(new)
         RA.apply_scope(SCOPE)
