@@ -15,6 +15,8 @@ import { inr, inrShort } from "@/lib/format";
 import { supabase } from "@/lib/supabaseClient";
 import { rowToBill, billToRow } from "@/lib/data";
 import { DUPLICATE_NOTE, isEmailBill } from "@/lib/emailBill";
+import { batchParts, batchesByItem } from "@/lib/siBatches";
+import { SI_CHECKS, SI_ALWAYS, setChecksOff, checkOn, stampSeen, stampsOn } from "@/lib/siChecks";
 import { Icon } from "./icons";
 import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
@@ -151,6 +153,18 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     if (supabase && /^\d+$/.test(id)) { try { await supabase.from("sales_orders").delete().eq("id", Number(id)); } catch { /* ignore */ } }
   }
   const [stampVer, setStampVer] = useState<Record<string, StampCheck & { status: "checking" | "done" }>>({});
+  // Validation switches (owner 2026-12-24): double-click the profile photo. One setting for every PC, read again every minute.
+  const [checksOff, setOff] = useState<string[]>([]);
+  const [checksAt, setChecksAt] = useState<Record<string, string>>({});
+  const [checksOpen, setChecksOpen] = useState(false);
+  const applyOff = (keys: string[], at?: Record<string, string>) => { setChecksOff(keys); setOff((p) => (p.join() === keys.join() ? p : keys)); if (at) setChecksAt(at); };
+  useEffect(() => {
+    let live = true;
+    const load = () => fetch("/api/si-checks", { cache: "no-store" }).then((x) => x.json()).then((d) => { if (live && d && d.ok) applyOff(d.off || [], d.changed); }).catch(() => {});
+    load();
+    const t = setInterval(load, 60000);
+    return () => { live = false; clearInterval(t); };
+  }, []);
   const [modalTab, setModalTab] = useState<"scan" | "data">("scan");
   const [toast, setToast] = useState<{ msg: string; show: boolean }>({ msg: "", show: false });
 
@@ -332,7 +346,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   async function attachScan(b: { id: number; vendor: string; invoice: string }, url: string): Promise<string> {
     if (!supabase) return "The database isn't connected, so the photo can't be saved.";
     try {
-      const stamp = await fetchStamp(url);
+      const stamp = stampSeen(await fetchStamp(url));
       if (!stamp.ok) return "The stamps on the new photo couldn't be checked just now, so the old photo is kept. Try again in a minute.";
       if (!stamp.verified) return stamp.digital ? "This file is the supplier’s own PDF too, without stamps. Choose the photo or scan of the stamped paper." : `${missingStamps(stamp)} not found on the new photo either. The old photo is kept.`;
       const { data, error } = await supabase.from("bills").update({ scan_url: url }).eq("id", b.id).select("id");
@@ -365,7 +379,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       validate(b).status === "OK" ? ok++ : err++;
     });
     return { total: bills.length, ok, err, value: total, up: bills.filter(allUploaded).length };
-  }, [bills]);
+  }, [bills, checksOff]);
 
   const q = search.toLowerCase();
   const visible = bills.filter((b) => {
@@ -397,23 +411,25 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     if (!inboxOpen) return;
     visible.forEach((b) => {
       const scan = (b as unknown as { scanUrl?: string }).scanUrl;
-      if (!scan || b.voided) return;
+      if (!scan || b.voided || !stampsOn()) return;
       if (validate(b).status !== "OK") return;
       if (stampVer[scan]) return;
       setStampVer((m) => ({ ...m, [scan]: { status: "checking", ok: false, verified: false, gateNo: false, storeChecked: false } }));
       fetchStamp(scan).then((res) => setStampVer((m) => ({ ...m, [scan]: { ...res, status: "done" } })));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inboxOpen, visibleKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [inboxOpen, visibleKey, checksOff]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Overall status across all 5 checks (3 offline + Gate + Store Checked stamps).
   function fiveStatus(b: Bill): "OK" | "REVIEW" | "CHECKING" | "VOID" {
     if (b.voided) return "VOID";
     if (validate(b).status !== "OK") return "REVIEW";
+    if (!stampsOn()) return "OK";   // both stamp checks are switched off
     const scan = (b as unknown as { scanUrl?: string }).scanUrl;
     if (!scan) return "REVIEW";
-    const sv = stampVer[scan];
-    if (!sv || sv.status === "checking") return "CHECKING";
+    const sv0 = stampVer[scan];
+    if (!sv0 || sv0.status === "checking") return "CHECKING";
+    const sv = stampSeen(sv0);
     // "Auto-check unavailable" (sv.ok === false — the vision call could not run)
     // is a transient hiccup, NOT a missing stamp: only a definitive "stamp absent"
     // (vision ran and did not find it) is a real review. Otherwise the 3 hard
@@ -497,7 +513,8 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
           <div className="mailpill"><Icon n="mail" size={15} /> mis@nutriobox.com</div>
           <div className="sync"><span className="pulse" /> Synced just now</div>
           <button className="iconbtn"><span className="badge">{kpis.err}</span><Icon n="bell" size={17} /></button>
-          <div className="tb-av" title={`${BUYER_NAME}`}>S</div>
+          {view === "stock" && checksOff.length > 0 && <button className="chkoff" onClick={() => setChecksOpen(true)} title={"Switched off: " + SI_CHECKS.filter((c) => checksOff.includes(c.key)).map((c) => c.name).join(", ")}><Icon n="alert" size={13} />{checksOff.length} check{checksOff.length > 1 ? "s" : ""} off</button>}
+          <div className="tb-av" title={`${BUYER_NAME} · double-click for the validation switches`} onDoubleClick={() => setChecksOpen(true)}>S</div>
         </div>
 
         {view === "salesorder"
@@ -621,6 +638,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       </div>
 
       {/* Modal */}
+      {checksOpen && <ChecksPanel off={checksOff} at={checksAt} onApply={applyOff} onClose={() => setChecksOpen(false)} />}
       {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} downloadTxt={downloadTxt} replaceScan={replaceScan} />}
 
       {/* PACT upload form */}
@@ -699,6 +717,54 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
 const missingStamps = (s: { gateNo: boolean; storeChecked: boolean }) =>
   [!s.gateNo && "Gate No.", !s.storeChecked && "Store Checked"].filter(Boolean).join(" and ") + (s.gateNo || s.storeChecked ? " stamp" : " stamps");
 
+// Validation switches (owner 2026-12-24): opened by a double-click on the profile photo. A switched-off check is
+// skipped on every bill, on every PC (src/lib/siChecks.ts).
+function ChecksPanel({ off, at, onApply, onClose }: { off: string[]; at: Record<string, string>; onApply: (off: string[], at?: Record<string, string>) => void; onClose: () => void }) {
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState("");
+  async function flip(key: string, on: boolean) {
+    setBusy(key); setErr("");
+    try {
+      const d = await (await fetch("/api/si-checks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key, on }) })).json();
+      if (d.ok) onApply(d.off || [], d.changed); else setErr(d.error || "The switch could not be saved. Try again.");
+    } catch { setErr("No connection. The switch was not changed."); }
+    setBusy("");
+  }
+  const when = (key: string) => { const t = at[key] ? new Date(at[key]) : null; return t && !isNaN(t.getTime()) ? t.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : ""; };
+  return (
+    <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="pmodal" style={{ maxWidth: 640 }}>
+        <div className="phead">
+          <span className="pbadge"><Icon n="shield" size={18} /></span>
+          <div className="pttl"><h2>Stock Inward validations</h2><div className="sub">A switched-off check is skipped on every bill, on every PC.</div></div>
+          <button className="mclose" onClick={onClose} aria-label="Close"><Icon n="x" size={16} /></button>
+        </div>
+        <div className="vsw-body">
+          {off.length > 0 && <div className="vsw-warn"><Icon n="alert" size={15} />{off.length} check{off.length > 1 ? "s are" : " is"} off. Bills are not checked for {off.length > 1 ? "these" : "this"} until you switch {off.length > 1 ? "them" : "it"} on again.</div>}
+          {err && <div className="vsw-warn" role="alert"><Icon n="alert" size={15} />{err}</div>}
+          {(["Bill checks", "Before posting to PACT"] as const).map((g) => (
+            <div key={g}>
+              <h3 className="vsw-h">{g}</h3>
+              {SI_CHECKS.filter((c) => c.group === g).map((c) => {
+                const on = !off.includes(c.key);
+                return (
+                  <div key={c.key} className={"vsw-row" + (on ? "" : " off")}>
+                    <div className="vsw-t"><b>{c.name}</b><span>{c.what}</span>{!on && when(c.key) && <i>Off since {when(c.key)}</i>}</div>
+                    <button type="button" role="switch" aria-checked={on} aria-label={c.name} className={"vsw" + (on ? " on" : "")} disabled={!!busy} onClick={() => flip(c.key, !on)}><span />{busy === c.key ? "…" : on ? "On" : "Off"}</button>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+          <h3 className="vsw-h">Always on</h3>
+          <p className="vsw-fix">PACT cannot take a bill without these: {SI_ALWAYS.join("; ").toLowerCase()}.</p>
+        </div>
+        <div className="pfoot"><span style={{ flex: 1 }} /><button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button></div>
+      </div>
+    </div>
+  );
+}
+
 function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, downloadTxt, replaceScan }: {
   replaceScan: (b: Bill, file: File) => Promise<string>;
   b: Bill; tab: "scan" | "data"; setTab: (t: "scan" | "data") => void; onClose: () => void;
@@ -710,14 +776,15 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
   const scanUrl = (b as unknown as { scanUrl?: string }).scanUrl;
   const isPdf = /\.pdf([?#]|$)/i.test(scanUrl || "");
   const [scanBroken, setScanBroken] = useState(false);
-  const [dstamp, setDstamp] = useState<(StampCheck & { status: "checking" | "done" }) | null>(null);
+  const [dstamp0, setDstamp] = useState<(StampCheck & { status: "checking" | "done" }) | null>(null);
+  const dstamp = dstamp0 && stampSeen(dstamp0), noStamps = !stampsOn();   // a switched-off stamp check counts as found
   useEffect(() => {
     if (!scanUrl || b.voided) return; // run stamp detection regardless of the 3-check result
     setDstamp({ status: "checking", ok: false, verified: false, gateNo: false, storeChecked: false });
     fetchStamp(scanUrl).then((res) => setDstamp({ ...res, status: "done" }));
   }, [scanUrl, b]);
-  const stampDone = !!dstamp && dstamp.status === "done";
-  const stampAbsent = stampDone && dstamp!.ok && !dstamp!.verified;   // vision ran, a stamp is missing
+  const stampDone = noStamps || (!!dstamp && dstamp.status === "done");
+  const stampAbsent = !noStamps && stampDone && dstamp!.ok && !dstamp!.verified;   // vision ran, a stamp is missing
   const stampMissing = stampAbsent ? missingStamps(dstamp!) : "";
   const photoRef = useRef<HTMLInputElement>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
@@ -728,11 +795,12 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
     setPhotoErr(await replaceScan(b, file));
     setPhotoBusy(false);
   }
-  const stampUnavailable = stampDone && !dstamp!.ok;                  // vision could not run (transient)
+  const stampUnavailable = !noStamps && stampDone && !dstamp!.ok;                  // vision could not run (transient)
   // Cleared to push once the 3 hard checks pass and stamps are done AND not
   // definitively absent — a transient auto-check failure never blocks (the
   // operator verifies the scan manually in that case).
   const fiveOkLocal = v.status === "OK" && stampDone && !stampAbsent;
+  const offN = ["item", "buyer", "totals", "gateNo", "storeChecked"].filter((k) => !checkOn(k)).length;   // of the 5 checks, how many are switched off
 
   const itemUpBtn = (i: number) => {
     const it = b.items[i];
@@ -820,14 +888,15 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
                 {(["gateNo", "storeChecked"] as const).map((keyName) => {
                   const label = keyName === "gateNo" ? "Gate No. stamp" : "Store Checked stamp";
                   let cls = "na", icon = "dash", detail = "Auto-detecting on the scanned bill…";
-                  if (!scanUrl) { cls = "na"; icon = "dash"; detail = "No scan on file to verify."; }
+                  if (!checkOn(keyName)) { cls = "na"; icon = "dash"; detail = "This check is switched off in the validation settings."; }
+                  else if (!scanUrl) { cls = "na"; icon = "dash"; detail = "No scan on file to verify."; }
                   else if (!stampDone) { cls = "na"; icon = "refresh"; detail = "Auto-detecting the stamp on the scanned bill…"; }
                   else if (!dstamp!.ok) { cls = "na"; icon = "dash"; detail = "Auto-check unavailable — verify manually in Upload to PACT."; }
                   else { const okk = keyName === "gateNo" ? dstamp!.gateNo : dstamp!.storeChecked; cls = okk ? "pass" : "fail"; icon = okk ? "check" : "x"; detail = okk ? "Stamp detected on the scanned bill." : dstamp!.digital ? "This file is the supplier’s own computer PDF, not a scan of the stamped paper." : "Stamp not found on the scan — verify manually if it is actually stamped."; }
                   return (
                     <div key={keyName} className={"chk " + cls}>
                       <span className="ico"><Icon n={icon} size={13} /></span>
-                      <div><div className="t">{label}</div><div className="d">{detail}</div></div>
+                      <div><div className="t">{label}{checkOn(keyName) ? "" : " — switched off"}</div><div className="d">{detail}</div></div>
                     </div>
                   );
                 })}
@@ -839,7 +908,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
 
         <div className="mfoot" style={stampAbsent ? { flexWrap: "wrap", justifyContent: "flex-end" } : undefined}>
           <span style={stampAbsent ? { flexBasis: "100%" } : undefined} className={"status-big " + (b.voided ? "void" : v.status !== "OK" ? "err" : !stampDone ? "warn" : stampAbsent ? "err" : stampUnavailable ? "warn" : "ok")}>
-            {b.voided ? <><Icon n="lock" size={17} />{up ? "Uploaded to Pact · frozen" : "Voided · frozen"}</> : v.status !== "OK" ? <><Icon n="alert" size={17} />1 check failed — review needed</> : !stampDone ? <><Icon n="shield" size={17} />Verifying bill stamps…</> : stampAbsent ? <><Icon n="alert" size={17} />{photoBusy ? "Checking the new photo…" : photoErr || (dstamp!.digital ? "This is the supplier’s own PDF, so it has no stamps. Add a photo or scan of the stamped paper bill here" : `${stampMissing} not found on the scan. Stamp the paper bill, then add its photo here`)}</> : stampUnavailable ? <><Icon n="shield" size={17} />3 checks passed · stamps couldn't be auto-checked — verify the scan, then upload</> : <><Icon n="shield" size={17} />All 5 checks passed</>}
+            {b.voided ? <><Icon n="lock" size={17} />{up ? "Uploaded to Pact · frozen" : "Voided · frozen"}</> : v.status !== "OK" ? <><Icon n="alert" size={17} />1 check failed — review needed</> : !stampDone ? <><Icon n="shield" size={17} />Verifying bill stamps…</> : stampAbsent ? <><Icon n="alert" size={17} />{photoBusy ? "Checking the new photo…" : photoErr || (dstamp!.digital ? "This is the supplier’s own PDF, so it has no stamps. Add a photo or scan of the stamped paper bill here" : `${stampMissing} not found on the scan. Stamp the paper bill, then add its photo here`)}</> : stampUnavailable ? <><Icon n="shield" size={17} />3 checks passed · stamps couldn't be auto-checked — verify the scan, then upload</> : <><Icon n="shield" size={17} />{offN ? `${5 - offN} check${5 - offN === 1 ? "" : "s"} passed · ${offN} switched off` : "All 5 checks passed"}</>}
           </span>
           {stampAbsent && !b.voided && v.status === "OK" && <>
             <input ref={photoRef} type="file" accept="image/*,application/pdf,.pdf" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; newPhoto(x); }} />
@@ -1014,7 +1083,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
   const sup = useMemo(() => matchSupplier(b.vendorGst, b.vendor), [b]);
   const [ackNoSupplier, setAckNoSupplier] = useState(false);
-  const duplicate = (b.note || "").startsWith(DUPLICATE_NOTE) ? (b.note as string).split(" · ")[0] : "";
+  const duplicate = checkOn("duplicate") && (b.note || "").startsWith(DUPLICATE_NOTE) ? (b.note as string).split(" · ")[0] : "";
   const [ackDuplicate, setAckDuplicate] = useState(false);
   const [selSupplierName, setSelSupplierName] = useState<string>(sup.supplier ? sup.supplier.name : "");
   const supplierNames = useMemo(() => ALL_SUPPLIERS.map((sp) => sp.name), []);
@@ -1027,6 +1096,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const [pactAsked, setPactAsked] = useState<"" | "done" | "failed">("");
   useEffect(() => {
     if (b.voided || b.items.every((it) => it.uploaded)) return;
+    if (!checkOn("inPact")) { setPactAsked("done"); return; }   // switched off in the validation settings
     let on = true;
     const late = setTimeout(() => { if (on) setPactAsked((a) => a || "failed"); }, 10000);   // never hold a bill back for long
     siReport().then((l) => {
@@ -1100,7 +1170,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const unmatched = b.items.filter((it, i) => !it.skip && !selUnit[i]).length + uncounted;
   const datesReady = Object.values(batches).every((arr) => arr.every((bt) => !!bt.mfg));
   const expBad = (x: Batch) => !!x.exp && !!x.mfg && x.exp <= x.mfg;
-  const expOK = b.items.every((it, i) => it.skip || !(batches[i] || []).some(expBad));
+  const expOK = !checkOn("expiry") || b.items.every((it, i) => it.skip || !(batches[i] || []).some(expBad));
   const allUp = b.items.every((it) => it.uploaded);
   const qtyAllOK = b.items.every((itm, i2) => {
     const bs2 = batches[i2] || [];
@@ -1112,10 +1182,10 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     const sum2 = bs2.reduce((a, x) => a + (typeof x.qty === "number" ? x.qty : 0), 0);
     return dq != null && Math.abs(sum2 - dq) < 0.0001;
   });
-  const supplierOk = chosenSup != null || ackNoSupplier;
-  const oddName = (i: number) => { const it = b.items[i], p = selProduct[i]; return !!p && !it.skip && !it.uploaded && nameOk[i] !== p && isMade(p, prodFor(i, lines[i].billName).code) && !shareWord(lines[i].billName, p); };
+  const supplierOk = chosenSup != null || ackNoSupplier || !checkOn("supplier");
+  const oddName = (i: number) => { const it = b.items[i], p = selProduct[i]; return checkOn("oddName") && !!p && !it.skip && !it.uploaded && nameOk[i] !== p && isMade(p, prodFor(i, lines[i].billName).code) && !shareWord(lines[i].billName, p); };
   const odd = b.items.filter((_, i) => oddName(i)).length;
-  const toReview = odd + b.items.filter((it) => it.review && !it.uploaded && !it.skip).length;
+  const toReview = odd + (checkOn("review") ? b.items.filter((it) => it.review && !it.uploaded && !it.skip).length : 0);
   const canConfirm = !allLeft && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && toReview === 0 && unmatched === 0 && datesReady && expOK && !allUp && qtyAllOK && supplierOk;
 
   // Posting works like WIP (owner 2026-12-16): the bill goes into the PACT queue (/api/si-inbox) and
@@ -1132,8 +1202,10 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const elapsed = (from: number) => { const s = Math.max(0, Math.round((Date.now() - from) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
   useEffect(() => () => { pollRef.current = -1; }, []);
 
+  const lineOf = useRef<number[]>([]);   // bill item of each PACT line of the job last built
   function buildJob(dryRun: boolean): PactStockInwardJob | string {
     const items: PactStockInwardItem[] = [];
+    lineOf.current = [];
     for (let i = 0; i < lines.length; i++) {
       if (b.items[i].skip) continue;
       const l = lines[i];
@@ -1141,7 +1213,6 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
       const code = prod.code || productCode(prod.name);
       if (!code) return `Line ${i + 1}: "${prod.name}" has no PACT product code.`;
       const bs = batches[i] || [];
-      if (bs.length > 1) return `Line ${i + 1}: split batches are not supported by Chrome posting yet. Post one batch per line.`;
       const unit = selUnit[i] || "";
       const l1u = prod.levels.L1 ? prod.levels.L1.u : (prod.units[0] || unit);
       const uf = lineFactor(prod, b.items[i], unit);
@@ -1149,15 +1220,20 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
       const purchaseQty = l.qty != null ? l.qty * (uf ?? 1) : 0;
       const packSize = convFactor(prod, unit, l1u);
       const baseQty = Math.round(purchaseQty * (packSize ?? 1) * 1000) / 1000;
-      if (!(purchaseQty > 0)) return `Line ${i + 1}: quantity must be more than 0.`;
       // Post at the level of the unit chosen (L1 / L2 / L3); fall back to L1 (base) units.
       const lvl = (Object.keys(prod.levels) as ("L1" | "L2" | "L3")[]).find((k) => canonUnit(prod.levels[k]!.u) === canonUnit(unit));
-      const mfg = isoToDMY(bs[0]?.mfg || "");
-      if (!mfg) return `Line ${i + 1}: manufactured date missing.`;
-      const exp = isoToDMY(bs[0]?.exp || "");
-      items.push(lvl
-        ? { code, name: prod.name, unitLevel: lvl, unit: prod.levels[lvl]!.u, qty: Math.round(purchaseQty * 1000) / 1000, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) }
-        : { code, name: prod.name, unitLevel: "L1", unit: l1u, qty: baseQty, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) });
+      // A split line goes to PACT as one line per batch, each with its own dates and quantity (src/lib/siBatches.ts).
+      const parts = batchParts(purchaseQty, bs);
+      if (typeof parts === "string") return `Line ${i + 1}: ${parts}`;
+      for (const part of parts) {
+        const mfg = isoToDMY(part.mfg), exp = isoToDMY(part.exp);
+        if (!mfg) return `Line ${i + 1}: manufactured date missing.`;
+        const base = parts.length > 1 ? Math.round(part.qty * (packSize ?? 1) * 1000) / 1000 : baseQty;
+        items.push(lvl
+          ? { code, name: prod.name, unitLevel: lvl, unit: prod.levels[lvl]!.u, qty: part.qty, baseQty: base, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) }
+          : { code, name: prod.name, unitLevel: "L1", unit: l1u, qty: base, baseQty: base, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) });
+        lineOf.current.push(i);
+      }
     }
     const supplier = chosenSup ? chosenSup.name : b.vendor;
     const billDate = dateFullToDMY(b.dateFull);
@@ -1182,10 +1258,9 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   // After PACT confirms: keep each line's PACT batch on the bill. The labels are printed by PACT itself
   // (the robot reopens the voucher and presses Save & Barcode), not by this page.
   function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string }[] | null | undefined) {
-    const byLine = new Map((batches || []).map((x) => [Number(x.line), x]));
+    const byItem = batchesByItem(lineOf.current, batches);   // PACT numbers only the lines it was given; a split line has several
     try {
-      let line = 0;   // PACT numbers only the lines it was given
-      b.items.forEach((it, i) => { if (it.skip) return; const x = byLine.get(++line); patchItem(b.id, i, { ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}) }); });
+      b.items.forEach((it, i) => { if (it.skip) return; const x = byItem.get(i); patchItem(b.id, i, { ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}) }); });
     } catch { /* ignore */ }
     setTimeout(onConfirm, 3500);
   }
@@ -1443,7 +1518,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
               <Icon n="alert" size={16} /><span>Already in PACT? {inPact.slice(0, 2).map((v) => `${v.docNo} of ${v.date.split("-").reverse().join("/")}: ${v.lines.slice(0, 3).map((x) => `${x.name} ${fmtQty(x.uom && x.qty != null ? x.qty : x.baseQty)} ${x.uom || "base"}`).join(", ")}${v.lines.length > 3 ? ` +${v.lines.length - 3} more` : ""}`).join(" · ")}. Tick only if this is different stock.</span>
             </label>
           )}
-          {!sup.supplier && (
+          {!sup.supplier && checkOn("supplier") && (
             <label className="pstatus warn" style={{ maxWidth: 470, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>
               <input type="checkbox" checked={ackNoSupplier} onChange={(e) => setAckNoSupplier(e.target.checked)} />
               <Icon n="alert" size={16} />Supplier not in your PACT master — add it in PACT, or tick to push anyway.
@@ -3180,7 +3255,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
   const same = existing.filter((x) => sameText(x.invoice, invoice) && (sameText(x.vendorGst, vendorGst) || sameText(x.vendor, vendor))).sort((p, q) => q.id - p.id);
   const inDashboard = same.length > 0;
   const target = same.find((x) => x.open); // the entry a stamped photo can go on
-  const stamp = scanStamp && scanStamp.url === scanUrl ? scanStamp : null;
+  const stamp = scanStamp && scanStamp.url === scanUrl ? stampSeen(scanStamp) : null;
   const noStamp = stamp?.ok && !stamp.verified ? missingStamps(stamp) : "";
   async function attach() {
     if (!target) return;
