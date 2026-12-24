@@ -16,6 +16,8 @@ public class RulesTest {
         ok("detail with serial", Rules.detail("1203:0272", "TEAT26160179", true).equals("USB 1203:0272 serial TEAT26160179"));
         ok("detail without serial", Rules.detail("1203:0274", "", true).startsWith("USB 1203:0274 serial not read")
                 && Rules.detail("1203:0274", "", false).contains("not allowed yet"));
+        ok("slip content is told from label content", Rules.isSlip(new byte[]{0x1b, 0x40, 65}) && Rules.isSlip(new byte[]{'\r', '\n', 0x1d, 1})
+                && !Rules.isSlip("\r\nSIZE 100 mm".getBytes()) && !Rules.isSlip("\r\nGAPDETECT\r\n".getBytes()) && !Rules.isSlip(new byte[0]) && !Rules.isSlip(null));
         System.out.println(bad == 0 ? "app pure checks: all passed" : bad + " FAILED");
         System.exit(bad == 0 ? 0 : 1);
     }

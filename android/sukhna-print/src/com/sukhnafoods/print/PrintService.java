@@ -153,7 +153,7 @@ public class PrintService extends Service {
      *  printer = the serial of the label printer the job is for ("" = not said). */
     String send(String size, byte[] data, String printer) {
         int want = "slip".equals(size) ? TVS : TSC;
-        String route = Rules.route(want == TSC, printer, labelCount());
+        String route = Rules.route(want == TSC && !Rules.isSlip(data), printer, labelCount());
         if (route != null && route.length() > 0) return route;
         if (route != null) return sendTo(printer, data);
         if (!hasMaker(want)) return "no " + (want == TSC ? "TSC label" : "TVS slip") + " printer is plugged into this screen";

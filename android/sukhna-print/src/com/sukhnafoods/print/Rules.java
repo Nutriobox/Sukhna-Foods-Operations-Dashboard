@@ -19,6 +19,17 @@ final class Rules {
         return null;
     }
 
+    /** A slip job (ESC/POS), told by its first byte exactly as the bridge tells it. FG slips are queued with size
+     *  "big", so the size alone does not say what a job is: a slip never goes to a label printer. */
+    static boolean isSlip(byte[] d) {
+        if (d == null) return false;
+        for (byte b : d) {
+            if (b == '\r' || b == '\n' || b == ' ' || b == '\t' || b == 0) continue;
+            return b == 0x1b || b == 0x1d || b == 0x1c || b == 0x10;
+        }
+        return false;
+    }
+
     static String name(String model) {
         return model != null && model.matches("[A-Za-z0-9 _-]{2,30}") ? "TSC " + model.trim() : "TSC printer";
     }
