@@ -374,7 +374,11 @@
     P.loading = false; P.render();
   };
   // every date PACT has a folder for (after the first sync), else the dates of the jobs list
+  P.tookText = function () {
+    try { var t = JSON.parse(localStorage.getItem('sukhna_pmr_sync_took') || 'null'); if (!t || !t.parts) return ''; return ' · last sync ' + new Date(t.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' took ' + t.secs + ' s (' + t.parts.join('; ') + ')'; } catch (e) { return ''; }
+  };
   P.setDays = function (ja, wip, subs) {
+    P.foldersAt = (ja.folders || {}).synced_at || '';
     var by = {}; P.daysFrom(wip, subs).forEach(function (d) { by[d.date] = d; });
     ((ja.folders || {}).data || []).forEach(function (f) { if (!/\btest\b/i.test(f.name)) by[f.date] = by[f.date] || { date: f.date, jobs: [], seen: {} }; });
     (ja.dates || []).forEach(function (x) { var d = by[x.date] = by[x.date] || { date: x.date, jobs: [], seen: {} }; d.synced = x.synced_at; d.rows = x.rows; });
@@ -423,6 +427,7 @@
   // quiet = the hourly auto-sync: no message boxes (nobody may be there to close them); the reason is kept in P.syncErr
   P.sync = async function (dates, quiet) {
     P.syncErr = '';
+    var tSync = Date.now(), took = [];
     var say = function (t) { P.syncErr = t; if (!quiet) alert(t); };
     if (state.running || state.syncing) { say('PACT is busy in this Chrome (posting or reading). Wait until it has finished.'); return false; }
     var w = null, onMsg = null, ok = false, ttl = quiet ? 'Hourly auto-sync: reading PACT production reports' : 'Reading PACT production reports';
@@ -443,25 +448,32 @@
       var closed = (async function () { while (!w.closed) await new Promise(function (r) { setTimeout(r, 1000); }); return { ok: false, error: 'stopped' }; })();
       for (var i = 0; i < dates.length; i++) {
         head = dates.length > 1 ? (i + 1) + ' of ' + dates.length + ': ' : '';
-        var r = await Promise.race([w.sukhnaAllocation({ date: dates[i] }), closed]);
+        // the whole folder tree (12 s more) only for the Sync button or when the list of dates is a day old
+        var whole = i === 0 && (!quiet || !P.foldersAt || Date.now() - Date.parse(P.foldersAt) > 20 * 3600 * 1000), tk = [];
+        var r = await Promise.race([w.sukhnaAllocation({ date: dates[i], full: whole }), closed]);
+        tk.push('Job Batch Allocation ' + Math.round((r && r.ms || 0) / 1000) + ' s');
         if (!r || !r.ok) throw new Error((r && r.error) || 'PACT stopped');
         if (r.folders && r.folders.length && i === 0) await post({ folders: r.folders });
+        took.push({ d: dates[i].split('-').reverse().join('-'), tk: tk, none: !r.data });
         if (!r.data) { if (dates.length === 1 && !quiet) alert('PACT has no job folder for ' + dates[i].split('-').reverse().join('-') + '.'); continue; }
         await post({ date: dates[i], data: r.data });
         // the Club RM Report of the same date: total material with PACT's stock, and the dairy order
         if (typeof w.sukhnaClub === 'function') {
           var c = await Promise.race([w.sukhnaClub({ date: dates[i] }), closed]);
           if (!c || !c.ok) throw new Error('Club RM Report: ' + ((c && c.error) || 'PACT stopped'));
+          tk.push('Club RM ' + Math.round((c.ms || 0) / 1000) + ' s');
           if (c.data) await post({ date: dates[i], club: c.data });
         }
         // every job PACT has for the date, with or without a PMR (not worth stopping the sync for)
         if (typeof w.sukhnaJobsOf === 'function') {
           var jr = await Promise.race([w.sukhnaJobsOf({ date: dates[i] }), closed]);
           if (jr && jr.ok && jr.jobs) await post({ date: dates[i], jobs: jr.jobs }).catch(function () { /* next sync */ });
+          tk.push('Jobs list ' + Math.round(((jr && jr.ms) || 0) / 1000) + ' s');
         }
       }
       ok = true;
     } catch (e) { say('Sync stopped: ' + (e.message || e)); }
+    try { if (took.length) localStorage.setItem('sukhna_pmr_sync_took', JSON.stringify({ at: Date.now(), secs: Math.round((Date.now() - tSync) / 1000), parts: took.map(function (e) { return e.d + ': ' + e.tk.join(', ') + (e.none ? ' (no folder)' : ''); }) })); } catch (e) { /* storage off */ }
     finally {
       if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
       try { if (w.__isPanel) w.__keep(ok); w.close(); } catch (e) { /* closed */ }
@@ -577,7 +589,7 @@
   P.render = function () {
     var el = $('prodList'); if (!el) return;
     P.autoInfo();
-    $('prodInfo').textContent = P.loading ? 'Loading…' : (P.days ? P.days.filter(function (d) { return d.synced; }).length + ' of ' + P.days.length + ' dates synced from PACT\u2019s Job Batch Allocation report' : '');
+    $('prodInfo').textContent = P.loading ? 'Loading…' : (P.days ? P.days.filter(function (d) { return d.synced; }).length + ' of ' + P.days.length + ' dates synced from PACT\u2019s Job Batch Allocation report' + P.tookText() : '');
     if (P.err) { el.innerHTML = '<p class="err">' + (P.err === 'SIGNIN' ? 'The saved production reports need your e-mail code sign-in (lasts 12 hours). <a style="font-weight:700;text-decoration:underline" href="/tools-login?next=' + encodeURIComponent('/pmr/index.html') + '">Sign in</a>' : esc(P.err)) + '</p>'; return; }
     if (!P.days) { el.innerHTML = '<p class="empty">Loading…</p>'; return; }
     var lim = P.limit || 30;
