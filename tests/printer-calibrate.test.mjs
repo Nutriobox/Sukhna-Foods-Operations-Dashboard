@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
-import { CALIBRATE_TSPL, answerFor, calPrinters, cleanNames, modelOf, setName } from "../src/lib/printer-calibrate.ts";
+import { CALIBRATE_TSPL, answerFor, calPrinters, calScreens, cleanNames, cleanUse, modelOf, printerForJob, screenTells, serialOf, setName, setUse } from "../src/lib/printer-calibrate.ts";
 
 const NOW = Date.parse("2026-12-24T10:00:00Z"), at = (s) => new Date(NOW - s * 1000).toISOString();
 const BR = { name: "Sukhna Print Bridge", connected: true, maker: "", detail: "running" };
@@ -45,6 +45,43 @@ test("a screen with several sticker printers, or without its bridge, is refused 
   assert.equal(four.length, 4); assert.ok(four.every((u) => !u.fits.length && /4 sticker printers/.test(u.why)));
   const a = scr("a", [TSC, { ...BR, connected: false }]), p = cal([a], { [cal([a]).unnamed[0].key]: S3 }).printers[2];
   assert.equal(p.can, false); assert.match(p.why, /Bridge is not running/);
+});
+
+const MIS = (rows) => scr("m", [{ name: "TVS RP 3230", connected: true, maker: "TVS", detail: "USB 2aaf:6004" },
+  ...rows.map(([model, serial]) => ({ name: "TSC " + model, connected: true, maker: "TSC", detail: "USB 1203:027" + (model === "TE210" ? 4 : 2) + " " + (serial ? "serial " + serial : "serial not read (is the printer switched on?)") })), BR]);
+
+test("a screen whose app reads the serials: all three printers placed by themselves, several on one screen allowed", () => {
+  const got = cal([MIS([["TE244", S1], ["TE210", S2], ["TE244", S3]]), scr("cold", [TSC, BR])]);
+  assert.deepEqual(got.printers.map((p) => [p.name, p.device_id, p.can, p.told]), [["TSC 1", "m", true, true], ["TSC 2", "m", true, true], ["TSC 3", "m", true, true]]);
+  assert.deepEqual(got.unnamed.map((u) => [u.device_id, u.fits]), [["cold", []]]);   // all three are placed: nothing left to choose there
+  assert.equal(serialOf({ detail: "USB 1203:0272 serial TEAT26160179" }), S1);
+  assert.equal(serialOf({ detail: "USB 1203:0272 serial not read (is the printer switched on?)" }), "");
+  assert.equal(serialOf({ detail: "USB 1203:0272" }), "");
+  assert.equal(screenTells(MIS([["TE244", ""]]).printers), true); assert.equal(screenTells([TSC, BR]), false);
+});
+
+test("serial screen: an unread or unknown printer is shown with the reason, never named by a person", () => {
+  const got = cal([MIS([["TE244", S1], ["TE244", ""], ["TE244", "TEAT0000001"]])]);
+  assert.equal(got.printers[0].can, true); assert.equal(got.printers[2].key, "");
+  assert.deepEqual(got.unnamed.map((u) => [u.fits.length, /not read|not in the list/.test(u.why)]), [[0, true], [0, true]]);
+  assert.equal(cal([MIS([["TE244", S1]])], { "m|TSC TE244|USB 1203:0272 serial TEAT26160179": S3 }).printers[0].told, true);   // a saved name cannot overrule the printer
+  const two = cal([MIS([["TE244", S1]]), { ...MIS([["TE244", S1]]), id: "x", name: "X" }]);
+  assert.equal(two.printers[0].device_id, "m"); assert.match(two.unnamed[0].why, /also says serial/);
+});
+
+test("sticker printer per size: saved per screen, only for serial screens; jobs name their printer", () => {
+  assert.deepEqual(cleanUse({ m: { big: S1, small: "a b", x: S2 }, n: { small: 4 }, o: [] }), { m: { big: S1 } });
+  assert.deepEqual(setUse({ m: { big: S1 } }, "m", "small", S3), { m: { big: S1, small: S3 } });
+  assert.deepEqual(setUse({ m: { big: S1 } }, "m", "big", ""), {});
+  const p = cal([MIS([["TE244", S1], ["TE210", S2]]), scr("cold", [TSC, BR])]).printers;
+  assert.deepEqual(calScreens(p, { m: { small: S2 }, cold: { big: S1 } }), [{ device_id: "m", name: "Screen m", serials: [S1, S2], big: "", small: S2 }]);
+  const use = { m: { big: S1, small: S2 } };
+  assert.equal(printerForJob({ ref: "DASH-FG-700", size: "big", device_id: "m" }, use), S1);
+  assert.equal(printerForJob({ ref: "SI x", size: "small", device_id: "m" }, use), S2);
+  assert.equal(printerForJob({ ref: "DASH-FG-700-SLIP", size: "slip", device_id: "m" }, use), "");
+  assert.equal(printerForJob({ ref: "DASH-FG-700", size: "big", device_id: "cold" }, use), "");
+  assert.equal(printerForJob({ ref: "CALIBRATE-123@" + S3, size: "big", device_id: "m" }, use), S3);   // a calibration goes to its own printer
+  assert.equal(printerForJob({ ref: "CALIBRATE-123", size: "big", device_id: "m" }, {}), "");
 });
 
 test("names: our serials only, one printer in one place", () => {
@@ -115,6 +152,16 @@ test("dialog: every failure is shown, and Calibrate works again after it", async
   const q = await page((u, b) => (b ? { ok: true, id: 7 } : /id=7/.test(u) ? "down" : LIST([T(1)])), "d1");
   q.w.calSend(); await tick(); for (let i = 0; i < 50 && q.timers.length; i++) await q.next();
   assert.match(q.html(), /Not confirmed:/);
+});
+
+test("dialog: per-screen sticker printer choice is shown and saved", async () => {
+  const scrs = [{ device_id: "d1", name: "Scr 1", serials: [S1, S2, S3], big: S1, small: "" }];
+  const p = await page((u, b) => (b ? { ok: true } : { ...LIST([T(1, { told: true }), T(2, { told: true }), T(3, { told: true })]), screens: scrs }), "d1");
+  assert.match(p.html(), /Stickers on Scr 1 \(this screen\)/); assert.match(p.html(), /Big 100 x 100 print on/);
+  assert.match(p.html(), new RegExp('value="' + S1 + '" selected>TSC 1'));
+  assert.doesNotMatch(p.html(), /Change<\/button>/);   // the printer said who it is: nothing to change by hand
+  p.w.calUse(0, "small", S3); await tick();
+  assert.deepEqual(p.posts(), [{ action: "use", device_id: "d1", size: "small", serial: S3 }]);
 });
 
 test("dialog: list not readable, closed while working", async () => {

@@ -2,17 +2,20 @@
  * "Calibrate Printer" of the FG and Secondary Packing pages (owner 2026-12-24): one sticker printer finds its label
  * length and gap again by itself. See src/lib/printer-calibrate.ts.
  *
- *   GET                                       -> { ok, printers: [{ serial, name, model, key, screen, can, why }], unnamed }
+ *   GET                                       -> { ok, printers: [{ serial, name, model, key, screen, can, why, told }], unnamed,
+ *                                                  screens: [{ device_id, name, serials, big, small }] }
  *   GET  ?id=<n>                              -> { ok, status: waiting|done|failed, note }
  *   POST { action:"calibrate", serial, key }  -> { ok, id }    key = where the page saw it
  *   POST { action:"name", key, serial }       -> { ok }        which printer is plugged in there; "" = not known
+ *   POST { action:"use", device_id, size, serial } -> { ok }   which printer of that screen prints big / small stickers; "" = none
  *
  * Only the screen of the chosen printer gets the command, as one job in its own print queue. No PACT, no robot, no WIP.
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { DEVICES, ONLINE_S, REQUESTS } from "@/lib/print-devices";
 import {
-  CALIBRATE_TSPL, NAMES_FILE, REF_PREFIX, WAIT_S, answerFor, calPrinters, cleanNames, setName, type Names, type Screen,
+  CALIBRATE_TSPL, NAMES_FILE, REF_PREFIX, SIZES, USE_FILE, WAIT_S, answerFor, calPrinters, calScreens, cleanNames, cleanUse, setName, setUse,
+  type Names, type Screen, type Use,
 } from "@/lib/printer-calibrate";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
@@ -21,13 +24,17 @@ const BUCKET = "fg-robot";
 const h = (extra: Record<string, string> = {}) => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra });
 type Row = { id: number; status: string; note: string | null; created_at: string };
 
-/** Saved names; null = could not be read (never saved over then). A file that does not exist yet = no names. */
-async function readNames(): Promise<Names | null> {
-  const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${NAMES_FILE}?t=${Date.now()}`, { headers: h(), cache: "no-store" });
-  if (r.ok) return cleanNames(await r.json());
+/** A saved settings file; null = could not be read (never saved over then). A file that does not exist yet = {}. */
+async function readFile(path: string): Promise<unknown | null> {
+  const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}?t=${Date.now()}`, { headers: h(), cache: "no-store" });
+  if (r.ok) return await r.json();
   const t = await r.text();
   return r.status === 404 || /not.?found/i.test(t) ? {} : null;
 }
+const saveFile = (path: string, doc: unknown) => fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, { method: "POST",
+  headers: h({ "content-type": "application/json", "x-upsert": "true", "cache-control": "no-cache" }), body: JSON.stringify(doc) });
+async function readNames(): Promise<Names | null> { const v = await readFile(NAMES_FILE); return v === null ? null : cleanNames(v); }
+async function readUse(): Promise<Use | null> { const v = await readFile(USE_FILE); return v === null ? null : cleanUse(v); }
 async function printersNow(names: Names): Promise<ReturnType<typeof calPrinters> | null> {
   const r = await sb(`${DEVICES}?select=id,name,kind,last_seen,printers&active=eq.true&order=name.asc`);
   return r.ok ? calPrinters((await r.json()) as Screen[], names, Date.now(), ONLINE_S) : null;
@@ -41,8 +48,9 @@ export async function GET(req: Request) {
   try {
     const q = new URL(req.url).searchParams.get("id");
     if (q === null) {
-      const now = await printersNow((await readNames()) || {});
-      return now ? json({ ok: true, ...now }) : json({ ok: false, error: "unavailable" });
+      const [names, use] = await Promise.all([readNames(), readUse()]);
+      const now = await printersNow(names || {});
+      return now ? json({ ok: true, ...now, screens: calScreens(now.printers, use || {}) }) : json({ ok: false, error: "unavailable" });
     }
     const id = Number(q);
     if (!Number.isInteger(id) || id < 1) return json({ ok: false, error: "bad_input" }, 400);
@@ -72,11 +80,23 @@ export async function POST(req: Request) {
     if (b.action === "name") {
       const g = await requireAdmin(req);
       if (g.ok === false) return json({ ok: false, error: g.error }, g.status);
+      if (now.printers.some((p) => p.key === key && p.told)) return json({ ok: false, error: "not_connected_now" }, 409);   // the printer itself said who it is
       const there = serial ? now.unnamed.some((u) => u.key === key && u.fits.includes(serial)) : now.printers.some((p) => p.key && p.key === key);
       if (!there) return json({ ok: false, error: "not_connected_now" }, 409);
       if (!names) return json({ ok: false, error: "unavailable" });
-      const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${NAMES_FILE}`, { method: "POST",
-        headers: h({ "content-type": "application/json", "x-upsert": "true", "cache-control": "no-cache" }), body: JSON.stringify(setName(names, key, serial)) });
+      const r = await saveFile(NAMES_FILE, setName(names, key, serial));
+      return json(r.ok ? { ok: true } : { ok: false, error: "not_stored" });
+    }
+
+    if (b.action === "use") {
+      const g = await requireAdmin(req);
+      if (g.ok === false) return json({ ok: false, error: g.error }, g.status);
+      const device = String(b.device_id || ""), size = SIZES.find((z) => z === b.size);
+      const scr = calScreens(now.printers, {}).find((x) => x.device_id === device);
+      if (!scr || !size || (serial && !scr.serials.includes(serial))) return json({ ok: false, error: "not_connected_now" }, 409);
+      const use = await readUse();
+      if (!use) return json({ ok: false, error: "unavailable" });
+      const r = await saveFile(USE_FILE, setUse(use, device, size, serial));
       return json(r.ok ? { ok: true } : { ok: false, error: "not_stored" });
     }
 
@@ -96,9 +116,10 @@ export async function POST(req: Request) {
       const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${file}`, { method: "POST", headers: h({ "content-type": "application/octet-stream" }), body: bytes });
       if (!up.ok) return json({ ok: false, error: "not_stored" });
       // kind "fg" = the kind every screen app prints; the ref keeps it apart from challans. size only tells the
-      // Windows app which of its printer settings to use; it is not sent to the printer.
+      // Windows app which of its printer settings to use; it is not sent to the printer. On a screen that tells its
+      // printers' serials the ref also names the printer ("@serial"), and that screen's app sends to it alone.
       const ins = await sb(REQUESTS, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({
-        device_id: p.device_id, kind: "fg", ref: REF_PREFIX + stamp, size: "big", file_path: file, bytes: bytes.length }) });
+        device_id: p.device_id, kind: "fg", ref: REF_PREFIX + stamp + (p.told ? "@" + p.serial : ""), size: "big", file_path: file, bytes: bytes.length }) });
       if (!ins.ok) return json({ ok: false, error: "no_queue" });
       return json({ ok: true, id: ((await ins.json()) as Row[])[0].id });
     }

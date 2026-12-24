@@ -23,6 +23,7 @@ import {
   CODE_MINUTES, CODES, DEVICES, ONLINE_S, REQUESTS, cleanPrinters, codeUsable, deviceIdOf, deviceNameOf, hashToken,
   jobsToSend, newCode, newToken,
 } from "@/lib/print-devices";
+import { USE_FILE, cleanUse, printerForJob, screenTells, type Use } from "@/lib/printer-calibrate";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
@@ -86,12 +87,23 @@ export async function GET(req: Request) {
       const mine = (await rows<Job>(`${REQUESTS}?select=*&device_id=eq.${dev.id}&status=in.(queued,sending)&order=id.asc&limit=20`)) || [];
       const out = [];
       const now = new Date().toISOString();
-      for (const j of jobsToSend(mine, Date.now())) {
+      const send = jobsToSend(mine, Date.now());
+      // Owner 2026-12-24 (several identical label printers on one screen): only for a screen whose app tells each
+      // printer's own serial, a job also says which printer it is for. Every other screen: exactly as before.
+      let use: Use | null = {};
+      if (send.length && screenTells(dev.printers)) {
+        const u = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${USE_FILE}?t=${Date.now()}`, {
+          headers: { apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}` }, cache: "no-store" });
+        use = u.ok ? cleanUse(await u.json()) : u.status === 404 || /not.?found/i.test(await u.text()) ? {} : null;
+        if (!use) return json({ ok: true, jobs: [] });   // not readable this time: the app asks again in 5 s
+      }
+      for (const j of send) {
         const url = await signedUrl(j.file_path);
         if (!url) continue;
         await sb(`${REQUESTS}?id=eq.${j.id}&device_id=eq.${dev.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" },
           body: JSON.stringify({ status: "sending", attempts: j.attempts + 1, updated_at: now }) });
-        out.push({ id: j.id, kind: j.kind, ref: j.ref, size: j.size, copies: j.copies, bytes: j.bytes, url });
+        const printer = screenTells(dev.printers) ? printerForJob(j, use) : "";
+        out.push({ id: j.id, kind: j.kind, ref: j.ref, size: j.size, copies: j.copies, bytes: j.bytes, url, ...(printer ? { printer } : {}) });
       }
       return json({ ok: true, jobs: out });
     }

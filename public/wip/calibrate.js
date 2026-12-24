@@ -31,7 +31,7 @@
         : (ps.length ? '<table><thead><tr><th></th><th>Printer</th><th>Model</th><th>Serial no.</th><th>Status</th></tr></thead><tbody>' + ps.map(function(p, i){
             return '<tr class="' + (p.serial === pick ? 'on' : '') + (p.can ? '' : ' no') + '"' + (p.can && !busy ? ' onclick="calPick(' + i + ')"' : '') + '><td><input type="radio" name="calPick" aria-label="' + esc(p.name + ' ' + p.serial) + '"' + (p.serial === pick ? ' checked' : '') + (p.can ? dis : ' disabled') + '></td>'
               + '<td><b>' + esc(p.name) + '</b></td><td>' + esc(p.model) + '</td><td>' + esc(p.serial) + '</td><td>'
-              + (p.key ? '<span class="good">Connected</span> <span class="hint">' + where(p) + '</span> <button type="button" class="lnk"' + dis + ' onclick="event.stopPropagation();calForget(' + i + ')" title="Another printer is plugged in there now: choose again which one it is">Change</button>'
+              + (p.key ? '<span class="good">Connected</span> <span class="hint">' + where(p) + '</span>' + (p.told ? '' : ' <button type="button" class="lnk"' + dis + ' onclick="event.stopPropagation();calForget(' + i + ')" title="Another printer is plugged in there now: choose again which one it is">Change</button>')
                 : '<span class="hint">Not connected</span>') + (p.why ? '<br><span class="bad">' + esc(p.why) + '</span>' : '') + '</td></tr>';
           }).join('') + '</tbody></table>' : '')
         + un.map(function(u, i){
@@ -39,6 +39,15 @@
               : !u.fits.length ? '<span class="bad">It is none of the printers in the list.</span>'
               : 'Which one is it? <span class="hint">Read the serial number on the printer.</span><div class="calfits">' + u.fits.map(function(n){
                   var p = find(n); return '<button type="button" class="btn"' + dis + ' onclick="calName(' + i + ',\'' + esc(n) + '\')">' + esc(p.name) + ' &middot; ' + esc(n) + '</button>'; }).join('') + '</div>') + '</div>';
+          }).join('')
+        + ((data.screens) || []).map(function(x, i){
+            var sel = function(size, label){
+              return '<label>' + label + ' <select' + dis + ' onchange="calUse(' + i + ',\'' + size + '\',this.value)"><option value="">Not chosen</option>' + x.serials.map(function(n){
+                var p = find(n); return '<option value="' + esc(n) + '"' + (x[size] === n ? ' selected' : '') + '>' + esc(p.name + ' · ' + p.model + ' · ' + n) + '</option>'; }).join('')
+                + (x[size] && x.serials.indexOf(x[size]) < 0 ? '<option value="' + esc(x[size]) + '" selected>' + esc((find(x[size]) || { name: 'Printer' }).name + ' · ' + x[size]) + ' (not connected)</option>' : '') + '</select></label>';
+            };
+            return '<div class="caluse"><b>Stickers on ' + esc(x.name) + (x.device_id === mine ? ' (this screen)' : '') + '</b>' + sel('big', 'Big 100 x 100 print on') + sel('small', 'Small 50 x 50 print on')
+              + '<div class="hint">A sticker prints only on the printer chosen here. With more than one printer on the screen, a size with no printer chosen is not printed.</div></div>';
           }).join(''))
       + note
       + '<div class="acts"><button type="button" class="btn"' + dis + ' onclick="calLoad()">Refresh list</button><button type="button" class="btn" onclick="calClose()">Close</button>'
@@ -49,7 +58,7 @@
     var me = ++run; data = null; if (!keep) note = ''; paint();
     return ask(API).then(function(d){
       if (me !== run || !box()) return;
-      data = d && d.ok ? d : { printers: [], unnamed: [] };
+      data = d && d.ok ? d : { printers: [], unnamed: [], screens: [] };
       var can = data.printers.filter(function(p){ return p.can; }), own = can.filter(function(p){ return p.device_id === screenId(); });
       if (!can.some(function(p){ return p.serial === pick; })) pick = own.length === 1 ? own[0].serial : '';
       if (!(d && d.ok)) say('bad', 'The printer list could not be read: ' + esc(reason(d))); else paint();
@@ -74,6 +83,16 @@
       load(true);
     });
   }
+  window.calUse = function(i, size, serial){
+    var x = data && data.screens && data.screens[i]; if (!x || busy) return;
+    var me = run; busy = true; paint();
+    ask(API, { action: 'use', device_id: x.device_id, size: size, serial: serial }).then(function(d){
+      if (me !== run) return;
+      busy = false;
+      note = d && d.ok ? '' : '<div class="calmsg bad" role="status">Not saved: ' + esc(reason(d)) + '</div>';
+      load(true);
+    });
+  };
   window.calName = function(i, serial){ var u = data && data.unnamed[i]; if (u) name(u.key, serial); };
   window.calForget = function(i){ var p = data && data.printers[i]; if (p && p.key) name(p.key, ''); };
   window.calSend = function(){
