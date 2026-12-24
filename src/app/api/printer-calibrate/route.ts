@@ -15,8 +15,9 @@ import { requireAdmin } from "@/lib/dashboard-auth";
 import { DEVICES, ONLINE_S, REQUESTS } from "@/lib/print-devices";
 import {
   CALIBRATE_TSPL, NAMES_FILE, REF_PREFIX, SIZES, USE_FILE, WAIT_S, answerFor, calPrinters, calScreens, cleanNames, cleanUse, setName, setUse,
-  type Names, type Screen, type Use,
+  labelFor, type Names, type Screen, type Use,
 } from "@/lib/printer-calibrate";
+import { readLabels } from "@/lib/printer-choice";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
@@ -48,9 +49,16 @@ export async function GET(req: Request) {
   try {
     const q = new URL(req.url).searchParams.get("id");
     if (q === null) {
-      const [names, use] = await Promise.all([readNames(), readUse()]);
+      const [names, use, labels] = await Promise.all([readNames(), readUse(), readLabels()]);
       const now = await printersNow(names || {});
-      return now ? json({ ok: true, ...now, screens: calScreens(now.printers, use || {}) }) : json({ ok: false, error: "unavailable" });
+      if (!now) return json({ ok: false, error: "unavailable" });
+      // owner 2026-12-24: a printer the owner renamed on its screen is shown by that name here too
+      for (const p of now.printers) {
+        if (!p.key) continue;
+        const given = labelFor(labels || {}, p.device_id, { name: p.name, connected: true, detail: p.key.split("|")[2] || (p.told ? "serial " + p.serial : "") }, []);
+        if (given) p.name = given;
+      }
+      return json({ ok: true, ...now, screens: calScreens(now.printers, use || {}) });
     }
     const id = Number(q);
     if (!Number.isInteger(id) || id < 1) return json({ ok: false, error: "bad_input" }, 400);
