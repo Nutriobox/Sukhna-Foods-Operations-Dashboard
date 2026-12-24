@@ -17,7 +17,7 @@ on:
   repository_dispatch:
     types: [sync-costing]
   schedule:
-    - cron: "20 * * * *"     # EVERY HOUR at :20 -> Product Master + BOM (per 2026-10-16 request)
+    - cron: "20 * * * *"     # EVERY HOUR at :20 -> Product Master + BOM (per 2026-10-16 request) + Stock Inward (bill no and labels, 2026-12-24)
     - cron: "15 */6 * * *"   # every 6h at :15 -> Stock Inward + Process Flow
 
 concurrency:
@@ -49,8 +49,8 @@ jobs:
           REPORT="${{ github.event.inputs.report }}"
           [ -z "$REPORT" ] && REPORT="${{ github.event.client_payload.report }}"
           if [ -z "$REPORT" ]; then
-            # Hourly PM + BOM (2026-10-16: changed from once-a-day); 6-hour SI + PF
-            if [ "${{ github.event.schedule }}" = "20 * * * *" ]; then REPORT="pm,bom"
+            # Hourly PM + BOM + SI (2026-10-16: changed from once-a-day); 6-hour SI + PF
+            if [ "${{ github.event.schedule }}" = "20 * * * *" ]; then REPORT="pm,bom,si"
             else REPORT="si,pf"
             fi
           fi
