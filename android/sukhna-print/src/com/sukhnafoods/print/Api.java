@@ -18,7 +18,7 @@ import java.net.URLEncoder;
 final class Api {
     static final String BASE = "https://opsdashboard.sukhnafoods.com";
     static final String API = BASE + "/api/print-devices";
-    static final String VERSION = "android 1.0.1";
+    static final String VERSION = "android 1.1.0";
     private static final String PREFS = "sukhna_print";
 
     private Api() {}
