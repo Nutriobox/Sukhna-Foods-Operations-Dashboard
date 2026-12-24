@@ -183,9 +183,10 @@ const DEV = "24cbff2b-5270-4c5c-91b2-4738b2671895";
 const TSC_S = (usb, serial) => ({ ...TSC, detail: "USB " + usb + " serial " + serial });
 
 test("only a screen whose app can send to one named printer is asked", () => {
+  assert.equal(canChoose({ kind: "android", app_version: "android 1.1.0" }), true);   // what the app really sends
   assert.equal(canChoose({ kind: "android", app_version: "1.1.0" }), true);
   assert.equal(canChoose({ kind: "android", app_version: "2.0" }), true);
-  for (const s of [{ kind: "android", app_version: "1.0.1" }, { kind: "windows", app_version: "1.1.0" }, { kind: "android", app_version: null }]) assert.equal(canChoose(s), false);
+  for (const s of [{ kind: "android", app_version: "android 1.0.1" }, { kind: "android", app_version: "1.0.1" }, { kind: "windows", app_version: "1.1.0" }, { kind: "android", app_version: null }]) assert.equal(canChoose(s), false);
 });
 
 test("a screen's sticker printers: usual name, then the owner's; slip printers and the bridge are not listed", () => {
