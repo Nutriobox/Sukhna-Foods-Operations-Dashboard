@@ -425,7 +425,7 @@ async function syncFromPact(auto) {
   if (state.running) { if (!auto) alert('PACT is posting a submission in this Chrome. Sync the BOM list when it has finished.'); return; }
   let w = null; try { w = window.SukhnaPactPanel.begin('Reading the BOM list from PACT'); } catch (e) { /* below */ }
   if (!w) { $('planErr').textContent = 'PACT could not be opened in this Chrome. Reload the page and press Sync from PACT.'; return; }
-  state.syncing = true; $('syncBtn').disabled = true; $('planErr').textContent = ''; $('syncTxt').textContent = 'Reading the BOM list from PACT… (about half a minute)';
+  state.syncing = true; awake.on(); $('syncBtn').disabled = true; $('planErr').textContent = ''; $('syncTxt').textContent = 'Reading the BOM list from PACT… (about half a minute)';
   const step = (t) => { try { w.__panelStep(t); } catch (e) { /* closed */ } };
   let ok = false, onMsg = null;
   try {
@@ -455,7 +455,7 @@ async function syncFromPact(auto) {
     if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
     try { w.__keep(ok); } catch (e) { /* closed */ }
     try { w.close(); } catch (e) { /* closed */ }
-    state.syncing = false; $('syncBtn').disabled = false; $('syncTxt').textContent = syncText();
+    state.syncing = false; awake.off(); $('syncBtn').disabled = false; $('syncTxt').textContent = syncText();
   }
 }
 async function loadBoms() {
@@ -670,16 +670,16 @@ async function postInChrome(id, w0, resume) {
   const wantN = it0 ? splitLanes((it0.payload || {}).jobs || [], pend0, laneCount(pend0.length), {}).length : 1;
   const pf = wantN > 1 ? popupCheck() : null;
   const w = w0 || openPactForPmr(); if (!w) return;
-  state.running = id; renderSubmitted();
+  state.running = id; renderSubmitted(); awake.on();
   let lanesOk = true;
   if (pf) {
     lanesOk = await pf;
-    if (!lanesOk && !confirm(POPUP_ASK)) { try { if (w.__isPanel) w.__keep(false); } catch (e) { /* closed */ } try { w.close(); } catch (e) { /* closed */ } state.running = null; renderSubmitted(); return; }
+    if (!lanesOk && !confirm(POPUP_ASK)) { try { if (w.__isPanel) w.__keep(false); } catch (e) { /* closed */ } try { w.close(); } catch (e) { /* closed */ } awake.off(); state.running = null; renderSubmitted(); return; }
   }
   const step = (t) => { try { if (w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } state.runStep = t; const el = document.getElementById('run' + id); if (el) el.textContent = t; };
   let onMsg = null, ok = false, t0 = Date.now();
   // PACT only runs at full speed while this tab is in front: say so in the tab title
-  const title0 = document.title, onVis = () => { document.title = document.hidden ? '⏸ Open this tab - PACT is waiting' : title0; };
+  const title0 = document.title, onVis = () => { document.title = document.hidden && !awake.ok() ? '⏸ Open this tab - PACT is waiting' : title0; };
   document.addEventListener('visibilitychange', onVis);
   try {
     const row = (await progress(id, { op: 'claim', by: state.operator || 'web', resume: !!resume })).row;
@@ -759,7 +759,16 @@ async function postInChrome(id, w0, resume) {
     const secs = Math.round((Date.now() - t0) / 1000);
     let chk = { text: '', bad: [] };
     try { step('Checking the posted PMRs in PACT…'); chk = await verifyRun(id, w, guard, row.production_date || p.group.productionDate, jobs, pmrs); } catch (e) { chk = { text: ' · not checked in PACT', bad: [] }; }
-    await progress(id, { op: 'done', note: 'Posted in Chrome by ' + (state.operator || 'web') + ' in ' + Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s' + (lanesUsed ? ' · ' + lanesUsed + ' PACT windows' : '') + chk.text });
+    // owner 24-12-2026: "job allocation report is auto sync from pact once all job is posted so it is also updated"
+    let prodTx = '';
+    try {
+      if (window.PmrProduction && typeof window.PmrProduction.afterPost === 'function') {
+        step('Updating the Production tab from PACT…');
+        const er = await window.PmrProduction.afterPost(w, guard, String(row.production_date || p.group.productionDate).slice(0, 10), chk.rep);
+        prodTx = er ? ' · Production tab not updated: ' + String(er).slice(0, 90) : ' · Production tab updated';
+      }
+    } catch (e) { prodTx = ' · Production tab not updated'; }
+    await progress(id, { op: 'done', note: 'Posted in Chrome by ' + (state.operator || 'web') + ' in ' + Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s' + (lanesUsed ? ' · ' + lanesUsed + ' PACT windows' : '') + chk.text + prodTx });
     ok = true;
     runLog({ id, secs, windows: lanesUsed || 1, jobs: jobs.length, pmrs: pmrs.length, lines: pmrs.reduce((t, b) => t + (b.lines || []).length, 0), fell: lanesFell, lanes: laneStats && laneStats.per, check: chk.text, bad: chk.bad.slice(0, 20) });
     if (chk.bad.length) alert('Posting is finished, but look at these PMRs in PACT:\n\n' + chk.bad.slice(0, 12).join('\n') + (chk.bad.length > 12 ? '\n… and ' + (chk.bad.length - 12) + ' more' : ''));
@@ -769,7 +778,7 @@ async function postInChrome(id, w0, resume) {
     try { await progress(id, { op: 'error', note: 'Stopped: ' + msg + ' — press Post in Chrome to continue from here.' }); } catch (e2) { /* claim failed */ }
     alert('PMR posting stopped: ' + msg);
   } finally {
-    document.removeEventListener('visibilitychange', onVis); document.title = title0;
+    document.removeEventListener('visibilitychange', onVis); document.title = title0; awake.off();
     if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
     try { if (w.__isPanel) w.__keep(ok); } catch (e) { /* closed */ }
     try { w.close(); } catch (e) { /* closed */ }
@@ -795,7 +804,7 @@ async function verifyRun(id, w, guard, iso, jobs, pmrs) {
   if (typeof w.sukhnaAllocation !== 'function') return { text: ' · not checked in PACT', bad: [] };
   const st = await fetch('/api/pmr-status?id=' + id, { cache: 'no-store' }).then((r) => r.json()), got = ((((st.items || [])[0] || {}).result || {}).pmrs || []);
   const r = await guard(w.sukhnaAllocation({ date: String(iso).slice(0, 10) }));
-  if (!r || !r.ok || !r.data) return { text: ' · not checked in PACT', bad: [] };
+  if (!r || !r.ok || !r.data) return { text: ' · not checked in PACT', bad: [], rep: r };
   const key = (t) => (/(\d+)\s*$/.exec(String(t || '')) || [])[1] || String(t || '');   // the running number of the PMR
   const by = {}; r.data.slice(1).forEach((x) => { const k = key(x[0]); (by[k] = by[k] || []).push(x); });
   const norm = (t) => String(t || '').replace(/^\s*(?:created by ai\s*-\s*)+/i, '').replace(/\s+/g, ' ').trim().toUpperCase(), bad = []; let n = 0;
@@ -810,7 +819,7 @@ async function verifyRun(id, w, guard, iso, jobs, pmrs) {
     else if (bn !== Number(b.batchNo)) bad.push(tag + ': PACT shows ' + rows[0][3]);
     else if (rows.length !== (b.lines || []).length) bad.push(tag + ': ' + rows.length + ' lines in PACT, ' + (b.lines || []).length + ' in the plan');
   }
-  return { text: n ? (bad.length ? ' · CHECK ' + bad.length + ' of ' + n + ' PMRs in PACT' : ' · all ' + n + ' PMRs checked in PACT') : '', bad };
+  return { text: n ? (bad.length ? ' · CHECK ' + bad.length + ' of ' + n + ' PMRs in PACT' : ' · all ' + n + ' PMRs checked in PACT') : '', bad, rep: r };
 }
 // A window = the small page /pmr/lane.html#lane=K&id=ID&run=RUN (no dashboard password: it holds nothing and only works
 // when this page sends it work); they talk over a BroadcastChannel.
@@ -818,6 +827,14 @@ const LANE = (() => { const m = /[#&]lane=(\d+)&id=(\d+)&run=([\w-]+)/.exec(loca
 const LANES_KEY = 'pmr:lanes', PACT_W = 1560, PACT_H = 820;
 const POPUP_HELP = 'Chrome did not open the extra PACT windows. Press the "Pop-up blocked" icon at the right end of the address bar, choose "Always allow pop-ups from opsdashboard.sukhnafoods.com", then post again.';
 const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+// Chrome slows a tab that is not in front to one timer a second, and PACT inside it with it (measured on the owner's PC,
+// 24-12-2026: 20 timers a second in front, 1 behind; with this tone 20 behind too). A tab that plays sound is not slowed,
+// so while PACT works here a tone nobody can hear (30 Hz, almost no volume) plays; Chrome shows its speaker mark on the tab.
+const awake = { ac: null, n: 0,
+  on() { try { this.n++; const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return; if (!this.ac) { const ac = new AC(), o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 30; g.gain.value = 0.002; o.connect(g); g.connect(ac.destination); o.start(); this.ac = ac; } if (this.ac.state !== 'running') this.ac.resume().catch(() => {}); } catch (e) { /* no sound: as before */ } },
+  off() { try { this.n = Math.max(0, this.n - 1); if (!this.n && this.ac && this.ac.state === 'running') this.ac.suspend().catch(() => {}); } catch (e) { /* nothing */ } },
+  ok() { return !!(this.ac && this.ac.state === 'running'); } };
+window.sukhnaAwake = awake;
 const POPUP_ASK = 'Chrome is blocking the extra PACT windows, so this plan would be posted in ONE window (slow).\n\nTo allow them, once: press the "Pop-up blocked" icon at the right end of the address bar and choose "Always allow pop-ups and redirects from opsdashboard.sukhnafoods.com". Or: Chrome Settings > Privacy and security > Site settings > Pop-ups and redirects > Allowed > Add this site.\n\nOK = post in one window now\nCancel = stop here; allow pop-ups, then press Post in Chrome again';
 // Two tiny windows that answer and close: both answer only when Chrome lets this site open windows by itself.
 function popupCheck() {
@@ -833,11 +850,11 @@ function popupCheck() {
 function pendingOf(it) { const rs = (it && it.result) || {}, dn = new Set((rs.pmrs || []).filter((x) => x.pmrNo && !String(x.pmrNo).startsWith('unconfirmed')).map((x) => x.jobBomCode + '#' + x.batchNo)); return (((it && it.payload) || {}).pmrs || []).filter((x) => !dn.has(x.jobBomCode + '#' + x.batchNo)); }
 function runLog(e) { try { const a = JSON.parse(lsGet('sukhna_pmr_runlog') || '[]'); a.push(Object.assign({ at: new Date().toISOString() }, e)); lsSet('sukhna_pmr_runlog', JSON.stringify(a.slice(-12))); } catch (e2) { /* full */ } }
 // Windows: a number the operator chose, or Auto (owner 24-12-2026: "why multiple chrome tabs still not open" - the
-// setting had stayed at 1). Auto = processor threads less one, 2 to 6, and only for a plan with 6 PMRs or more.
-// 24-12-2026, 4 windows on the owner's PC (4 threads): each window worked at about half its speed alone, so Auto leaves
-// one thread free. Not chosen = 1 window, until posting from several windows has been test-checked on real PACT.
-function autoLanes() { const c = navigator.hardwareConcurrency || 2; return Math.max(2, Math.min(6, c - 1)); }
-function laneSet() { const s = lsGet(LANES_KEY); if (s === 'auto') return 0; const v = parseInt(s, 10); return v >= 1 && v <= 10 ? v : 1; }   // 0 = Auto
+// setting had stayed at 1). Auto = one window for each processor thread, 2 to 6, and only for a plan with 6 PMRs or more.
+// 24-12-2026: 4 windows tried on the owner's PC (4 threads): all opened and worked; owner: "4 screen is ok for me".
+// So: Auto unless a number was chosen, and Auto = one window for each processor thread (2 to 6).
+function autoLanes() { const c = navigator.hardwareConcurrency || 2; return Math.max(2, Math.min(6, c)); }
+function laneSet() { const v = parseInt(lsGet(LANES_KEY), 10); return v >= 1 && v <= 10 ? v : 0; }   // 0 = Auto
 function laneCount(pending) { return laneSet() || (pending == null || pending >= 6 ? autoLanes() : 1); }
 function setLanes(v) { lsSet(LANES_KEY, String(v)); paintLanes(); renderSubmitted(); }
 function paintLanes() {

@@ -30,7 +30,12 @@ async function laneBoot() {
   const send = (m) => { try { ch.postMessage(Object.assign({ k: LANE.k, run: LANE.run }, m)); } catch (e) { /* closed */ } };
   const ask = (m) => new Promise((res, rej) => { const key = m.t + ':' + m.i; acks[key] = res; send(m); setTimeout(() => { if (acks[key]) { delete acks[key]; rej(new Error('the main PMR page did not answer')); } }, 90000); });
   ch.onmessage = (e) => { const m = e.data || {}; if (m.run !== LANE.run) return; if (m.t === 'stop') stop = true; if (m.k !== LANE.k) return; if (m.t === 'work') work = m; if (m.t === 'ack') { const key = m.what + ':' + m.i, f = acks[key]; if (f) { delete acks[key]; f(m); } } };
-  const paint = () => { const s = Math.round((Date.now() - t0) / 1000); bar.textContent = '🔒 ' + name + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' · ' + last; };
+  // Chrome slows a covered or minimised window to one timer a second (measured 24-12-2026). A tone nobody can hear keeps
+  // it at full speed. Where Chrome does not let the tone start by itself, one click on this bar starts it.
+  let ac = null; const awakeOk = () => !!(ac && ac.state === 'running');
+  const awakeOn = () => { try { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return; if (!ac) { ac = new AC(); const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 30; g.gain.value = 0.002; o.connect(g); g.connect(ac.destination); o.start(); } if (ac.state !== 'running') ac.resume().catch(() => {}); } catch (e) { /* no sound: as before */ } };
+  awakeOn(); bar.style.cursor = 'pointer'; bar.addEventListener('click', () => { awakeOn(); setTimeout(() => { send({ t: document.hidden && !awakeOk() ? 'hidden' : 'shown' }); paint(); }, 400); });
+  const paint = () => { const s = Math.round((Date.now() - t0) / 1000); bar.textContent = '🔒 ' + name + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' · ' + last + (awakeOk() ? '' : '  ·  CLICK THIS BAR ONCE so this window keeps working when it is covered'); };
   const say = (t) => { last = t; paint(); };
   const tick = setInterval(() => { paint(); send({ t: 'beat' }); }, 1000);
   const fit = () => { try { const box = (document.querySelector('[data-pact-panel]') || {}).firstChild; if (!box) return; const sc = Math.min(innerWidth / PACT_W, (innerHeight - 34) / PACT_H); box.style.inset = 'auto'; box.style.left = '0'; box.style.top = '0'; box.style.width = PACT_W + 'px'; box.style.height = PACT_H + 'px'; box.style.borderRadius = '0'; box.style.transformOrigin = '0 0'; box.style.transform = 'scale(' + sc + ')'; } catch (e) { /* stand-in panel */ } };
@@ -38,7 +43,7 @@ async function laneBoot() {
   window.addEventListener('pagehide', () => { if (!ended) { send({ t: 'error', i: -1, msg: 'the window was closed' }); send({ t: 'end' }); } });
   window.addEventListener('resize', fit);
   // Chrome almost stops a window that is covered or minimised: tell the PMR page, and say it in the title
-  const vis = () => { send({ t: document.hidden ? 'hidden' : 'shown' }); document.title = (document.hidden ? '⏸ COVERED - ' : '') + name; };
+  const vis = () => { const slow = document.hidden && !awakeOk(); send({ t: slow ? 'hidden' : 'shown' }); document.title = (slow ? '⏸ COVERED - ' : '') + name; };
   document.addEventListener('visibilitychange', vis);
   try {
     for (let i = 0; !work && !stop && i < 2400; i++) { if (i % 4 === 0) send({ t: 'ready' }); await nap(250); }

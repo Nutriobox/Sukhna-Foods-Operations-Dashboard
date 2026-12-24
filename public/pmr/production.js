@@ -229,7 +229,7 @@
 
     // one sheet per product
     M.products.forEach(function (p) {
-      var ws = wb.addWorksheet(p.tab, { pageSetup: land, views: [{ state: 'frozen', xSplit: 3, ySplit: 6 }] });
+      var ws = wb.addWorksheet(p.tab, { pageSetup: land, views: [{ state: 'frozen', xSplit: 3, ySplit: 6 }] }); p.ws = ws;
       var nb = p.batches.length, unit = p.pack ? 'carton' : 'batch', c0 = 9, tI = c0 + nb * 2, tU = tI + 1;
       widths(ws, [6, 10, 38, 9, 16, 7, 12, 12].concat(Array(nb * 2 + 2).fill(11.5)));
       set(ws, 'A1', p.name + '  —  ' + p.total + ' ' + unit, { plain: 1, font: { bold: true, size: 13 } });
@@ -277,6 +277,68 @@
       set(ws, 'A' + r, 'Blue = per-batch qty from BOM master / batch factor (editable). Issue = Raw Qty (with wastage), Used = Usage Qty. Stage-2 WIP transfer line excluded (not a store issue).' + (M.src === 'pact' ? ' Orange = the PMR quantity in PACT is not BOM × batch.' : ''), { plain: 1, font: { italic: true, size: 9, color: GREY } });
     });
 
+    // PRINT ALL: every product batch-wise on ONE tab, a new page for each product (owner 24-12-2026: "all page print
+    // command in 1 tab and one side print setting need to configured for all page" - Excel keeps the one-sided /
+    // both-sides choice tab by tab, so with a tab per product it had to be set again for every product). At most KB
+    // batches side by side, a product's other batches below, so every page prints at the same readable size. The cells
+    // point at the product tabs: a batch factor changed there shows here too.
+    var KB = 5, sp = wb.addWorksheet('Print All', { pageSetup: Object.assign({}, land, { horizontalCentered: true }) }), pr = 1, pc = 8 + KB * 2 + 2;
+    widths(sp, [5, 9, 34, 8, 15, 6, 11, 11].concat(Array(KB * 2 + 2).fill(10.5)));
+    sp.headerFooter = { oddFooter: '&L&8RM Job Allocation - production of ' + ddmm + '&R&8Page &P of &N' };
+    M.products.forEach(function (p, pi) {
+      var q = "'" + p.tab.replace(/'/g, "''") + "'!", unit = p.pack ? 'carton' : 'batch', nb = p.batches.length, c0 = 9;
+      var rf = function (addr, v) { return v == null || v === '' ? v : { formula: q + addr, result: typeof v === 'number' ? r3(v) : v }; };
+      set(sp, 'A' + pr, rf('A1', p.ws.getCell('A1').value), { plain: 1, font: { bold: true, size: 13 } }); pr++;
+      set(sp, 'A' + pr, rf('A2', p.ws.getCell('A2').value), { plain: 1, font: { italic: true, size: 9, color: GREY } }); pr += 2;
+      var used = 3;   // rows on the page so far: a block of batches that would not fit starts on a new page (about 50 rows a page)
+      for (var b0 = 0; b0 < nb; b0 += KB) {
+        var need = 4 + p.lines.length + p.out.length;
+        if (used > 3 && used + need > 50) { sp.getRow(pr - 1).addPageBreak(); used = 0; }
+        used += need;
+        var bs = p.batches.slice(b0, b0 + KB), last = b0 + KB >= nb, hr = pr, tA = colL(9 + bs.length * 2), tZ = colL(10 + bs.length * 2);
+        ['S.No', 'RM Code', 'Raw Material', 'Stage', 'Warehouse', 'Units', 'Per Batch Issue (BOM)', 'Per Batch Used (BOM)'].forEach(function (h, i) {
+          var L = colL(i + 1); set(sp, L + hr, h, { head: 1 }); set(sp, L + (hr + 1), null, { head: 1 }); sp.mergeCells(L + hr + ':' + L + (hr + 1));
+        });
+        bs.forEach(function (b, k) {
+          var a = colL(9 + k * 2), z = colL(10 + k * 2), kk = b0 + k;
+          set(sp, a + hr, 'Batch ' + (kk + 1) + (b.q !== 1 ? ' (' + b.q + (p.pack ? ' ctn' : '') + ')' : ''), { head: 1 }); set(sp, z + hr, null, { head: 1 }); sp.mergeCells(a + hr + ':' + z + hr);
+          set(sp, a + (hr + 1), 'Issue Qty', { head: 1 }); set(sp, z + (hr + 1), 'Used Qty', { head: 1 });
+        });
+        if (last) {
+          set(sp, tA + hr, 'TOTAL (' + p.total + ' ' + unit + ')', { head: 1 }); set(sp, tZ + hr, null, { head: 1 }); sp.mergeCells(tA + hr + ':' + tZ + hr);
+          set(sp, tA + (hr + 1), 'Issue Qty', { head: 1 }); set(sp, tZ + (hr + 1), 'Used Qty', { head: 1 });
+        }
+        sp.getRow(hr).height = 26; pr += 2;
+        p.lines.forEach(function (l, i) {
+          var sr = p.r0 + i;
+          set(sp, 'A' + pr, i + 1, { al: 'center' }); set(sp, 'B' + pr, rf('B' + sr, l.code), { al: 'center' }); set(sp, 'C' + pr, rf('C' + sr, l.name), { al: 'left' });
+          set(sp, 'D' + pr, 'Stage ' + l.stage, { al: 'center' }); set(sp, 'E' + pr, rf('E' + sr, l.wh), { al: 'center' }); set(sp, 'F' + pr, rf('F' + sr, l.uom), { al: 'center' });
+          set(sp, 'G' + pr, rf('G' + sr, l.issue), { nf: NF }); set(sp, 'H' + pr, rf('H' + sr, l.used), { nf: NF });
+          bs.forEach(function (b, k) {
+            var kk = b0 + k, a = colL(9 + k * 2), z = colL(10 + k * 2);
+            set(sp, a + pr, rf(colL(c0 + kk * 2) + sr, l.iss[kk]), l.offI[kk] ? { nf: NF, fill: 'FFFCE4D6' } : { nf: NF });
+            set(sp, z + pr, rf(colL(c0 + kk * 2 + 1) + sr, l.usd[kk]), l.offU[kk] ? { nf: NF, fill: 'FFFCE4D6' } : { nf: NF });
+          });
+          if (last) { set(sp, tA + pr, rf(p.LI + sr, l.tI), { nf: NF, font: { bold: true } }); set(sp, tZ + pr, rf(p.LU + sr, l.tU), { nf: NF, font: { bold: true } }); }
+          pr++;
+        });
+        p.out.forEach(function (o) {
+          var wd = 8 + bs.length * 2 + (last ? 2 : 0);
+          for (var c = 1; c <= wd; c++) set(sp, colL(c) + pr, null, { fill: 'FFFFF2CC' });
+          set(sp, 'A' + pr, 'OUT', { fill: 'FFFFF2CC', al: 'center', font: { bold: true, size: 8 } });
+          set(sp, 'B' + pr, rf('B' + o.row, o.code), { fill: 'FFFFF2CC', al: 'center' }); set(sp, 'C' + pr, rf('C' + o.row, p.ws.getCell('C' + o.row).value), { fill: 'FFFFF2CC' });
+          set(sp, 'D' + pr, o.kind, { fill: 'FFFFF2CC', al: 'center' }); set(sp, 'F' + pr, rf('F' + o.row, o.uom), { fill: 'FFFFF2CC', al: 'center' });
+          set(sp, 'G' + pr, rf('G' + o.row, o.qty), { fill: 'FFFFF2CC', nf: NF });
+          bs.forEach(function (b, k) { var kk = b0 + k; set(sp, colL(9 + k * 2) + pr, rf(colL(c0 + kk * 2) + o.row, o.qty * b.q), { fill: 'FFFFF2CC', nf: NF }); });
+          if (last) set(sp, tA + pr, rf(p.LI + o.row, o.qty * p.total), { fill: 'FFFFF2CC', nf: NF, font: { bold: true } });
+          pr++;
+        });
+        pr++;
+      }
+      if (pi < M.products.length - 1) sp.getRow(pr - 1).addPageBreak();
+    });
+    sp.pageSetup.printArea = 'A1:' + colL(pc) + Math.max(1, pr - 1);
+
     // Production Schedule
     widths(s1, [6, 44, 12, 12, 9, 14, 14, 10, 13, 13, 30]);
     set(s1, 'A1', 'Production Schedule & RM Job Allocation — ' + ddmm, { plain: 1, font: { bold: true, size: 13 } });
@@ -296,6 +358,7 @@
     });
     y++;
     set(s1, 'A' + y, (M.src === 'pact' ? 'Batches are the PMRs made in PACT. ' : 'Batch counts come from the PACT job names. ') + 'Change a batch factor on an RM tab to re-scale that batch. Totals link to the RM tabs (green).', { plain: 1, font: { italic: true, size: 9, color: GREY } }); y++;
+    set(s1, 'A' + y, { text: 'To print every product batch-wise with one print command: open the last tab, "Print All", and print it (one tab, so one print setting for all pages; a new page for each product).', hyperlink: "#'Print All'!A1" }, { plain: 1, font: { size: 9, bold: true, color: BLUE } }); y++;
     M.products.filter(function (p) { return p.unsure; }).forEach(function (p) { set(s1, 'A' + y, 'Check batches: the job name of "' + p.name + '" does not say how many.', { plain: 1, font: { size: 9, color: { argb: 'FFC00000' } } }); y++; });
     (M.waiting || []).forEach(function (m) { set(s1, 'A' + y, 'Not in PACT\u2019s report (no PMR yet, or the job is in another date folder): ' + (m.code ? m.code + ' ' : '') + m.name, { plain: 1, font: { size: 9, color: { argb: 'FFC00000' } } }); y++; });
     M.missing.forEach(function (m) { set(s1, 'A' + y, 'No BOM found, not in this file: ' + (m.code ? m.code + ' ' : '') + m.name, { plain: 1, font: { size: 9, color: { argb: 'FFC00000' } } }); y++; });
@@ -435,9 +498,9 @@
     if (!w && !quiet) { try { w = window.SukhnaPactLabels.openWindow(ttl); } catch (e) { /* below */ } }
     if (!w) { say('Chrome blocked the PACT window. Allow pop-ups for this site and try again.'); return false; }
     var head = '', step = function (t) { try { if (w.__isPanel) w.__panelStep(head + t); } catch (e) { /* closed */ } };
-    var title0 = document.title, onVis = function () { document.title = document.hidden ? '\u23f8 Open this tab - PACT is waiting' : title0; };
+    var title0 = document.title, onVis = function () { document.title = document.hidden && !(window.sukhnaAwake && window.sukhnaAwake.ok()) ? '\u23f8 Open this tab - PACT is waiting' : title0; };
     document.addEventListener('visibilitychange', onVis);
-    state.running = 'ja';
+    state.running = 'ja'; if (window.sukhnaAwake) window.sukhnaAwake.on();   // full speed also when this tab is not in front
     try {
       await window.SukhnaPactLabels.login(w, step);
       var code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text(), sc = w.document.createElement('script');
@@ -477,7 +540,7 @@
     finally {
       if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
       try { if (w.__isPanel) w.__keep(ok); w.close(); } catch (e) { /* closed */ }
-      document.removeEventListener('visibilitychange', onVis); document.title = title0; state.running = null;
+      document.removeEventListener('visibilitychange', onVis); document.title = title0; state.running = null; if (window.sukhnaAwake) window.sukhnaAwake.off();
     }
     P.loading = false; await P.load();
     if (P.open) await P.show(P.open);
@@ -489,6 +552,21 @@
     if (!r.ok || !j.ok) throw new Error('could not save the report: ' + (j.error || 'HTTP ' + r.status));
   };
   P.syncOne = function (d) { P.open = d; return P.sync([d]); };
+  // After a posting run (owner 24-12-2026: "job allocation report is auto sync from pact once all job is posted so it
+  // is also updated"): the report the run has just read is saved, the Club RM Report and the jobs of the date are read
+  // in the same PACT window, and the tab is drawn again. Returns '' or the reason it could not.
+  P.afterPost = async function (w, guard, date, alloc) {
+    try {
+      var r = alloc && alloc.ok ? alloc : await guard(w.sukhnaAllocation({ date: date }));
+      if (!r || !r.ok) return (r && r.error) || 'PACT stopped';
+      if (!r.data) return 'PACT has no job folder for this date';
+      await post({ date: date, data: r.data });
+      if (typeof w.sukhnaClub === 'function') { var c = await guard(w.sukhnaClub({ date: date })); if (c && c.ok && c.data) await post({ date: date, club: c.data }); }
+      if (typeof w.sukhnaJobsOf === 'function') { var jr = await guard(w.sukhnaJobsOf({ date: date })); if (jr && jr.ok && jr.jobs) await post({ date: date, jobs: jr.jobs }).catch(function () { /* next sync */ }); }
+      try { P.cache = {}; P.loading = false; await P.load(); if (P.open) await P.show(P.open); } catch (e) { /* drawn at the next visit */ }
+      return '';
+    } catch (e) { return String((e && e.message) || e); }
+  };
 
   // ---------- auto-sync every hour (owner 2026-12-22: "add report autosync every hour") ----------
   // The reports are read in the operator's own Chrome, so this runs while this page is open and in front: every minute
