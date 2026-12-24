@@ -12,6 +12,7 @@ import { rowToBill } from "@/lib/data";
 import { keyOf, sameBillNo } from "@/lib/historyMatch";
 import { signedIn } from "@/lib/invoice-auth";
 import { isoDate, libraryStatus, nearInvoice } from "@/lib/purchaseInvoice";
+import { withSiDetails } from "@/lib/siSnapshot";
 import { matchSupplier } from "@/lib/suppliers";
 import { BUYER_GST, validate } from "@/lib/validate";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
@@ -39,7 +40,8 @@ async function vouchers(): Promise<Voucher[]> {
   const byDoc = new Map<string, Voucher>();
   for (const v of await all<Voucher>("stock_inward_vouchers?select=*&order=doc_no")) byDoc.set(v.doc_no, v);
   const r = await sb("costing_snapshots?select=data&report=eq.si&row_count=gt.0&order=synced_at.desc&limit=1");
-  const data = r.ok ? ((await r.json()) as { data: unknown[][] }[])[0]?.data : null;
+  const latest = r.ok ? ((await r.json()) as { data: unknown[][] }[])[0]?.data : null;
+  const data = Array.isArray(latest) ? await withSiDetails(latest, sb) : null;
   if (Array.isArray(data) && data.length) {
     const head = data[0].map((h) => String(h).trim().toLowerCase());
     const [d, t, a, b] = ["doc no", "doc date", "account name", "bill no"].map((n) => head.indexOf(n));

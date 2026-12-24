@@ -11,13 +11,18 @@
  * through this dashboard (table `bills`, matched on the PACT Doc No). Lines carry name, UOM (purchase units),
  * qty (approved), batch and PACT's No Of Labels.
  */
-import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
+import { SERVICE_KEY, SUPABASE_URL, json } from "@/lib/wip-entries";
+import { withSiDetails } from "@/lib/siSnapshot";
 import catalog from "@/lib/pact-catalog.json";
 
 export const dynamic = "force-dynamic";
 
 const NAME_BY_CODE = new Map<string, string>();
 for (const p of catalog as { code?: string; name?: string }[]) if (p.code && p.name) NAME_BY_CODE.set(p.code, p.name);
+
+// Read-only page: on a PC without the service key, the public key can read the same report.
+const KEY = SERVICE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+const sb = (path: string) => fetch(`${SUPABASE_URL}/rest/v1/${path}`, { headers: { apikey: KEY, authorization: `Bearer ${KEY}` }, cache: "no-store" });
 
 type Snap = { data: unknown[][]; synced_at: string };
 type Line = { code: string; name: string; uom: string; qty: number; baseQty: number; rate: number; value: number; batch: string; labels: number | null };
@@ -27,7 +32,7 @@ const TTL_MS = 60 * 1000;
 const istDay = (ms: number) => new Date(ms + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 
 export async function GET(req: Request) {
-  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected", vouchers: [] });
+  if (!SUPABASE_URL || !KEY) return json({ ok: false, error: "not_connected", vouchers: [] });
   const days = Math.min(120, Math.max(1, parseInt(new URL(req.url).searchParams.get("days") || "15", 10) || 15));
   const to = istDay(Date.now()), from = istDay(Date.now() - (days - 1) * 24 * 3600 * 1000);
   try {
@@ -36,7 +41,7 @@ export async function GET(req: Request) {
       if (!r.ok) return json({ ok: false, error: "unavailable", vouchers: [] });
       const s0 = ((await r.json()) as Snap[])[0];
       if (!s0 || !Array.isArray(s0.data) || !s0.data.length) return json({ ok: false, error: "no_snapshot", vouchers: [] });
-      cache = { at: Date.now(), snap: s0 };
+      cache = { at: Date.now(), snap: { ...s0, data: await withSiDetails(s0.data, sb) } };
     }
     const snap = cache.snap;
     const head = (snap.data[0] as unknown[]).map((h) => String(h).trim().toLowerCase());
