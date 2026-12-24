@@ -12,6 +12,9 @@ Doors
         (com.allsure.usbprintbridge) owns that port while it is installed and enabled. Turn it on only
         after that app is switched off (tick box in the app, or the adb line below).
 
+  9104  4.0: control door for a screen with several label printers. "SUKHNA LIST" gives each label printer's own
+        serial number; "SUKHNA TO <serial>" + a label job prints on that printer only (never on another one).
+
 Build     : powershell -ExecutionPolicy Bypass -File build.ps1     -> build\SukhnaSlipBridge.apk
 Install   : adb install -r build\SukhnaSlipBridge.apk, then open the app once
 Remove    : adb uninstall com.sukhnafoods.slipbridge

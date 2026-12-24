@@ -29,13 +29,16 @@ import java.util.Set;
  *        box over Tailscale, whose driver output is passed on byte for byte and never guessed. A job on these doors is
  *        refused at once (connection reset) when the printer is not on USB / not allowed, so Windows shows an error
  *        and retries instead of losing it.
+ *  9104 (4.0, 2026-12-24): control door for a screen with several label printers. "SUKHNA LIST" tells each label
+ *        printer's own serial number; "SUKHNA TO <serial>" + a label job sends it to that printer only (see Ctl).
+ *        Asked by the Sukhna Print app on this screen. The other doors work exactly as before.
  *  Every door accepts only this screen, the local network and the Tailscale addresses in the allow list (Gate). */
 public class SlipService extends Service {
-    static final int SIDE_PORT = 9101, MAIN_PORT = 9100, LABEL_PORT = 9102, SLIP_PORT = 9103;
+    static final int SIDE_PORT = 9101, MAIN_PORT = 9100, LABEL_PORT = 9102, SLIP_PORT = 9103, CTL_PORT = 9104;
     static final String PREFS = "bridge", KEY_MAIN = "main9100", KEY_ALLOW = "tsallow";
     static final String DEFAULT_ALLOW = "100.91.209.73";   // PACT FG robot box (sukhna-dev-1-ls) on Tailscale
     private static final int MAX_CHUNK = 4 << 20;
-    private static volatile String sideState = "starting", mainState = "off", labelState = "starting", slipState = "starting";
+    private static volatile String sideState = "starting", mainState = "off", labelState = "starting", slipState = "starting", ctlState = "starting";
     private volatile boolean running;
 
     static void start(Context c) {
@@ -68,7 +71,8 @@ public class SlipService extends Service {
     static String doors() {
         return "Door " + SIDE_PORT + ": " + sideState + "\nDoor " + MAIN_PORT + " (main): " + mainState
                 + "\nDoor " + LABEL_PORT + " (label printer only): " + labelState
-                + "\nDoor " + SLIP_PORT + " (slip printer only): " + slipState + "\n";
+                + "\nDoor " + SLIP_PORT + " (slip printer only): " + slipState
+                + "\nDoor " + CTL_PORT + " (label printer by serial number): " + ctlState + "\n";
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -81,6 +85,10 @@ public class SlipService extends Service {
         new Thread(new Door(MAIN_PORT, false, -1), "bridge-door-" + MAIN_PORT).start();
         new Thread(new Door(LABEL_PORT, true, Usb.LABEL), "bridge-door-" + LABEL_PORT).start();
         new Thread(new Door(SLIP_PORT, true, Usb.SLIP), "bridge-door-" + SLIP_PORT).start();
+        new Thread(new Door(CTL_PORT, true, -1), "bridge-door-" + CTL_PORT).start();
+        new Thread(new Runnable() { public void run() {   // serials are read soon after a printer is plugged in
+            while (running) { try { Usb.labelsWithSerial(SlipService.this, false); } catch (Exception ignored) { } pause(15000); }
+        } }, "bridge-serials").start();
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) { return START_STICKY; }
@@ -107,6 +115,7 @@ public class SlipService extends Service {
         if (port == SIDE_PORT) sideState = s;
         else if (port == MAIN_PORT) mainState = s;
         else if (port == LABEL_PORT) labelState = s;
+        else if (port == CTL_PORT) ctlState = s;
         else slipState = s;
     }
 
@@ -158,7 +167,9 @@ public class SlipService extends Service {
                                 continue;
                             }
                         }
-                        new Thread(new Runnable() { public void run() { handle(client, fixed, port, from); } }, "bridge-job").start();
+                        new Thread(new Runnable() { public void run() {
+                            if (port == CTL_PORT) control(client, from); else handle(client, fixed, port, from);
+                        } }, "bridge-job").start();
                     }
                 } catch (BindException e) {
                     state(port, "WAITING: the port is used by another app (USB Print Bridge still on?)");
@@ -221,5 +232,51 @@ public class SlipService extends Service {
         } finally {
             try { if (wl != null && wl.isHeld()) wl.release(); } catch (Exception ignored) { }
         }
+    }
+
+    /** Control door (4.0): one command per connection, one JSON line back. A job is printed only when it arrived
+     *  whole (the sender closed its side); a broken or half job prints nothing. */
+    private void control(Socket client, String from) {
+        String reply;
+        PowerManager.WakeLock wl = null;
+        try {
+            wl = ((PowerManager) getSystemService(POWER_SERVICE)).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bridge:ctl");
+            wl.acquire(10 * 60 * 1000L);
+        } catch (Exception ignored) { }
+        try {
+            client.setSoTimeout(8000);
+            InputStream in = client.getInputStream();
+            StringBuilder line = new StringBuilder();
+            int ch;
+            while ((ch = in.read()) >= 0 && ch != '\n' && line.length() < 120) if (ch != '\r') line.append((char) ch);
+            String cmd = line.toString().trim(), serial = Ctl.target(cmd);
+            if (Ctl.LIST.equals(cmd)) reply = Usb.listJson(this);
+            else if (serial.length() > 0) {
+                ByteArrayOutputStream job = new ByteArrayOutputStream();
+                byte[] b = new byte[8192];
+                int n;
+                while ((n = in.read(b)) >= 0 && job.size() <= 2 * MAX_CHUNK) job.write(b, 0, n);
+                if (job.size() == 0) reply = Ctl.err("no job data came after the command");
+                else if (job.size() > 2 * MAX_CHUNK) reply = Ctl.err("job too large");
+                else {
+                    String r = Usb.sendLabel(this, serial, job.toByteArray());
+                    reply = "ok".equals(r) ? Ctl.ok(job.size()) : Ctl.err(r);
+                }
+                Usb.log("Job from " + from + " on door " + CTL_PORT + " for printer " + serial + ": " + job.size() + " bytes");
+            } else reply = Ctl.err("unknown command");
+        } catch (SocketTimeoutException t) {
+            reply = Ctl.err("the job did not arrive whole (sender stopped): nothing printed");
+            Usb.log("FAIL job from " + from + " on door " + CTL_PORT + " did not arrive whole: nothing printed");
+        } catch (Exception e) {
+            reply = Ctl.err("bridge error: " + e);
+            Usb.log("Control door error: " + e);
+        }
+        try {
+            java.io.OutputStream o = client.getOutputStream();
+            o.write((reply + "\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            o.flush();
+        } catch (Exception ignored) { }
+        try { client.close(); } catch (Exception ignored) { }
+        try { if (wl != null && wl.isHeld()) wl.release(); } catch (Exception ignored) { }
     }
 }
