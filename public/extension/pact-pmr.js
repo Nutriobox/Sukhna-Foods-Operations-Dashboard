@@ -321,7 +321,7 @@
             // several PACT windows (23-12-2026): the main page makes the folder once (sukhnaFolder); a window that does
             // not see it must not make a second one of the same name
             if (job.noFolder) fail('job folder ' + job.folder + ' was not found in PACT. Not made');
-            await closeTab('Add Jobs'); await makeFolder(job.folder, job.prodDate); made = true;
+            await closeTab('Add Jobs'); await makeFolder(job.folder, job.prodDate); made = true; scanMemo = null;
             if (!(await addPage(job.folder))) fail('folder ' + job.folder + ' is not in PACT\'s Group list');
           }
           var name = q('#Name'), alias = q('#AliasName'), size = q('#ccAlpha50'), pd = q('#ccAlpha49');
@@ -784,7 +784,14 @@
       box = await until(function () { return qa('input').find(function (e) { return /Search\.\.\./.test(e.placeholder || ''); }); }, 15000, 'the report search box');
     }
   };
-  var folderReport = async function (RPT, search, date, ncols, pickOrder) {
+  // Where the time went (measured 24-12-2026, owner: "which report make to much time to sync"): PACT runs either
+  // report in 1-2 s; 12 s of every call was this robot walking the whole folder tree (211 dates, back to the first
+  // day) to find the two folders of one date, and it did so again for the Club RM Report a moment later.
+  // Now: the tree is newest first, so the walk stops once it is well past the date; what one call saw is kept for
+  // 3 minutes, so the Club RM Report (and tomorrow's date) do not walk again. `full` = the whole tree, for the
+  // page's list of all dates (once a day, or the Sync button).
+  var scanMemo = null;   // { at, full, target, folders:{code:{name,date,code,y}} }
+  var folderReport = async function (RPT, search, date, ncols, pickOrder, full) {
     await openReport(RPT, search);
     var isTree = function () { return gridRows().some(function (r) { return cellText(r, 0) === 'Production Order'; }); };
     if (pickOrder) {   // Club RM opens on the Product list: "Select Cost Center" > Production Order shows the Jobs tree
@@ -800,13 +807,22 @@
     await sleep(500);
     step('Finding the folders of ' + date.split('-').reverse().join('-'));
     var vp = qa('.slick-viewport').filter(function (e) { return !e.closest('modal-container') && e.scrollHeight > e.clientHeight; })[0], folders = {}, used = [];
-    for (var y = 0; ; y += 250) {
-      if (vp) await scrollGrid(vp, y);
-      gridRows().forEach(function (r) {
-        var code = cellText(r, 0), nm = cellText(r, 1), d = isoOf(cellText(r, 2));
-        if (d && nm && !/^[A-Z]\d{4,}$/.test(code) && !folders[code]) folders[code] = { name: nm, date: d, code: code, y: y };   // A004.. / V2.. = a single job, not a folder
-      });
-      if (!vp || vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2 || y > 30000) break;
+    var memo = scanMemo && Date.now() - scanMemo.at < 180000 && (scanMemo.full || (!full && date >= scanMemo.target)) ? scanMemo : null, whole = !!full;
+    if (memo) { folders = memo.folders; whole = memo.full; }
+    else {
+      // "well past": 25 folders dated 4 or more days before the date have gone by (the order is by date, a few rows out)
+      var cut = new Date(Date.parse(date + 'T00:00:00Z') - 4 * 86400000).toISOString().slice(0, 10), older = 0, ended = false;
+      for (var y = 0; ; y += 250) {
+        if (vp) await scrollGrid(vp, y);
+        gridRows().forEach(function (r) {
+          var code = cellText(r, 0), nm = cellText(r, 1), d = isoOf(cellText(r, 2));
+          if (d && nm && !/^[A-Z]\d{4,}$/.test(code) && !folders[code]) { folders[code] = { name: nm, date: d, code: code, y: y }; if (d <= cut) older++; }   // A004.. / V2.. = a single job, not a folder
+        });
+        if (!vp || vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2 || y > 30000) { ended = true; break; }
+        if (!full && older >= 25) break;
+      }
+      whole = !!full || ended;
+      scanMemo = { at: Date.now(), full: whole, target: date, folders: folders };
     }
     // a double-click ticks every job of the folder: PACT shows "CLEAR SELECTION (37)"
     var ticked = function () { var m = 0; qa('*').forEach(function (e) { if (e.children.length <= 1) { var x = /CLEAR SELECTION\s*\((\d+)\)/i.exec(e.textContent || ''); if (x) m = Math.max(m, +x[1]); } }); return m; };
@@ -820,7 +836,8 @@
       var n1 = await until(function () { var n = ticked(); return n > n0 ? n : 0; }, 8000, 'x').catch(function () { return 0; });
       if (n1) { await sleep(400); used.push(f.name); }   // 0 = an empty folder
     }
-    var list = Object.keys(folders).map(function (k) { var o = folders[k]; return { name: o.name, date: o.date, code: o.code }; });
+    // the list of all dates goes back to the page only when the whole tree was walked: a part would wipe the old dates there
+    var list = whole ? Object.keys(folders).map(function (k) { var o = folders[k]; return { name: o.name, date: o.date, code: o.code }; }) : [];
     if (!used.length) { await closeTab(RPT); return { reply: null, list: list, used: used }; }
     step('Running ' + RPT + ' for ' + used.join(' + '));
     rptReply[ncols] = null;
@@ -835,7 +852,7 @@
     var t0 = Date.now();
     try {
       if (!p || !/^\d{4}-\d\d-\d\d$/.test(p.date || '')) fail('date missing');
-      var r = await folderReport(RPT, 'Job Batch Allocation', p.date, 14);
+      var r = await folderReport(RPT, 'Job Batch Allocation', p.date, 14, false, !!p.full);
       if (!r.reply) return { ok: true, data: null, folders: r.list, used: r.used, ms: Date.now() - t0 };
       var out = [['PMR No', 'Doc Date', 'Job', 'Batch', 'BOM', 'Stage', 'Warehouse', 'Line', 'Product Code', 'Product Name', 'Units', 'Wastage', 'Qty']];
       var c = r.reply.cols;
@@ -858,7 +875,7 @@
     var t0 = Date.now();
     try {
       if (!p || !/^\d{4}-\d\d-\d\d$/.test(p.date || '')) fail('date missing');
-      var r = await folderReport('Club RM Report', 'Club RM', p.date, 11, true);
+      var r = await folderReport('Club RM Report', 'Club RM', p.date, 11, true, false);
       if (!r.reply) return { ok: true, data: null, used: r.used, ms: Date.now() - t0 };
       var out = [['Product Name', 'Requested Qty', 'Available Qty', 'Issued Qty', 'Request No', 'Issue No', 'Warehouse', 'Production Order', 'Production Date']];
       var c = r.reply.cols;   // name, its id, requested, available, issued, request no, its version, issue no, warehouse, job, production date
@@ -916,7 +933,7 @@
     try {
       if (!p || !p.folder || !p.prodDate) fail('folder details missing');
       if (!(await folderRow(p.folder))) {
-        await makeFolder(p.folder, p.prodDate); made = true;
+        await makeFolder(p.folder, p.prodDate); made = true; scanMemo = null;
         if (!(await folderRow(p.folder))) fail('folder ' + p.folder + ' is not in PACT after making it');
       }
       return { ok: true, made: made, ms: Date.now() - t0 };
