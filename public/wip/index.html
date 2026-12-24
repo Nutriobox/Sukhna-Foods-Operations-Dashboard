@@ -1508,7 +1508,10 @@
      receipt found but no stock line, 'many_fg' = more than one FG product). 'no_fg' / 'no_date' = FG not passed. An
      issued batch stays open as before. The Secondary robot still checks the FG lot itself and stops if it does not match. */
   function spFgPassed(b){ var L = b && b.sp_fg_lot; return !!(L && L.status && L.status !== 'no_fg' && L.status !== 'no_date'); }
-  function wkOpen(b){ return WK === 'sp' ? (wkIssued(b) || spFgPassed(b)) : wkIssued(b) && (WK === 'fg' ? wkWipDone(b) && b.pm_issued !== 'no' : wkProduced(b)); }
+  /* FG (owner 2026-12-24: "WIP not done (locked) is okay but ... PM not issued (locked) so remove this validation"):
+     packing material not issued no longer locks an FG batch. The small "PM issued / PM not issued" tag stays as
+     information only. "WIP not done" and "Not issued" lock as before. */
+  function wkOpen(b){ return WK === 'sp' ? (wkIssued(b) || spFgPassed(b)) : wkIssued(b) && (WK === 'fg' ? wkWipDone(b) : wkProduced(b)); }
   function wkHash(rest){ return '#' + (WK !== 'wip' ? WK + (rest ? '&' : '') : '') + (rest || ''); }
   function wipSetKind(k){
     WK = (k === 'fg' || k === 'sp') ? k : 'wip';
