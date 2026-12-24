@@ -2346,7 +2346,8 @@
                 + '<td style="padding:6px 4px">' + (cells.length ? cells.join('') : '<span style="color:#6b7280">no label printer</span>') + '</td>'
                 + '<td style="padding:6px 4px;text-align:right"><button type="button" class="btn' + (cur && cur.id === x.id ? ' prim' : '') + '" '
                 + 'onclick="fgUseDevice(\'' + esc(x.id) + '\',\'' + esc(String(x.name || '').replace(/[\\\']/g, '')) + '\')" title="FG stickers you submit from this browser or phone print at this screen, on its own printer">'
-                + (cur && cur.id === x.id ? 'Printing here' : 'Print here') + '</button></td></tr>';
+                + (cur && cur.id === x.id ? 'Printing here' : 'Print here') + '</button>'
+                + '<div class="dvrm" data-dev="' + esc(x.id) + '" data-name="' + esc(x.name) + '" style="margin-top:6px"><button type="button" class="qbtn" data-rm="1" style="color:#b91c1c" title="Take this device off the list. Its app stops printing until it is paired again with a new code">Remove</button></div></td></tr>';
             }).join('') + '</table>' : '<p style="color:#6b7280">No device paired yet.</p>')
           + '<div class="hint" style="margin:0 0 10px">' + (cur ? 'This browser sends its FG stickers to: <b>' + esc(cur.name || 'a screen') + '</b>. '
               + '<button type="button" class="btn" onclick="fgUseDevice(\'\',\'\')">Stop sending to a screen</button>'
@@ -2358,7 +2359,32 @@
           + '<div id="dv-msg" style="margin-top:10px;font-size:14px"></div></div>';
         document.body.appendChild(el);
         el.querySelectorAll('button[data-rn]').forEach(function(b){ b.onclick = function(){ fgPrinterRename(b.parentNode); }; });
+        el.querySelectorAll('button[data-rm]').forEach(function(b){ b.onclick = function(){ fgDeviceRemove(b.parentNode); }; });
       });
+  }
+  // Devices window (owner 2026-12-24): remove one device, after a second press. The device is switched off in the
+  // list (nothing is deleted): its app stops getting print jobs until it is paired again with a new code.
+  function fgDeviceRemove(row){
+    var dev = row.getAttribute('data-dev'), name = row.getAttribute('data-name') || 'this device';
+    row.innerHTML = '<div style="color:#b91c1c;font-size:11.5px;margin-bottom:4px"></div><button type="button" class="qbtn" style="color:#b91c1c">Yes, remove</button> <button type="button" class="qbtn">Cancel</button>';
+    row.firstChild.textContent = 'Remove ' + name + '? Its app will stop printing until it is paired again.';
+    var btn = row.querySelectorAll('button');
+    btn[1].onclick = fgDevices;
+    btn[0].onclick = function(){
+      btn[0].disabled = true;
+      fetch('/api/print-devices', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'remove', device_id: dev }) })
+        .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+        .then(function(d){
+          if (d && d.ok){
+            var cur = fgDevice();
+            if (cur && cur.id === dev){ fgUseDevice('', ''); return; }   // this browser was sending to it: no screen chosen now
+            fgDevices(); return;
+          }
+          btn[0].disabled = false;
+          var msg = document.getElementById('dv-msg');
+          if (msg) msg.textContent = 'Not removed: ' + (d && d.error ? d.error : 'the server was not reached. Try again.');
+        });
+    };
   }
   // Devices window: type a new name for one sticker printer of one screen; empty = the usual name again.
   function fgPrinterRename(row){
