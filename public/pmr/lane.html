@@ -37,6 +37,9 @@ async function laneBoot() {
   const end = () => { if (ended) return; ended = true; clearInterval(tick); send({ t: 'end' }); setTimeout(() => { try { window.close(); } catch (e) { /* stays */ } }, 1200); };
   window.addEventListener('pagehide', () => { if (!ended) { send({ t: 'error', i: -1, msg: 'the window was closed' }); send({ t: 'end' }); } });
   window.addEventListener('resize', fit);
+  // Chrome almost stops a window that is covered or minimised: tell the PMR page, and say it in the title
+  const vis = () => { send({ t: document.hidden ? 'hidden' : 'shown' }); document.title = (document.hidden ? '⏸ COVERED - ' : '') + name; };
+  document.addEventListener('visibilitychange', vis);
   try {
     for (let i = 0; !work && !stop && i < 2400; i++) { if (i % 4 === 0) send({ t: 'ready' }); await nap(250); }
     if (!work || stop) return;

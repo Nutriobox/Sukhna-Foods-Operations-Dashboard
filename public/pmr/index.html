@@ -665,8 +665,17 @@ function jobFolder(iso) { return ddmmyyyy(iso) + ' Created by AI'; }
 async function postInChrome(id, w0, resume) {
   if (state.syncing && !w0) { alert('The BOM list is being read from PACT. Post when it has finished.'); return; }
   if (state.running) { alert('PACT is already posting a submission in this Chrome.'); if (w0) w0.close(); return; }
+  // asked at the click, before anything is claimed: will Chrome open the extra windows?
+  const it0 = state.items.find((x) => x.id === id), pend0 = it0 ? pendingOf(it0) : [];
+  const wantN = it0 ? splitLanes((it0.payload || {}).jobs || [], pend0, laneCount(pend0.length), {}).length : 1;
+  const pf = wantN > 1 ? popupCheck() : null;
   const w = w0 || openPactForPmr(); if (!w) return;
   state.running = id; renderSubmitted();
+  let lanesOk = true;
+  if (pf) {
+    lanesOk = await pf;
+    if (!lanesOk && !confirm(POPUP_ASK)) { try { if (w.__isPanel) w.__keep(false); } catch (e) { /* closed */ } try { w.close(); } catch (e) { /* closed */ } state.running = null; renderSubmitted(); return; }
+  }
   const step = (t) => { try { if (w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } state.runStep = t; const el = document.getElementById('run' + id); if (el) el.textContent = t; };
   let onMsg = null, ok = false, t0 = Date.now();
   // PACT only runs at full speed while this tab is in front: say so in the tab title
@@ -701,9 +710,10 @@ async function postInChrome(id, w0, resume) {
     // PMRs are done in the same window ("for any product job and pmr need to be do in same tabs"); the day's one job
     // folder is made here first, once. This page keeps every number (one writer). Without the extra windows it goes
     // on below, one by one, as before.
-    let lanesUsed = 0;
+    let lanesUsed = 0, lanesFell = !lanesOk, laneStats = null;
     const folder = jobFolder(row.production_date || p.group.productionDate);
-    const lanes = splitLanes(jobs, pmrs.filter((x) => !done.has(x.jobBomCode + '#' + x.batchNo)), laneCount(), jobNo);
+    const pendNow = pmrs.filter((x) => !done.has(x.jobBomCode + '#' + x.batchNo));
+    const lanes = lanesOk ? splitLanes(jobs, pendNow, laneCount(pendNow.length), jobNo) : [];
     if (lanes.length > 1) {
       try {
         if (jobs.some((j) => !jobNo[j.bomCode])) {
@@ -712,15 +722,16 @@ async function postInChrome(id, w0, resume) {
           const fr = await guard(w.sukhnaFolder({ folder, prodDate }));
           if (!fr || !fr.ok) throw new Error('Job folder ' + folder + ': ' + ((fr && fr.error) || 'PACT stopped'));
         }
-        lanesUsed = (await runLanes(id, lanes, { jobNo, docDate, prodDate, folder, reuse: (row.attempts || 0) > 1, step, isClosed: () => w.closed,
+        laneStats = (await runLanes(id, lanes, { jobNo, docDate, prodDate, folder, reuse: (row.attempts || 0) > 1, step, isClosed: () => w.closed,
           defs: Object.fromEntries(jobs.map((j) => [j.bomCode, { bomName: j.bomName, docName: j.docName, batches: j.batches, outputs: (j.outputs && j.outputs.length ? j.outputs : (state.byCode[j.bomCode] || {}).outputs) || [] }])),
           onJob: async (bomCode, no, name) => { jobNo[bomCode] = no; n++; await progressSure(id, { op: 'job', bomCode, jobNo: no, note: 'progress:' + pct() + '|Job ' + no + ' made for ' + name }); loadSubmitted(); },
           onPosted: async (b, no) => {
             done.add(b.bomCode + '#' + b.batchNo); n++;
             await progressSure(id, { op: 'pmr', bomCode: b.bomCode, batchNo: b.batchNo, pmrNo: no, note: 'progress:' + pct() + '|' + no + ' posted (' + b.bomName + ' batch ' + b.batchNo + ')' });
             loadSubmitted();
-          } })).windows;
-      } catch (e) { if (!e.popups) throw e; $('laneTxt').style.color = '#c0392b'; $('laneTxt').textContent = POPUP_HELP + ' This run goes on in the one window.'; }
+          } }));
+        lanesUsed = laneStats.windows;
+      } catch (e) { if (!e.popups) throw e; lanesFell = true; $('laneTxt').style.color = '#c0392b'; $('laneTxt').textContent = POPUP_HELP + ' This run goes on in the one window.'; }
     }
     for (const j of jobs) {
       if (jobNo[j.bomCode]) continue;
@@ -746,8 +757,13 @@ async function postInChrome(id, w0, resume) {
       }
     }
     const secs = Math.round((Date.now() - t0) / 1000);
-    await progress(id, { op: 'done', note: 'Posted in Chrome by ' + (state.operator || 'web') + ' in ' + Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s' + (lanesUsed ? ' · ' + lanesUsed + ' PACT windows' : '') });
+    let chk = { text: '', bad: [] };
+    try { step('Checking the posted PMRs in PACT…'); chk = await verifyRun(id, w, guard, row.production_date || p.group.productionDate, jobs, pmrs); } catch (e) { chk = { text: ' · not checked in PACT', bad: [] }; }
+    await progress(id, { op: 'done', note: 'Posted in Chrome by ' + (state.operator || 'web') + ' in ' + Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s' + (lanesUsed ? ' · ' + lanesUsed + ' PACT windows' : '') + chk.text });
     ok = true;
+    runLog({ id, secs, windows: lanesUsed || 1, jobs: jobs.length, pmrs: pmrs.length, lines: pmrs.reduce((t, b) => t + (b.lines || []).length, 0), fell: lanesFell, lanes: laneStats && laneStats.per, check: chk.text, bad: chk.bad.slice(0, 20) });
+    if (chk.bad.length) alert('Posting is finished, but look at these PMRs in PACT:\n\n' + chk.bad.slice(0, 12).join('\n') + (chk.bad.length > 12 ? '\n… and ' + (chk.bad.length - 12) + ' more' : ''));
+    else if (lanesFell && lanesOk) alert('Posted, but in one window: ' + POPUP_HELP);
   } catch (e) {
     const msg = String((e && e.message) || e);
     try { await progress(id, { op: 'error', note: 'Stopped: ' + msg + ' — press Post in Chrome to continue from here.' }); } catch (e2) { /* claim failed */ }
@@ -772,19 +788,64 @@ async function sendToAws(id, btn) {
 // PACT frames inside one page share one thread. A window opened with "noopener" is its own Chrome process, so N windows
 // really work at the same time. The main page (coordinator) makes the jobs, shares the PMRs out, and is the only one
 // that saves numbers (/api/pmr-progress reads, changes and writes the whole result: two writers would lose numbers).
-// A window = this same page opened as /pmr/index.html#lane=K&id=ID&run=RUN; they talk over a BroadcastChannel.
+// Every PMR number this run saved is looked up in PACT's Job Batch Allocation report of the production date: it must be
+// there, under its own job and batch, with as many lines as the plan. (Several windows share one PACT login: this is the
+// proof that no window wrote into another one's PMR.) Returns { text for the note, bad:[lines for the operator] }.
+async function verifyRun(id, w, guard, iso, jobs, pmrs) {
+  if (typeof w.sukhnaAllocation !== 'function') return { text: ' · not checked in PACT', bad: [] };
+  const st = await fetch('/api/pmr-status?id=' + id, { cache: 'no-store' }).then((r) => r.json()), got = ((((st.items || [])[0] || {}).result || {}).pmrs || []);
+  const r = await guard(w.sukhnaAllocation({ date: String(iso).slice(0, 10) }));
+  if (!r || !r.ok || !r.data) return { text: ' · not checked in PACT', bad: [] };
+  const key = (t) => (/(\d+)\s*$/.exec(String(t || '')) || [])[1] || String(t || '');   // the running number of the PMR
+  const by = {}; r.data.slice(1).forEach((x) => { const k = key(x[0]); (by[k] = by[k] || []).push(x); });
+  const norm = (t) => String(t || '').replace(/^\s*(?:created by ai\s*-\s*)+/i, '').replace(/\s+/g, ' ').trim().toUpperCase(), bad = []; let n = 0;
+  for (const b of pmrs) {
+    const j = jobs.find((x) => x.bomCode === b.jobBomCode) || {}, no = String((got.find((x) => x.jobBomCode === b.jobBomCode && Number(x.batchNo) === Number(b.batchNo)) || {}).pmrNo || '');
+    if (!/^PMR/i.test(no)) continue;   // confirmed by hand, or not posted by this page
+    const rows = by[key(no)], tag = no + ' (' + (j.bomName || b.jobBomCode) + ' batch ' + b.batchNo + ')'; n++;
+    if (!rows) { bad.push(tag + ': not in PACT\'s report of ' + ddmmyyyy(iso)); continue; }
+    const bn = parseInt((/(\d+)/.exec(rows[0][3]) || [])[1], 10);
+    const nj = norm(rows[0][2]), nd = norm(j.docName), same = nj === nd || (Math.min(nj.length, nd.length) >= 25 && (nj.startsWith(nd) || nd.startsWith(nj)));   // PACT may cut a long name
+    if (!same) bad.push(tag + ': PACT shows it under job "' + String(rows[0][2]).slice(0, 60) + '"');
+    else if (bn !== Number(b.batchNo)) bad.push(tag + ': PACT shows ' + rows[0][3]);
+    else if (rows.length !== (b.lines || []).length) bad.push(tag + ': ' + rows.length + ' lines in PACT, ' + (b.lines || []).length + ' in the plan');
+  }
+  return { text: n ? (bad.length ? ' · CHECK ' + bad.length + ' of ' + n + ' PMRs in PACT' : ' · all ' + n + ' PMRs checked in PACT') : '', bad };
+}
+// A window = the small page /pmr/lane.html#lane=K&id=ID&run=RUN (no dashboard password: it holds nothing and only works
+// when this page sends it work); they talk over a BroadcastChannel.
 const LANE = (() => { const m = /[#&]lane=(\d+)&id=(\d+)&run=([\w-]+)/.exec(location.hash || ''); return m ? { k: +m[1], id: +m[2], run: m[3] } : null; })();
 const LANES_KEY = 'pmr:lanes', PACT_W = 1560, PACT_H = 820;
 const POPUP_HELP = 'Chrome did not open the extra PACT windows. Press the "Pop-up blocked" icon at the right end of the address bar, choose "Always allow pop-ups from opsdashboard.sukhnafoods.com", then post again.';
 const nap = (ms) => new Promise((r) => setTimeout(r, ms));
-function laneCount() { const v = parseInt(lsGet(LANES_KEY), 10); return v >= 1 && v <= 10 ? v : 1; }
+const POPUP_ASK = 'Chrome is blocking the extra PACT windows, so this plan would be posted in ONE window (slow).\n\nTo allow them, once: press the "Pop-up blocked" icon at the right end of the address bar and choose "Always allow pop-ups and redirects from opsdashboard.sukhnafoods.com". Or: Chrome Settings > Privacy and security > Site settings > Pop-ups and redirects > Allowed > Add this site.\n\nOK = post in one window now\nCancel = stop here; allow pop-ups, then press Post in Chrome again';
+// Two tiny windows that answer and close: both answer only when Chrome lets this site open windows by itself.
+function popupCheck() {
+  return new Promise((res) => {
+    if (typeof BroadcastChannel !== 'function') { res(false); return; }
+    const tok = Date.now().toString(36) + Math.random().toString(36).slice(2, 7), ch = new BroadcastChannel('sukhna-pmr-ping'), got = new Set(); let over = false;
+    const fin = (ok) => { if (over) return; over = true; try { ch.close(); } catch (e) { /* closed */ } res(ok); };
+    ch.onmessage = (e) => { const m = e.data || {}; if (m.tok === tok) { got.add(m.n); if (got.size >= 2) fin(true); } };
+    for (let n = 0; n < 2; n++) try { window.open('/pmr/lane.html#ping=' + tok + '.' + n, '_blank', 'popup=1,noopener=1,width=280,height=120,top=30,left=' + (30 + n * 300)); } catch (e) { /* blocked */ }
+    setTimeout(() => fin(false), window.__pingWait || 4000);
+  });
+}
+function pendingOf(it) { const rs = (it && it.result) || {}, dn = new Set((rs.pmrs || []).filter((x) => x.pmrNo && !String(x.pmrNo).startsWith('unconfirmed')).map((x) => x.jobBomCode + '#' + x.batchNo)); return (((it && it.payload) || {}).pmrs || []).filter((x) => !dn.has(x.jobBomCode + '#' + x.batchNo)); }
+function runLog(e) { try { const a = JSON.parse(lsGet('sukhna_pmr_runlog') || '[]'); a.push(Object.assign({ at: new Date().toISOString() }, e)); lsSet('sukhna_pmr_runlog', JSON.stringify(a.slice(-12))); } catch (e2) { /* full */ } }
+// Windows: a number the operator chose, or Auto (owner 24-12-2026: "why multiple chrome tabs still not open" - the
+// setting had stayed at 1). Auto = processor threads less one, 2 to 6, and only for a plan with 6 PMRs or more.
+// 24-12-2026, 4 windows on the owner's PC (4 threads): each window worked at about half its speed alone, so Auto leaves
+// one thread free. Not chosen = 1 window, until posting from several windows has been test-checked on real PACT.
+function autoLanes() { const c = navigator.hardwareConcurrency || 2; return Math.max(2, Math.min(6, c - 1)); }
+function laneSet() { const s = lsGet(LANES_KEY); if (s === 'auto') return 0; const v = parseInt(s, 10); return v >= 1 && v <= 10 ? v : 1; }   // 0 = Auto
+function laneCount(pending) { return laneSet() || (pending == null || pending >= 6 ? autoLanes() : 1); }
 function setLanes(v) { lsSet(LANES_KEY, String(v)); paintLanes(); renderSubmitted(); }
 function paintLanes() {
   const sel = $('laneSel'); if (!sel) return;
-  if (!sel.options.length) sel.innerHTML = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => '<option value="' + n + '">' + n + '</option>').join('');
-  sel.value = String(laneCount());
+  if (!sel.options.length) sel.innerHTML = '<option value="auto">Auto (' + autoLanes() + ')</option>' + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => '<option value="' + n + '">' + n + '</option>').join('');
+  sel.value = laneSet() ? String(laneSet()) : 'auto';
   const cores = navigator.hardwareConcurrency || 0;
-  $('laneTxt').style.color = ''; $('laneTxt').textContent = laneCount() > 1 ? 'Each product (its job and all its PMRs) goes to one window, biggest first into the window with the least work; they cover the screen until posting ends. Allow pop-ups for this site.' + (cores && laneCount() > cores ? ' This computer has ' + cores + ' processor threads: more windows than that will not be faster.' : '') : '1 = one PMR after another, as before.';
+  $('laneTxt').style.color = ''; $('laneTxt').textContent = (laneSet() !== 1) ? (laneSet() ? '' : 'Auto: ' + autoLanes() + ' windows for a plan of 6 PMRs or more. ') + 'Each product (its job and all its PMRs) goes to one window, biggest first into the window with the least work; they cover the screen until posting ends. Allow pop-ups for this site.' + (cores && laneCount() > cores ? ' This computer has ' + cores + ' processor threads: more windows than that will not be faster.' : '') : '1 = one PMR after another, as before.';
 }
 // whole jobs per window: the biggest first, each into the window with the least work so far
 // Work of a product in seconds, as measured on one PACT window: 30 for its job if still to be made, and for every PMR
@@ -815,23 +876,24 @@ async function runLanes(id, lanes, o) {
   const one = (fn) => { const p = q.then(fn, fn); q = p.catch(() => {}); return p; };   // one save at a time
   const send = (m) => { try { ch.postMessage(Object.assign({ run }, m)); } catch (e) { /* closed */ } };
   const fail = (t) => { if (!failed) failed = t; send({ t: 'stop' }); };
-  const paint = () => { const s = Math.round((Date.now() - t0) / 1000); o.step(st.length + ' PACT windows · ' + st.reduce((t, x) => t + x.n, 0) + ' of ' + total + ' PMRs' + (o.dry ? ' prepared' : ' posted') + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' · ' + st.map((x) => 'W' + (x.k + 1) + ' ' + x.n + '/' + x.items.length + (x.end ? ' ✓' : '')).join('  ')); };
+  const paint = () => { const s = Math.round((Date.now() - t0) / 1000); o.step((st.some((x) => x.hid && !x.end) ? '⚠ A PACT window is covered or minimised and has almost stopped: keep all PACT windows in front · ' : '') + st.length + ' PACT windows · ' + st.reduce((t, x) => t + x.n, 0) + ' of ' + total + ' PMRs' + (o.dry ? ' prepared' : ' posted') + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' · ' + st.map((x) => 'W' + (x.k + 1) + ' ' + x.n + '/' + x.items.length + (x.end ? ' ✓' : '')).join('  ')); };
   ch.onmessage = (e) => {
     const m = e.data || {}, s = st[m.k]; if (!s || m.run !== run) return;
     s.last = Date.now();
     const b = s.items[m.i] || {}, ack = (what, ok, error) => send({ t: 'ack', k: s.k, i: m.i, what, ok, error });
+    if (m.t === 'hidden') s.hid = true; else if (m.t === 'shown') s.hid = false;
     if (m.t === 'ready') s.ready = true;
-    else if (m.t === 'job') one(() => o.onJob(b.bomCode, m.jobNo, b.bomName)).then(() => ack('job', true), (er) => { ack('job', false); fail('saving job ' + m.jobNo + ' here: ' + String((er && er.message) || er)); });
+    else if (m.t === 'job') { s.jobs = (s.jobs || 0) + 1; s.jobMs = (s.jobMs || 0) + (m.ms || 0); one(() => o.onJob(b.bomCode, m.jobNo, b.bomName)).then(() => ack('job', true), (er) => { ack('job', false); fail('saving job ' + m.jobNo + ' here: ' + String((er && er.message) || er)); }); }
     else if (m.t === 'before') one(() => (o.dry ? null : progressSure(id, { op: 'pmr', bomCode: b.bomCode, batchNo: b.batchNo, pmrNo: 'unconfirmed ' + m.no }))).then(() => ack('before', true), (er) => ack('before', false, String((er && er.message) || er)));
     else if (m.t === 'posted') { s.n++; s.ms += m.ms || 0; one(() => o.onPosted(b, m.pmrNo)).then(() => ack('posted', true), (er) => { ack('posted', false); fail('saving ' + m.pmrNo + ' here: ' + String((er && er.message) || er)); }); }
     else if (m.t === 'refused') one(() => (o.dry ? null : progressSure(id, { op: 'pmr', bomCode: b.bomCode, batchNo: b.batchNo, pmrNo: '' }).catch(() => {}))).then(() => ack('refused', true));
     else if (m.t === 'error') fail((b.bomName ? 'PMR ' + b.bomName + ' batch ' + b.batchNo + ': ' : 'PACT window ' + (s.k + 1) + ': ') + m.msg);
-    else if (m.t === 'end') s.end = true;
+    else if (m.t === 'end') { s.end = true; s.endAt = Date.now(); }
     paint(); wake();
   };
   try {
     const place = laneGrid(st.length);
-    st.forEach((s) => { try { window.open('/pmr/index.html#lane=' + s.k + '&id=' + id + '&run=' + run, '_blank', 'popup=1,noopener=1,' + place(s.k)); } catch (e) { /* counted below */ } });
+    st.forEach((s) => { try { window.open('/pmr/lane.html#lane=' + s.k + '&id=' + id + '&run=' + run, '_blank', 'popup=1,noopener=1,' + place(s.k)); } catch (e) { /* counted below */ } });
     o.step('Opening ' + st.length + ' PACT windows…');
     for (const tEnd = Date.now() + (window.__laneWait || 25000); Date.now() < tEnd && !st.every((s) => s.ready);) await nap(300);
     if (!st.every((s) => s.ready)) { send({ t: 'stop' }); const e1 = new Error('the extra windows did not open'); e1.popups = true; throw e1; }
@@ -845,76 +907,29 @@ async function runLanes(id, lanes, o) {
     await q;
   } finally { setTimeout(() => { try { ch.close(); } catch (e) { /* closed */ } }, 500); }
   if (failed) throw new Error(failed);
-  return { windows: st.length, n: st.reduce((t, s) => t + s.n, 0), secs: Math.round((Date.now() - t0) / 1000), inside: st.reduce((t, s) => t + s.ms, 0) / 1000 };
+  return { windows: st.length, n: st.reduce((t, s) => t + s.n, 0), secs: Math.round((Date.now() - t0) / 1000), inside: st.reduce((t, s) => t + s.ms, 0) / 1000,
+    per: st.map((s) => ({ k: s.k, items: s.items.length, done: s.n, ms: s.ms, jobMs: s.jobMs || 0, jobs: s.jobs || 0, endAt: s.endAt ? Math.round((s.endAt - t0) / 1000) : null })) };
 }
 // Speed test on a posted plan: a few PMRs per window are prepared up to Post and left. Nothing is posted or saved.
 async function speedTest(id) {
   if (state.running || state.syncing) { alert('PACT is busy in this Chrome. Try when it has finished.'); return; }
   const it = state.items.find((x) => x.id === id), p = (it && it.payload) || {}, jobNo = Object.fromEntries((((it || {}).result || {}).jobs || []).filter((j) => j.jobNo).map((j) => [j.bomCode, j.jobNo]));
   const lanes = splitLanes((p.jobs || []).filter((j) => jobNo[j.bomCode]), p.pmrs || [], laneCount(), jobNo); lanes.forEach((l) => { l.items = l.items.slice(0, 3); });
+  if (lanes.length > 1 && !(await popupCheck())) { alert(POPUP_ASK.split('\n\nOK =')[0]); return; }
   if (lanes.length < 2) { alert('This plan has only one job: a speed test needs two or more.'); return; }
   if (!confirm('Speed test with ' + lanes.length + ' PACT windows.\n\nEach window prepares up to 3 PMRs of this plan and stops before Post. Nothing is posted or saved in PACT.\nThe windows cover the screen for about 3 minutes. Start?')) return;
   state.running = 'test'; renderSubmitted(); const all = (p.pmrs || []).length;
   try {
     const r = await runLanes(id, lanes, { jobNo, docDate: ddmmSlash(todayIso()), dry: true, step: (t) => { $('laneTxt').textContent = t; }, onPosted: async () => {} });
     const each = r.secs / Math.max(1, r.n), est = Math.round(each * all / 60);
+    runLog({ id, test: true, secs: r.secs, windows: r.windows, pmrs: r.n, lanes: r.per });
     alert('Speed test done. Nothing was posted or saved.\n\n' + r.windows + ' PACT windows prepared ' + r.n + ' PMRs in ' + r.secs + ' s: one PMR every ' + each.toFixed(0) + ' s (inside its window a PMR took ' + (r.inside / Math.max(1, r.n)).toFixed(0) + ' s; Post adds about 7 s).\nOne window alone needs about 55 s for each.\n\nAll ' + all + ' PMRs of this plan at this pace: about ' + est + ' min, plus the jobs.');
   } catch (e) { alert(e.popups ? POPUP_HELP : 'Speed test stopped: ' + String((e && e.message) || e)); }
   finally { state.running = null; paintLanes(); renderSubmitted(); }
 }
-// ---------- one PACT window (this page opened by runLanes) ----------
-async function laneBoot() {
-  const name = 'PACT window ' + (LANE.k + 1), t0 = Date.now(); document.title = name;
-  $('gate').style.display = 'none'; $('main').style.display = 'none';
-  const bar = document.createElement('div'); bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483646;background:#1E4221;color:#fff;font:600 13px system-ui,Segoe UI,Arial;padding:7px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'; document.body.appendChild(bar);
-  const ch = new BroadcastChannel('sukhna-pmr-run-' + LANE.id), acks = {}; let work = null, stop = false, w = null, ended = false, last = 'waiting for work…';
-  const send = (m) => { try { ch.postMessage(Object.assign({ k: LANE.k, run: LANE.run }, m)); } catch (e) { /* closed */ } };
-  const ask = (m) => new Promise((res, rej) => { const key = m.t + ':' + m.i; acks[key] = res; send(m); setTimeout(() => { if (acks[key]) { delete acks[key]; rej(new Error('the main PMR page did not answer')); } }, 90000); });
-  ch.onmessage = (e) => { const m = e.data || {}; if (m.run !== LANE.run) return; if (m.t === 'stop') stop = true; if (m.k !== LANE.k) return; if (m.t === 'work') work = m; if (m.t === 'ack') { const key = m.what + ':' + m.i, f = acks[key]; if (f) { delete acks[key]; f(m); } } };
-  const paint = () => { const s = Math.round((Date.now() - t0) / 1000); bar.textContent = '🔒 ' + name + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' · ' + last; };
-  const say = (t) => { last = t; paint(); };
-  const tick = setInterval(() => { paint(); send({ t: 'beat' }); }, 1000);
-  const fit = () => { try { const box = (document.querySelector('[data-pact-panel]') || {}).firstChild; if (!box) return; const sc = Math.min(innerWidth / PACT_W, (innerHeight - 34) / PACT_H); box.style.inset = 'auto'; box.style.left = '0'; box.style.top = '0'; box.style.width = PACT_W + 'px'; box.style.height = PACT_H + 'px'; box.style.borderRadius = '0'; box.style.transformOrigin = '0 0'; box.style.transform = 'scale(' + sc + ')'; } catch (e) { /* stand-in panel */ } };
-  const end = () => { if (ended) return; ended = true; clearInterval(tick); send({ t: 'end' }); setTimeout(() => { try { window.close(); } catch (e) { /* stays */ } }, 1200); };
-  window.addEventListener('pagehide', () => { if (!ended) { send({ t: 'error', i: -1, msg: 'the window was closed' }); send({ t: 'end' }); } });
-  window.addEventListener('resize', fit);
-  try {
-    for (let i = 0; !work && !stop && i < 2400; i++) { if (i % 4 === 0) send({ t: 'ready' }); await nap(250); }
-    if (!work || stop) return;
-    w = window.SukhnaPactPanel.begin(name); say('opening PACT…');
-    await window.SukhnaPactLabels.login(w, say);
-    const code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text(), sc = w.document.createElement('script'); sc.textContent = code; w.document.head.appendChild(sc);
-    if (typeof w.sukhnaPmrPost !== 'function') throw new Error('could not start in the PACT window');
-    try { w.__panelShow(name); } catch (e) { /* stand-in panel */ } fit();
-    // locked: PACT is on show, but only the robot works in it
-    const shield = document.createElement('div'); shield.title = 'Locked while PACT is working'; shield.style.cssText = 'position:fixed;inset:0;z-index:2147483600;background:transparent;cursor:not-allowed'; document.body.appendChild(shield);
-    let cur = ''; w.addEventListener('message', (e) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) say(cur + e.data.sukhnaPactStep.text); });
-    const gone = (async () => { while (!w.closed) await nap(1000); return { ok: false, error: 'PACT was closed in ' + name }; })();
-    for (let i = 0; i < work.items.length && !stop; i++) {
-      const b = work.items[i];
-      if (!work.jobNo[b.bomCode]) {   // this product's job first, in this same window
-        const d = work.defs[b.bomCode] || {}; cur = 'Job ' + b.bomName + ' · '; say(cur + 'starting');
-        if (work.dry || !work.folder) { send({ t: 'error', i, msg: 'the job of ' + b.bomName + ' is not in PACT yet' }); break; }
-        const jr = await Promise.race([w.sukhnaPmrJob({ bomCode: b.bomCode, bomName: b.bomName, docName: b.docName, batches: d.batches, prodDate: work.prodDate, folder: work.folder, outputs: d.outputs || [], reuse: !!work.reuse, noFolder: true }), gone]);
-        if (!jr || !jr.ok || !jr.jobNo) { send({ t: 'error', i, msg: 'Job: ' + ((jr && jr.error) || 'PACT stopped') }); break; }
-        const ja = await ask({ t: 'job', i, jobNo: jr.jobNo }).catch(() => null); if (!ja || !ja.ok) { stop = true; break; }
-        work.jobNo[b.bomCode] = jr.jobNo;
-      }
-      cur = (i + 1) + '/' + work.items.length + ' ' + b.bomName + ' batch ' + b.batchNo + ' · '; say(cur + 'starting');
-      const r = await Promise.race([w.sukhnaPmrPost({ jobNo: work.jobNo[b.bomCode], docName: b.docName, batchNo: b.batchNo, batchQty: b.batchQty || 1, docDate: work.docDate, lines: b.lines || [], dryRun: !!work.dry,
-        beforePost: async (no) => { const a = await ask({ t: 'before', i, no }); if (!a.ok) throw new Error(a.error || 'the number could not be saved'); } }), gone]);
-      if (r && r.ok) { const a = await ask({ t: 'posted', i, pmrNo: r.pmrNo, ms: r.ms || 0 }).catch(() => null); if (!a || !a.ok) stop = true; continue; }
-      if (r && r.unsure === false) await ask({ t: 'refused', i }).catch(() => {});
-      send({ t: 'error', i, msg: (r && r.error) || 'PACT stopped' }); break;
-    }
-    say(stop ? 'stopped' : 'done');
-  } catch (e) { send({ t: 'error', i: -1, msg: String((e && e.message) || e) }); }
-  finally { try { if (w) { w.__keep(false); w.close(); } } catch (e) { /* closed */ } end(); }
-}
-
 // ---------- boot ----------
 function boot() {
-  if (LANE) { laneBoot(); return; }
+  if (LANE) { location.replace('/pmr/lane.html' + location.hash); return; }   // an old link: the windows have their own page now
   state.operator = lsGet(OP_KEY); paintLanes();
   if (!state.operator) { $('gate').style.display = ''; $('main').style.display = 'none'; setTimeout(() => $('opName').focus(), 50); return; }
   $('gate').style.display = 'none'; $('main').style.display = '';
