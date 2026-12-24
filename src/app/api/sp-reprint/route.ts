@@ -3,13 +3,18 @@
  *
  *   GET                 -> { ok, device_id, layouts }     the screen Secondary stickers go to now
  *   GET  ?id=<uuid>&ref=DASH-SP-99...  -> { ok, status: pending|running|done|failed, stage, note, device, screen }
- *   POST { doc:"SSP-26-27/4578", count, device_id, layout } -> { ok, id, ref, device, qty }
+ *   POST { doc:"SSP-26-27/4578", count, device_id, layout, origin } -> { ok, id, ref, device, qty }
+ *
+ * `origin` (screen-to-server segregation, owner 2026-12-23) = the asking screen's own device id. With the Secondary
+ * switch on in _robot/servers.json, the request goes to the Secondary robot of that screen's server; no file, switch
+ * off, no origin or a screen that is not mapped = the one Secondary robot, exactly as before.
  *
  * The robot on the Secondary computer opens the POSTED voucher by its number and lets PACT make its own stickers;
  * nothing is typed into a voucher, saved or posted. The voucher and its cartons come from PACT's saved report.
  * Secondary Packing only: FG and WIP keep their own print routes.
  */
 import { SERVICE_KEY, SUPABASE_URL, configured, goodSnapshots, json, rest, sinceIso } from "@/lib/sp-store";
+import { loadServers, robotScope, screenIdOf } from "@/lib/screen-servers";
 import { MAX_COUNT, SP_LAYOUTS, SSP_RE, UUID_RE, findVoucher, finYear, reprintRef, reprintStage, robotBusy } from "@/lib/sp-reprint";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +22,7 @@ export const dynamic = "force-dynamic";
 const BUCKET = "fg-robot";
 const DIR = "_robot/sp/reprints";
 const REF_RE = /^DASH-SP-99\d{6}03\d{4}$/;
+const ROBOT_DIR_RE = /^sp(@sukhna-dev-[12]-ls)?$/;
 const h = (extra: Record<string, string> = {}) => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra });
 type Doc = Record<string, unknown>;
 
@@ -31,6 +37,15 @@ async function putJson(path: string, doc: unknown): Promise<boolean> {
     body: JSON.stringify(doc), cache: "no-store",
   });
   return r.ok;
+}
+/** The Secondary robot folder (under _robot/) of the asking screen's server; any trouble = "sp", as before. */
+async function robotDirFor(origin: unknown): Promise<string> {
+  try {
+    const conf = await readJson("_robot/servers.json");
+    const id = screenIdOf(origin);
+    if (!conf || !id) return robotScope(conf, "sp", null).dir;
+    return robotScope(conf, "sp", (await loadServers([id], (path) => rest(path)))[0]).dir;
+  } catch { return "sp"; }
 }
 
 export async function GET(req: Request) {
@@ -48,7 +63,8 @@ export async function GET(req: Request) {
     let status = String(d.status || "pending"), note = String(d.note || "");
     if (status === "pending" || status === "running") {
       // the run was stopped from outside (its time limit) or never took the request: the robot's own answer says so
-      const last = ((await readJson("_robot/sp/status.json"))?.last_command || null) as { id?: string; ok?: boolean; result?: string } | null;
+      const dir = ROBOT_DIR_RE.test(String(d.robot_dir || "")) ? String(d.robot_dir) : "sp";   // the robot that took it
+      const last = ((await readJson(`_robot/${dir}/status.json`))?.last_command || null) as { id?: string; ok?: boolean; result?: string } | null;
       if (last && last.id === d.command_id && last.ok === false) { status = "failed"; note = String(last.result || "the robot stopped").slice(0, 300); }
     }
     let screen: { status?: string; note?: string } | null = null;
@@ -75,9 +91,10 @@ export async function POST(req: Request) {
   const now = new Date();
   if (m[1] !== finYear(now)) return json({ ok: false, error: "old_year" }, 409); // PACT's form opens this year's numbers
   try {
+    const dir = await robotDirFor(b?.origin);
     const [devR, snaps, status, command] = await Promise.all([
       rest(`print_devices?select=id,name&active=is.true&id=eq.${device}`), goodSnapshots(sinceIso()),
-      readJson("_robot/sp/status.json"), readJson("_robot/sp/command.json"),
+      readJson(`_robot/${dir}/status.json`), readJson(`_robot/${dir}/command.json`),
     ]);
     const dev = devR.ok ? ((await devR.json()) as { id: string; name: string }[])[0] : null;
     if (!dev) return json({ ok: false, error: "no_screen" }, 409);
@@ -96,8 +113,8 @@ export async function POST(req: Request) {
     const id = crypto.randomUUID(), command_id = crypto.randomUUID(), ref = reprintRef(m[2], count);
     const ok = (await putJson(`${DIR}/${ref}.json`, {
       id, command_id, status: "pending", doc: hit.doc, qty: hit.qty, job: hit.job, batch: hit.batch, count, layout,
-      device, device_name: dev.name, at: now.toISOString(), at_s: Math.floor(now.getTime() / 1000),
-    })) && (await putJson("_robot/sp/command.json", { id: command_id, cmd: "dry", at: now.toISOString(), by: "sp page (reprint)", ref }));
+      device, device_name: dev.name, at: now.toISOString(), at_s: Math.floor(now.getTime() / 1000), robot_dir: dir,
+    })) && (await putJson(`_robot/${dir}/command.json`, { id: command_id, cmd: "dry", at: now.toISOString(), by: "sp page (reprint)", ref }));
     return ok ? json({ ok: true, id, ref, device: dev.name, qty: hit.qty }) : json({ ok: false, error: "unavailable" });
   } catch {
     return json({ ok: false, error: "unavailable" });

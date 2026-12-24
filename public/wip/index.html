@@ -2164,7 +2164,7 @@
     if (!Number.isInteger(n) || n < 1 || n > max){ err.textContent = 'Enter how many stickers, 1 to ' + max + '.'; return; }
     if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
     var go = document.getElementById('sr-go'); go.disabled = true; err.textContent = '';
-    fetch('/api/sp-reprint', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ doc: x.doc, count: n, device_id: dev, layout: document.getElementById('sr-type').value }) })
+    fetch('/api/sp-reprint', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ doc: x.doc, count: n, device_id: dev, layout: document.getElementById('sr-type').value, origin: (fgDevice() || {}).id }) })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok && d.id)){
