@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>PACT window</title>
+<style>html,body{margin:0;height:100%;background:#f4f6f5;font:14px system-ui,Segoe UI,Arial;color:#51605a}#wait{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px}</style>
+</head>
+<body>
+<div id="wait">PACT window · waiting for the PMR page…</div>
+<script src="/pact-panel.js"></script>
+<script src="/pact-labels.js"></script>
+<script>
+// One extra PACT window of the PMR page (Submitted > Post in Chrome with several windows). Opened by /pmr/index.html.
+// It carries no plan and no list: the PMR page sends it its products over a BroadcastChannel, it makes their job and
+// PMRs in its own PACT (PACT's own sign-in applies) and reports every number back. Without that page it does nothing.
+// No dashboard password here (owner 24-12-2026): a password box in every window stopped them from starting.
+const $ = (id) => document.getElementById(id);
+const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+const PACT_W = 1560, PACT_H = 820;
+const LANE = (() => { const m = /[#&]lane=(\d+)&id=(\d+)&run=([\w-]+)/.exec(location.hash || ''); return m ? { k: +m[1], id: +m[2], run: m[3] } : null; })();
+const PING = (/[#&]ping=([\w]+)\.(\d)/.exec(location.hash || '') || null);
+// ---------- one PACT window (this page opened by runLanes) ----------
+async function laneBoot() {
+  const name = 'PACT window ' + (LANE.k + 1), t0 = Date.now(); document.title = name;
+  $('wait').style.display = 'none';
+  const bar = document.createElement('div'); bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483646;background:#1E4221;color:#fff;font:600 13px system-ui,Segoe UI,Arial;padding:7px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'; document.body.appendChild(bar);
+  const ch = new BroadcastChannel('sukhna-pmr-run-' + LANE.id), acks = {}; let work = null, stop = false, w = null, ended = false, last = 'waiting for work…';
+  const send = (m) => { try { ch.postMessage(Object.assign({ k: LANE.k, run: LANE.run }, m)); } catch (e) { /* closed */ } };
+  const ask = (m) => new Promise((res, rej) => { const key = m.t + ':' + m.i; acks[key] = res; send(m); setTimeout(() => { if (acks[key]) { delete acks[key]; rej(new Error('the main PMR page did not answer')); } }, 90000); });
+  ch.onmessage = (e) => { const m = e.data || {}; if (m.run !== LANE.run) return; if (m.t === 'stop') stop = true; if (m.k !== LANE.k) return; if (m.t === 'work') work = m; if (m.t === 'ack') { const key = m.what + ':' + m.i, f = acks[key]; if (f) { delete acks[key]; f(m); } } };
+  const paint = () => { const s = Math.round((Date.now() - t0) / 1000); bar.textContent = '🔒 ' + name + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' · ' + last; };
+  const say = (t) => { last = t; paint(); };
+  const tick = setInterval(() => { paint(); send({ t: 'beat' }); }, 1000);
+  const fit = () => { try { const box = (document.querySelector('[data-pact-panel]') || {}).firstChild; if (!box) return; const sc = Math.min(innerWidth / PACT_W, (innerHeight - 34) / PACT_H); box.style.inset = 'auto'; box.style.left = '0'; box.style.top = '0'; box.style.width = PACT_W + 'px'; box.style.height = PACT_H + 'px'; box.style.borderRadius = '0'; box.style.transformOrigin = '0 0'; box.style.transform = 'scale(' + sc + ')'; } catch (e) { /* stand-in panel */ } };
+  const end = () => { if (ended) return; ended = true; clearInterval(tick); send({ t: 'end' }); setTimeout(() => { try { window.close(); } catch (e) { /* stays */ } }, 1200); };
+  window.addEventListener('pagehide', () => { if (!ended) { send({ t: 'error', i: -1, msg: 'the window was closed' }); send({ t: 'end' }); } });
+  window.addEventListener('resize', fit);
+  try {
+    for (let i = 0; !work && !stop && i < 2400; i++) { if (i % 4 === 0) send({ t: 'ready' }); await nap(250); }
+    if (!work || stop) return;
+    if (LANE.k) { say('starting in ' + Math.round(LANE.k * 2.5) + ' s…'); await nap(LANE.k * 2500); }   // one PACT sign-in at a time
+    w = window.SukhnaPactPanel.begin(name); say('opening PACT…');
+    await window.SukhnaPactLabels.login(w, say);
+    const code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text(), sc = w.document.createElement('script'); sc.textContent = code; w.document.head.appendChild(sc);
+    if (typeof w.sukhnaPmrPost !== 'function') throw new Error('could not start in the PACT window');
+    try { w.__panelShow(name); } catch (e) { /* stand-in panel */ } fit();
+    // locked: PACT is on show, but only the robot works in it
+    const shield = document.createElement('div'); shield.title = 'Locked while PACT is working'; shield.style.cssText = 'position:fixed;inset:0;z-index:2147483600;background:transparent;cursor:not-allowed'; document.body.appendChild(shield);
+    let cur = ''; w.addEventListener('message', (e) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) say(cur + e.data.sukhnaPactStep.text); });
+    const gone = (async () => { while (!w.closed) await nap(1000); return { ok: false, error: 'PACT was closed in ' + name }; })();
+    for (let i = 0; i < work.items.length && !stop; i++) {
+      const b = work.items[i];
+      if (!work.jobNo[b.bomCode]) {   // this product's job first, in this same window
+        const d = work.defs[b.bomCode] || {}; cur = 'Job ' + b.bomName + ' · '; say(cur + 'starting');
+        if (work.dry || !work.folder) { send({ t: 'error', i, msg: 'the job of ' + b.bomName + ' is not in PACT yet' }); break; }
+        const jr = await Promise.race([w.sukhnaPmrJob({ bomCode: b.bomCode, bomName: b.bomName, docName: b.docName, batches: d.batches, prodDate: work.prodDate, folder: work.folder, outputs: d.outputs || [], reuse: !!work.reuse, noFolder: true }), gone]);
+        if (!jr || !jr.ok || !jr.jobNo) { send({ t: 'error', i, msg: 'Job: ' + ((jr && jr.error) || 'PACT stopped') }); break; }
+        const ja = await ask({ t: 'job', i, jobNo: jr.jobNo, ms: jr.ms || 0 }).catch(() => null); if (!ja || !ja.ok) { stop = true; break; }
+        work.jobNo[b.bomCode] = jr.jobNo;
+      }
+      cur = (i + 1) + '/' + work.items.length + ' ' + b.bomName + ' batch ' + b.batchNo + ' · '; say(cur + 'starting');
+      const r = await Promise.race([w.sukhnaPmrPost({ jobNo: work.jobNo[b.bomCode], docName: b.docName, batchNo: b.batchNo, batchQty: b.batchQty || 1, docDate: work.docDate, lines: b.lines || [], dryRun: !!work.dry,
+        beforePost: async (no) => { const a = await ask({ t: 'before', i, no }); if (!a.ok) throw new Error(a.error || 'the number could not be saved'); } }), gone]);
+      if (r && r.ok) { const a = await ask({ t: 'posted', i, pmrNo: r.pmrNo, ms: r.ms || 0 }).catch(() => null); if (!a || !a.ok) stop = true; continue; }
+      if (r && r.unsure === false) await ask({ t: 'refused', i }).catch(() => {});
+      send({ t: 'error', i, msg: (r && r.error) || 'PACT stopped' }); break;
+    }
+    say(stop ? 'stopped' : 'done');
+  } catch (e) { send({ t: 'error', i: -1, msg: String((e && e.message) || e) }); }
+  finally { try { if (w) { w.__keep(false); w.close(); } } catch (e) { /* closed */ } end(); }
+}
+
+
+if (PING) {   // the PMR page asks: does Chrome let this site open windows? Answer and close.
+  try { const ch = new BroadcastChannel('sukhna-pmr-ping'); ch.postMessage({ tok: PING[1], n: +PING[2] }); setTimeout(() => { try { ch.close(); } catch (e) { /* closed */ } window.close(); }, 250); } catch (e) { window.close(); }
+} else if (LANE) laneBoot();
+else $('wait').textContent = 'This page is opened by the PMR page when it posts with several PACT windows. It does nothing by itself.';
+</script>
+</body>
+</html>
