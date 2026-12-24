@@ -15,6 +15,7 @@ import { isoDate, libraryStatus, nearInvoice } from "@/lib/purchaseInvoice";
 import { withSiDetails } from "@/lib/siSnapshot";
 import { matchSupplier } from "@/lib/suppliers";
 import { BUYER_GST, validate } from "@/lib/validate";
+import { cleanOff, stampSeen, stampsOn } from "@/lib/siChecks";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
@@ -59,6 +60,9 @@ export async function GET(req: Request) {
   try {
     const me = await signedIn(req);
     if (!me) return json({ ok: false, error: "Sign in to continue." }, 401);
+    // The dashboard's validation switches apply here too (src/lib/siChecks.ts); unreadable = every check on.
+    const offKeys = cleanOff(await sb("si_check_settings?select=key&enabled=eq.false").then(async (x) => (x.ok ? ((await x.json()) as { key: string }[]).map((k) => k.key) : [])).catch(() => []));
+    const on = (k: string) => !offKeys.includes(k);
     const [rows, stamps, queue, inPact] = await Promise.all([
       all<Record<string, unknown>>("bills?select=*&order=id.desc"),
       all<{ scan_url: string; gate_no: boolean; store_checked: boolean }>("bill_stamp_checks?select=scan_url,gate_no,store_checked&order=scan_url"),
@@ -78,16 +82,17 @@ export async function GET(req: Request) {
 
     const invoices = list.map((x) => {
       const { b } = x, date = isoDate(b.dateFull);
-      const stamp = b.scanUrl ? stampOf.get(b.scanUrl) || null : null;
-      const failed = validate(b).checks.filter((c) => c.status === "fail").map((c) => ({ label: c.label, detail: c.detail }));
+      const seen = b.scanUrl ? stampOf.get(b.scanUrl) || null : null;
+      const stamp = !stampsOn(on) ? { gateNo: true, storeChecked: true } : seen && stampSeen(seen, on);
+      const failed = validate(b, on).checks.filter((c) => c.status === "fail").map((c) => ({ label: c.label, detail: c.detail }));
       if (keyOf(b.vendorGst) === keyOf(BUYER_GST)) failed.push({ label: "Vendor GSTIN", detail: "this is our own GSTIN, so the vendor was probably misread" });
       const same = (no: unknown) => keyOf(no) === keyOf(b.invoice);
       const { status, reasons } = libraryStatus({
-        voided: b.voided, uploaded: x.uploaded, pactDocs: x.docs, failed, hasScan: !!b.scanUrl, stamp, posting: posting.has(b.id),
-        sameBills: keyOf(b.invoice) ? list.filter((o) => o.b.id !== b.id && o.vendorKey === x.vendorKey && (o.uploaded || !o.b.voided)
+        voided: b.voided, uploaded: x.uploaded, pactDocs: x.docs, failed, hasScan: !!b.scanUrl || !stampsOn(on), stamp, posting: posting.has(b.id),
+        sameBills: on("duplicate") && keyOf(b.invoice) ? list.filter((o) => o.b.id !== b.id && o.vendorKey === x.vendorKey && (o.uploaded || !o.b.voided)
           && (same(o.b.invoice) || (sameBillNo(o.b.invoice, b.invoice) && isoDate(o.b.dateFull) === date)))
           .map((o) => ({ id: o.b.id, inPact: o.uploaded })) : [],
-        alreadyInPact: keyOf(b.invoice) ? (byVendor.get(x.vendorKey) || []).filter((v) => same(v.bill_no) || (sameBillNo(v.bill_no, b.invoice) && nearInvoice(date, v.doc_date || "")))
+        alreadyInPact: on("inPact") && keyOf(b.invoice) ? (byVendor.get(x.vendorKey) || []).filter((v) => same(v.bill_no) || (sameBillNo(v.bill_no, b.invoice) && nearInvoice(date, v.doc_date || "")))
           .map((v) => v.doc_no) : [],
       });
       return {
