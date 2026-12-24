@@ -25,6 +25,13 @@ def is_small(layout):
     return "small" in str(layout or "").lower()
 
 
+def small_roll(layout):
+    """Pure, tested. Owner 2026-12-24 ("Allsure label: one blank label between each printed label"). PACT's AllSure Label
+    is two 50 x 50 mm stickers side by side as well, but it was cut as a 100 mm label: the 50 mm above the stickers went
+    out as a blank label. It is cut to 50 mm like the small ones; PACT still prints it on the same Windows printer."""
+    return is_small(layout) or "allsure" in re.sub(r"\s+", "", str(layout or "").lower())
+
+
 def page_mm(layout):
     """Pure, tested. (width, height) in mm of the page the layout prints on."""
     return SMALL_MM if is_small(layout) else BIG_MM
@@ -208,7 +215,7 @@ def fit_job(data, layout):
     Anything not understood (no SIZE / CLS / PRINT, a big sticker drawn higher up) -> the job goes out exactly as PACT
     made it. Returns (job bytes, short text of what changed)."""
     data = data or b""
-    h = page_mm(layout)[1]
+    h = SMALL_MM[1] if small_roll(layout) else BIG_MM[1]
     m = SIZE_RX.search(data)
     if not m:
         return data, "no SIZE line found: sent as PACT made it"
@@ -404,7 +411,7 @@ def _serve(srv, target, layout, log):
         log("label relay: job start: %s" % job_head(data))
         if ROUTE.get("device"):
             log("label relay: %d bytes from PACT, %s" % (len(data), what))
-            queue_job(out, ROUTE["device"], ROUTE.get("ref"), "small" if is_small(layout) else "big", log)
+            queue_job(out, ROUTE["device"], ROUTE.get("ref"), "small" if small_roll(layout) else "big", log)
             return
         with socket.create_connection(target, timeout=12) as s:
             s.sendall(out)

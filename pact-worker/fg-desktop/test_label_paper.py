@@ -75,6 +75,20 @@ class Relay(unittest.TestCase):
         self.assertEqual(out.count(b"PRINT 1,1\r\n"), 4)
         self.assertIn("4 label(s)", what)
 
+    def test_allsure_is_cut_to_50_mm(self):   # owner 2026-12-24: one blank label between each printed label
+        for name in ("AllSure Label", "Allsure Label"):
+            self.assertTrue(L.small_roll(name))
+            self.assertFalse(L.is_small(name))      # same Windows printer and page as before
+            self.assertEqual(L.sized_name("P", name), "P-Big")
+            job = b"SIZE 101.6 mm, 100 mm\r\nGAP 3 mm,0 mm\r\n" + 2 * (b"CLS\r\nBITMAP 60,432,10,10,1," + self.PIC + b"\r\nPRINT 1,1\r\n")
+            out, what = L.fit_job(job, name)
+            self.assertEqual(out, b"SIZE 101.6 mm,50 mm\r\nGAP 3 mm,0 mm\r\n" + 2 * (b"CLS\r\nBITMAP 60,32,10,10,1," + self.PIC + b"\r\nPRINT 1,1\r\n"))
+            out, what = L.fit_job(self.HEAD + b"CLS\r\nBITMAP 60,851,10,10,1," + self.PIC + b"\r\nPRINT 1,1\r\n", name)
+            self.assertIn(b"BITMAP 60,38,10,10,1,", out)
+            self.assertIn("1 label(s) of 50 mm", what)
+        for name in ("FG Label", "Manufacture For", "Large Label"):
+            self.assertFalse(L.small_roll(name))
+
     def test_big(self):
         job = self.HEAD + b"CLS\r\nBITMAP 5,460,10,10,0," + self.PIC + b"\r\nBAR 5,1200,9,2\r\nPRINT 1,2\r\n"
         out, what = L.fit_job(job, "FG Label")
