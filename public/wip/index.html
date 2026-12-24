@@ -363,7 +363,16 @@
   #wipSet{clear:both;background:#fff;border:1px solid #e6e9e6;border-radius:12px;padding:10px 14px;margin:8px 0 12px}
   #wipSet .sctl{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}#wipSet .sctl .rsw{margin:0}#wipSet .sctl:empty,#wipSetPf:empty,#wipSetHelp:empty,#wipDayNote:empty{display:none}#wipDayNote:empty + .pfrow{margin-top:9px}
   #wipSet .qbtn{font-size:11.5px;border-radius:7px;padding:3px 10px;margin:0}#wipSetPf{margin-top:8px;font-size:12.5px}#wipSetHelp{margin:8px 0 0}
-  @media print{#wipSetBtn,#wipSet{display:none!important}}
+  /* Calibrate Printer, beside Settings on FG and Secondary Packing (owner 2026-12-24); code in calibrate.js */
+  #calBtn{float:right;margin:-3px 0 4px 12px;font:inherit;font-size:11.5px;font-weight:800;border:1px solid #cfd8d1;background:#fff;color:#075c2c;border-radius:7px;padding:3px 10px;cursor:pointer}
+  #calBox{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:9999;display:flex;align-items:center;justify-content:center}
+  #calBox .box{background:#fff;border-radius:14px;padding:18px 20px;width:min(560px,94vw);max-height:90vh;overflow:auto;font-size:13px}#calBox h3{margin:0 0 4px}
+  #calBox .hint{color:#6b7280;font-size:11.5px}#calBox .good{color:#15803d}#calBox .bad{color:#b91c1c}
+  #calBox .calrow{display:flex;align-items:center;gap:10px;border:1px solid #e6e9e6;border-radius:10px;padding:9px 11px;margin-top:8px}#calBox .calrow.on{border-color:#075c2c;background:#f3f9f5}#calBox .calrow.no{background:#f8f8f8}
+  #calBox .calrow label{flex:1;display:flex;gap:9px;align-items:flex-start;cursor:pointer}#calBox .calrow select{font:inherit;font-size:12px;padding:4px 6px;border:1px solid #cfd8d1;border-radius:7px;background:#fff}
+  #calBox .calmsg{margin-top:12px;border-radius:10px;padding:9px 11px;background:#f3f4f6}#calBox .calmsg.good{background:#ecfdf3}#calBox .calmsg.bad{background:#fef2f2}
+  #calBox .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}#calBox .btn:disabled{opacity:.5;cursor:default}
+  @media print{#wipSetBtn,#wipSet,#calBtn,#calBox{display:none!important}}
   @media (max-width:680px){.field{grid-template-columns:1fr;gap:5px}.cards3{grid-template-columns:1fr}}
 </style>
 </head>
@@ -442,6 +451,7 @@
       <!-- ===== PAGE 2: WIP entry sheet for the selected date ===== -->
       <div id="wipEntry" style="display:none">
         <button type="button" id="wipSetBtn" aria-expanded="false" aria-controls="wipSet" onclick="wipSetOpen()" title="Settings, PACT report and help">Settings</button>
+        <button type="button" id="calBtn" style="display:none" onclick="calOpen()" title="One sticker printer measures its label size and gap again">Calibrate Printer</button>
         <div id="wipPrintHead">
           <h2 id="wipPrintTitle" style="margin:0 0 2px;font-size:18px">Sukhna &mdash; WIP sheet (sample draft)</h2>
           <div id="wipPrintDate" style="font-size:13px;color:#555"></div>
@@ -1223,6 +1233,7 @@
   function wipSetFill(){
     var live = !wipIsSample;
     wipSetOpen(false);
+    document.getElementById('calBtn').style.display = (WK === 'fg' || WK === 'sp') && live ? '' : 'none';
     document.getElementById('wipSetHelp').innerHTML = '';
     document.getElementById('wipSetCtl').innerHTML = (WK === 'wip' && live ? '<span class="rsw" id="wipRobotSw"></span>' : '')
       + (WK === 'wip' && live ? '<button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '')
@@ -3484,5 +3495,6 @@
   })();
 </script>
 <script src="/wip/fg-robot.js"></script>
+<script src="/wip/calibrate.js"></script>
 </body>
 </html>

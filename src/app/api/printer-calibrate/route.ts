@@ -1,0 +1,107 @@
+/**
+ * "Calibrate Printer" of the FG and Secondary Packing pages (owner 2026-12-24): one sticker printer finds its label
+ * length and gap again by itself. See src/lib/printer-calibrate.ts.
+ *
+ *   GET                                       -> { ok, roles, printers: [{ key, device_id, screen, name, role, can, why }] }
+ *   GET  ?id=<n>                              -> { ok, status: waiting|done|failed, note }
+ *   POST { action:"calibrate", key }          -> { ok, id, screen, name }
+ *   POST { action:"role", key, role }         -> { ok }        role "" = none
+ *
+ * Only the screen of the chosen printer gets the command, as one job in its own print queue. No PACT, no robot, no WIP.
+ */
+import { requireAdmin } from "@/lib/dashboard-auth";
+import { DEVICES, ONLINE_S, REQUESTS } from "@/lib/print-devices";
+import {
+  CALIBRATE_TSPL, REF_PREFIX, ROLES, ROLES_FILE, WAIT_S, answerFor, calPrinters, cleanRoles, setRole,
+  type CalPrinter, type Roles, type Screen,
+} from "@/lib/printer-calibrate";
+import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
+
+export const dynamic = "force-dynamic";
+const BUCKET = "fg-robot";
+const h = (extra: Record<string, string> = {}) => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra });
+type Row = { id: number; status: string; note: string | null; created_at: string };
+
+/** Saved roles; null = could not be read (never saved over then). A file that does not exist yet = no roles. */
+async function readRoles(): Promise<Roles | null> {
+  const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${ROLES_FILE}?t=${Date.now()}`, { headers: h(), cache: "no-store" });
+  if (r.ok) return cleanRoles(await r.json());
+  const t = await r.text();
+  return r.status === 404 || /not.?found/i.test(t) ? {} : null;
+}
+async function printersNow(roles: Roles): Promise<CalPrinter[] | null> {
+  const r = await sb(`${DEVICES}?select=id,name,kind,last_seen,printers&active=eq.true&order=name.asc`);
+  return r.ok ? calPrinters((await r.json()) as Screen[], roles, Date.now(), ONLINE_S) : null;
+}
+const withdraw = (id: number, note: string) => sb(`${REQUESTS}?id=eq.${id}&status=in.(queued,sending)`, {
+  method: "PATCH", headers: { Prefer: "return=representation" },
+  body: JSON.stringify({ status: "cancelled", note: note.slice(0, 300), updated_at: new Date().toISOString() }) });
+
+export async function GET(req: Request) {
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  try {
+    const q = new URL(req.url).searchParams.get("id");
+    if (q === null) {
+      const roles = await readRoles(), printers = await printersNow(roles || {});
+      return printers ? json({ ok: true, roles: ROLES, printers }) : json({ ok: false, error: "unavailable" });
+    }
+    const id = Number(q);
+    if (!Number.isInteger(id) || id < 1) return json({ ok: false, error: "bad_input" }, 400);
+    const find = `${REQUESTS}?select=id,status,note,created_at&id=eq.${id}&ref=like.${REF_PREFIX}*`;
+    const read = async () => { const r = await sb(find); return r.ok ? ((await r.json()) as Row[])[0] || null : null; };
+    const row = await read();
+    if (!row) return json({ ok: false, error: "not_found" }, 404);
+    let a = answerFor(row, Date.now());
+    if (a.withdraw) {
+      const w = await withdraw(id, a.note);
+      // answered in the very same moment: the screen's own answer counts
+      if (w.ok && !((await w.json()) as unknown[]).length) { const again = await read(); if (again) a = answerFor(again, Date.now()); }
+    }
+    return json({ ok: true, status: a.status, note: a.note });
+  } catch { return json({ ok: false, error: "unavailable" }); }
+}
+
+export async function POST(req: Request) {
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  let b: Record<string, unknown>;
+  try { b = (await req.json()) as Record<string, unknown>; } catch { return json({ ok: false, error: "bad_json" }, 400); }
+  try {
+    const roles = await readRoles(), printers = await printersNow(roles || {});
+    if (!printers) return json({ ok: false, error: "unavailable" });
+    const p = printers.find((x) => x.key === String(b?.key || ""));
+    if (!p) return json({ ok: false, error: "not_connected_now" }, 409);
+
+    if (b.action === "role") {
+      const g = await requireAdmin(req);
+      if (g.ok === false) return json({ ok: false, error: g.error }, g.status);
+      const role = String(b.role || "");
+      if (role && !(ROLES as readonly string[]).includes(role)) return json({ ok: false, error: "bad_role" }, 400);
+      if (!roles) return json({ ok: false, error: "unavailable" });
+      const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${ROLES_FILE}`, { method: "POST",
+        headers: h({ "content-type": "application/json", "x-upsert": "true", "cache-control": "no-cache" }), body: JSON.stringify(setRole(roles, p.key, role)) });
+      return json(r.ok ? { ok: true } : { ok: false, error: "not_stored" });
+    }
+
+    if (b.action === "calibrate") {
+      if (!p.can) return json({ ok: false, error: "cannot", why: p.why }, 409);
+      // one at a time per screen; one left behind (page closed, screen switched off) is withdrawn first
+      const o = await sb(`${REQUESTS}?select=id,status,note,created_at&device_id=eq.${p.device_id}&ref=like.${REF_PREFIX}*&status=in.(queued,sending)`);
+      if (!o.ok) return json({ ok: false, error: "unavailable" });
+      for (const r of (await o.json()) as Row[]) {
+        if (Date.now() - Date.parse(r.created_at) <= WAIT_S * 1000) return json({ ok: false, error: "busy" }, 409);
+        await withdraw(r.id, "withdrawn: a new calibration was asked");
+      }
+      const bytes = Buffer.from(CALIBRATE_TSPL, "ascii"), stamp = Date.now();
+      const file = `_print/jobs/${p.device_id}/calibrate-${stamp}-${Math.random().toString(36).slice(2, 8)}.prn`;
+      const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${file}`, { method: "POST", headers: h({ "content-type": "application/octet-stream" }), body: bytes });
+      if (!up.ok) return json({ ok: false, error: "not_stored" });
+      // kind "fg" = the kind every screen app prints; the ref keeps it apart from challans. size only tells the
+      // Windows app which of its printer settings to use.
+      const ins = await sb(REQUESTS, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({
+        device_id: p.device_id, kind: "fg", ref: REF_PREFIX + stamp, size: /^Small/.test(p.role || "") ? "small" : "big", file_path: file, bytes: bytes.length }) });
+      if (!ins.ok) return json({ ok: false, error: "no_queue" });
+      return json({ ok: true, id: ((await ins.json()) as Row[])[0].id, screen: p.screen, name: p.name });
+    }
+    return json({ ok: false, error: "bad_input" }, 400);
+  } catch { return json({ ok: false, error: "unavailable" }); }
+}
