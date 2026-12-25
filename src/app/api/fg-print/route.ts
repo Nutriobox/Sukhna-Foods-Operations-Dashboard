@@ -88,6 +88,9 @@ async function putJson(path: string, doc: unknown): Promise<boolean> {
   return r.ok;
 }
 const docKey = (d: unknown) => String(d || "").trim().toUpperCase().replace(/^FGRN-/, "");
+/** Owner 2026-12-25 ("not depend on the TSC printer"): an FG slip is queued with size "slip", like a WIP slip, so a
+ *  screen sends it to its slip printer (TVS). Before it was "big": the screen app then refused it when no TSC label
+ *  printer was plugged in, and a screen with chosen label printers could even send it to the TSC. */
 async function queueSlip(device: string, ref: string, values: Values, note: string, stamp: string): Promise<boolean> {
   const bytes = slipEscPos(slipLines(values));
   const path = `_print/jobs/${device}/${ref.replace(/[^A-Za-z0-9_-]/g, "")}-slip-${stamp.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
@@ -96,7 +99,7 @@ async function queueSlip(device: string, ref: string, values: Values, note: stri
   });
   if (!up.ok) return false;
   const r = await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({ device_id: device, kind: "fg", ref: `${ref}-SLIP`, entry_id: null, size: "big", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note }) });
+    body: JSON.stringify({ device_id: device, kind: "fg", ref: `${ref}-SLIP`, entry_id: null, size: "slip", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note }) });
   return r.ok;
 }
 type Sticker = { ok?: boolean; pages?: number; error?: string } | null;
@@ -402,7 +405,7 @@ export async function POST(req: Request) {
       });
       if (!up.ok) return json({ ok: false, error: "unavailable" });
       const r = await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ device_id: device, kind: "fg", ref: slipRef, entry_id: null, size: "big", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note: "slip reprint requested on the FG page" }) });
+        body: JSON.stringify({ device_id: device, kind: "fg", ref: slipRef, entry_id: null, size: "slip", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note: "slip reprint requested on the FG page" }) });
       return json({ ok: r.ok, device: dev.name, device_id: device });
     }
 
