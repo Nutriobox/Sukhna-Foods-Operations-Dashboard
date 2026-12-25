@@ -1309,7 +1309,6 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem }: { b
   const [pushDone, setPushDone] = useState<string>("");
   const pollRef = useRef(0);
   // Timer (owner 2026-12-16): how long since Confirm & Post was pressed.
-  const PUSH_SECS = 30;   // the timer counts down from this (owner 2026-12-24); the posting itself is not cut off
   const [pushStart, setPushStart] = useState<number>(0);
   const [, setTick] = useState(0);
   useEffect(() => { if (!pushing) return; const t = setInterval(() => setTick((x) => x + 1), 1000); return () => clearInterval(t); }, [pushing]);
@@ -1402,7 +1401,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem }: { b
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
     // Post in THIS Chrome from the web app itself (owner 2026-12-16: "all settings in the web app only"):
     // PACT opens in its own window under this site's address and this page fills it (src/lib/pactInPage.ts).
-    const w = openPactWindow("Posting the bill to PACT", PUSH_SECS);
+    const w = openPactWindow("Posting the bill to PACT");   // the timer counts up from 0:01 until PACT has finished (owner 2026-12-25)
     if (!w) { setPushing(false); setPushErr("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     const fin = await runInPact(w, job, say);
     setPushing(false);
@@ -1670,7 +1669,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem }: { b
           )}
           {(pushing || pushSteps.length > 0) && (
             <span className="pstatus" style={{ maxWidth: 460, flexDirection: "column", alignItems: "flex-start", gap: 2, fontSize: 12 }} title={pushSteps.join("\n")}>
-              <b>PACT{pushing && pushStart ? (Date.now() - pushStart < PUSH_SECS * 1000 ? ` · 0:${String(Math.ceil(PUSH_SECS - (Date.now() - pushStart) / 1000)).padStart(2, "0")}` : " · finishing") : ""}</b>
+              <b>PACT{pushing && pushStart ? ` · ${Math.floor((Math.floor((Date.now() - pushStart) / 1000) + 1) / 60)}:${String((Math.floor((Date.now() - pushStart) / 1000) + 1) % 60).padStart(2, "0")}` : ""}</b>
               <span>{pushSteps[pushSteps.length - 1] || "Sending…"}</span>
             </span>
           )}
