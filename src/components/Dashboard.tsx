@@ -2880,10 +2880,14 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
   const [checking, setChecking] = useState(true);
   const [err, setErr] = useState("");
   const [getting, setGetting] = useState("");
+  const [signIn, setSignIn] = useState(false);   // on the live site the mailbox is read only after the email-code sign-in
   async function load() {
     setErr(""); setChecking(true);
     try {
-      const d = await (await fetch("/api/email-inbox")).json();
+      const res = await fetch("/api/email-inbox");
+      setSignIn(res.status === 401);
+      if (res.status === 401) return;
+      const d = await res.json();
       if (d.ok) { MAIL_BOX = d.mailbox || ""; MAIL_LIST = d.files; setFiles(d.files); }
       else setErr(d.reason === "not_configured" ? "The mailbox isn’t connected yet. Put its 16-letter Google app password after GMAIL_APP_PASSWORD= in .env.local, save, and press Check again." : d.error || "Could not read the mailbox.");
     } catch { setErr("Could not read the mailbox. Check the connection and try again."); }
@@ -2899,6 +2903,7 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
     setErr(""); setGetting(m.message + m.file);
     try {
       const r = await fetch(`/api/email-inbox?message=${m.message}&file=${m.file}&name=${encodeURIComponent(m.name)}`);
+      if (r.status === 401) { setSignIn(true); setGetting(""); return; }
       if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || "HTTP " + r.status);
       onPick(new File([await r.blob()], m.name, { type: m.type }), m);
     } catch (e) { setErr("Could not fetch " + m.name + ": " + String((e as Error).message || e)); setGetting(""); }
@@ -2911,6 +2916,7 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
     <div className="mailbox">
       <div className="mailbox-h"><b>Bills from the scanner{MAIL_BOX ? " in " + MAIL_BOX : ""}, last 30 days</b><button type="button" className="beadd" disabled={checking} onClick={load}><Icon n="refresh" size={13} />{checking && files ? "Checking for new…" : "Check again"}</button></div>
       {err && <div className="behist review" style={{ margin: "0 0 8px" }}><Icon n="alert" size={14} /><span className="behist-t">{err}</span></div>}
+      {signIn && <div className="behist review" style={{ margin: "0 0 8px" }}><Icon n="alert" size={14} /><span className="behist-t">Sign in with your email code to read the scanner mailbox. It lasts 12 hours on this PC.</span><a className="beadd" href="/tools-login?next=/" style={{ textDecoration: "none" }}>Sign in</a></div>}
       {!files && checking && <div className="mailbox-e"><span className="bespin" />Checking the mailbox…</div>}
       {files && files.length === 0 && <div className="mailbox-e">No PDF or image from the scanner in the last 30 days.</div>}
       {files && files.length > 0 && !open && <div className="mailbox-t">Click a file to see the bill and fill the form from it.</div>}
