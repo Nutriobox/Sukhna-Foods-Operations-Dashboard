@@ -2839,6 +2839,45 @@
   document.addEventListener('visibilitychange', function(){
     if (!document.hidden && wipAutoAt && Date.now() - wipAutoAt.getTime() >= WIP_AUTO_MS) wipAutoRefresh();
   });
+  /* Automatic sync (owner 2026-12-25: "WIP done -> FG, FG posted -> Secondary within 15 seconds, no manual refresh").
+     Every 8 s the page asks /api/wip-changes one small question: "when did WIP / FG / Secondary / the PACT read last
+     change?". Only when something THIS page shows has changed are its lists read again, by the same steps as the
+     Refresh button. Nothing is sent or submitted, and a round waits exactly like the 5-minute WIP refresh does
+     (a typed challan, a box being edited, a submit or a window): typing is never lost. The 5-minute WIP refresh,
+     the 10-second status refresh and every button stay as they are. */
+  var SYNC_MS = 8000, syncBusy = false, syncPrev = null, syncDone = {}, syncWant = {};
+  var SYNC_WATCH = { wip: ['wip', 'pact'], fg: ['wip', 'fg', 'pact'], sp: ['fg', 'sp', 'pact'] };
+  function syncKey(kind, v){ return SYNC_WATCH[kind].map(function(k){ return (v && v[k]) || ''; }).join('|'); }
+  function syncReload(){
+    var view = document.getElementById('view-wip'), entry = document.getElementById('wipEntry');
+    if (!view || !view.classList.contains('on') || !entry || wipAutoBlocked()) return false;
+    if (entry.style.display === 'none') wipLoadJobs();
+    else if (wipJobMode && wipCurrentDate){
+      var date = wipCurrentDate;
+      wipGroups = []; delete wipServer[date];
+      wipRenderJobBatches(date);
+      wipPfLink(date);
+    } else return false;
+    if (WK === 'wip') wipAutoMark();
+    return true;
+  }
+  function syncTick(){
+    if (wipIsSample || document.hidden || syncBusy) return;
+    var kind = WK;
+    syncBusy = true;
+    fetch('/api/wip-changes').then(function(r){ return r.ok ? r.json() : null; }).catch(function(){ return null; }).then(function(d){
+      syncBusy = false;
+      if (!d || !d.ok || !d.v || kind !== WK) return;
+      var k = syncKey(kind, d.v);
+      // first answer for this page: it has just read its own data; only a change since the answer before counts
+      if (syncDone[kind] === undefined) syncDone[kind] = syncPrev ? syncKey(kind, syncPrev) : k;
+      syncPrev = d.v;
+      if (k !== syncDone[kind]) syncWant[kind] = k;
+      if (syncWant[kind] && syncReload()){ syncDone[kind] = syncWant[kind]; delete syncWant[kind]; }
+    });
+  }
+  setInterval(syncTick, SYNC_MS);
+  document.addEventListener('visibilitychange', function(){ if (!document.hidden) syncTick(); });
   function wipJobEntries(v){ return Array.isArray(v) ? v.filter(function(e){ return e && isFinite(Number(e.qty)); }) : []; }
   function wipJobValRefresh(i){ if (WK === 'fg') fgSmallInput(i); }
   function wipJobVal(i){ var el = document.getElementById('jchal-' + i); return (!el || el.value === '') ? null : Number(el.value); }
