@@ -18,6 +18,7 @@ export const setLabelLayout = (v: string) => { try { localStorage.setItem(LAYOUT
 // (shared with the Closing Stock batch report).
 export async function labelsLib(): Promise<any> {
   const W = window as any;
+  W.SUKHNA_LABELS_IN_CHROME = true;   // Stock Inward on a PC: Chrome's own print box, never the in-house app's printers (owner 2026-12-25)
   if (W.SukhnaPactLabels) return W.SukhnaPactLabels;
   await new Promise((res, rej) => { const s = document.createElement("script"); s.src = "/pact-labels.js"; s.onload = res; s.onerror = () => rej(new Error("label printer code did not load")); document.head.appendChild(s); });
   return W.SukhnaPactLabels;
