@@ -692,7 +692,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
 
       {/* Modal */}
       {checksOpen && <ChecksPanel off={checksOff} at={checksAt} onApply={applyOff} onClose={() => setChecksOpen(false)} />}
-      {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} setChecks={setChecks} downloadTxt={downloadTxt} replaceScan={replaceScan} />}
+      {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} setChecks={setChecks} downloadTxt={downloadTxt} replaceScan={replaceScan} setBillNo={setBillNo} />}
 
       {/* PACT upload form */}
       {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} setBillNo={setBillNo} onConfirm={() => { uploadAll(pactActive.id); setPactId(null); }} />}
@@ -837,7 +837,26 @@ function ChecksPanel({ off, at, onApply, onClose }: { off: string[]; at: Record<
   );
 }
 
-function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, setChecks, downloadTxt, replaceScan }: {
+/** The bill number in the bill window, with Edit until something of the bill is in PACT (owner 2026-12-25). */
+function BillNoEdit({ b, setBillNo }: { b: Bill; setBillNo: (id: number, invoice: string) => void }) {
+  const [v, setV] = useState<string | null>(null);
+  const was = b.items[0]?.billNoWas || "";
+  const save = () => { const n = (v || "").trim().replace(/\s+/g, " "); setV(null); if (keyOf(n) && n !== b.invoice) setBillNo(b.id, n); };
+  return (
+    <div className="v">
+      {v === null
+        ? <>{b.invoice || "—"} {!b.voided && !b.items.some((it) => it.uploaded) && <button className="mini" onClick={() => setV(b.invoice)} title="Correct the bill number to match the paper bill">Edit</button>}</>
+        : <>
+            <input autoFocus aria-label="Bill number" value={v} maxLength={60} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") { e.stopPropagation(); setV(null); } }} style={{ width: 210, maxWidth: "100%" }} />{" "}
+            <button className="mini" disabled={!keyOf(v)} onClick={save}>Save</button>{" "}
+            <button className="mini" onClick={() => setV(null)}>Cancel</button>
+          </>}
+      {was && was !== b.invoice && <div className="pfrom">from bill: {was}</div>}
+    </div>
+  );
+}
+
+function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, setChecks, downloadTxt, replaceScan, setBillNo }: { setBillNo: (id: number, invoice: string) => void; 
   setChecks: (id: number, on: boolean) => void;
   replaceScan: (b: Bill, file: File) => Promise<string>;
   b: Bill; tab: "scan" | "data"; setTab: (t: "scan" | "data") => void; onClose: () => void;
@@ -924,7 +943,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, s
           ) : (
             <>
               <div className="facts">
-                <div className="fact"><div className="k">Invoice Number</div><div className="v">{b.invoice}</div></div>
+                <div className="fact"><div className="k">Invoice Number</div><BillNoEdit b={b} setBillNo={setBillNo} /></div>
                 <div className="fact"><div className="k">Invoice Date</div><div className="v">{b.dateFull}</div></div>
                 <div className="fact"><div className="k">Vendor GSTIN</div><div className="v tnum">{b.vendorGst}</div></div>
                 <div className="fact"><div className="k">Billed To</div><div className="v">{b.buyer} · {b.buyerGst}</div></div>
