@@ -31,7 +31,7 @@
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
-import { checksFor } from "@/lib/sticker-verify-server";
+import { checksFor, heldSince } from "@/lib/sticker-verify-server";
 import { heldIdOf, readNote } from "@/lib/sticker-verify";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip, type Values } from "@/lib/fg-print";
@@ -154,6 +154,8 @@ export async function GET(req: Request) {
         const [pr] = (await rows<{ status: string; note: string | null }>(
           `print_requests?select=status,note&ref=eq.${encodeURIComponent(ref)}&device_id=eq.${d.device_id}&created_at=gte.${encodeURIComponent(d.at)}&order=id.desc&limit=1`)) || [];
         screen = pr ? { status: pr.status, note: pr.note } : null;
+        // owner 2026-12-25 (sticker check): these stickers print 2 samples first and wait for the supervisor
+        if (d.what !== "slip" && (await heldSince(ref, d.at))) return json({ ok: true, id: d.id, status: d.status, note: d.note || null, what: d.what, doc: d.doc, device: d.device_name, screen, verify: true });
       }
       return json({ ok: true, id: d.id, status: d.status, note: d.note || null, what: d.what, doc: d.doc, device: d.device_name, screen });
     }
@@ -427,7 +429,10 @@ export async function POST(req: Request) {
       type SR = { device_id: string; kind: string; ref: string; entry_id: number; size: string; file_path: string; bytes: number; status?: string; note?: string | null };
       const srs = (await rows<SR>(
         `print_requests?select=device_id,kind,ref,entry_id,size,file_path,bytes,status,note&ref=eq.${encodeURIComponent(q.ref)}&order=id.desc&limit=20`)) || [];
-      const pickSr = srs.find((x) => (x.status === "cancelled" ? !!readNote(x.note) : !heldIdOf(x.note)));
+      // (a sample / rest is known by its file: the screen's answer clears a job's note)
+      const parts = new Set<string>();
+      for (const x of srs) { const h = x.status === "cancelled" ? readNote(x.note) : null; if (h) { if (h.sample) parts.add(h.sample); if (h.rest) parts.add(h.rest); } }
+      const pickSr = srs.find((x) => (x.status === "cancelled" ? !!readNote(x.note) : !heldIdOf(x.note) && !parts.has(x.file_path)));
       const sr = pickSr ? (({ status: _s, note: _n, ...rest }) => rest)(pickSr) : undefined;
       // stickers still waiting for the supervisor's sample check are not printed around it
       const hv = pickSr && pickSr.status === "cancelled" ? readNote(pickSr.note) : null;

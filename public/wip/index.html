@@ -2132,6 +2132,7 @@
             if (!(d && d.ok)){ cb({}); return; }
             var sc = d.screen;
             if (d.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: fgRpDot(d.note || 'no reason given') + ' Nothing was posted or changed in PACT.' }); return; }
+            if (d.verify){ cb({ done: 'ok', title: name + ': 2 sample stickers first', msg: where + ' prints 2 sample stickers. Check them, then press Approve in the Sticker check box at the bottom of the page: the rest prints after that. Nothing was posted.' }); return; }
             if (d.status === 'done' && sc && sc.status === 'printed'){ cb({ done: 'ok', title: name + ': printed', msg: 'Printed on ' + where + '. Nothing was posted.' }); return; }
             if (d.status === 'done' && sc && sc.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: where + ' did not print it: ' + fgRpEsc(sc.note || 'no reason given') + '. Check the printer there, then press Reprint again. Nothing was posted.' }); return; }
             // the robot writes what it is doing into the request's note while it runs
@@ -2282,6 +2283,7 @@
           if (!(d && d.ok && d.stage)) run.misses++;
           else {
             run.misses = 0; run.end = now;
+            if (d.verify){ spRpSay(run, 'ok', '2 sample stickers first', run.where + ' prints 2 sample stickers. Check them, then press Approve in the Sticker check box at the bottom of the page: the rest prints after that.'); return; }
             if (d.stage === 'printed'){ spRpSay(run, 'ok', 'printed', 'Printed on ' + run.where + '.'); return; }
             if (d.stage === 'failed'){
               if (d.status === 'failed') spRpSay(run, 'err', 'not printed', cl(d.note) + '.');

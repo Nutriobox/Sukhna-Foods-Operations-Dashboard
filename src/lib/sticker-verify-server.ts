@@ -78,27 +78,41 @@ export async function checksFor(refs: string[]): Promise<Check[]> {
   const list = refs.map((r) => `"${r}"`).join(",");
   return checksOf(`ref=in.(${list})`);
 }
-/** Held jobs of the last 2 days for one page: FG (DASH-FG-) or Secondary (DASH-SP-). */
+/** Held jobs of the last 2 days for one page: FG (DASH-FG-, FGRN-) or Secondary (DASH-SP-, SSP-). */
 export async function checksRecent(kind: "fg" | "sp"): Promise<Check[]> {
   const since = new Date(Date.now() - 2 * 86400000).toISOString();
-  return checksOf(`ref=like.DASH-${kind.toUpperCase()}-*&created_at=gte.${encodeURIComponent(since)}`);
+  const refs = kind === "fg" ? "ref.like.DASH-FG-*,ref.like.FGRN-*" : "ref.like.DASH-SP-*,ref.like.SSP-*";
+  return checksOf(`or=(${refs})&created_at=gte.${encodeURIComponent(since)}`);
 }
+const quoted = (list: string[]) => list.map((p) => `"${p.replace(/["\\]/g, "")}"`).join(",");
+/** The screen's answer clears a job's note, so the sample / rest of a held job are found by their file. */
 async function checksOf(filter: string): Promise<Check[]> {
-  const r = await sb(`${REQUESTS}?select=id,device_id,ref,size,status,note,created_at,updated_at,printed_at&${filter}&note=like.VERIFY*&order=id.asc&limit=500`);
+  const cols = "id,device_id,ref,size,status,note,file_path,created_at,updated_at,printed_at";
+  const r = await sb(`${REQUESTS}?select=${cols}&${filter}&status=eq.cancelled&note=like.VERIFY*&order=id.asc&limit=300`);
   if (!r.ok) return [];
-  const all = (await r.json()) as VJob[];
-  const out = new Map<string, Check>();
-  for (const x of all) {
-    const h = x.status === "cancelled" ? readNote(x.note) : null;
-    if (h) out.set(String(x.ref), { id: x.id, ref: String(x.ref), device_id: x.device_id, size: x.size, state: h.state, by: h.by, why: h.why, n: h.n,
-      sample: null, rest: null, at: x.created_at });
+  const out = new Map<string, Check>(), part = new Map<string, { c: Check; what: "sample" | "rest" }>();
+  for (const x of (await r.json()) as VJob[]) {
+    const h = readNote(x.note);
+    if (!h) continue;
+    const c: Check = { id: x.id, ref: String(x.ref), device_id: x.device_id, size: x.size, state: h.state, by: h.by, why: h.why, n: h.n, sample: null, rest: null, at: x.created_at };
+    out.set(c.ref, c);   // the latest hold of a challan / receipt
+    if (h.sample) part.set(h.sample, { c, what: "sample" });
+    if (h.rest) part.set(h.rest, { c, what: "rest" });
+    if (h.all) part.set(h.all, { c, what: "rest" });
   }
-  for (const x of all) {
-    const m = /^VERIFY (sample|rest|all) of #(\d+)$/.exec(String(x.note || ""));
-    const c = m ? out.get(String(x.ref)) : undefined;
-    if (!c || c.id !== Number(m![2])) continue;
-    if (m![1] === "sample") c.sample = { status: x.status, note: x.status === "failed" ? x.note : null, at: x.printed_at || x.updated_at };
-    else c.rest = { status: x.status, note: x.status === "failed" ? x.note : null };
+  const live = [...part.entries()].filter(([, v]) => out.get(v.c.ref) === v.c);
+  if (!live.length) return [...out.values()];
+  const found: VJob[] = [];
+  for (let i = 0; i < live.length; i += 30) {   // a few files a request: the address stays short
+    const pr = await sb(`${REQUESTS}?select=${cols}&file_path=in.(${encodeURIComponent(quoted(live.slice(i, i + 30).map(([p]) => p)))})&status=neq.cancelled&order=id.asc&limit=300`);
+    if (pr.ok) found.push(...((await pr.json()) as VJob[]));
+  }
+  for (const x of found) {
+    const v = part.get(x.file_path);
+    if (!v || x.id <= v.c.id || out.get(v.c.ref) !== v.c) continue;
+    const failed = x.status === "failed" ? x.note : null;
+    if (v.what === "sample") v.c.sample = { status: x.status, note: failed, at: x.printed_at || x.updated_at };
+    else v.c.rest = { status: x.status, note: failed };
   }
   return [...out.values()];
 }
@@ -110,8 +124,10 @@ async function heldRow(id: number): Promise<VJob | null> {
   const [x] = (await r.json()) as VJob[];
   return x || null;
 }
-async function lastSample(id: number): Promise<VJob | null> {
-  const r = await sb(`${REQUESTS}?select=*&note=eq.${encodeURIComponent(sampleNote(id))}&order=id.desc&limit=1`);
+/** The newest job of one file made after its hold (a sample or a rest); found by the file, never by the note. */
+async function lastOf(id: number, path: string): Promise<VJob | null> {
+  if (!path) return null;
+  const r = await sb(`${REQUESTS}?select=*&file_path=eq.${encodeURIComponent(path)}&id=gt.${id}&status=neq.cancelled&order=id.desc&limit=1`);
   if (!r.ok) return null;
   const [x] = (await r.json()) as VJob[];
   return x || null;
@@ -125,15 +141,14 @@ export async function approve(id: number, by: string): Promise<Act> {
   if (!x || !h) return { ok: false, error: "not_found" };
   if (h.state === "approved") {
     // the rest did not print (printer off, no labels): Approve again sends it once more; only one press wins
-    const r = await sb(`${REQUESTS}?select=id,status&note=eq.${encodeURIComponent(restNote(id))}&order=id.desc&limit=1`);
-    const [last] = r.ok ? ((await r.json()) as VJob[]) : [];
-    if (h.rest && last && last.status === "failed" && (await patch(`id=eq.${last.id}&status=eq.failed`, { status: "cancelled" })).length) {
-      if (!(await addJob(x, h.rest, 0, restNote(id)))) return { ok: false, error: "unavailable" };
+    const last = await lastOf(id, h.rest || h.all);
+    if (last && last.status === "failed" && (await patch(`id=eq.${last.id}&status=eq.failed`, { status: "cancelled" })).length) {
+      if (!(await addJob(x, last.file_path, 0, h.rest ? restNote(id) : allNote(id)))) return { ok: false, error: "unavailable" };
     }
     return { ok: true, state: "approved" };
   }
   if (h.state !== "held") return { ok: false, error: "not_held" };
-  const s = await lastSample(id);
+  const s = await lastOf(id, h.sample);
   if (!s || s.status !== "printed") return { ok: false, error: "sample_not_printed" };
   const [won] = await patch(`id=eq.${id}&note=eq.${encodeURIComponent(String(x.note))}`, { note: noteOf({ ...h, state: "approved", by }) });
   if (!won) return { ok: true, state: "approved" };   // someone else pressed it at the same moment: printed once
@@ -157,7 +172,7 @@ export async function resample(id: number): Promise<Act> {
   const h = x && readNote(x.note);
   if (!x || !h || !h.sample) return { ok: false, error: "not_found" };
   if (h.state === "approved" || h.state === "nosplit") return { ok: false, error: "not_held" };
-  const s = await lastSample(id);
+  const s = await lastOf(id, h.sample);
   if (s && (s.status === "queued" || s.status === "sending")) return { ok: true, state: "held" };   // one is still on its way
   const [won] = await patch(`id=eq.${id}&note=eq.${encodeURIComponent(String(x.note))}`, { note: noteOf({ ...h, state: "held", by: "", why: "" }) });
   if (!won) return { ok: false, error: "not_held" };
@@ -172,4 +187,10 @@ export async function printAll(id: number, by: string): Promise<Act> {
   const [won] = await patch(`id=eq.${id}&note=eq.${encodeURIComponent(String(x.note))}`, { note: noteOf({ ...h, state: "approved", by }) });
   if (!won) return { ok: true, state: "approved" };
   return (await addJob(x, h.all, x.bytes || 0, allNote(id))) ? { ok: true, state: "approved" } : { ok: false, error: "unavailable" };
+}
+
+/** Is the newest job of this ref on hold for its sample check (made at or after `since`)? */
+export async function heldSince(ref: string, since: string): Promise<boolean> {
+  const r = await sb(`${REQUESTS}?select=id&ref=eq.${encodeURIComponent(ref)}&status=eq.cancelled&note=like.VERIFY*&created_at=gte.${encodeURIComponent(since)}&limit=1`);
+  return r.ok && ((await r.json()) as unknown[]).length > 0;
 }

@@ -9,6 +9,7 @@
  *
  *   original job (queued)  -> status "cancelled", note "VERIFY held|sample=<path>|rest=<path>|n=<a>+<b>"
  *   sample job (new row)   -> queued, note "VERIFY sample of #<id>"          (2 stickers, same screen and printer)
+ *   (a screen's answer clears a job's note, so a sample / rest row is found again by its FILE, never by its note)
  *   Approve                -> held note "VERIFY approved by <who>|..." + rest job queued, note "VERIFY rest of #<id>"
  *   Reject                 -> held note "VERIFY rejected by <who>: <why>|..."; Print sample again -> held again
  *   file not understood    -> note "VERIFY nosplit: <why>|all=<path>"; "Print all" (supervisor) queues the job as is
@@ -19,12 +20,13 @@
 export const VERIFY_FILE = "_print/verify/settings.json";   // { devices: { "<device id>": true } }
 export const NOTE = "VERIFY ";
 
-/** Pure. Jobs that get a sample first: a challan's FG or Secondary stickers. Never slips, Stock Inward labels,
- *  calibration, hand-entered receipt reprints (FGRN-), Secondary voucher reprints (DASH-SP-99...) or any reprint. */
+/** Pure. Jobs that get a sample first: a challan's FG or Secondary stickers (DASH-FG-n, DASH-SP-n) and, owner
+ *  2026-12-25 ("I print 10 stickers, it prints directly"), "Reprint stickers" of a receipt or voucher entered in PACT
+ *  by hand (FGRN-n, SSP-n). Never slips, Stock Inward labels, calibration, or a challan's own Reprint (its stickers
+ *  were already checked). */
 export function inScope(job: { ref?: string | null; size?: string; note?: string | null; status?: string; attempts?: number }): boolean {
   const ref = String(job.ref || "");
-  if (!/^DASH-(FG|SP)-\d{1,9}$/.test(ref)) return false;
-  if (/^DASH-SP-99\d{6}03\d{4}$/.test(ref)) return false;
+  if (!/^(DASH-(FG|SP)-\d{1,9}|FGRN-\d{1,9}|SSP-\d{1,9})$/.test(ref)) return false;
   if (job.size !== "big" && job.size !== "small") return false;
   if (job.status !== "queued" || (Number(job.attempts) || 0) > 0) return false;
   const note = String(job.note || "");
