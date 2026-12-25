@@ -4798,7 +4798,29 @@ function LabelLayoutSelect() {
         {LABEL_LAYOUTS.map((x) => <option key={x} value={x}>{x}</option>)}
       </select>
       <StickerRollButton />
+      <LabelPrinterSelect />
     </label>
+  );
+}
+
+// Which label printer of the screen the labels go to (owner 2026-12-25). Shown only when that screen has more than one.
+function LabelPrinterSelect() {
+  const [c, setC] = useState<{ list: { serial: string; name: string; model: string }[]; chosen: string; screen?: string }>({ list: [], chosen: "" });
+  useEffect(() => {
+    let live = true, busy = false;
+    const read = () => { if (busy) return; busy = true; labelsLib().then((L) => L.printerChoices()).then((x) => { if (live) setC(x); }).catch(() => {}).finally(() => { busy = false; }); };
+    read();
+    window.addEventListener("si-label-sheet", read);
+    return () => { live = false; window.removeEventListener("si-label-sheet", read); };
+  }, []);
+  if (c.list.length < 2) return null;
+  return (
+    <select aria-label="Label printer" title={`Label printer on ${c.screen || "the screen"}`} value={c.chosen}
+      onChange={(e) => { const v = e.target.value; setC({ ...c, chosen: v }); labelsLib().then((L) => L.savePrinter(v)); }}
+      style={{ padding: "7px 8px", border: "1px solid " + (c.chosen ? "#d0d5dd" : "#f04438"), borderRadius: 8 }}>
+      <option value="">Printer…</option>
+      {c.list.map((p) => <option key={p.serial} value={p.serial}>{p.name} ({p.model})</option>)}
+    </select>
   );
 }
 

@@ -23,7 +23,7 @@ import {
   CODE_MINUTES, CODES, DEVICES, ONLINE_S, REQUESTS, cleanPrinters, codeUsable, deviceIdOf, deviceNameOf, hashToken,
   jobsToSend, newCode, newToken,
 } from "@/lib/print-devices";
-import { USE_FILE, canChoose, choiceFits, cleanUse, isStickerRef, printerForJob, screenTells, type Choice, type Use } from "@/lib/printer-calibrate";
+import { USE_FILE, canChoose, choiceFits, cleanUse, isStickerRef, printerForJob, printerInPath, screenTells, type Choice, type Use } from "@/lib/printer-calibrate";
 import { readChoice } from "@/lib/printer-choice";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
@@ -127,7 +127,7 @@ export async function GET(req: Request) {
         if (!url) continue;
         await sb(`${REQUESTS}?id=eq.${j.id}&device_id=eq.${dev.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" },
           body: JSON.stringify({ status: "sending", attempts: j.attempts + 1, updated_at: now }) });
-        const printer = choice ? choice.serial : screenTells(dev.printers) ? printerForJob(j, use) : "";
+        const printer = (canChoose(dev) && printerInPath(j.file_path)) || (choice ? choice.serial : screenTells(dev.printers) ? printerForJob(j, use) : "");
         out.push({ id: j.id, kind: j.kind, ref: j.ref, size: j.size, copies: j.copies, bytes: j.bytes, url, ...(printer ? { printer } : {}) });
       }
       return json({ ok: true, jobs: out });

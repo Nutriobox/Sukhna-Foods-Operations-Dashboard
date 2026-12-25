@@ -22,10 +22,13 @@
  *   POST { action:"si-settings", si:{ device_id, sheet } }   (dashboard sign-in) -> saved for every screen
  *                                                            (_print/si-settings.json, next to the FG settings)
  *   POST { action:"device", device_id, ref, rows, size, b64 } -> { ok, id }     a label job for that screen
+ *        printer (also with action "pdf") = the serial of the label printer chosen on the page (owner 2026-12-25: a
+ *        screen with two label printers prints nothing when the job does not name one)
  *   GET  ?req=N                                               -> { ok, status, note }   queued | sending | printed | failed
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
+import { printerPart } from "@/lib/printer-calibrate";
 import { pdfToTsplJobs, type Sheet } from "@/lib/siLabelTspl";
 
 export const dynamic = "force-dynamic";
@@ -155,7 +158,7 @@ export async function POST(req: Request) {
       const bytes = Buffer.from(b64, "base64");
       if (!bytes.subarray(0, 5).equals(Buffer.from("SIZE "))) return json({ ok: false, error: "bad_file" }, 400);
       const ref = "SI " + (String(body.ref || "labels").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 50) || "labels");
-      const path = `_print/jobs/${dev}/si-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.prn`;
+      const path = `_print/jobs/${dev}/si-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${printerPart(body.printer)}.prn`;
       const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, { method: "POST", headers: sh({ "content-type": "application/octet-stream" }), body: bytes });
       if (!up.ok) return json({ ok: false, error: "not_stored" });
       // kind "fg": the screens' app already prints these (same TSC printer, raw TSPL); "SI ..." in ref keeps them
@@ -193,7 +196,7 @@ export async function POST(req: Request) {
         labels += job.labels; rows += job.rows;
         if (!firstAt) firstAt = Date.now();
         if (dry) continue;
-        const path = `_print/jobs/${dev}/si-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.prn`;
+        const path = `_print/jobs/${dev}/si-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${printerPart(body.printer)}.prn`;
         const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, { method: "POST", headers: sh({ "content-type": "application/octet-stream" }), body: Buffer.from(job.bytes) });
         if (!up.ok) return json({ ok: false, error: "not_stored", ids });
         const ins = await sb("print_requests", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({
