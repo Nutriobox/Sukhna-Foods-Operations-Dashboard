@@ -2865,7 +2865,10 @@
     if (wipIsSample || document.hidden || syncBusy) return;
     var kind = WK;
     syncBusy = true;
-    fetch('/api/wip-changes').then(function(r){ return r.ok ? r.json() : null; }).catch(function(){ return null; }).then(function(d){
+    // an answer slower than 4 s is dropped (the next round asks again), so one slow answer never holds the sync up
+    var stop = window.AbortController ? new AbortController() : null, cut = setTimeout(function(){ if (stop) stop.abort(); }, 4000);
+    fetch('/api/wip-changes', stop ? { signal: stop.signal } : {}).then(function(r){ return r.ok ? r.json() : null; }).catch(function(){ return null; }).then(function(d){
+      clearTimeout(cut);
       syncBusy = false;
       if (!d || !d.ok || !d.v || kind !== WK) return;
       var k = syncKey(kind, d.v);

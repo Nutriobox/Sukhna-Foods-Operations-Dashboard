@@ -87,7 +87,7 @@ function page(kind = "fg") {
   const calls = [], w = {
     WK: kind, wipIsSample: false, wipJobMode: false, wipCurrentDate: null, wipGroups: [1], wipServer: {}, blocked: "", answers: [], asked: 0,
     document: { hidden: false, getElementById: (id) => (id === "view-wip" ? { classList: { contains: () => true } } : id === "wipEntry" ? { style: { display: "none" } } : null), addEventListener() {} },
-    setInterval() {}, wipAutoBlocked() { return w.blocked; }, wipLoadJobs() { calls.push("list"); }, wipRenderJobBatches(d) { calls.push("batches " + d); }, wipPfLink() {}, wipAutoMark() { calls.push("mark"); },
+    setInterval() {}, setTimeout() { return 1; }, clearTimeout() {}, window: {}, wipAutoBlocked() { return w.blocked; }, wipLoadJobs() { calls.push("list"); }, wipRenderJobBatches(d) { calls.push("batches " + d); }, wipPfLink() {}, wipAutoMark() { calls.push("mark"); },
     fetch: () => { w.asked++; const v = w.answers.shift(); return Promise.resolve({ ok: !!v, json: () => Promise.resolve({ ok: true, v }) }); },
   };
   vm.createContext(w); vm.runInContext(src.slice(a, b), w);
