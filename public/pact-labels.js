@@ -351,7 +351,8 @@
    * a job does not name one). Chosen once per screen and sticker size, remembered in this Chrome, shown next to the
    * label layout. Asked with the popup of the FG page (/wip/printer-pick.js) when none is chosen, or the chosen one is
    * not connected any more. A screen whose app cannot send to one named printer is not asked: as before. */
-  var PRN_KEY = "si-print-printer", PICKING = null;
+  var PRN_KEY = "si-print-printer", PICKING = null, PRN_NAMES = {};   // serial -> "P1 (TE244)", for the messages
+  function sentTo(name, prn) { return (PRN_NAMES[prn] ? PRN_NAMES[prn] + " on " : "") + name; }
   function prnMap() { try { return JSON.parse(localStorage.getItem(PRN_KEY) || "{}") || {}; } catch (e) { return {}; } }
   function prnId(device) { return device + "|" + (labelSheet().w > 60 ? "big" : "small"); }
   function savePrinter(serial) {
@@ -367,6 +368,7 @@
     var d = null; try { d = await (await fetch("/api/screen-printers?device=" + encodeURIComponent(via.device), { cache: "no-store" })).json(); } catch (e) { return none; }
     if (!d || !d.ok || !d.choose) return none;
     var list = (d.printers || []).filter(function (p) { return p.serial; }), was = prnMap()[prnId(via.device)] || "";
+    list.forEach(function (p) { PRN_NAMES[p.serial] = p.name + (p.model ? " (" + p.model + ")" : ""); });
     if (!d.online) list = [];   // the screen is not answering: what it said last is not a printer that is there now
     return { list: list, ask: true, online: !!d.online, screen: d.screen, chosen: list.some(function (p) { return p.serial === was; }) ? was : list.length === 1 ? list[0].serial : "" };
   }
@@ -471,7 +473,7 @@
       }
     }
     if (left.length) return { ok: false, labels: count, error: name + " did not print within 2 minutes (is its Sukhna Print app open and online?)" };
-    return { ok: true, labels: count, device: name };
+    return { ok: true, labels: count, device: name, to: sentTo(name, prn) };
   }
 
   /* Sends label pictures to the bridge through the office print program. Resolves { ok, error }. */
@@ -537,7 +539,7 @@
     }
     if (left.length) return { labels: d.labels, via: "bridge", device: name, error: name + " did not print within 2 minutes (is its Sukhna Print app open and online?)" };
     speedMark("printed");
-    return { labels: d.labels, via: "bridge", device: name, error: "" };
+    return { labels: d.labels, via: "bridge", device: name, to: sentTo(name, prn), error: "" };
   }
 
   /* Opens the print box for PACT's label PDF on the chosen sticker roll.
@@ -557,7 +559,7 @@
       try { data = await (await fetch(path, { cache: "no-store" })).arrayBuffer(); }
       catch (e) { return { labels: -1, via: "bridge", error: "PACT's label file could not be read on this device" }; }
       var sr = await streamToDevice(data, ref, onStep);
-      return { labels: sr.labels, via: "bridge", device: sr.device || "", error: sr.ok ? "" : sr.error };
+      return { labels: sr.labels, via: "bridge", device: sr.device || "", to: sr.to || "", error: sr.ok ? "" : sr.error };
     }
     try { images = await readPactLabels(await (await fetch(path, { cache: "no-store" })).arrayBuffer()); }
     catch (e) {
