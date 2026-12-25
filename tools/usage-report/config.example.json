@@ -1,0 +1,7 @@
+{
+  "windowStart": "06:00",
+  "windowEnd": "12:00",
+  "sendAt": "12:10",
+  "waitForDataMinutes": 45,
+  "send": { "mode": "off" }
+}

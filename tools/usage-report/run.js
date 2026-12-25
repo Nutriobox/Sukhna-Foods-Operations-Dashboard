@@ -1,0 +1,188 @@
+'use strict';
+/**
+ * Sukhna daily usage report: the runner.
+ *
+ *   node run.js tick             what the scheduled task calls every few minutes. It does whatever is due:
+ *                                takes the window-start snapshot, builds and sends the report once after
+ *                                the window, tries again when sending failed, cleans up after delivery.
+ *                                Safe to call any number of times and after any restart.
+ *   node run.js preview [date]   builds the report for a date and prints it. Sends nothing, saves nothing.
+ *   node run.js status           shows the ledger (what was sent, what is waiting).
+ *
+ * This add-on only READS the dashboard's data (see lib/source.js) and writes only inside its own folder.
+ */
+const fs = require('fs');
+const path = require('path');
+const core = require('./lib/core');
+const src = require('./lib/source');
+const build = require('./lib/build');
+const stateLib = require('./lib/state');
+const sendLib = require('./lib/send');
+
+const DEFAULTS = {
+  timezoneOffsetMinutes: 330,           // Asia/Kolkata
+  windowStart: '06:00', windowEnd: '12:00', sendAt: '12:10',
+  waitForDataMinutes: 45,               // after sendAt: how long to wait for a complete PACT read before sending with "Unavailable"
+  maxSendAttempts: 12,                  // then it stops trying for that date and keeps every file
+  snapshotGraceMinutes: 15,
+  submitPrintMaxSeconds: 300,           // a sticker job made within this time of the post is "Submit & Print"
+  screenOnlineSeconds: 300,
+  excludeRefPatterns: ['^TEST', '^CALIBRATE', 'SAMPLE', '^SI TEST'],
+  pactPrintDir: '',                     // '' = <stateDir>/pact-print
+  pactPrintPrinterPattern: 'TSC', pactPrintHeartbeatMinutes: 30, pactPrintPagesAreLabels: false,
+  envFile: 'C:/Users/Admin/Documents/GitHub/Sukhna-Foods-Operations-Dashboard/pact-worker/.env.local',
+  stateDir: '',                         // '' = %LOCALAPPDATA%/SukhnaUsageReport
+  send: { mode: 'off' },
+};
+
+function loadConfig(file) {
+  let user = {};
+  const f = file || process.env.USAGE_REPORT_CONFIG || path.join(__dirname, 'config.json');
+  if (fs.existsSync(f)) user = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const cfg = { ...DEFAULTS, ...user, send: { ...DEFAULTS.send, ...(user.send || {}) } };
+  if (!cfg.stateDir) cfg.stateDir = path.join(process.env.LOCALAPPDATA || __dirname, 'SukhnaUsageReport');
+  core.windowOf('2026-01-01', cfg);     // throws now on a bad time in the config
+  return cfg;
+}
+
+function readPactPrint(st, cfg) {
+  const pp = st.readPactPrint(cfg.pactPrintDir || undefined);
+  const used = new Set();
+  for (const e of Object.values(st.ledger())) for (const id of e.pactPrintIds || []) used.add(id);
+  pp.events = pp.events.filter((e) => !used.has(`${e.pc}#${e.record}`));   // a line already reported is never counted again
+  return pp;
+}
+
+function cleanup(st, cfg, date, entry) {
+  const w = core.windowOf(date, cfg);
+  const gone = [];
+  for (const f of [st.p('snapshots', `${date}.json`), st.p('reports', `${date}.json`), st.p('reports', `${date}.txt`), st.p('outbox', `${date}.txt`)]) if (st.rm(f)) gone.push(path.basename(path.dirname(f)) + '/' + path.basename(f));
+  const pr = st.prunePactPrint(cfg.pactPrintDir || undefined, entry.pactPrintIds || [], w.start - 3 * 86400000);
+  st.setLedger(date, { cleaned: true, cleanedAt: new Date().toISOString() });
+  st.log(`cleanup ${date}: removed ${gone.join(', ') || 'no files'}; print log lines removed ${pr.removed}, kept ${pr.kept}`);
+  return { gone, ...pr };
+}
+
+/** One pass. Everything it needs can be handed in (tests do that); by default it uses the real clock and network. */
+async function tick(opt = {}) {
+  const cfg = opt.cfg || loadConfig();
+  const st = opt.state || stateLib.open(cfg.stateDir);
+  const nowMs = opt.nowMs || Date.now();
+  const did = [];
+  if (!st.lock()) { st.log('tick skipped: another run is still working'); return ['locked']; }
+  try {
+    const reader = opt.reader || src.makeReader(cfg);
+    const today = core.localDate(nowMs, cfg.timezoneOffsetMinutes);
+
+    // 1. window-start snapshot (kept even when late: the report says so)
+    const w = core.windowOf(today, cfg);
+    const snapFile = st.p('snapshots', `${today}.json`);
+    if (nowMs >= w.start && nowMs < w.end) {
+      const have = st.readJson(snapFile, null);
+      if (!have || (!have.docs && nowMs - Date.parse(have.takenAt) > 4 * 60000)) {
+        const snap = await build.takeSnapshot(reader, today, cfg, nowMs);
+        if (!have || snap.docs) { st.writeJson(snapFile, snap); did.push(`snapshot ${today}${snap.docs ? '' : ' (PACT report file missing)'}`); }
+      }
+    }
+
+    // 2. reports that are due: today's, and yesterday's when it was started but never delivered
+    const led = st.ledger();
+    const y = core.addDays(today, -1);
+    const due = [];
+    if (led[y] && led[y].status !== 'sent' && led[y].status !== 'gave-up' && led[y].status !== 'held') due.push(y);
+    if (nowMs >= w.sendAt) due.push(today);
+    for (const date of due) {
+      let e = st.ledger()[date] || {};
+      if (e.status === 'sent') { if (!e.cleaned) { cleanup(st, cfg, date, e); did.push(`cleanup ${date}`); } continue; }
+      if (e.status === 'held' && (cfg.send.mode || 'off') === 'off') continue;
+      if (e.status === 'gave-up' || e.status === 'check') continue;
+      if (e.inflight) {              // the PC stopped in the middle of a send: it is not known whether it went out
+        st.setLedger(date, { status: 'check', lastError: `stopped while sending to ${e.inflight}: check WhatsApp by hand, nothing was sent again` });
+        st.log(`report ${date}: stopped mid-send earlier; held for a manual check (no second send)`); did.push(`check ${date}`); continue;
+      }
+      const wd = core.windowOf(date, cfg);
+      const snap = st.readJson(st.p('snapshots', `${date}.json`), null);
+      const pp = readPactPrint(st, cfg);
+      const rep = await build.buildReport({ reader, date, cfg, snapshot: snap, pactPrint: pp, nowMs });
+      if (!rep.complete && nowMs < wd.sendAt + cfg.waitForDataMinutes * 60000) {
+        st.setLedger(date, { status: 'waiting', lastError: rep.status.sync.ok ? 'some data not readable yet' : rep.status.sync.reason });
+        st.log(`report ${date}: waiting for complete data (${rep.status.sync.reason || 'read errors'})`); did.push(`waiting ${date}`); continue;
+      }
+      // the text is frozen the first time it is ready, so every retry sends exactly the same report
+      const saved = st.readJson(st.p('reports', `${date}.json`), null);
+      const final = saved && saved.frozen ? saved : { ...rep, frozen: true };
+      if (!saved || !saved.frozen) { st.writeJson(st.p('reports', `${date}.json`), final); st.writeAtomic(st.p('reports', `${date}.txt`), final.text); }
+      st.setLedger(date, { builtAt: final.builtAt, pactPrintIds: final.pactPrint.ids || [] });
+
+      if ((cfg.send.mode || 'off') === 'off') {
+        st.writeAtomic(st.p('outbox', `${date}.txt`), final.text);
+        st.setLedger(date, { status: 'held', lastError: 'sending is switched off (send.mode = off)' });
+        st.log(`report ${date}: built, NOT sent (sending is off)`); did.push(`held ${date}`); continue;
+      }
+      e = st.ledger()[date] || {};
+      const attempts = (e.attempts || 0) + 1;
+      try {
+        const done = { ...(e.sentTo || {}) };
+        const hooks = (sent) => st.setLedger(date, { sentTo: { ...sent }, inflight: null });
+        const fetchImpl = opt.fetchImpl ? async (u, o) => { st.setLedger(date, { inflight: JSON.parse(o.body).to }); return opt.fetchImpl(u, o); }
+          : async (u, o) => { st.setLedger(date, { inflight: JSON.parse(o.body).to }); return fetch(u, o); };
+        st.setLedger(date, { status: 'sending', attempts });
+        const out = await sendLib.deliver(cfg, final.text, fetchImpl, done, hooks);
+        const entry = st.setLedger(date, { status: 'sent', sentAt: new Date(nowMs).toISOString(), sentTo: out.ids, inflight: null, lastError: null });
+        st.log(`report ${date}: SENT on attempt ${attempts}, message ids ${Object.values(out.ids).join(', ')}`); did.push(`sent ${date}`);
+        cleanup(st, cfg, date, entry); did.push(`cleanup ${date}`);
+      } catch (err) {
+        const msg = String((err && err.message) || err).slice(0, 200);
+        const stop = attempts >= cfg.maxSendAttempts;
+        st.setLedger(date, { status: stop ? 'gave-up' : 'failed', attempts, inflight: null, lastError: msg });
+        st.log(`report ${date}: send attempt ${attempts} FAILED (${msg})${stop ? '; no more tries, files kept' : '; will try again'}`); did.push(`failed ${date}`);
+      }
+    }
+
+    // 3. very old leftovers of reports that never went out (kept two weeks for a look, then removed)
+    for (const d of ['snapshots', 'reports', 'outbox']) for (const n of fs.readdirSync(st.p(d))) {
+      const m = /^(\d{4}-\d{2}-\d{2})\./.exec(n);
+      if (m && m[1] < core.addDays(today, -14)) st.rm(st.p(d, n));
+    }
+  } catch (err) {
+    st.log(`tick error: ${String((err && err.stack) || err).slice(0, 400)}`); did.push('error');
+  } finally { try { st.writeAtomic(st.p('last-tick.txt'), `${new Date(nowMs).toISOString()} ${did.join('; ') || 'nothing due'}\n`); } catch { /* never stops the run */ } st.unlock(); }
+  return did;
+}
+
+async function main() {
+  const [cmd, arg] = process.argv.slice(2);
+  const cfg = loadConfig();
+  if (cmd === 'tick') { const did = await tick({ cfg }); console.log(did.length ? did.join('; ') : 'nothing due'); return; }
+  if (cmd === 'preview') {
+    const st = stateLib.open(cfg.stateDir);
+    const nowMs = Date.now();
+    const date = arg || core.localDate(nowMs, cfg.timezoneOffsetMinutes);
+    const rep = await build.buildReport({ reader: src.makeReader(cfg), date, cfg, snapshot: st.readJson(st.p('snapshots', `${date}.json`), null), pactPrint: readPactPrint(st, cfg), nowMs });
+    console.log(rep.text); console.log(`\n[preview only: nothing sent, nothing saved; complete=${rep.complete}]`);
+    if (process.argv.includes('--detail')) console.log(JSON.stringify({ transactions: rep.transactions, events: rep.printing.events }, null, 1));
+    return;
+  }
+  // reports that were built and are waiting to be sent by hand / by the WhatsApp Web helper
+  if (cmd === 'outbox') {
+    const st = stateLib.open(cfg.stateDir);
+    const out = Object.entries(st.ledger()).filter(([d, e]) => e.status === 'held' && fs.existsSync(st.p('outbox', `${d}.txt`))).map(([d]) => ({ date: d, file: st.p('outbox', `${d}.txt`) }));
+    console.log(JSON.stringify(out)); return;
+  }
+  // called only after the message was SEEN as sent: records it (so it is never sent twice) and cleans up
+  if (cmd === 'mark-sent') {
+    const st = stateLib.open(cfg.stateDir);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(arg || '')) throw new Error('use: node run.js mark-sent YYYY-MM-DD [note]');
+    const e = st.ledger()[arg];
+    if (!e) throw new Error(`no report was built for ${arg}`);
+    if (e.status === 'sent') { console.log(`${arg} is already marked sent`); return; }
+    const entry = st.setLedger(arg, { status: 'sent', sentAt: new Date().toISOString(), sentTo: { 'whatsapp-web': process.argv[4] || 'sent' }, lastError: null });
+    st.log(`report ${arg}: marked SENT (${process.argv[4] || 'whatsapp web'})`);
+    cleanup(st, cfg, arg, entry); console.log(`${arg} marked sent, temporary files removed`); return;
+  }
+  if (cmd === 'status') { console.log(JSON.stringify(stateLib.open(cfg.stateDir).ledger(), null, 1)); return; }
+  console.log('use: node run.js tick | preview [YYYY-MM-DD] [--detail] | status | outbox | mark-sent YYYY-MM-DD [note]');
+}
+
+if (require.main === module) main().catch((e) => { console.error(String((e && e.message) || e)); process.exit(1); });
+module.exports = { tick, loadConfig, DEFAULTS, cleanup };

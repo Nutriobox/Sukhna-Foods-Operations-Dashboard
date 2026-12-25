@@ -1,0 +1,376 @@
+'use strict';
+/**
+ * Tests with made-up data only: no network, no PACT, no printer, no WhatsApp.
+ * Run:  node --test tools/usage-report/test
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const core = require('../lib/core');
+const build = require('../lib/build');
+const stateLib = require('../lib/state');
+const src = require('../lib/source');
+const { tick, DEFAULTS } = require('../run');
+
+const DATE = '2026-12-25';
+const ist = (hhmm, date = DATE) => new Date(core.atLocal(date, core.hm(hhmm.slice(0, 5)), 330) + (+(hhmm.slice(6) || 0)) * 1000).toISOString();
+const cfgOf = (over = {}) => ({ ...DEFAULTS, stateDir: fs.mkdtempSync(path.join(os.tmpdir(), 'usage-')), ...over, send: { ...DEFAULTS.send, ...(over.send || {}) } });
+
+// ---- a pretend Supabase: tables in memory, files in memory, and it counts what was asked of it
+function fakeReader(db) {
+  const calls = [];
+  return {
+    calls,
+    async rest(p) {
+      calls.push(p);
+      const [table, qs] = p.split('?');
+      if (db.fail && db.fail.includes(table)) throw new Error(`${table}: HTTP 503`);
+      let rows = (db.tables[table] || []).slice();
+      // the pretend clock: a print job that does not exist yet is not there at the 6:00 snapshot
+      if (db.clock && table === 'print_requests') rows = rows.filter((r) => Date.parse(r.created_at) <= db.clock);
+      for (const part of (qs || '').split('&')) {
+        const m = /^([a-z_]+)=(gte|lt)\.(.+)$/.exec(part);
+        if (!m) continue;
+        const [, col, op, val] = m;
+        const cmp = (a) => { if (a == null) return false; const x = /T/.test(val) ? Date.parse(a) : a, y = /T/.test(val) ? Date.parse(val) : val; return op === 'gte' ? x >= y : x < y; };
+        rows = rows.filter((r) => cmp(r[col]));
+      }
+      return rows;
+    },
+    async file(bucket, p) { const f = db.files[`${bucket}/${p}`]; return f ? { body: Buffer.from(f.body), modified: f.modified } : null; },
+  };
+}
+const HEAD = 'JOB,Production Date,Batch Allocation,Product Code,Product Name,Warehouse,Request No,Request Unit,Request Qty,Issue No,Issue Units,Issue Qty,Receipt No,Receipt Units,Receipt Qty,RMIssueNo,RM Units,RM Qty,WIP No,WIP Unit,WIP Qty,PMIssue No,PM Unit,PM Qty,FG No,FG Units,FG Qty,Excess No,Excess Unit,Excess Qty,Secondary No,Secondary Unit,SecondryQty,Scrap No,Scrap Unit,Scrap Qty';
+/** one Process Flow line: only the voucher columns that matter here */
+function pfLine(job, batch, v = {}) {
+  const c = new Array(36).fill('');
+  c[0] = job; c[1] = '25/12/2026'; c[2] = `Batch ${batch}`;
+  c[9] = v.issue || ''; c[18] = v.wip || ''; c[21] = v.pm || ''; c[24] = v.fg || ''; c[30] = v.sp || '';
+  return c.map((x) => (/[",\n]/.test(x) ? `"${x.replace(/"/g, '""')}"` : x)).join(',');
+}
+const csv = (lines) => [HEAD, ...lines].join('\r\n');
+const tspl = (n, style = 'each') => 'SIZE 100 mm, 100 mm\r\nGAP 3 mm,0\r\nCLS\r\nTEXT 10,10,"3",0,1,1,"X"\r\n' + (style === 'each' ? 'PRINT 1\r\nCLS\r\nTEXT 10,10,"3",0,1,1,"X"\r\n'.repeat(n - 1) + 'PRINT 1\r\n' : `PRINT ${n}\r\n`);
+const q = (ref, status, doc, job, batch, finished, created) => ({ ref, status, pact_doc: doc, job_name: job, batch, production_date: DATE, created_at: created || finished, finished_at: finished, updated_at: finished });
+
+/** A day at the factory, all made up. `at` decides what the 6:00 snapshot sees and what the noon report sees. */
+function world() {
+  const before = [                                   // already in PACT at 6:00
+    pfLine('JOB OLD', 1, { issue: 'SIP-26-27/5000', wip: 'RFP-26-27/100', fg: 'FGRN-26-27/900', sp: 'SSP-26-27/400' }),
+  ];
+  const during = [
+    pfLine('Created by AI - RAJMA 25-12-2026 3BATCH', 1, { wip: 'RFP-26-27/101' }),                 // posted by the Dashboard robot
+    pfLine('Created by AI - RAJMA 25-12-2026 3BATCH', 2, { wip: 'RFP-26-27/102' }),                 // typed in PACT by a person
+    pfLine('Created by AI - RAJMA 25-12-2026 3BATCH', 3, { wip: 'RFP-26-27/103' }),                 // Dashboard tried and failed, then a voucher appeared: Unknown
+    pfLine('Created by AI - POHA 25-12-2026 6BATCH', 1, { fg: 'FGRN-26-27/901', issue: 'SIP-26-27/5001, SIP-26-27/5002', pm: 'ISP2-26-27/70' }),
+    pfLine('Created by AI - POHA 25-12-2026 6BATCH', 2, { fg: 'FGRN-26-27/902', issue: 'SIP-26-27/5001' }),   // same issue voucher on a second line
+    pfLine('Created by AI - POHA CARTON SECONDARY', 1, { sp: 'SSP-26-27/401' }),
+    pfLine('Created by AI - DAL CARTON SECONDARY', 1, { sp: 'SSP-26-27/402' }),
+  ];
+  const tables = {
+    wip_pact_queue: [
+      q('DASH-WIP-1', 'done', 'RFP-26-27/101', 'Created by AI - RAJMA 25-12-2026 3BATCH', 1, ist('07:10')),
+      q('DASH-WIP-2', 'failed', null, 'Created by AI - RAJMA 25-12-2026 3BATCH', 3, ist('07:30')),
+      q('DASH-WIP-0', 'done', 'RFP-26-27/100', 'JOB OLD', 1, ist('05:59:59')),                        // one second before the window
+    ],
+    fg_pact_queue: [q('DASH-FG-11', 'done', '26-27/901', 'Created by AI - POHA 25-12-2026 6BATCH', 1, ist('08:00'))],
+    sp_pact_queue: [q('DASH-SP-21', 'done', '26-27/401', 'Created by AI - POHA CARTON SECONDARY', 1, ist('09:00'))],
+    stock_issue_jobs: [{ id: 9, status: 'posted', result: { voucherNo: 'SIP-26-27/5002' }, job_name: 'Created by AI - POHA 25-12-2026 6BATCH', issue_date: DATE, created_at: ist('06:30'), updated_at: ist('06:40') }],
+    pact_wip_receipts: [{ last_doc_date: DATE, entries: [
+      { doc: 'RFP-26-27/100', date: DATE, seen: ist('05:59') }, { doc: 'RFP-26-27/101', date: DATE, seen: ist('07:12') },
+      { doc: 'RFP-26-27/102', date: DATE, seen: ist('07:20') }, { doc: 'RFP-26-27/103', date: DATE, seen: ist('07:45') }] }],
+    pact_fg_receipts: [{ last_doc_date: DATE, entries: [
+      { doc: 'FGRN-26-27/900', date: '2026-12-24', seen: ist('06:05') }, { doc: 'FGRN-26-27/901', date: DATE, seen: ist('08:02') }, { doc: 'FGRN-26-27/902', date: DATE, seen: ist('08:30') }] }],
+    print_devices: [
+      { id: 'dev-mis', name: 'MIS Section', kind: 'android', active: true, last_seen: ist('12:09') },
+      { id: 'dev-cold', name: 'Cold Section', kind: 'android', active: true, last_seen: ist('10:00') },     // went offline at 10:00
+      { id: 'dev-old', name: 'Old Screen', kind: 'android', active: false, last_seen: ist('08:00', '2026-12-20') },
+    ],
+    print_requests: [
+      // Submit & Print: 24 small stickers in ONE job, made 40 s after the FG post
+      { id: 1, device_id: 'dev-mis', kind: 'fg', ref: 'DASH-FG-11', entry_id: 11, size: 'small', file_path: 'j/1.prn', copies: 1, status: 'printed', created_at: ist('08:00:40'), printed_at: ist('08:00:50') },
+      { id: 2, device_id: 'dev-mis', kind: 'fg', ref: 'DASH-FG-11-SLIP', size: 'big', file_path: 'j/2.prn', copies: 1, status: 'printed', created_at: ist('08:00:45'), printed_at: ist('08:00:55') },
+      // Reprint of a Dashboard-created receipt, by voucher number (5 stickers, one PRINT 5 command)
+      { id: 3, device_id: 'dev-mis', kind: 'fg', ref: 'FGRN-901', entry_id: 901, size: 'big', file_path: 'j/3.prn', copies: 1, status: 'printed', created_at: ist('09:00'), printed_at: ist('09:00:10') },
+      // Reprint of a PACT-created receipt through Android (3 stickers) + the same button pressed again (3 more)
+      { id: 4, device_id: 'dev-cold', kind: 'fg', ref: 'FGRN-902', entry_id: 902, size: 'big', file_path: 'j/4.prn', copies: 1, status: 'printed', created_at: ist('09:30'), printed_at: ist('09:30:10') },
+      { id: 5, device_id: 'dev-cold', kind: 'fg', ref: 'FGRN-902', entry_id: 902, size: 'big', file_path: 'j/4.prn', copies: 1, status: 'printed', created_at: ist('09:40'), printed_at: ist('09:40:10') },
+      // failed and cancelled: never counted as stickers
+      { id: 6, device_id: 'dev-cold', kind: 'fg', ref: 'FGRN-902', entry_id: 902, size: 'big', file_path: 'j/4.prn', copies: 1, status: 'failed', note: 'no TSC label printer is plugged into this screen', created_at: ist('09:50'), printed_at: null },
+      { id: 7, device_id: 'dev-cold', kind: 'fg', ref: 'SSP-402', entry_id: 402, size: 'big', file_path: 'j/7.prn', copies: 1, status: 'cancelled', created_at: ist('09:55'), printed_at: null },
+      // waiting on an offline screen
+      { id: 8, device_id: 'dev-cold', kind: 'fg', ref: 'SSP-402', entry_id: 402, size: 'big', file_path: 'j/7.prn', copies: 1, status: 'queued', created_at: ist('11:00'), printed_at: null },
+      // Secondary Submit & Print (2 carton stickers) and a test print that must be left out
+      { id: 9, device_id: 'dev-cold', kind: 'sp', ref: 'DASH-SP-21', entry_id: 21, size: 'big', file_path: 'j/9.prn', copies: 1, status: 'printed', created_at: ist('09:00:50'), printed_at: ist('09:01') },
+      { id: 10, device_id: 'dev-mis', kind: 'fg', ref: 'CALIBRATE-1@TEAT1', size: 'big', file_path: 'j/9.prn', copies: 1, status: 'printed', created_at: ist('10:00'), printed_at: ist('10:00:05') },
+      // boundaries: printed 05:59:59 (out), 11:59:59 (in), 12:00:00 (out)
+      { id: 11, device_id: 'dev-mis', kind: 'fg', ref: 'FGRN-900', entry_id: 900, size: 'big', file_path: 'j/b.prn', copies: 1, status: 'printed', created_at: ist('05:59:50'), printed_at: ist('05:59:59') },
+      { id: 12, device_id: 'dev-mis', kind: 'fg', ref: 'FGRN-900', entry_id: 900, size: 'big', file_path: 'j/b.prn', copies: 1, status: 'printed', created_at: ist('11:59:50'), printed_at: ist('11:59:59') },
+      { id: 13, device_id: 'dev-mis', kind: 'fg', ref: 'FGRN-900', entry_id: 900, size: 'big', file_path: 'j/b.prn', copies: 1, status: 'printed', created_at: ist('11:59:55'), printed_at: ist('12:00:00') },
+      // a WIP slip (WIP prints no stickers)
+      { id: 14, device_id: 'dev-mis', kind: 'wip', ref: 'DASH-WIP-1-SLIP', size: 'slip', file_path: 'j/2.prn', copies: 1, status: 'printed', created_at: ist('07:11'), printed_at: ist('07:11:05') },
+    ],
+    fg_print_jobs: [{ ref: 'DASH-FG-11', reprints: 0, updated_at: ist('08:01') }],
+  };
+  const files = {
+    'fg-robot/j/1.prn': { body: tspl(24) }, 'fg-robot/j/2.prn': { body: '\x1b@slip text\n' }, 'fg-robot/j/3.prn': { body: tspl(5, 'one') },
+    'fg-robot/j/4.prn': { body: tspl(3) }, 'fg-robot/j/7.prn': { body: tspl(2) }, 'fg-robot/j/9.prn': { body: tspl(2) }, 'fg-robot/j/b.prn': { body: tspl(1) },
+  };
+  const db = { tables, files, before, during };
+  db.at = (when) => {                                  // 'start' = what PACT shows at 6:00, 'noon' = after the window
+    db.clock = when === 'start' ? Date.parse(ist('06:00')) : null;
+    files[`pact-reports/${DATE}/process-flow.csv`] = when === 'start'
+      ? { body: csv(before), modified: new Date(Date.parse(ist('05:58'))).toUTCString() }
+      : { body: csv(before.concat(during)), modified: new Date(Date.parse(ist('12:03'))).toUTCString() };
+    return db;
+  };
+  return db.at('start');
+}
+
+async function fullReport(db, cfg, over = {}) {
+  const snap = over.noSnapshot ? null : await build.takeSnapshot(fakeReader(db.at('start')), DATE, cfg, Date.parse(ist('06:00')));
+  if (over.afterSnapshot) over.afterSnapshot(db);
+  return build.buildReport({ reader: fakeReader(db.at('noon')), date: DATE, cfg, snapshot: snap, pactPrint: over.pactPrint || null, nowMs: Date.parse(ist('12:10')) });
+}
+
+test('transactions: Dashboard, PACT and Unknown are told apart by voucher number, each counted once', async () => {
+  const r = await fullReport(world(), cfgOf());
+  const t = r.transactions;
+  assert.deepStrictEqual([t.wip.dashboard, t.wip.pact, t.wip.unknown], [1, 1, 1]);   // 101 robot, 102 person, 103 after a failed try = Unknown
+  assert.deepStrictEqual(t.wip.unknownDocs, ['RFP-26-27/103']);
+  assert.deepStrictEqual([t.fg.dashboard, t.fg.pact, t.fg.unknown], [1, 1, 0]);      // 901 robot, 902 person; 900 was there before
+  assert.deepStrictEqual([t.sp.dashboard, t.sp.pact], [1, 1]);
+  assert.deepStrictEqual([t.issue.dashboard, t.issue.pact], [1, 2]);                 // 5002 dashboard; 5001 (on two lines, once) + ISP2 70
+  assert.match(r.text, /Total Dashboard: 4\nTotal PACT: 5\nUnknown: 1\nDashboard Usage: 44\.4%/);
+});
+
+test('window boundaries: 05:59:59 is out, 06:00:00 in, 11:59:59 in, 12:00:00 out', () => {
+  const w = core.windowOf(DATE, DEFAULTS);
+  assert.deepStrictEqual(['05:59:59', '06:00:00', '11:59:59', '12:00:00'].map((t) => core.inWin(ist(t), w)), [false, true, true, false]);
+  assert.strictEqual(new Date(w.start).toISOString(), '2026-12-25T00:30:00.000Z');   // 6:00 AM India time
+});
+
+test('window and send time come from the config, no code change', async () => {
+  const cfg = cfgOf({ windowStart: '07:15', windowEnd: '09:00', sendAt: '09:05' });
+  const r = await build.buildReport({ reader: fakeReader(world().at('noon')), date: DATE, cfg, snapshot: null, pactPrint: null, nowMs: Date.parse(ist('12:10')) });
+  assert.match(r.text, /Reporting Time: 7:15 AM - 9:00 AM/);
+  assert.strictEqual(r.transactions.wip.dashboard, 0);                               // 07:10 is before the new window
+  assert.deepStrictEqual([r.transactions.wip.pact, r.transactions.wip.unknown], [1, 1]);   // 102 typed in PACT; 103 follows a failed Dashboard try = Unknown
+  assert.throws(() => core.windowOf(DATE, { ...DEFAULTS, windowEnd: '05:00' }), /windowEnd/);
+  assert.throws(() => core.windowOf(DATE, { ...DEFAULTS, sendAt: '11:00' }), /sendAt/);
+});
+
+test('screen printing: Submit & Print, both kinds of Reprint, many stickers in one job, failed / cancelled / waiting', async () => {
+  const r = await fullReport(world(), cfgOf());
+  const p = r.printing, t = p.totals;
+  assert.deepStrictEqual([t.submitPrint, t.submitPrintJobs], [26, 2]);               // 24 (one job) + 2 carton stickers
+  assert.deepStrictEqual([t.reprintDash, t.reprintDashJobs], [5, 1]);                // FGRN-901 was made by the Dashboard
+  assert.deepStrictEqual([t.reprintPact, t.reprintPactJobs], [7, 3]);                // FGRN-902 twice (3+3) + FGRN-900 at 11:59:59 (1)
+  const mis = p.screens.find((s) => s.name === 'MIS Section'), cold = p.screens.find((s) => s.name === 'Cold Section');
+  assert.deepStrictEqual([mis.stickers, mis.stickerJobs, mis.slips], [30, 3, 2]);
+  assert.deepStrictEqual([cold.stickers, cold.stickerJobs, cold.failedJobs, cold.cancelledJobs, cold.waitingJobs], [8, 3, 1, 1, 1]);
+  assert.strictEqual(t.tests, 1);
+  assert.match(r.text, /Total Android: 38/);
+  // the same rows handed in twice are still the same jobs
+  const again = core.classifyPrints({ rows: p.events.concat(p.events).map((e) => ({ id: e.id, ref: e.ref, device_id: 'x', status: 'printed', created_at: e.printed_at, printed_at: e.printed_at, labels: e.labels })), queues: {}, devices: [], w: core.windowOf(DATE, DEFAULTS), cfg: DEFAULTS });
+  assert.strictEqual(again.events.length, p.events.length);
+});
+
+test('a Reprint that re-used the same print job is found through the dashboard reprint counter', async () => {
+  const db = world();
+  const r = await fullReport(db, cfgOf(), { afterSnapshot: (d) => { d.tables.fg_print_jobs[0].reprints = 2; } });
+  assert.deepStrictEqual([r.printing.totals.reprintDash, r.printing.totals.reprintDashJobs], [5 + 2 * 24, 3]);
+  assert.strictEqual(r.printing.totals.submitPrint, 26);                             // the first print stays a Submit & Print
+});
+
+test('label counting reads the label file, never "1 job = 1 sticker"', () => {
+  assert.strictEqual(core.countLabels(tspl(24)).labels, 24);
+  assert.strictEqual(core.countLabels(tspl(110, 'one')).labels, 110);
+  assert.strictEqual(core.countLabels('SIZE 50 mm, 50 mm\nPRINT 2,3\n').labels, 6);
+  assert.strictEqual(core.countLabels('\x1b@receipt slip PRINT 5 in the text').tspl, false);
+});
+
+test('offline screen: shown as Unavailable, what it printed before stays counted, and its late print is counted when it happens', async () => {
+  const db = world();
+  const r = await fullReport(db, cfgOf());
+  assert.match(r.text, /Cold Section: Unavailable \(last seen 25-Dec-2026 10:00\)/);
+  assert.match(r.text, /MIS Section: Online/);
+  assert.doesNotMatch(r.text, /Old Screen/);                                         // a removed screen is not listed
+  assert.match(r.text, /Cold Section: 8 stickers \(3 jobs\).*1 waiting/);
+  // the screen comes back at 12:30 and prints the waiting job: outside this window, so not in this report, counted once in the window it printed in
+  db.tables.print_requests.find((x) => x.id === 8).status = 'printed';
+  db.tables.print_requests.find((x) => x.id === 8).printed_at = ist('12:30');
+  const late = await build.buildReport({ reader: fakeReader(db.at('noon')), date: DATE, cfg: cfgOf({ windowStart: '12:00', windowEnd: '18:00', sendAt: '18:05' }), snapshot: null, pactPrint: null, nowMs: Date.parse(ist('18:05')) });
+  assert.deepStrictEqual([late.printing.totals.reprintPact, late.printing.totals.reprintPactJobs], [3, 2]);   // the late job (2) + the 12:00:00 job (1)
+});
+
+test('missing data is written as Unavailable, never as zero', async () => {
+  const db = world();
+  // no snapshot: Material Issue and Secondary cannot be told
+  const a = await fullReport(db, cfgOf(), { noSnapshot: true });
+  assert.match(a.text, /Material Issue: Dashboard 1 \| PACT Unavailable/);
+  assert.match(a.text, /Total PACT: Unavailable/);
+  assert.match(a.text, /Dashboard Usage: Unavailable/);
+  assert.strictEqual(a.transactions.wip.pact, 1);                                    // WIP still known from first-seen times
+  // PACT was last read before the window closed: PACT side unavailable, report not complete
+  const cfg = cfgOf();
+  const snap = await build.takeSnapshot(fakeReader(db.at('start')), DATE, cfg, Date.parse(ist('06:00')));
+  db.at('noon'); db.files[`pact-reports/${DATE}/process-flow.csv`].modified = new Date(Date.parse(ist('11:40'))).toUTCString();
+  const b = await build.buildReport({ reader: fakeReader(db), date: DATE, cfg, snapshot: snap, pactPrint: null, nowMs: Date.parse(ist('12:10')) });
+  assert.strictEqual(b.complete, false);
+  assert.match(b.text, /WIP: Dashboard 1 \| PACT Unavailable/);
+  assert.match(b.text, /Data sync: Unavailable \(PACT last read at 11:40, before the window closed\)/);
+  // print jobs table not readable
+  db.fail = ['print_requests'];
+  const c = await build.buildReport({ reader: fakeReader(db.at('noon')), date: DATE, cfg, snapshot: snap, pactPrint: null, nowMs: Date.parse(ist('12:10')) });
+  assert.match(c.text, /Total Android: Unavailable/);
+  assert.match(c.text, /Direct PACT: Unavailable \(PACT print log reader not installed on any PC\)/);
+  assert.strictEqual(c.complete, false);
+});
+
+test('direct PACT printing from the Windows print log: jobs and pages, de-duplicated, late lines kept apart', async () => {
+  const ev = (record, time, pages, printer = 'TSC TE244') => ({ pc: 'OFFICE-PC', record, time, printer, document: 'PACT Label', pages });
+  const pactPrint = { heartbeats: { 'OFFICE-PC': ist('12:05') }, events: [
+    ev(1, ist('07:00'), 12), ev(1, ist('07:00'), 12),            // the same Windows record uploaded twice
+    ev(2, ist('08:00'), 40), ev(3, ist('12:00'), 9),             // 12:00:00 is outside
+    ev(4, ist('20:00', '2026-12-24'), 5),                        // yesterday evening, arrived late
+    ev(5, ist('09:00'), 3, 'iR C3020'),                          // an office paper printer: not a sticker
+  ] };
+  const r = await fullReport(world(), cfgOf(), { pactPrint });
+  assert.deepStrictEqual([r.pactPrint.available, r.pactPrint.jobs, r.pactPrint.pages, r.pactPrint.late], [true, 2, 52, 1]);
+  assert.match(r.text, /Direct PACT: 2 jobs \/ 52 pages \(stickers not verified\)/);
+  assert.match(r.text, /Android Printing Usage: Unavailable/);                       // not verified = no percentage
+  const v = await fullReport(world(), cfgOf({ pactPrintPagesAreLabels: true }), { pactPrint });
+  assert.match(v.text, /Direct PACT: 2 jobs \/ 52 stickers/);
+  assert.match(v.text, /Android Printing Usage: 42\.2%/);                            // 38 / (38 + 52)
+  // a PC whose reader stopped reporting at 9:00 makes the figure Unavailable
+  const stale = await fullReport(world(), cfgOf(), { pactPrint: { ...pactPrint, heartbeats: { 'OFFICE-PC': ist('09:00') } } });
+  assert.match(stale.text, /Direct PACT: Unavailable \(no fresh print log from OFFICE-PC\)/);
+});
+
+// ---------- the scheduler: once a day, retries, no duplicates, restart-safe, cleanup ----------
+function tokenCfg(over = {}) {
+  const cfg = cfgOf(over);
+  const tf = path.join(cfg.stateDir, 'token.txt'); fs.writeFileSync(tf, 'test-token');
+  cfg.send = { mode: 'whatsapp-cloud', tokenFile: tf, phoneNumberId: '111', apiBase: 'http://whatsapp.invalid/v0', to: [{ group: 'GROUP-1' }], ...(over.send || {}) };
+  return cfg;
+}
+/** a pretend WhatsApp API: fails as many times as told, then accepts */
+function fakeWhatsApp(failures) {
+  const sent = [];
+  const f = async (url, o) => {
+    if (failures-- > 0) return { ok: false, status: 503, json: async () => ({ error: { message: 'service unavailable' } }) };
+    sent.push({ url, body: JSON.parse(o.body), auth: o.headers.Authorization });
+    return { ok: true, status: 200, json: async () => ({ messages: [{ id: `wamid.${sent.length}` }] }) };
+  };
+  f.sent = sent; return f;
+}
+const run = (cfg, db, st, when, wa) => tick({ cfg, state: st, reader: fakeReader(db), nowMs: Date.parse(ist(when)), fetchImpl: wa });
+
+test('daily run: snapshot at 6, one send after 12, failure then retry, never twice, cleanup only after delivery', async () => {
+  const cfg = tokenCfg(), st = stateLib.open(cfg.stateDir), db = world(), wa = fakeWhatsApp(2);
+  fs.writeFileSync(st.p('pact-print', 'events-OFFICE-PC.jsonl'), [
+    { pc: 'OFFICE-PC', record: 1, time: ist('07:00'), printer: 'TSC TE244', pages: 12 },
+    { pc: 'OFFICE-PC', record: 2, time: ist('13:00'), printer: 'TSC TE244', pages: 4 },       // after the window: must be kept
+  ].map((x) => JSON.stringify(x)).join('\n') + '\n');
+  fs.writeFileSync(st.p('pact-print', 'heartbeat-OFFICE-PC.json'), JSON.stringify({ pc: 'OFFICE-PC', at: ist('12:06') }));
+
+  assert.deepStrictEqual(await run(cfg, db, st, '05:50', wa), []);                    // before the window: nothing
+  assert.deepStrictEqual(await run(cfg, db, st, '06:00', wa), [`snapshot ${DATE}`]);
+  assert.deepStrictEqual(await run(cfg, db, st, '06:05', wa), []);                    // snapshot is taken once
+  db.at('noon');
+  assert.deepStrictEqual(await run(cfg, db, st, '12:05', wa), []);                    // before the send time
+  assert.deepStrictEqual(await run(cfg, db, st, '12:10', wa), [`failed ${DATE}`]);    // WhatsApp down
+  assert.ok(fs.existsSync(st.p('snapshots', `${DATE}.json`)) && fs.existsSync(st.p('reports', `${DATE}.txt`)));   // kept on failure
+  const frozen = fs.readFileSync(st.p('reports', `${DATE}.txt`), 'utf8');
+  assert.deepStrictEqual(await run(cfg, db, st, '12:15', wa), [`failed ${DATE}`]);
+  assert.deepStrictEqual(await run(cfg, db, st, '12:20', wa), [`sent ${DATE}`, `cleanup ${DATE}`]);
+  assert.strictEqual(wa.sent.length, 1);
+  assert.strictEqual(wa.sent[0].body.text.body, frozen);                              // the retry sent exactly the report built first
+  assert.deepStrictEqual([wa.sent[0].body.recipient_type, wa.sent[0].body.to], ['group', 'GROUP-1']);
+  assert.match(frozen, /Direct PACT: 1 jobs \/ 12 pages/);
+  // nothing more, however often it runs (also after a restart: the state is on disk)
+  assert.deepStrictEqual(await run(cfg, db, stateLib.open(cfg.stateDir), '12:25', wa), []);
+  assert.deepStrictEqual(await run(cfg, db, stateLib.open(cfg.stateDir), '18:00', wa), []);
+  assert.strictEqual(wa.sent.length, 1);
+  // cleanup: temporary files of that report gone, the later print line kept, the ledger keeps the proof
+  assert.ok(!fs.existsSync(st.p('snapshots', `${DATE}.json`)) && !fs.existsSync(st.p('reports', `${DATE}.txt`)) && !fs.existsSync(st.p('reports', `${DATE}.json`)));
+  const left = fs.readFileSync(st.p('pact-print', 'events-OFFICE-PC.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepStrictEqual(left.map((e) => e.record), [2]);
+  const led = st.ledger()[DATE];
+  assert.deepStrictEqual([led.status, led.attempts, led.cleaned, led.sentTo['group:GROUP-1']], ['sent', 3, true, 'wamid.1']);
+  assert.doesNotMatch(fs.readFileSync(st.p('run.log'), 'utf8') + JSON.stringify(led), /test-token/);   // the token is never written anywhere
+});
+
+test('delayed PACT data: waits, then sends with Unavailable instead of guessing', async () => {
+  const cfg = tokenCfg({ waitForDataMinutes: 30 }), st = stateLib.open(cfg.stateDir), db = world(), wa = fakeWhatsApp(0);
+  await run(cfg, db, st, '06:00', wa);
+  db.at('noon'); db.files[`pact-reports/${DATE}/process-flow.csv`].modified = new Date(Date.parse(ist('11:30'))).toUTCString();
+  assert.deepStrictEqual(await run(cfg, db, st, '12:10', wa), [`waiting ${DATE}`]);
+  assert.deepStrictEqual(await run(cfg, db, st, '12:30', wa), [`waiting ${DATE}`]);
+  assert.strictEqual(wa.sent.length, 0);
+  assert.deepStrictEqual(await run(cfg, db, st, '12:41', wa), [`sent ${DATE}`, `cleanup ${DATE}`]);
+  assert.match(wa.sent[0].body.text.body, /Total PACT: Unavailable/);
+  // and when the data does arrive in time, it is used
+  const cfg2 = tokenCfg({ waitForDataMinutes: 30 }), st2 = stateLib.open(cfg2.stateDir), db2 = world(), wa2 = fakeWhatsApp(0);
+  await run(cfg2, db2, st2, '06:00', wa2);
+  db2.at('noon'); db2.files[`pact-reports/${DATE}/process-flow.csv`].modified = new Date(Date.parse(ist('11:30'))).toUTCString();
+  await run(cfg2, db2, st2, '12:10', wa2);
+  db2.at('noon');
+  assert.deepStrictEqual(await run(cfg2, db2, st2, '12:15', wa2), [`sent ${DATE}`, `cleanup ${DATE}`]);
+  assert.match(wa2.sent[0].body.text.body, /Total PACT: 5/);
+});
+
+test('restart safety: PC off at noon sends late once; a stop in the middle of a send is held for a check, not sent again', async () => {
+  // PC was off from 11:00 to 15:00
+  const cfg = tokenCfg(), st = stateLib.open(cfg.stateDir), db = world(), wa = fakeWhatsApp(0);
+  await run(cfg, db, st, '06:00', wa);
+  db.at('noon');
+  assert.deepStrictEqual(await run(cfg, db, st, '15:00', wa), [`sent ${DATE}`, `cleanup ${DATE}`]);
+  assert.strictEqual(wa.sent.length, 1);
+  // a run that died while the message was on its way
+  const cfg2 = tokenCfg(), st2 = stateLib.open(cfg2.stateDir), db2 = world(), wa2 = fakeWhatsApp(0);
+  await run(cfg2, db2, st2, '06:00', wa2);
+  db2.at('noon');
+  st2.setLedger(DATE, { status: 'sending', attempts: 1, inflight: 'GROUP-1' });
+  fs.writeFileSync(st2.p('lock'), '999'); const old = new Date(Date.now() - 20 * 60000); fs.utimesSync(st2.p('lock'), old, old);   // the dead run's lock
+  assert.deepStrictEqual(await run(cfg2, db2, st2, '12:20', wa2), [`check ${DATE}`]);
+  assert.deepStrictEqual(await run(cfg2, db2, st2, '12:25', wa2), []);
+  assert.strictEqual(wa2.sent.length, 0);
+  assert.ok(fs.existsSync(st2.p('snapshots', `${DATE}.json`)));                         // nothing cleaned while delivery is not confirmed
+  // two runs at the same moment: the second one steps aside
+  const cfg3 = tokenCfg(), st3 = stateLib.open(cfg3.stateDir);
+  assert.strictEqual(st3.lock(), true); assert.deepStrictEqual(await run(cfg3, world(), st3, '06:00', wa), ['locked']); st3.unlock();
+});
+
+test('sending switched off (the default): report is built and held, nothing is sent, nothing is deleted', async () => {
+  const cfg = cfgOf(), st = stateLib.open(cfg.stateDir), db = world(), wa = fakeWhatsApp(0);
+  await run(cfg, db, st, '06:00', wa);
+  db.at('noon');
+  assert.deepStrictEqual(await run(cfg, db, st, '12:10', wa), [`held ${DATE}`]);
+  assert.deepStrictEqual(await run(cfg, db, st, '12:15', wa), []);
+  assert.strictEqual(wa.sent.length, 0);
+  assert.ok(fs.existsSync(st.p('outbox', `${DATE}.txt`)) && fs.existsSync(st.p('snapshots', `${DATE}.json`)));
+});
+
+test('the reader can only read: every request it makes is a GET, and the key is not in any URL', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-env-'));
+  fs.writeFileSync(path.join(dir, 'env'), 'SUPABASE_URL=https://example.invalid\nSUPABASE_SERVICE_KEY=secret-key-123\n');
+  const seen = [];
+  const f = async (url, o) => { seen.push({ url, method: o.method, body: o.body }); return { ok: true, status: 200, json: async () => [], arrayBuffer: async () => new ArrayBuffer(0), headers: { get: () => null } }; };
+  const reader = src.makeReader({ envFile: path.join(dir, 'env') }, f);
+  await build.takeSnapshot(reader, DATE, DEFAULTS, Date.parse(ist('06:00')));
+  await build.buildReport({ reader, date: DATE, cfg: DEFAULTS, snapshot: null, pactPrint: null, nowMs: Date.parse(ist('12:10')) });
+  assert.ok(seen.length > 10);
+  assert.ok(seen.every((c) => c.method === 'GET' && c.body === undefined));
+  assert.ok(seen.every((c) => !c.url.includes('secret-key-123')));
+});
+
+test('direct PACT printing from the Windows print counters (no administrator): one line may hold several jobs', async () => {
+  const c = (rec, time, jobs, pages) => ({ pc: 'OFFICE-PC', record: rec, time, printer: 'TSC TE244', jobs, pages, source: 'counter' });
+  const pactPrint = { heartbeats: { 'OFFICE-PC': ist('12:05') }, events: [c('c1', ist('07:05'), 3, 0), c('c1', ist('07:05'), 3, 0), c('c2', ist('11:55'), 2, 4), c('c3', ist('12:05'), 1, 1)] };
+  const r = await fullReport(world(), cfgOf(), { pactPrint });
+  assert.deepStrictEqual([r.pactPrint.jobs, r.pactPrint.pages, r.pactPrint.fromCounters], [5, 4, true]);
+  assert.ok(r.notes.some((n) => /print counters/.test(n)));
+});

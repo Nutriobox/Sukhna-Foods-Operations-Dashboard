@@ -1,0 +1,371 @@
+'use strict';
+/**
+ * Sukhna daily usage report: pure logic only (no network, no files).
+ * Everything here works on plain data handed in by lib/source.js, so it can be tested with
+ * made-up data and can never touch the live system.
+ */
+
+// ---------- time (Asia/Kolkata is a fixed +05:30, no daylight saving) ----------
+const pad = (n) => String(n).padStart(2, '0');
+
+/** "06:00" -> minutes after midnight; throws on a bad value so a typo in the config is seen at once. */
+function hm(s) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || '').trim());
+  if (!m || +m[1] > 24 || +m[2] > 59) throw new Error(`bad time "${s}" (use HH:MM)`);
+  return +m[1] * 60 + +m[2];
+}
+/** Local calendar date (YYYY-MM-DD) of an instant, in the configured zone. */
+function localDate(ms, offsetMin) {
+  const d = new Date(ms + offsetMin * 60000);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+function localClock(ms, offsetMin) {
+  const d = new Date(ms + offsetMin * 60000);
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+}
+/** Instant (ms) of a local date + minutes after midnight. */
+function atLocal(date, minutes, offsetMin) {
+  const [y, mo, d] = date.split('-').map(Number);
+  return Date.UTC(y, mo - 1, d) + (minutes - offsetMin) * 60000;
+}
+/** The reporting window of one local date: start inclusive, end exclusive. */
+function windowOf(date, cfg) {
+  const off = cfg.timezoneOffsetMinutes;
+  const start = atLocal(date, hm(cfg.windowStart), off);
+  const end = atLocal(date, hm(cfg.windowEnd), off);
+  if (end <= start) throw new Error('windowEnd must be after windowStart');
+  const sendAt = atLocal(date, hm(cfg.sendAt), off);
+  if (sendAt < end) throw new Error('sendAt must not be before windowEnd');
+  return { date, start, end, sendAt };
+}
+const inWin = (iso, w) => { const t = Date.parse(iso || ''); return Number.isFinite(t) && t >= w.start && t < w.end; };
+function addDays(date, n) {
+  const [y, mo, d] = date.split('-').map(Number);
+  const t = new Date(Date.UTC(y, mo - 1, d + n));
+  return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
+}
+function prettyDate(date) {
+  const [y, mo, d] = date.split('-').map(Number);
+  return `${pad(d)}-${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][mo - 1]}-${y}`;
+}
+function clock12(minutes) {
+  const h = Math.floor(minutes / 60) % 24, m = minutes % 60;
+  return `${((h + 11) % 12) + 1}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
+// ---------- CSV (RFC 4180: quoted cells may hold commas, quotes and new lines) ----------
+function parseCsv(text) {
+  const s = String(text || '').replace(/^\uFEFF/, '');
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { if (c === '"') { if (s[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && s[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
+// ---------- vouchers ----------
+/** The four modules of the report and where PACT's Process Flow report lists their vouchers. */
+const MODULES = [
+  { key: 'issue', label: 'Material Issue', columns: ['Issue No', 'PMIssue No'], prefixes: ['SIP', 'ISP2'] },
+  { key: 'wip', label: 'WIP', columns: ['WIP No'], prefixes: ['RFP'] },
+  { key: 'fg', label: 'Primary (FG)', columns: ['FG No'], prefixes: ['FGRN'] },
+  { key: 'sp', label: 'Secondary', columns: ['Secondary No'], prefixes: ['SSP'] },
+];
+const DOC_RE = /([A-Z][A-Z0-9]{1,5})-(\d{2}-\d{2})\/(\d+)/g;
+/** Voucher number without its prefix: "RFP-26-27/11780" and "26-27/11780" -> "26-27/11780". */
+function docKey(v) {
+  const m = /(\d{2}-\d{2})\/(\d+)/.exec(String(v || ''));
+  return m ? `${m[1]}/${+m[2]}` : null;
+}
+const normJob = (s) => String(s || '').trim().replace(/\s+/g, ' ').toUpperCase();
+const batchNo = (s) => { const m = /(\d+)/.exec(String(s == null ? '' : s)); return m ? +m[1] : 0; };
+
+/**
+ * Process Flow CSV -> { issue: { "SIP-26-27/5458": { doc, where: ["JOB|1", ...] } }, wip: {...}, fg: {...}, sp: {...} }.
+ * A cell can hold several numbers ("SIP-26-27/5458, SIP-26-27/5460") and one voucher can sit on many lines:
+ * every voucher is kept once.
+ */
+function docsFromProcessFlow(text) {
+  const rows = parseCsv(text);
+  const head = (rows.shift() || []).map((h) => h.trim());
+  const out = { issue: {}, wip: {}, fg: {}, sp: {} };
+  const jobI = head.indexOf('JOB'), batchI = head.indexOf('Batch Allocation');
+  if (jobI < 0) return { docs: out, ok: false };
+  for (const mod of MODULES) {
+    const cols = mod.columns.map((c) => head.indexOf(c)).filter((i) => i >= 0);
+    for (const r of rows) for (const ci of cols) {
+      const cell = r[ci] || '';
+      if (!cell) continue;
+      DOC_RE.lastIndex = 0; let m;
+      while ((m = DOC_RE.exec(cell))) {
+        if (!mod.prefixes.includes(m[1])) continue;
+        const doc = `${m[1]}-${m[2]}/${+m[3]}`;
+        const e = out[mod.key][doc] || (out[mod.key][doc] = { doc, where: [] });
+        const w = `${normJob(r[jobI])}|${batchNo(r[batchI])}`;
+        if (!e.where.includes(w)) e.where.push(w);
+      }
+    }
+  }
+  return { docs: out, ok: true };
+}
+/** Several days' vouchers into one list (a voucher can show on two production dates). */
+function mergeDocs(list) {
+  const out = { issue: {}, wip: {}, fg: {}, sp: {} };
+  for (const d of list) for (const k of Object.keys(out)) for (const [doc, e] of Object.entries(d[k] || {})) {
+    const t = out[k][doc] || (out[k][doc] = { doc, where: [] });
+    for (const w of e.where) if (!t.where.includes(w)) t.where.push(w);
+  }
+  return out;
+}
+
+// ---------- transactions: Dashboard / PACT / Unknown ----------
+/**
+ * One module's count for the window.
+ *   queue      rows of the Dashboard's own posting queue for this module (every row it ever made):
+ *              { ref, status, pact_doc, job_name, batch, created_at, finished_at }
+ *   now        vouchers PACT lists now            { doc: { doc, where } }   | null when PACT data is not usable
+ *   before     vouchers PACT listed at window start (the snapshot)           | null when there is no snapshot
+ *   seen       optional { doc: firstSeenIso } (the sync's own "first seen" time), used when `before` is missing
+ * Rules (owner: unverified = Unknown, never PACT; nothing counted twice):
+ *   Dashboard = a queue row marked done inside the window (counted once per voucher number).
+ *   PACT      = a voucher that appeared in PACT inside the window and that no queue row ever claimed,
+ *               on a job + batch where the Dashboard has no failed / number-less attempt.
+ *   Unknown   = such a voucher where the Dashboard DID try that job + batch without recording a number
+ *               (the robot may have saved it, or a person typed it: it cannot be told apart).
+ */
+function classifyModule({ queue, now, before, seen, w, date }) {
+  const res = { dashboard: 0, pact: null, unknown: 0, notes: [], dashDocs: [], pactDocs: [], unknownDocs: [], pactBasis: null };
+  const claimed = new Set();       // every voucher any queue row ever recorded
+  for (const q of queue) { const k = docKey(q.pact_doc); if (k) claimed.add(k); }
+
+  const dashSeen = new Set();
+  const numberless = [];           // Dashboard attempts up to the window end that did not record a number
+  const oldest = addDays(date, -3);
+  for (const q of queue) {
+    const k = docKey(q.pact_doc);
+    const done = q.status === 'done' || q.status === 'posted';
+    const when = q.finished_at || q.updated_at;
+    if (done && inWin(when, w)) {
+      const id = k || `ref:${q.ref}`;
+      if (!dashSeen.has(id)) { dashSeen.add(id); res.dashDocs.push(q.pact_doc || q.ref); }
+    }
+    if (!k && q.status !== 'cancelled' && Date.parse(q.created_at || '') < w.end && (!q.production_date || q.production_date >= oldest))
+      numberless.push({ where: `${normJob(q.job_name)}|${batchNo(q.batch)}`, inWindow: done && inWin(when, w), used: false, ref: q.ref });
+  }
+  res.dashboard = dashSeen.size;
+
+  if (!now) { res.notes.push('PACT data not available'); return res; }
+
+  let fresh;
+  if (before) { fresh = Object.values(now).filter((d) => !before[d.doc]); res.pactBasis = 'snapshot'; }
+  else if (seen) { fresh = Object.values(now).filter((d) => inWin(seen[d.doc], w)); res.pactBasis = 'first-seen'; }
+  else { res.notes.push('no window-start snapshot'); return res; }
+
+  res.pact = 0;
+  for (const d of fresh) {
+    if (claimed.has(docKey(d.doc))) continue;                    // the Dashboard's own voucher: never PACT
+    const hit = numberless.find((n) => !n.used && d.where.includes(n.where));
+    if (hit && hit.inWindow) { hit.used = true; continue; }       // it IS that Dashboard post (already counted above)
+    if (hit) { hit.used = true; res.unknown++; res.unknownDocs.push(d.doc); continue; }
+    res.pact++; res.pactDocs.push(d.doc);
+  }
+  return res;
+}
+
+// ---------- printing ----------
+/** How many labels one TSPL label file prints: the sum of its PRINT commands ("PRINT 3" / "PRINT 1,2"). */
+function countLabels(buf) {
+  const s = Buffer.isBuffer(buf) ? buf.toString('latin1') : String(buf || '');
+  let labels = 0, cmds = 0, m;
+  const re = /(?:^|[\r\n])[ \t]*PRINT[ \t]+(-?\d+)[ \t]*(?:,[ \t]*(\d+))?/g;
+  while ((m = re.exec(s))) { cmds++; labels += (Math.abs(+m[1]) || 1) * (m[2] ? +m[2] || 1 : 1); }
+  return { tspl: cmds > 0, cmds, labels };
+}
+
+/** What a print job is, from its ref. */
+function refKind(ref, cfg) {
+  const r = String(ref || '');
+  for (const p of (cfg && cfg.excludeRefPatterns) || []) if (new RegExp(p, 'i').test(r)) return { type: 'test' };
+  let m;
+  if (/-SLIP$/i.test(r)) return { type: 'slip' };
+  if ((m = /^DASH-(FG|SP)-(\d+)$/.exec(r))) return { type: 'sticker', by: 'entry', module: m[1].toLowerCase(), entry: +m[2] };
+  if ((m = /^(FGRN|SSP)-(\d+)$/.exec(r))) return { type: 'sticker', by: 'voucher', module: m[1] === 'FGRN' ? 'fg' : 'sp', no: +m[2] };
+  return { type: 'other' };
+}
+
+/**
+ * Screen printing for the window. Creation source and printing source stay separate:
+ * `origin` says who made the transaction, the screen says who printed it.
+ *   rows        print_requests rows created or printed in the window, each with `labels` read from its file
+ *               (null = the file could not be read, so the job is shown as "not countable", never as 0)
+ *   baseRows    { id: { printed_at, status } } from the window-start snapshot | null
+ *   queues      { fg: [...], sp: [...] } the Dashboard posting queues (who created it, Submit & Print timing)
+ *   reprintCounters / baseCounters   { "DASH-FG-12": n } the dashboard's own reprint counter now / at window start
+ */
+function classifyPrints({ rows, baseRows, queues, reprintCounters, baseCounters, devices, w, cfg }) {
+  const dev = {};
+  const slot = (id) => dev[id] || (dev[id] = {
+    id, name: ((devices || []).find((d) => d.id === id) || {}).name || `screen ${String(id).slice(0, 8)}`,
+    stickers: 0, stickerJobs: 0, requested: 0, failedJobs: 0, cancelledJobs: 0, waitingJobs: 0, slips: 0, otherLabels: 0, unreadable: 0,
+  });
+  const tot = { submitPrint: 0, reprintDash: 0, reprintPact: 0, submitPrintJobs: 0, reprintDashJobs: 0, reprintPactJobs: 0, tests: 0, extraReprints: 0 };
+  const byRef = {};
+  const events = [];
+  const qByRef = {}, qDocs = { fg: new Set(), sp: new Set() };
+  for (const k of ['fg', 'sp']) for (const q of (queues && queues[k]) || []) {
+    qByRef[q.ref] = q;
+    const dk = docKey(q.pact_doc); if (dk) qDocs[k].add(+dk.split('/')[1]);
+  }
+  const maxLag = (cfg.submitPrintMaxSeconds || 300) * 1000;
+  const seenIds = new Set();
+
+  for (const r of rows) {
+    if (seenIds.has(r.id)) continue; seenIds.add(r.id);          // a row handed in twice is still one job
+    const kind = refKind(r.ref, cfg);
+    if (kind.type === 'test') { tot.tests++; continue; }
+    const createdIn = inWin(r.created_at, w), printedIn = r.status === 'printed' && inWin(r.printed_at, w);
+    if (!createdIn && !printedIn) continue;
+    const s = slot(r.device_id);
+    if (r.status === 'failed') s.failedJobs++;
+    else if (r.status === 'cancelled') s.cancelledJobs++;
+    else if (r.status === 'queued' || r.status === 'sending') s.waitingJobs++;
+    if (kind.type === 'slip') { if (printedIn) s.slips++; continue; }
+    const labels = r.labels;
+    if (labels == null) s.unreadable++; else s.requested += labels;
+    if (!printedIn) continue;
+    if (kind.type === 'other') { s.otherLabels += labels || 0; s.stickers += labels || 0; s.stickerJobs++; continue; }
+
+    // a sticker job that the screen confirmed inside the window
+    let origin, action;
+    if (kind.by === 'entry') {
+      origin = 'dashboard';
+      const q = qByRef[r.ref];
+      const printedBefore = !!(baseRows && baseRows[r.id] && baseRows[r.id].status === 'printed');
+      const lag = q && q.finished_at ? Date.parse(r.created_at) - Date.parse(q.finished_at) : null;
+      action = createdIn && !printedBefore && (lag == null || lag <= maxLag) ? 'submit' : 'reprint';
+    } else {
+      origin = qDocs[kind.module].has(kind.no) ? 'dashboard' : 'pact';
+      action = 'reprint';            // printing by voucher number is only offered as "Reprint"
+    }
+    s.stickers += labels || 0; s.stickerJobs++;
+    const bucket = action === 'submit' ? 'submitPrint' : origin === 'dashboard' ? 'reprintDash' : 'reprintPact';
+    tot[bucket] += labels || 0; tot[bucket + 'Jobs']++;
+    const b = byRef[r.ref] || (byRef[r.ref] = { reprints: 0, labels: 0, device: r.device_id });
+    if (action === 'reprint') b.reprints++;
+    b.labels = Math.max(b.labels, labels || 0);
+    events.push({ id: r.id, ref: r.ref, screen: s.name, origin, action, labels, printed_at: r.printed_at });
+  }
+
+  // A Reprint that re-used the same queue row leaves only its last print behind. The dashboard's own reprint
+  // counter says how many there really were; the difference is added as reprints (never as new prints).
+  if (reprintCounters) for (const [ref, nowN] of Object.entries(reprintCounters)) {
+    const q = qByRef[ref], b = byRef[ref];
+    const base = baseCounters ? (baseCounters[ref] || 0) : (q && inWin(q.finished_at, w) ? 0 : null);
+    if (base == null || !b) continue;                            // no baseline, or nothing of it printed in the window
+    const more = nowN - base - b.reprints;
+    if (more > 0) {
+      tot.extraReprints += more; tot.reprintDashJobs += more; tot.reprintDash += more * b.labels;
+      const s = slot(b.device); s.stickers += more * b.labels; s.stickerJobs += more;
+    }
+  }
+  return { screens: Object.values(dev).sort((a, b) => a.name.localeCompare(b.name)), totals: tot, events };
+}
+
+/**
+ * Direct PACT printing, from the Windows print log lines a collector saved (pact-print-collector.ps1).
+ * Jobs are de-duplicated by PC + Windows record number, so a line uploaded twice or read late counts once.
+ */
+function classifyPactPrints({ events, heartbeats, w, cfg, nowMs }) {
+  const maxAge = (cfg.pactPrintHeartbeatMinutes || 30) * 60000;
+  const pcs = Object.entries(heartbeats || {});
+  if (!pcs.length) return { available: false, reason: 'PACT print log reader not installed on any PC', jobs: 0, pages: 0, late: 0, ids: [] };
+  // each PC must have reported after the window closed (or within maxAge of now), otherwise its jobs may be missing
+  const stale = pcs.filter(([, at]) => { const t = Date.parse(at); return !(t >= w.end || nowMs - t <= maxAge); }).map(([pc]) => pc);
+  const seen = new Set(); let jobs = 0, pages = 0, late = 0; const ids = []; const bySource = {};
+  const match = new RegExp(cfg.pactPrintPrinterPattern || 'TSC', 'i');
+  for (const e of events || []) {
+    const id = `${e.pc}#${e.record}`;
+    if (seen.has(id)) continue; seen.add(id);
+    if (!match.test(e.printer || '')) continue;
+    const t = Date.parse(e.time || '');
+    if (t >= w.start && t < w.end) { jobs += Math.max(1, +e.jobs || 1); pages += Math.max(0, +e.pages || 0); ids.push(id); if (e.source === 'counter') bySource.counter = true; }
+    else if (t < w.start) late++;
+  }
+  if (stale.length) return { available: false, reason: `no fresh print log from ${stale.join(', ')}`, jobs, pages, late, ids: [] };
+  return { available: true, verified: !!cfg.pactPrintPagesAreLabels, jobs, pages, late, ids, pcs: pcs.map(([pc]) => pc), fromCounters: !!bySource.counter };
+}
+
+// ---------- report text ----------
+const pct = (a, b) => (b > 0 ? `${(Math.round((a / b) * 1000) / 10).toFixed(1)}%` : 'n/a');
+const NA = 'Unavailable';
+
+/**
+ * The WhatsApp message. `r` is the full result object built by run.js; nothing is invented here:
+ * a figure that could not be read is written as "Unavailable", never as 0.
+ */
+function renderReport(r) {
+  const L = [];
+  const num = (v) => (v == null ? NA : String(v));
+  L.push('*SUKHNA DAILY DASHBOARD USAGE REPORT*');
+  L.push(`Date: ${prettyDate(r.date)}`);
+  L.push(`Reporting Time: ${clock12(hm(r.cfg.windowStart))} - ${clock12(hm(r.cfg.windowEnd))}`);
+  L.push('');
+  L.push('*TRANSACTION SUMMARY*');
+  let dash = 0, pact = 0, unknown = 0, pactKnown = true;
+  for (const m of MODULES) {
+    const x = r.transactions[m.key];
+    L.push(`${m.label}: Dashboard ${num(x.dashboard)} | PACT ${num(x.pact)}`);
+    dash += x.dashboard || 0; unknown += x.unknown || 0;
+    if (x.pact == null) pactKnown = false; else pact += x.pact;
+  }
+  L.push(`Total Dashboard: ${dash}`);
+  L.push(`Total PACT: ${pactKnown ? pact : NA}`);
+  L.push(`Unknown: ${unknown}`);
+  L.push(`Dashboard Usage: ${pactKnown ? pct(dash, dash + pact) : NA}`);
+  L.push('');
+  L.push('*STICKER PRINTING SUMMARY*');
+  let android = 0, uncountable = 0;
+  for (const s of r.printing.screens) {
+    android += s.stickers; uncountable += s.unreadable;
+    const extra = [];
+    if (s.slips) extra.push(`${s.slips} slips`);
+    if (s.failedJobs) extra.push(`${s.failedJobs} failed jobs`);
+    if (s.cancelledJobs) extra.push(`${s.cancelledJobs} cancelled`);
+    if (s.waitingJobs) extra.push(`${s.waitingJobs} waiting`);
+    if (s.unreadable) extra.push(`${s.unreadable} jobs not countable`);
+    L.push(`${s.name}: ${s.stickers} stickers (${s.stickerJobs} jobs)${extra.length ? ' | ' + extra.join(', ') : ''}`);
+  }
+  if (!r.printing.available) L.push(`Screens: ${NA} (${r.printing.reason})`);
+  else if (!r.printing.screens.length) L.push('No screen printed in this window.');
+  const dp = r.pactPrint;
+  L.push(`Direct PACT: ${dp.available ? `${dp.jobs} jobs / ${dp.pages} ${dp.verified ? 'stickers' : 'pages (stickers not verified)'}` : `${NA} (${dp.reason})`}`);
+  L.push(`Total Android: ${r.printing.available ? android : NA}`);
+  L.push(`Android Printing Usage: ${r.printing.available && dp.available && dp.verified && !uncountable ? pct(android, android + dp.pages) : NA}`);
+  L.push('');
+  L.push('*ANDROID PRINT BREAKDOWN*');
+  if (r.printing.available) {
+    const t = r.printing.totals;
+    L.push(`Submit & Print: ${t.submitPrint} stickers (${t.submitPrintJobs} jobs)`);
+    L.push(`Reprints, Dashboard-created: ${t.reprintDash} stickers (${t.reprintDashJobs} jobs)`);
+    L.push(`Reprints, PACT-created: ${t.reprintPact} stickers (${t.reprintPactJobs} jobs)`);
+  } else L.push(NA);
+  L.push('');
+  L.push('*SYSTEM STATUS*');
+  if (!r.status.screens) L.push(`Screens: ${NA}`);
+  else for (const s of r.status.screens) L.push(`${s.name}: ${s.online ? 'Online' : `${NA} (last seen ${s.lastSeen})`}`);
+  L.push(`PACT monitoring: ${dp.available ? 'Active' : NA}`);
+  L.push(`Data sync: ${r.status.sync.ok ? `OK (PACT read at ${r.status.sync.at})` : `${NA} (${r.status.sync.reason})`}`);
+  if (r.notes.length) { L.push(''); L.push('*NOTES*'); for (const n of r.notes) L.push(`- ${n}`); }
+  return L.join('\n');
+}
+
+module.exports = {
+  MODULES, hm, localDate, localClock, atLocal, windowOf, inWin, addDays, prettyDate, clock12, parseCsv, docKey, normJob, batchNo,
+  docsFromProcessFlow, mergeDocs, classifyModule, countLabels, refKind, classifyPrints, classifyPactPrints, renderReport, pct,
+};
