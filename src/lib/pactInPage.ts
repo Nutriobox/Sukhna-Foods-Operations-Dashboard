@@ -23,10 +23,10 @@ export async function labelsLib(): Promise<any> {
   return W.SukhnaPactLabels;
 }
 /** Opens Chrome's print box with PACT's labels laid out for the chosen sticker roll. Returns how many stickers. */
-export async function printLabelPdf(url: string, ref = "", onStep?: (s: string) => void): Promise<{ path: string; labels: number; via: string; error?: string }> {
+export async function printLabelPdf(url: string, ref = "", onStep?: (s: string) => void): Promise<{ path: string; labels: number; via: string; to?: string; error?: string }> {
   let path = url;
   try { const u = new URL(url, location.origin); path = u.pathname.replace(/^.*?(\/PACTALLUSUREAPI\/)/, "$1") + u.search; } catch { /* keep */ }
-  try { const r = await (await labelsLib()).printPdfEx(path, ref, onStep); return { path, labels: r.labels, via: r.via, error: r.error || undefined }; }
+  try { const r = await (await labelsLib()).printPdfEx(path, ref, onStep); return { path, labels: r.labels, via: r.via, to: r.to || undefined, error: r.error || undefined }; }
   catch { window.open(path, "_blank"); return { path, labels: -1, via: "box" }; }
 }
 
@@ -153,7 +153,7 @@ export async function runInPact(w: Window, job: object, step0: (s: string) => vo
       const lay = (job as { labelLayout?: string }).labelLayout || getLabelLayout();
       const pr = await printLabelPdf(res.labelUrl, String((job as { docNo?: string }).docNo || res.docNo || ""), onStep);
       res.labelUrl = pr.path;
-      res.labelVia = pr.via;
+      res.labelVia = pr.via; res.labelTo = pr.to; res.labelCount = pr.labels;
       if (pr.labels === 0) res.labels = `not printed: PACT made an empty label for layout "${lay}" on this voucher (try another layout)`;
       else if (pr.error) res.labels = "not printed: " + pr.error;
     }
