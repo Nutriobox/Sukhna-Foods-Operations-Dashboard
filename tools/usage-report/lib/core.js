@@ -32,9 +32,11 @@ function atLocal(date, minutes, offsetMin) {
 function windowOf(date, cfg) {
   const off = cfg.timezoneOffsetMinutes;
   const start = atLocal(date, hm(cfg.windowStart), off);
-  const end = atLocal(date, hm(cfg.windowEnd), off);
-  if (end <= start) throw new Error('windowEnd must be after windowStart');
-  const sendAt = atLocal(date, hm(cfg.sendAt), off);
+  // an end at or before the start means "the next day" (04:00 - 04:00 = 24 hours); the same for a send time before the end
+  let end = atLocal(date, hm(cfg.windowEnd), off);
+  if (end <= start) end += 86400000;
+  let sendAt = atLocal(date, hm(cfg.sendAt), off);
+  if (sendAt < end) sendAt += 86400000;
   if (sendAt < end) throw new Error('sendAt must not be before windowEnd');
   return { date, start, end, sendAt };
 }
@@ -467,8 +469,10 @@ const USAGE_MODULES = [
   { key: 'wip', label: 'WIP', prefix: 'RFP' },
   { key: 'fg', label: 'Primary FG', prefix: 'FGRN' },
   { key: 'sp', label: 'Secondary', prefix: 'SSP' },
+  // Stock Inward (owner 25 Dec): the Dashboard's bill upload writes "Sukhna Ops Dashboard bill #<id>" in the narration
+  { key: 'si', label: 'Stock Inward', prefix: 'STI', billMark: /sukhna ops dashboard bill #(\d+)/i },
 ];
-const AI_MARK = /entered by ai|created by ai/i;
+const AI_MARK = /entered by ai|created by ai|sukhna ops dashboard/i;
 /**
  * Dashboard = PACT narration carries the AI marker AND the Dashboard's own queue recorded that voucher.
  * Direct PACT = no marker and no queue row claims it (the robot always writes the marker, so this was typed in PACT).
@@ -489,13 +493,17 @@ function classifyUsage({ docs, queues, date, skip, w }) {
   const out = {};
   for (const m of USAGE_MODULES) {
     const q = queues[m.key];
-    if (!q || !docs) { out[m.key] = { dashboard: null, direct: null, unknown: null, unknownDocs: [] }; continue; }
+    if (!q || !docs || (m.billMark && !queues.billIds)) { out[m.key] = { dashboard: null, direct: null, unknown: null, unknownDocs: [] }; continue; }
     const claimed = new Set(q.map((r) => docKey(r.pact_doc)).filter(Boolean));
     const r = { dashboard: 0, direct: 0, unknown: 0, unknownDocs: [], dashDocs: [], directDocs: [] };
     for (const v of docs.values()) {
       if (!v.doc.startsWith(m.prefix + '-') || (skip && skip.has(v.doc))) continue;
       if (w ? !(v.at >= w.start && v.at < w.end) : v.created !== date) continue;   // exact creation time when PACT gave one
-      const marker = AI_MARK.test(v.narr), inQ = claimed.has(docKey(v.doc));
+      const marker = AI_MARK.test(v.narr);
+      let inQ = claimed.has(docKey(v.doc));
+      // Stock Inward has no voucher number on the Dashboard side: the bill number written in PACT must be a real Dashboard bill
+      const bm = m.billMark ? m.billMark.exec(v.narr) : null;
+      if (bm && queues.billIds && queues.billIds.has(+bm[1])) inQ = true;
       if (marker && inQ) { r.dashboard++; r.dashDocs.push(v.doc); }
       else if (!marker && !inQ) { r.direct++; r.directDocs.push(v.doc); }
       else { r.unknown++; r.unknownDocs.push(v.doc); }

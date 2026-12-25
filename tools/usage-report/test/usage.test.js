@@ -157,8 +157,9 @@ test('window and send time come from the config, no code change', async () => {
   assert.match(r.text, /Reporting Time: 7:15 AM - 9:00 AM/);
   assert.strictEqual(r.transactions.wip.dashboard, 0);                               // 07:10 is before the new window
   assert.deepStrictEqual([r.transactions.wip.pact, r.transactions.wip.unknown], [1, 1]);   // 102 typed in PACT; 103 follows a failed Dashboard try = Unknown
-  assert.throws(() => core.windowOf(DATE, { ...DEFAULTS, windowEnd: '05:00' }), /windowEnd/);
-  assert.throws(() => core.windowOf(DATE, { ...DEFAULTS, sendAt: '11:00' }), /sendAt/);
+  // an end before the start means the next day, and a send time before the end means the next day too
+  const w24 = core.windowOf(DATE, { ...DEFAULTS, windowStart: '04:00', windowEnd: '04:00', sendAt: '04:00' });
+  assert.deepStrictEqual([w24.end - w24.start, w24.sendAt - w24.end, new Date(w24.start).toISOString()], [86400000, 0, '2026-12-24T22:30:00.000Z']);
 });
 
 test('screen printing: Submit & Print, both kinds of Reprint, many stickers in one job, failed / cancelled / waiting', async () => {
@@ -407,7 +408,7 @@ test('Dashboard vs Direct PACT from the PACT voucher report: marker + queue agre
   ].join('\r\n');
   const p = core.parseVoucherExport(text);
   assert.strictEqual(p.ok, true); assert.strictEqual(p.docs.size, 8);
-  const queues = { issue: [], wip: [{ pact_doc: 'RFP-26-27/101' }], fg: [{ pact_doc: '26-27/901' }, { pact_doc: '26-27/903' }], sp: [] };
+  const queues = { issue: [], wip: [{ pact_doc: 'RFP-26-27/101' }], fg: [{ pact_doc: '26-27/901' }, { pact_doc: '26-27/903' }], sp: [], si: [], billIds: new Set() };
   const u = core.classifyUsage({ docs: p.docs, queues, date: DATE });
   assert.deepStrictEqual([u.wip.dashboard, u.wip.direct, u.wip.unknown], [1, 1, 0]);
   assert.deepStrictEqual([u.fg.dashboard, u.fg.direct, u.fg.unknown, u.fg.unknownDocs[0]], [1, 1, 1, 'FGRN-26-27/903']);
@@ -487,4 +488,33 @@ test('PACT fetch: only this report and the location list are added to the existi
     { a: 'REPORT TOTAL', b: null, c: null, d: null, e: null, f: null, g: null }]] });
   const r = pf.reduce(text);
   assert.deepStrictEqual([r.lines, r.vouchers.length, r.vouchers[0].narr, r.vouchers[0].created], [3, 1, 'Entered by AI - DASH-WIP-9', '2026-12-25T08:00:01.5']);
+});
+
+test('4:00 AM report for the last 24 hours: sent the next morning for the day before, Stock Inward included', async () => {
+  const cfg = tokenCfg({ messageFormat: 'usage', windowStart: '04:00', windowEnd: '04:00', sendAt: '04:00', waitForDataMinutes: 30 });
+  const st = stateLib.open(cfg.stateDir), db = world().at('noon'), wa = fakeWhatsApp(0);
+  db.tables.bills = [{ id: 137 }];
+  db.tables.si_pact_queue = [{ ref: 'DASH-SI-9', status: 'done', pact_doc: 'STI-26-27/50' }];
+  const NEXT = '2026-12-26';
+  const v = (doc, day, hhmmss, narr = '') => ({ doc, created: `${day}T${hhmmss}.000`, narr });
+  const vouchers = [
+    v('RFP-26-27/101', DATE, '07:10:00', 'Entered by AI - DASH-WIP-1'), v('RFP-26-27/102', DATE, '03:59:59'),   // 03:59:59 is before the window
+    v('RFP-26-27/103', NEXT, '03:59:59'), v('RFP-26-27/104', NEXT, '04:00:00'),                                  // 04:00:00 next day is outside
+    v('STI-26-27/60', DATE, '10:20:00', 'Sukhna Ops Dashboard bill #137'), v('STI-26-27/61', DATE, '09:00:00'),
+    v('STI-26-27/62', DATE, '11:00:00', 'Sukhna Ops Dashboard bill #999'),                                       // no such Dashboard bill: Unknown
+    v('STI-26-27/50', DATE, '12:00:00', 'Entered by AI - DASH-SI-9'),
+  ];
+  const asked = [];
+  const fetchVouchers = async (date, to) => { asked.push([date, to]); fs.writeFileSync(st.p('pact-vouchers', `${date}.json`), JSON.stringify({ date, to, fetchedAt: ist('04:01', NEXT), vouchers })); return 'ok'; };
+  const go = (when, day) => tick({ cfg, state: st, reader: fakeReader(db), nowMs: Date.parse(ist(when, day)), fetchImpl: wa, fetchVouchers });
+  assert.deepStrictEqual(await go('03:55', NEXT), []);                              // not yet
+  assert.deepStrictEqual(await go('04:01', NEXT), [`sent ${DATE}`, `cleanup ${DATE}`]);
+  assert.deepStrictEqual(asked, [[DATE, NEXT]]);                                    // PACT is asked for both calendar days
+  const t = wa.sent[0].body.text.body;
+  assert.match(t, /Date: 25-Dec-2026\nReporting Period: 25-Dec 4:00 AM - 26-Dec 4:00 AM/);
+  assert.match(t, /\*WIP\*\nDashboard: 1\nDirect PACT: 1\n/);
+  assert.match(t, /\*Stock Inward\*\nDashboard: 2\nDirect PACT: 1\nDashboard Usage: 66\.7%\nUnknown: 1/);
+  assert.deepStrictEqual(await go('04:06', NEXT), []);                              // once only
+  assert.deepStrictEqual(await go('12:10', NEXT), []);                              // and nothing at the old noon time
+  assert.strictEqual(wa.sent.length, 1);
 });

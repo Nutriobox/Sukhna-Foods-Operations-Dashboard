@@ -83,6 +83,10 @@ async function readQueues(reader, errors) {
     ref: `PMR-ISSUE-${r.id}`, status: r.status, pact_doc: (r.result && r.result.voucherNo) || null, job_name: r.job_name, batch: 1,
     production_date: r.issue_date, created_at: r.created_at, finished_at: r.updated_at, updated_at: r.updated_at,
   }));
+  // Stock Inward: vouchers the SI robot recorded, and the ids of the Dashboard's bills (the bill upload writes the id into PACT)
+  q.si = await part(errors, 'stock inward queue', () => reader.rest('si_pact_queue?select=ref,status,pact_doc,created_at,finished_at,updated_at'));
+  const bills = await part(errors, 'bills', () => reader.rest('bills?select=id'));
+  q.billIds = bills && new Set(bills.map((b) => +b.id));
   return q;
 }
 

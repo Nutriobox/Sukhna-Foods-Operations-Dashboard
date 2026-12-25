@@ -61,9 +61,9 @@ function readPactPrint(st, cfg) {
 }
 
 /** Runs pact-fetch.js as its own program (its own Chrome profile and window); never throws. */
-function fetchVouchers(date) {
+function fetchVouchers(date, to) {
   try {
-    const out = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'pact-fetch.js'), 'fetch', date], { encoding: 'utf8', timeout: 7 * 60000, windowsHide: true });
+    const out = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'pact-fetch.js'), 'fetch', date, to || date], { encoding: 'utf8', timeout: 7 * 60000, windowsHide: true });
     return String(out.stdout || out.error || '').trim().split('\n').pop().slice(0, 300) || 'no answer';
   } catch (e) { return 'failed to start: ' + String(e.message).slice(0, 120); }
 }
@@ -91,7 +91,7 @@ async function tick(opt = {}) {
     // 1. window-start snapshot (kept even when late: the report says so)
     const w = core.windowOf(today, cfg);
     const snapFile = st.p('snapshots', `${today}.json`);
-    if (nowMs >= w.start && nowMs < w.end) {
+    if (cfg.messageFormat !== 'usage' && nowMs >= w.start && nowMs < w.end) {
       const have = st.readJson(snapFile, null);
       if (!have || (!have.docs && nowMs - Date.parse(have.takenAt) > 4 * 60000)) {
         const snap = await build.takeSnapshot(reader, today, cfg, nowMs);
@@ -103,7 +103,10 @@ async function tick(opt = {}) {
     const led = st.ledger();
     const y = core.addDays(today, -1);
     const due = [];
-    if (led[y] && led[y].status !== 'sent' && led[y].status !== 'gave-up' && led[y].status !== 'held') due.push(y);
+    const wy = core.windowOf(y, cfg);
+    // a config that sends a date's report on the following day (for example 04:00 for the 24 hours before): yesterday is the normal case
+    const nextDay = wy.sendAt >= core.atLocal(today, 0, cfg.timezoneOffsetMinutes);
+    if (nextDay ? nowMs >= wy.sendAt : (led[y] && led[y].status !== 'sent' && led[y].status !== 'gave-up' && led[y].status !== 'held')) due.push(y);
     if (nowMs >= w.sendAt) due.push(today);
     for (const date of due) {
       let e = st.ledger()[date] || {};
@@ -122,9 +125,10 @@ async function tick(opt = {}) {
         // owner 25 Dec: the daily message is Dashboard vs Direct PACT, counted from PACT's own voucher report
         const vf = st.p('pact-vouchers', `${date}.json`);
         let fetched = st.readJson(vf, null);
-        const isFresh = (f) => !!(f && f.date === date && Date.parse(f.fetchedAt) >= wd.end);
+        const lastDay = core.localDate(wd.end - 1, cfg.timezoneOffsetMinutes);
+        const isFresh = (f) => !!(f && f.date === date && (f.to || f.date) >= lastDay && Date.parse(f.fetchedAt) >= wd.end);
         if (!isFresh(fetched) && (opt.fetchVouchers || !opt.reader)) {
-          const res = opt.fetchVouchers ? await opt.fetchVouchers(date) : fetchVouchers(date);
+          const res = opt.fetchVouchers ? await opt.fetchVouchers(date, lastDay) : fetchVouchers(date, lastDay);
           st.log(`PACT voucher read for ${date}: ${res}`);
           fetched = st.readJson(vf, null);
         }
@@ -233,6 +237,28 @@ async function main() {
     st.setLedger(key, { status: 'held', test: true, builtAt: new Date(nowMs).toISOString(), tempFiles: [path.resolve(arg)].concat(process.argv[6] ? [path.resolve(process.argv[6])] : []) });
     st.log('usage report ' + key + ': built from ' + path.basename(arg));
     console.log(text); console.log('\n[in the outbox as ' + key + ']'); return;
+  }
+  // a TEST of the daily usage message: reads PACT now (if needed) and puts the 6:00-12:00 report of a date in the outbox
+  if (cmd === 'usage-test') {
+    const st = stateLib.open(cfg.stateDir);
+    const nowMs = Date.now(), off = cfg.timezoneOffsetMinutes;
+    const date = arg || core.localDate(nowMs, off), hhmm = core.localClock(nowMs, off);
+    const wd = core.windowOf(date, cfg);
+    const vf = st.p('pact-vouchers', date + '.json');
+    let fetched = st.readJson(vf, null);
+    const lastDay = core.localDate(wd.end - 1, off);
+    if (!(fetched && fetched.date === date && (fetched.to || fetched.date) >= lastDay && Date.parse(fetched.fetchedAt) >= wd.end)) { console.log('reading PACT: ' + fetchVouchers(date, lastDay)); fetched = st.readJson(vf, null); }
+    const u = await build.buildUsage({ reader: src.makeReader(cfg), date, cfg, fetched, nowMs });
+    const lines = u.text.split('\n');
+    lines.splice(1, 0, '*TEST RUN ' + hhmm + '* (test of the daily sending)');
+    if (process.argv.includes('--preview')) { console.log(u.text); console.log('\n[preview only: nothing put in the outbox; complete=' + u.complete + ']'); if (process.argv.includes('--detail')) console.log(JSON.stringify(u.usage, null, 1)); return; }
+    const key = date + '-test-' + hhmm.replace(':', '');
+    st.writeAtomic(st.p('outbox', key + '.txt'), lines.join('\n'));
+    st.setLedger(key, { status: 'held', test: true, builtAt: new Date(nowMs).toISOString(), tempFiles: [path.resolve(vf)] });
+    st.log('usage test ' + key + ': built (complete=' + u.complete + ')');
+    console.log(lines.join('\n')); console.log('\n[in the outbox as ' + key + '; complete=' + u.complete + ']');
+    if (process.argv.includes('--detail')) console.log(JSON.stringify(u.usage, null, 1));
+    return;
   }
   // called only after the message was SEEN as sent: records it (so it is never sent twice) and cleans up
   if (cmd === 'mark-sent') {

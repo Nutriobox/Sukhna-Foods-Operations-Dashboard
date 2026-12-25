@@ -91,31 +91,94 @@ async function open(s, visible) {
 /** Opens PACT. Already logged in -> ok. Login page with the remembered login filled -> press Log in. Else -> not logged in. */
 async function enter(s, sess) {
   const { page } = sess;
-  const home = page.waitForResponse((r) => /\/api\/Common\/GetRibbonViewWeb/i.test(r.url()) && r.status() === 200, { timeout: 60000 }).catch(() => null);
-  await page.goto(s.url, { waitUntil: 'domcontentloaded' });
-  const btn = page.getByRole('button', { name: /^\s*(log in|select)\s*$/i }).first();
-  const first = await Promise.race([home.then((r) => (r ? 'home' : 'none')), btn.waitFor({ state: 'visible', timeout: 45000 }).then(() => 'form').catch(() => 'none')]);
-  if (first === 'home') return true;
-  if (first !== 'form') throw new Error('PACT did not open (no login page, no home page)');
-  await page.waitForTimeout(2500);                                         // let PACT fill its remembered login
-  const filled = await page.evaluate(() => {
-    const i = [...document.querySelectorAll('input')].filter((x) => x.offsetParent !== null && /text|password/i.test(x.type || 'text'));
-    return i.length >= 2 && i.every((x) => (x.value || '').length > 0);    // only "is something there": the values are never read out
-  });
-  if (!filled) return false;
-  const again = page.waitForResponse((r) => /\/api\/Common\/GetRibbonViewWeb/i.test(r.url()) && r.status() === 200, { timeout: 60000 }).catch(() => null);
-  await btn.click();
-  return !!(await again);
+  const isHome = (r) => /\/api\/Common\/GetRibbonViewWeb/i.test(r.url()) && r.status() === 200;
+  // what PACT answers while logging in: path and status only, never a body
+  const seen = [];
+  const onResp = async (r) => {
+    const p = s.guard.apiPath(r.url()); if (!p || seen.length >= 80) return;
+    let note = '';
+    if (/GetClientUserDetails/i.test(p)) {
+      // shape of PACT's answer only: field names, and short plain texts that look like a message (never tokens or long values)
+      try { const j = await r.json(); const flat = (o, d = 0) => (o && typeof o === 'object' && d < 3 ? Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' ? flat(v, d + 1) : [[k, v]])) : []);
+        note = ' {' + flat(j).slice(0, 25).map(([k, v]) => (/msg|message|status|error|result|valid|success/i.test(k) && String(v).length < 80 ? `${k}:${v}` : k)).join(',') + '}'; } catch { note = ' {not json}'; }
+    }
+    seen.push(`${r.request().method()[0]} ${p}=${r.status()}${note}`);
+  };
+  page.on('response', onResp);
+  try {
+    const home = page.waitForResponse(isHome, { timeout: 60000 }).catch(() => null);
+    await page.goto(s.url, { waitUntil: 'load' });
+    const btn = page.getByRole('button', { name: /^\s*(log in|select)\s*$/i }).first();
+    const first = await Promise.race([home.then((r) => (r ? 'home' : 'none')), btn.waitFor({ state: 'visible', timeout: 45000 }).then(() => 'form').catch(() => 'none')]);
+    if (first === 'home') return true;
+    if (first !== 'form') { log('PACT calls while opening: ' + (seen.join(', ') || 'none')); throw new Error('PACT did not open (no login page, no home page)'); }
+    await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(4000);                                       // let PACT fill its remembered login
+    const filled = await page.evaluate(() => {
+      const i = [...document.querySelectorAll('input')].filter((x) => x.offsetParent !== null && /text|password/i.test(x.type || 'text'));
+      return i.length >= 2 && i.every((x) => (x.value || '').length > 0);  // only "is something there": the values are never read out
+    });
+    if (!filled) {
+      const fields = await page.evaluate(() => [...document.querySelectorAll('input')].filter((x) => x.offsetParent !== null).map((x) => `${x.type || 'text'}:${(x.value || '').length > 0 ? 'filled' : 'empty'}`).join(', '));
+      log('login page fields: ' + fields);
+      return false;
+    }
+    // PACT sometimes ignores the first press (also seen by the WIP robot): press Log in up to 3 times, 30 s apart
+    for (let n = 1; n <= 3; n++) {
+      const again = page.waitForResponse(isHome, { timeout: 30000 }).catch(() => null);
+      if (!(await btn.isVisible().catch(() => false))) { if (await again) return true; continue; }
+      await btn.click().catch(() => {});
+      if (await again) return true;
+      const msg = await page.locator('.toast-message, .alert, .error, .validation-message').filter({ visible: true }).first().innerText({ timeout: 500 }).catch(() => '');
+      log(`Log in press ${n} did not reach the home page${msg ? ' (PACT says: ' + msg.slice(0, 120) + ')' : ''}; PACT answered: ${seen.join(', ') || 'nothing'}`);
+    }
+    throw new Error('PACT did not open its home page after the remembered login (3 tries)');
+  } finally { page.off('response', onResp); }
 }
 
 async function cmdLogin(s) {
   const sess = await open(s, true);
   try {
     if (await enter(s, sess)) { console.log('PACT is logged in for the usage report. You can close this window.'); return; }
-    console.log('Log in to PACT in the Chrome window that opened, with "Remember Me" ticked. Waiting up to 10 minutes...');
+    // tick "Remember Me" for the owner (only that box; the user name and password are theirs to type)
+    // PACT's login page holds the box twice (one copy hidden): tick every copy, and keep it ticked while waiting
+    const boxes = sess.page.locator('input.login_checkbox#radio');
+    const tick = async () => { for (let i = 0; i < await boxes.count(); i++) await boxes.nth(i).check({ force: true }).catch(() => {}); };
+    await tick();
+    const box = boxes.filter({ visible: true }).first();
+    const keep = setInterval(() => { tick().catch(() => {}); }, 2000);
+    sess.keep = keep;
+    console.log('Log in to PACT in the Chrome window that opened ("Remember Me" ticked: ' + (await box.isChecked().catch(() => false)) + '). Waiting up to 10 minutes...');
     const ok = await sess.page.waitForResponse((r) => /\/api\/Common\/GetRibbonViewWeb/i.test(r.url()) && r.status() === 200, { timeout: 600000 }).catch(() => null);
-    console.log(ok ? 'Logged in. The daily report can now read PACT by itself.' : 'No login seen. Nothing was changed.');
+    clearInterval(sess.keep);
+    if (!ok) { console.log('No login seen. Nothing was changed.'); return; }
+    await sess.page.waitForTimeout(6000);                                  // let PACT store its remembered login before the window closes
+    if (sess.state.blocked.length) log('calls stopped by the guard during login: ' + [...new Set(sess.state.blocked)].join(', '));
+    await sess.context.close().catch(() => {});
+    // prove it: open PACT again by itself
+    const again = await open(s, false);
+    try { console.log((await enter(s, again)) ? 'Logged in and remembered. The daily report can now read PACT by itself.' : 'Logged in, but PACT did NOT remember the login: the daily read will not work yet.'); }
+    finally { await again.context.close().catch(() => {}); }
   } finally { await sess.context.close().catch(() => {}); }
+}
+
+/**
+ * PACT shows an "Error!" box when the guard stopped one of its background calls ("Failed to execute 'send' ...").
+ * Only such a box is closed, with Cancel (never Ok); any other PACT error stops the run.
+ */
+async function closeNotices(page, waitMs = 0) {
+  const t0 = Date.now();
+  for (;;) {
+    const box = page.getByText(/Failed to execute 'send' on 'XMLHttpRequest'/).filter({ visible: true }).first();
+    if (await box.count()) {
+      const cancel = page.getByRole('button', { name: /^\s*Cancel\s*$/ }).filter({ visible: true }).last();
+      await cancel.click({ timeout: 5000 }).catch(() => page.keyboard.press('Escape'));
+      await page.waitForTimeout(500);
+      continue;
+    }
+    if (Date.now() - t0 >= waitMs) return;
+    await page.waitForTimeout(500);
+  }
 }
 
 /** { Tables, Columns } -> unique vouchers [{ doc, created, narr }] (column order = the report's own order). */
@@ -137,14 +200,19 @@ function reduce(text) {
   return { lines: rows.length, vouchers: [...seen.values()] };
 }
 
-async function cmdFetch(s, date) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) throw new Error('use: node pact-fetch.js fetch YYYY-MM-DD');
+async function cmdFetch(s, date, to) {
+  const re = /^\d{4}-\d{2}-\d{2}$/;
+  if (!re.test(date || '') || (to && !re.test(to)) || (to && to < date)) throw new Error('use: node pact-fetch.js fetch YYYY-MM-DD [YYYY-MM-DD]');
+  to = to || date;
   const outDir = path.join(s.cfg.stateDir, 'pact-vouchers');
   fs.mkdirSync(outDir, { recursive: true });
   const sess = await open(s, process.env.HEADED === '1');
   const { page, state } = sess;
+  let step = 'open PACT';
   try {
     if (!(await enter(s, sess))) throw new Error('PACT is not logged in for the usage report: run "node pact-fetch.js login" once and log in with Remember Me');
+    step = 'open BI > List of Reports';
+    await closeNotices(page, 6000);
     // BI > List of Reports (same clicks as the existing read-only sync)
     const listLink = page.locator('ul.Submenu_Ul a.link').filter({ hasText: /^\s*List of Reports\s*$/ }).filter({ visible: true }).first();
     if (!(await listLink.count())) {
@@ -152,32 +220,58 @@ async function cmdFetch(s, date) {
       await listLink.waitFor({ state: 'visible', timeout: 20000 });
     }
     await listLink.click();
+    await closeNotices(page, 2000);
+    step = 'find the report in the list';
     const search = page.getByPlaceholder('Search...').filter({ visible: true }).first();
     await search.waitFor({ state: 'visible', timeout: 30000 });
     await search.fill(s.title); await search.press('Enter');
     await page.getByText(s.title, { exact: true }).filter({ visible: true }).first().dblclick();
+    await closeNotices(page, 4000);
+    step = 'set the date filter';
     // filter panel: created From / To = the date, location = Factory only
     const dates = page.locator('input.date_input').filter({ visible: true });
     await dates.nth(1).waitFor({ state: 'visible', timeout: 45000 });
-    for (const i of [0, 1]) { const box = dates.nth(i); await box.click({ clickCount: 3 }); await box.fill(ddmmyyyy(date)); await box.dispatchEvent('change'); }
+    // no click on the boxes: a click opens PACT's calendar, which then covers the second box
+    for (const i of [0, 1]) { const box = dates.nth(i); await box.fill(ddmmyyyy(i === 0 ? date : to), { force: true }); await box.dispatchEvent('change'); await page.keyboard.press('Escape').catch(() => {}); await page.waitForTimeout(300); }
     await page.getByText('Caption', { exact: true }).filter({ visible: true }).first().click().catch(() => {});
     const got = [await dates.nth(0).inputValue(), await dates.nth(1).inputValue()];
-    if (got[0] !== ddmmyyyy(date) || got[1] !== ddmmyyyy(date)) throw new Error(`date filter not set (From ${got[0]}, To ${got[1]})`);
-    const clear = page.getByText(/^\s*CLEAR SELECTION/).filter({ visible: true }).first();
-    if (await clear.count()) { await clear.click(); await page.waitForTimeout(500); }
+    if (got[0] !== ddmmyyyy(date) || got[1] !== ddmmyyyy(to)) throw new Error(`date filter not set (From ${got[0]}, To ${got[1]})`);
+    await closeNotices(page);
+    step = 'select the location';
+    // how many locations are selected: PACT writes it on the page as "CLEAR SELECTION (n)"; nothing selected = no such text
+    const selected = () => page.evaluate(() => { const m = /CLEAR SELECTION\s*\((\d+)\)/.exec(document.body.innerText); return m ? +m[1] : 0; });
+    const clickClear = () => page.evaluate(() => {
+      const els = [...document.querySelectorAll('body *')].filter((e) => e.children.length === 0 && /^\s*CLEAR SELECTION\s*\(\d+\)\s*$/.test(e.textContent || ''));
+      if (els.length) els[els.length - 1].click();
+      return els.length;
+    });
+    for (let n = 0; n < 3 && (await selected()) > 0; n++) { await clickClear(); await page.waitForTimeout(900); }
+    if ((await selected()) > 0) {                                           // second way: Select All on, then off
+      const all = page.getByLabel('Select All').first();
+      await all.check({ force: true }).catch(() => {}); await page.waitForTimeout(600);
+      await all.uncheck({ force: true }).catch(() => {}); await page.waitForTimeout(900);
+    }
+    if ((await selected()) !== 0) throw new Error(`could not clear the location selection (${await selected()} still selected)`);
     await page.getByText(s.location, { exact: true }).filter({ visible: true }).first().dblclick();
-    await page.getByText(/^\s*CLEAR SELECTION\s*\(1\)/).filter({ visible: true }).first().waitFor({ state: 'visible', timeout: 10000 })
-      .catch(() => { throw new Error(`could not select only the ${s.location} location`); });
+    await page.waitForTimeout(900);
+    if ((await selected()) !== 1) throw new Error(`could not select only the ${s.location} location (${await selected()} selected)`);
+    await closeNotices(page);
+    step = 'run the report';
     await page.getByRole('button', { name: 'OK', exact: true }).filter({ visible: true }).first().click();
     const t0 = Date.now();
     while (!state.rows && Date.now() - t0 < 300000) await page.waitForTimeout(1000);
     if (!state.rows) throw new Error('no report rows within 5 minutes' + (state.blocked.length ? ` (stopped calls: ${[...new Set(state.blocked)].slice(0, 6).join(', ')})` : ''));
     const red = reduce(state.rows);
-    const out = { date, fetchedAt: new Date().toISOString(), location: s.location, reportId: s.reportId, lines: red.lines, vouchers: red.vouchers };
+    const out = { date, to, fetchedAt: new Date().toISOString(), location: s.location, reportId: s.reportId, lines: red.lines, vouchers: red.vouchers };
     const file = path.join(outDir, `${date}.json`);
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(out)); fs.renameSync(`${file}.tmp`, file);
     console.log(JSON.stringify({ ok: true, file, lines: red.lines, vouchers: red.vouchers.length, stopped: [...new Set(state.blocked)].length }));
+  } catch (e) {
+    await page.screenshot({ path: path.join(outDir, 'last-error.png') }).catch(() => {});
+    throw new Error(`step "${step}": ${String((e && e.message) || e).split('\n')[0]}`);
   } finally {
+    // leave PACT properly: a session that is only closed may keep a login seat busy for a while
+    await page.getByText(/^\s*Signout\s*$/).filter({ visible: true }).first().click({ timeout: 4000 }).then(() => page.waitForTimeout(2500)).catch(() => {});
     if (state.blocked.length) log('calls stopped by the guard: ' + [...new Set(state.blocked)].join(', '));
     await sess.context.close().catch(() => {});
   }
@@ -188,7 +282,7 @@ if (require.main === module) {
     const s = setup();
     const [cmd, arg] = process.argv.slice(2);
     if (cmd === 'login') return cmdLogin(s);
-    if (cmd === 'fetch') return cmdFetch(s, arg);
+    if (cmd === 'fetch') return cmdFetch(s, arg, process.argv[4]);
     console.log('use: node pact-fetch.js login | fetch YYYY-MM-DD');
   })().catch((e) => { console.log(JSON.stringify({ ok: false, error: String((e && e.message) || e).split('\n')[0].slice(0, 300) })); process.exit(1); });
 }
