@@ -80,3 +80,16 @@ export function needPactRead(newestPost: string, last: SyncReq, now: number, gap
   if (open) return now - asked >= stuckMs;
   return post > asked && now - asked >= gapMs;
 }
+
+/** Owner 2026-12-25 ("i want auto sync", "No clicking Sync from PACT"): while a screen is open, PACT is read again
+ *  by itself. One read takes about 2 minutes, so the next one is asked `everyMs` after the last was asked, never
+ *  while one is open, and only in working hours (06:30 to 22:30 IST). */
+export function needRegularRead(last: SyncReq, now: number, everyMs = 3 * 60 * 1000, stuckMs = 30 * 60 * 1000): boolean {
+  const ist = new Date(now + 5.5 * 3600 * 1000), mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  if (mins < 6 * 60 + 30 || mins > 22 * 60 + 30) return false;
+  if (!last) return true;
+  const asked = Date.parse(last.requested_at);
+  if (!isFinite(asked)) return true;
+  const open = last.status === "queued" || last.status === "running";
+  return now - asked >= (open ? stuckMs : everyMs);
+}

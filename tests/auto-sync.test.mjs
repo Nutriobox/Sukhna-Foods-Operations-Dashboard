@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
-import { WATCH, needPactRead, newest, postedFgFor, postedLot, postedOk, words } from "../src/lib/auto-sync.ts";
+import { WATCH, needPactRead, needRegularRead, newest, postedFgFor, postedLot, postedOk, words } from "../src/lib/auto-sync.ts";
 import { insideFgLot, words as lotWords } from "../src/lib/sp-fg-lot.ts";
 
 const CARTON = "Created by AI - POHA - APNI MANDI (400 GMS/16 PACK) 24-12-2026 18-CART";
@@ -132,4 +132,15 @@ test("page: a change between two questions around a page switch is not lost", as
   const p = page("wip"); await p.tick(V());
   p.w.WK = "sp";                                        // the person opens Secondary; an FG post lands at the same moment
   await p.tick(V({ fg: "f2" })); assert.deepEqual(p.calls, ["list"]);
+});
+
+test("PACT is read again by itself: every 3 minutes, one at a time, working hours only", () => {
+  const day = Date.parse("2026-12-25T08:00:00Z"), night = Date.parse("2026-12-25T19:00:00Z");   // 13:30 and 00:30 IST
+  const ago = (t, s) => new Date(t - s * 1000).toISOString();
+  assert.equal(needRegularRead(null, day), true);
+  assert.equal(needRegularRead({ status: "done", requested_at: ago(day, 200) }, day), true);
+  assert.equal(needRegularRead({ status: "done", requested_at: ago(day, 100) }, day), false, "3-minute gap");
+  assert.equal(needRegularRead({ status: "running", requested_at: ago(day, 600) }, day), false, "one at a time");
+  assert.equal(needRegularRead({ status: "queued", requested_at: ago(day, 2400) }, day), true, "an abandoned request does not block");
+  assert.equal(needRegularRead({ status: "done", requested_at: ago(night, 3600) }, night), false, "not at night");
 });

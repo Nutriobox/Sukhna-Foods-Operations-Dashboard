@@ -11,7 +11,7 @@
  * request the "Sync from PACT" button makes, with its 2-minute limit), so Secondary Packing gets the FG receipt
  * and its lot soon. Nothing here touches PACT, a challan, a queue row or a print job.
  */
-import { needPactRead, newest, type Stamps, type SyncReq } from "@/lib/auto-sync";
+import { needPactRead, needRegularRead, newest, type Stamps, type SyncReq } from "@/lib/auto-sync";
 import { ENTRIES, FG_QUEUE, QUEUE, SERVICE_KEY, SP_QUEUE, SUPABASE_URL, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
@@ -41,8 +41,9 @@ async function build(): Promise<string> {
   ]);
   const v: Stamps = { wip: newest(wq, we), fg: newest(fq, fe), sp: newest(sq, se), pact: newest(flow, fgrec, spsnap) };
   let asked = false;
-  if (needPactRead(fgPost, req, Date.now())) {
-    const r = await sb("pact_sync_requests", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify([{ source: "auto-fg-post" }]) });
+  const afterPost = needPactRead(fgPost, req, Date.now());
+  if (afterPost || needRegularRead(req, Date.now())) {
+    const r = await sb("pact_sync_requests", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify([{ source: afterPost ? "auto-fg-post" : "auto" }]) });
     asked = r.ok;
   }
   return JSON.stringify({ ok: true, v, at: new Date().toISOString(), ...(asked ? { pact_read_asked: true } : {}) });
