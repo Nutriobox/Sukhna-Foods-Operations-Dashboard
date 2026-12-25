@@ -30,3 +30,8 @@ test("a name spaced differently on the bill is the same supplier, part of a name
   assert.equal(matchSupplier("", "Cosmos Eco Friends Pvt. Ltd.").supplier?.name, "Cosmos Ecofriends");
   assert.equal(matchSupplier("", "ECO FRIENDS").supplier, null);
 });
+test("one misread GSTIN character under the same name is not another company", () => {
+  assert.equal(otherCompany("06AAHFC7866R1ZK", "06AAHFC7366R1ZK"), true);
+  assert.equal(otherCompany("06AAHFC7866R1ZK", "06AAHFC7366R1ZK", true), false);
+  assert.equal(otherCompany("07ADQPA3109H1ZT", "09AAEFO3820E1ZI", true), true);
+});

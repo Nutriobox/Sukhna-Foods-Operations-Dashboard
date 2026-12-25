@@ -305,6 +305,19 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     );
   }
 
+  // Bill number corrected in the Upload to PACT window (owner 2026-12-25). The number first read stays on the first line.
+  function setBillNo(id: number, invoice: string) {
+    setBills((prev) =>
+      prev.map((b) => {
+        if (b.id !== id || b.voided || b.invoice === invoice || b.items.some((it) => it.uploaded)) return b;
+        const was = b.items[0]?.billNoWas || b.invoice;
+        const nb: Bill = { ...b, invoice, items: b.items.map((it, i) => (i ? it : { ...it, billNoWas: was === invoice ? undefined : was })) };
+        persist(nb);
+        return nb;
+      })
+    );
+  }
+
   function uploadItem(id: number, idx: number) {
     setBills((prev) =>
       prev.map((b) => {
@@ -682,7 +695,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} setChecks={setChecks} downloadTxt={downloadTxt} replaceScan={replaceScan} />}
 
       {/* PACT upload form */}
-      {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} onConfirm={() => { uploadAll(pactActive.id); setPactId(null); }} />}
+      {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} setBillNo={setBillNo} onConfirm={() => { uploadAll(pactActive.id); setPactId(null); }} />}
 
       {/* Product master list */}
       {/* Print labels popup */}
@@ -1155,7 +1168,7 @@ const noteExp = (b: Bill, i: number): string => { const all = Array.from((b.note
 
 const asCopy = (x: { vendor: string; vendorGst?: string; invoice: string; dateFull?: string; note?: string }) => ({ supplier: matchSupplier(x.vendorGst || "", x.vendor).supplier?.name || x.vendor, invoice: x.invoice, dateFull: x.dateFull, note: x.note });
 const readingDates = new Set<number>();   // bills whose photo is being read again for the dates
-function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patchItems }: { b: Bill; bills: Bill[]; onClose: () => void; onConfirm: () => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
+function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patchItems, setBillNo }: { setBillNo: (id: number, invoice: string) => void; b: Bill; bills: Bill[]; onClose: () => void; onConfirm: () => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
   const [vEdit, setVEdit] = useState<string | null>(null);   // PACT voucher correction (posted bills)
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
   const sup = useMemo(() => matchSupplier(b.vendorGst, b.vendor), [b]);
@@ -1170,6 +1183,26 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   // Is this bill in PACT already? Looked up in the synced Stock Inward report (up to an hour old).
   const [inPact, setInPact] = useState<SiVoucher[]>([]);
   const [ackInPact, setAckInPact] = useState(false);
+  // Correcting the bill number: everything that was found under the old number is looked up again under the new one.
+  const [noEdit, setNoEdit] = useState<string | null>(null);
+  const noWas = b.items[0]?.billNoWas || "";
+  const saveNo = () => {
+    const v = (noEdit || "").trim().replace(/\s+/g, " ");
+    setNoEdit(null);
+    if (!v || v === b.invoice) return;
+    setInPact([]); setAckInPact(false); setAckDuplicate(false); setPactAsked("");
+    setBillNo(b.id, v);
+  };
+  // The number first read on the bill is in PACT: said, not blocked (owner 2026-12-25: a different number is posted).
+  const [wasInPact, setWasInPact] = useState("");
+  useEffect(() => {
+    setWasInPact("");
+    if (!noWas || keyOf(noWas) === keyOf(b.invoice)) return;
+    let on = true;
+    fetch("/api/in-pact?" + new URLSearchParams({ vendor: b.vendor, gst: b.vendorGst, invoice: noWas, date: isoDate(b.dateFull) }), { cache: "no-store" })
+      .then((r) => r.json()).then((d) => { if (on && d?.ok) setWasInPact((d.vouchers as SiVoucher[]).slice(0, 2).map((v) => v.docNo).join(" and ")); }).catch(() => {});
+    return () => { on = false; };
+  }, [noWas, b.invoice, b.vendor, b.vendorGst, b.dateFull]);
   // Save was pressed for this bill but PACT did not confirm: it may be in PACT, so it is not posted again before somebody looked.
   const unsureKey = `si-unsure-${b.id}`;
   const [unsure, setUnsure] = useState(() => { try { return !!localStorage.getItem(unsureKey); } catch { return false; } });
@@ -1367,10 +1400,11 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   const oddName = (i: number) => { const it = b.items[i], p = selProduct[i]; return checkOn("oddName") && !!p && !it.skip && !it.uploaded && nameOk[i] !== p && isMade(p, prodFor(i, lines[i].billName).code) && !shareWord(lines[i].billName, p); };
   const odd = b.items.filter((_, i) => oddName(i)).length;
   const toReview = odd + (checkOn("review") ? b.items.filter((it) => it.review && !it.uploaded && !it.skip).length : 0);
-  const canConfirm = !allLeft && !postedTwice && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && (!unsure || ackUnsure) && toReview === 0 && unmatched === 0 && datesOk && !allUp && qtyAllOK && supplierOk;
+  const canConfirm = noEdit === null && !allLeft && !postedTwice && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && (!unsure || ackUnsure) && toReview === 0 && unmatched === 0 && datesOk && !allUp && qtyAllOK && supplierOk;
 
   // Everything that still stops the posting, said at once (one at a time, the next reason only showed after the first was fixed).
   const todo = [
+    noEdit !== null && "save the bill number first",
     postedTwice && `this bill is already in PACT as ${twinDocs.join(" and ")}`,
     unmatched > 0 && `${unmatched} item${unmatched > 1 ? "s have" : " has"} no purchase unit`,
     toReview > 0 && `pick the PACT product for ${toReview} item${toReview > 1 ? "s" : ""}`,
@@ -1518,10 +1552,19 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
           <div className="pmi"><span className="pmk">Party name{chosenSup ? <span className="pedit"> · PACT master</span> : <span className="ureview" title="Pick the PACT supplier this bill belongs to."><Icon n="alert" size={11} />select supplier</span>}</span>
             <Combobox value={selSupplierName} options={supplierNames} disabled={allUp} onChange={(v) => setSelSupplierName(v)} placeholder="Search supplier…" />
             <span className="pfrom">from bill: {b.vendor}</span>
-            {chosenSup && !allUp && otherCompany(chosenSup.gstin, b.vendorGst) && <span className="ureview" style={{ marginTop: 4 }} title={`GST on the bill: ${b.vendorGst}. GST of ${chosenSup.name} in PACT: ${chosenSup.gstin}.`}><Icon n="alert" size={11} />Not the supplier on this bill</span>}
+            {chosenSup && !allUp && otherCompany(chosenSup.gstin, b.vendorGst, sup.by === "name" && sup.score === 1 && sup.supplier?.name === chosenSup.name) && <span className="ureview" style={{ marginTop: 4 }} title={`GST on the bill: ${b.vendorGst}. GST of ${chosenSup.name} in PACT: ${chosenSup.gstin}.`}><Icon n="alert" size={11} />Not the supplier on this bill</span>}
           </div>
           <div className="pmi"><span className="pmk">Party GST</span><span className="pmv tnum">{chosenSup ? chosenSup.gstin : (b.vendorGst || "—")}</span></div>
-          <div className="pmi"><span className="pmk">Bill number</span><span className="pmv">{b.invoice}</span></div>
+          <div className="pmi"><span className="pmk">Bill number</span>
+            {noEdit === null
+              ? <span className="pmv">{b.invoice || "—"} {!allUp && !pushing && !pushDone && !b.items.some((it) => it.uploaded) && <button className="mini" onClick={() => setNoEdit(b.invoice)} title="Correct the bill number to match the paper bill">Edit</button>}</span>
+              : <span className="pmv">
+                  <input autoFocus aria-label="Bill number" value={noEdit} maxLength={60} onChange={(e) => setNoEdit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") saveNo(); if (e.key === "Escape") { e.stopPropagation(); setNoEdit(null); } }} style={{ width: 150 }} />{" "}
+                  <button className="mini" disabled={!keyOf(noEdit)} onClick={saveNo}>Save</button>{" "}
+                  <button className="mini" onClick={() => setNoEdit(null)}>Cancel</button>
+                </span>}
+            {noWas && noWas !== b.invoice && <span className="pfrom">from bill: {noWas}</span>}
+          </div>
           <div className="pmi"><span className="pmk">Bill date</span><span className="pmv">{b.dateFull}</span></div>
           <div className="pmi"><span className="pmk">Delivery date</span><span className="pmv">{(b as any).deliveryDate || "—"}</span></div>
           {allUp && (
@@ -1739,6 +1782,9 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
               <input type="checkbox" checked={ackInPact} onChange={(e) => setAckInPact(e.target.checked)} />
               <Icon n="alert" size={16} /><span>Already in PACT? {inPact.slice(0, 2).map((v) => `${v.docNo} of ${v.date.split("-").reverse().join("/")}: ${v.lines.slice(0, 3).map((x) => `${x.name} ${fmtQty(x.uom && x.qty != null ? x.qty : x.baseQty)} ${x.uom || "base"}`).join(", ")}${v.lines.length > 3 ? ` +${v.lines.length - 3} more` : ""}`).join(" · ")}. Tick only if this is different stock.</span>
             </label>
+          )}
+          {wasInPact && !inPact.length && !allUp && !pushDone && (
+            <span className="pstatus warn" style={{ maxWidth: 470 }}><Icon n="alert" size={16} />Bill {noWas}, the number first read here, is in PACT as {wasInPact}. Post only if {b.invoice} is a different delivery.</span>
           )}
           {unsure && !allUp && !pushing && !pushDone && (
             <label className="pstatus bad" style={{ maxWidth: 420, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>

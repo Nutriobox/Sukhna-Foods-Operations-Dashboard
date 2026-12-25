@@ -16,6 +16,7 @@ export type Item = {
   autoPick?: boolean;   // product picked by the automatic check, not known from past purchases
   skip?: boolean;       // not a PACT item (a tool, a mug): the bill is posted without this line
   checksOff?: boolean;  // validation switched off for this bill by a person (kept on every line, see checksOff in validate.ts)
+  billNoWas?: string;   // the bill number first read, when a person corrected it (kept on the first line)
   review?: boolean;     // read from a scan and not found in the purchase history: pick the product before posting
   mfg?: string;         // manufactured date (YYYY-MM-DD) entered with "Add bill"
   exp?: string;         // expiry date (YYYY-MM-DD) read from the bill
