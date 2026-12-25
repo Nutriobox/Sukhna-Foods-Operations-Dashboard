@@ -145,6 +145,13 @@ export function printerForJob(job: { ref: string | null; size: string; device_id
   if (m) return m[1];
   return job.size === "big" || job.size === "small" ? use[job.device_id]?.[job.size] || "" : "";
 }
+/** Pure, tested. Stock Inward / PACT labels (owner 2026-12-25): the printer chosen on the page is in the job's own file
+ *  name, so every part of a print goes to that printer and two prints of one voucher never mix. "" or wrong = no part. */
+export const printerPart = (serial: unknown): string => (typeof serial === "string" && new RegExp("^" + SERIAL + "$").test(serial) ? "--" + serial : "");
+export function printerInPath(path: string | null | undefined): string {
+  const m = new RegExp("/si-\\d+-[a-z0-9]+--(" + SERIAL + ")\\.prn$").exec(String(path || ""));
+  return m ? m[1] : "";
+}
 /** Pure, tested. Does this screen's app tell its printers' serials (so jobs for it may name a printer)? */
 export function screenTells(printers: unknown): boolean { return tellsSerials(list(printers)); }
 

@@ -31,6 +31,8 @@
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
+import { checksFor } from "@/lib/sticker-verify-server";
+import { heldIdOf, readNote } from "@/lib/sticker-verify";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip, type Values } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
@@ -267,6 +269,11 @@ export async function GET(req: Request) {
         const it = items[q.entry_id] as Record<string, unknown> | undefined;
         if (r && it) it.screen = { device: devs.get(r.device_id) || "screen", status: r.status, note: r.note, at: r.printed_at || r.updated_at };
       }
+      // Owner 2026-12-25 (sticker verification): a challan whose stickers wait for the supervisor's sample check
+      for (const c of await checksFor(refs)) {
+        const q = qs.find((x) => x.ref === c.ref), it = q ? (items[q.entry_id] as Record<string, unknown> | undefined) : undefined;
+        if (it) it.verify = { ...c, device: devs.get(c.device_id) || "screen" };
+      }
     }
     return json({ ok: true, enabled: true, items });
   } catch {
@@ -416,6 +423,15 @@ export async function POST(req: Request) {
       const stuck = !!job && job.status === "pending" && !/^reprint/i.test(job.note || "")
         && !!q.finished_at && Date.now() - Date.parse(q.finished_at) > 3 * 60 * 1000;
       if (job && job.status === "pending" && !stuck) return json({ ok: true, status: "pending", unchanged: true, at: now });
+      // owner 2026-12-25 (sticker verification): the whole job, never only its 2-sticker sample or the rest
+      type SR = { device_id: string; kind: string; ref: string; entry_id: number; size: string; file_path: string; bytes: number; status?: string; note?: string | null };
+      const srs = (await rows<SR>(
+        `print_requests?select=device_id,kind,ref,entry_id,size,file_path,bytes,status,note&ref=eq.${encodeURIComponent(q.ref)}&order=id.desc&limit=20`)) || [];
+      const pickSr = srs.find((x) => (x.status === "cancelled" ? !!readNote(x.note) : !heldIdOf(x.note)));
+      const sr = pickSr ? (({ status: _s, note: _n, ...rest }) => rest)(pickSr) : undefined;
+      // stickers still waiting for the supervisor's sample check are not printed around it
+      const hv = pickSr && pickSr.status === "cancelled" ? readNote(pickSr.note) : null;
+      if (hv && hv.state !== "approved") return json({ ok: false, error: "awaiting_check", state: hv.state });
       // owner 2026-12-24: the printer chosen in the popup; the reprint then goes to that screen and printer
       const pick = cleanPick(body.printer);
       if (pick) await noteChoice(q.ref, pick);
@@ -427,8 +443,6 @@ export async function POST(req: Request) {
         : await sb(JOBS, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ entry_id: entryId, ref: q.ref, status: "pending", note: "reprint requested" }) });
       // Owner 2026-12-18: Reprint also prints the stickers again on the screen they went to (same file, same
       // screen; its app prints it). Nothing in PACT is touched.
-      const [sr] = (await rows<{ device_id: string; kind: string; ref: string; entry_id: number; size: string; file_path: string; bytes: number }>(
-        `print_requests?select=device_id,kind,ref,entry_id,size,file_path,bytes&ref=eq.${encodeURIComponent(q.ref)}&status=neq.cancelled&order=id.desc&limit=1`)) || [];
       if (sr) {
         await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
           body: JSON.stringify({ ...sr, ...(pick ? { device_id: pick.device_id } : {}), status: "queued", note: "reprint requested on the FG page" }) });

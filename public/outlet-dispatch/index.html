@@ -314,6 +314,17 @@ table.rtable.rtot tfoot td{background:var(--green-soft)}
 .rdet summary:hover{background:#fafbfa}
 .rdet summary .hint{margin-left:auto}
 .rdet .rscroll{border:none;border-top:1px solid var(--line);border-radius:0;max-height:380px}
+/* Bread Order page */
+.brq{width:92px;padding:7px 9px;border:1px solid var(--line);border-radius:7px;text-align:right;font:inherit;font-size:14px;background:#fff}
+.brq:focus{outline:2px solid var(--green);outline-offset:-1px}
+.brt td,.brt th{vertical-align:middle}
+.brt .bron{background:var(--green-soft)}
+.brt th.bron{background:var(--green-dark)}
+.brt td.brord{font-weight:700;font-size:15px;text-align:center}
+.seg.lg button{font-size:13px;padding:8px 15px}
+.brrow{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+.brrow label{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px}
+.brrow input[type=date]{padding:7px 9px;border:1px solid var(--line);border-radius:7px;font:inherit}
 /* ===== v7 dashboard shell ===== */
 body.nbx #setupHeader{display:none!important}
 #shell{display:flex;min-height:100vh}
@@ -447,6 +458,7 @@ body.nbx #setupHeader{display:none!important}
   <div class="nbrand"><span class="logo">NB</span><div><b>NutrioBox Dispatch</b><span id="navVer">v7.0</span></div></div>
   <a class="ni" data-v="dash"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Dashboard</a>
   <a class="ni" data-v="daily"><svg viewBox="0 0 24 24"><path d="M3 7h13l5 5v5h-3"/><path d="M3 7v10h2"/><circle cx="8" cy="17.5" r="2"/><circle cx="16" cy="17.5" r="2"/><path d="M10 17.5h4"/></svg>Daily working</a>
+  <a class="ni" data-v="bread"><svg viewBox="0 0 24 24"><path d="M5 11a3.5 3.5 0 0 1 1-6.8h12a3.5 3.5 0 0 1 1 6.8V19a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/><path d="M9 9v3M12 9v3M15 9v3"/></svg>Bread Order</a>
   <div class="ngroup">Masters</div>
   <a class="ni" data-v="master"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="2.5"/><path d="M4 5.5v6c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-6"/><path d="M4 11.5v6c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5v-6"/></svg>Product Master<span class="nb" id="nbMaster" style="display:none"></span></a>
   <a class="ni" data-v="ideal"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11M15 9v11"/></svg>Ideal Inventory<span class="nb" id="nbIdeal" style="display:none"></span></a>
@@ -483,6 +495,9 @@ body.nbx #setupHeader{display:none!important}
   <div class="vbody" id="formatsBody"></div></section>
 <section class="view" id="view-backup"><div class="vtop"><div><h1>Backup &amp; Restore</h1><p>Everything the app keeps, as Excel files or one backup file</p></div></div>
   <div class="vbody" id="backupBody"></div><input type="file" id="nbxRestoreFile" accept=".json" hidden></section>
+<section class="view" id="view-bread"><div class="vtop"><div><h1>Bread Order</h1><p>Ideal bread order for a single day and a double day, and the order for the bakery</p></div>
+  <div class="vact" id="breadAct"></div></div>
+  <div class="vbody" id="breadBody"></div></section>
 <section class="view" id="view-daily"><div class="vtop"><div><h1>Daily working</h1><p>Load the day's folder, check the plan, generate challans and the PACT import</p></div>
   <div class="vact" id="dailyRefNote"></div></div>
 <header id="setupHeader">
@@ -835,9 +850,46 @@ function loadBread(){
   return BREAD_IN;
 }
 function saveBread(){try{localStorage.setItem(BREAD_KEY,JSON.stringify(BREAD_IN));}catch(e){}}
-/* the day the bread being ordered now will actually go out, and its type */
-function breadDispatch(){
-  const v=$('dispatchDate').value;
+/* ---- Ideal bread order (owner 25-12-2026): the single day / double day figures are changed on the Bread Order page.
+   They are kept in this browser and on the dashboard (with the other shared files), so every computer orders from
+   the same figures; BREAD_STD above is only where they start. The figures a change replaces are kept (newest 12). */
+const BREAD_IDEAL_KEY='nutriobox_bread_ideal_v1';
+function breadIdeal(){
+  let o=null; try{o=JSON.parse(localStorage.getItem(BREAD_IDEAL_KEY)||'null');}catch(e){}
+  if(!o||typeof o!=='object'||!o.std||typeof o.std!=='object')o={std:{},at:0,hist:[]};
+  const ok=v=>!(v===''||v===null||v===undefined)&&isFinite(+v)&&+v>=0;
+  for(const b of BREAD_ITEMS){const s=BREAD_STD[b],c=o.std[b]||{};
+    o.std[b]={single:ok(c.single)?+c.single:s.single,double:ok(c.double)?+c.double:s.double};}
+  if(!Array.isArray(o.hist))o.hist=[];
+  o.at=+o.at||0;
+  return o;
+}
+function breadIdealSave(std){
+  const cur=breadIdeal();
+  if(BREAD_ITEMS.every(b=>num(cur.std[b].single)===num(std[b].single)&&num(cur.std[b].double)===num(std[b].double)))return false;
+  const o={std:{},at:Date.now(),hist:[{at:Date.now(),from:cur.at||0,std:cur.std}].concat(cur.hist||[]).slice(0,12)};
+  BREAD_ITEMS.forEach(b=>o.std[b]={single:num(std[b].single),double:num(std[b].double)});
+  try{localStorage.setItem(BREAD_IDEAL_KEY,JSON.stringify(o));}catch(e){}
+  try{window.dispatchRefSave&&window.dispatchRefSave();}catch(e){}
+  return true;
+}
+/* Single day or double day chosen by hand on the Bread Order page. It holds for the one dispatch date it was chosen
+   for, so yesterday's choice never decides today's order. */
+const BREAD_TYPE_KEY='nutriobox_bread_type_v1';
+function breadTypePick(v){
+  try{const o=JSON.parse(localStorage.getItem(BREAD_TYPE_KEY)||'null');
+    if(o&&v&&o.for===v&&(o.type==='single'||o.type==='double'))return o.type;}catch(e){}
+  return '';
+}
+function breadTypeSet(v,t){
+  try{if(v&&(t==='single'||t==='double'))localStorage.setItem(BREAD_TYPE_KEY,JSON.stringify({for:v,type:t}));
+    else localStorage.removeItem(BREAD_TYPE_KEY);}catch(e){}
+}
+/* the day the bread being ordered now will actually go out, and its type.
+   v = a dispatch date (YYYY-MM-DD); left out = the Daily working date. auto = what the Dispatch Schedule says,
+   type = what is used (the choice made by hand on the Bread Order page, else auto). */
+function breadDispatch(v){
+  v=v||$('dispatchDate').value;
   if(!v)return null;
   const disp=new Date(v+'T00:00:00');            /* tomorrow's outlet dispatch */
   const bd=new Date(disp); bd.setDate(bd.getDate()+BREAD_LEAD_DAYS-1);
@@ -845,7 +897,8 @@ function breadDispatch(){
   const plan=planForWeekday(work.toLocaleDateString('en-US',{weekday:'long'}));
   const two=OUTLETS.filter(o=>plan[o].frozen==='2D').length;
   const one=OUTLETS.filter(o=>plan[o].frozen==='1D').length;
-  return {date:bd, work, type: two>=one&&two>0 ? 'double' : 'single', two, one};
+  const auto=two>=one&&two>0 ? 'double' : 'single', pick=breadTypePick(v);
+  return {date:bd, work, auto, type: pick||auto, picked: !!pick, two, one};
 }
 /* Two SEPARATE things, deliberately not netted against each other:
      - vendor  : what to buy from the bakery for the dispatch two days out,
@@ -865,11 +918,11 @@ function breadMissing(){
   });
 }
 function breadRows(){
-  const d=breadDispatch(); loadBread();
+  const d=breadDispatch(), I=breadIdeal(); loadBread();
   return BREAD_ITEMS.map(b=>{
     const s=BREAD_STD[b], u=BREAD_IN[b];
     return {item:b, uom:s.uom, box:s.box||1,
-            vendor: d && d.type==='double' ? num(u.double) : num(u.single),
+            vendor: d && d.type==='double' ? num(I.std[b].double) : num(I.std[b].single),
             onhand: num(u.onhand),
             counted: !(u.onhand===''||u.onhand===null||u.onhand===undefined)};
   });
@@ -4580,6 +4633,8 @@ function renderBread(){
       <span class="${miss.length?'tag tag-miss':'hint'}" style="margin-left:auto">${
         miss.length?'closing stock required':'goes out '+esc(dd)+' · click for detail'}</span>
     </div>
+    ${d?`<div class="hint" style="margin:8px 2px 0">Bakery order for ${esc(DMY(d.date))}: <strong>${d.type} day</strong> ideal${d.picked?' (chosen by hand)':''} &middot;
+      <a href="#" onclick="NBX.go('bread');return false">change the ideal or the day on the Bread Order page</a></div>`:''}
     <div id="breadDetail" style="display:${BREAD_OPEN?'block':'none'};margin-top:12px">
       <div class="table-wrap"><table><thead><tr>
         <th>Bread</th><th style="width:90px">UOM</th>
@@ -5048,6 +5103,114 @@ function nbEnsureMasterRead(){
   if(S.master&&!MASTER_ROWS.length){try{readMaster();}catch(e){}}
 }
 
+/* ---------- Bread Order page ----------
+   Owner 25-12-2026: "add 1 tab for bread order where i can select or change bread order ideal for single day and
+   double day and calculate bread order accordingly".
+   One table: the ideal for a single day and for a double day (typed over here, saved for every computer), which of
+   the two this order uses (the Dispatch Schedule decides, or it is chosen by hand), today's excess, and the order.
+   Order = ideal of the day LESS today's excess, the same rule as the message after a run. */
+const BREAD_XS_KEY='nutriobox_bread_xs_v1';     /* excess typed by hand, for one dispatch date */
+NBX.br={date:''};
+function brXsLoad(v){try{const o=JSON.parse(localStorage.getItem(BREAD_XS_KEY)||'null');if(o&&v&&o.for===v&&o.xs)return o.xs;}catch(e){}return {};}
+function brXsSave(v,xs){try{localStorage.setItem(BREAD_XS_KEY,JSON.stringify({for:v,xs}));}catch(e){}}
+function breadOrderCalc(v){
+  const d=breadDispatch(v), I=breadIdeal(), xs=brXsLoad(v);
+  /* the excess of today's working, when it was run in this browser for the same bread dispatch */
+  const run=(REPORT&&!REPORT.dry&&REPORT.breadTotals&&REPORT.breadTotals.length&&d&&REPORT.breadTotals[0].dayDate===DMY(d.date))?REPORT.breadTotals:null;
+  const rows=BREAD_ITEMS.map(b=>{
+    const s=BREAD_STD[b], std=I.std[b], ideal=d&&d.type==='double'?num(std.double):num(std.single);
+    const r=run&&run.find(x=>x.item===b), t=xs[b], typed=!(t===''||t===null||t===undefined);
+    const ran=r?num(r.excessBuy):0, excess=typed?num(t):ran;
+    return {item:b,uom:s.uom,box:s.box||1,single:num(std.single),double:num(std.double),ideal,excess,typed,ran,order:Math.max(0,ideal-excess)};});
+  return {d,rows,run:!!run,at:I.at,hist:I.hist};
+}
+function breadOrderText(c){
+  const L=c.rows.filter(r=>r.ideal>0); if(!c.d||!L.length)return '';
+  return 'Bread Order — for dispatch '+DMY(c.d.date)+' ('+c.d.type+' day)\n'+
+    L.map(r=>r.item.padEnd(36)+String(r.uom).padEnd(6)+fmtQty(r.order)+(r.excess>0?'   (std '+fmtQty(r.ideal)+' less '+fmtQty(r.excess)+' excess)':'')).join('\n')+
+    (L.some(r=>r.excess>0)?'\n(standard order less today\'s excess bread)':'');
+}
+function nbRenderBreadPage(){
+  const body=$('breadBody'); if(!body)return;
+  if(!NBX.br.date)NBX.br.date=$('dispatchDate').value||'';
+  const v=NBX.br.date, c=breadOrderCalc(v), d=c.d, pick=breadTypePick(v), daily=$('dispatchDate').value;
+  const wd=x=>x.toLocaleDateString('en-US',{weekday:'long'});
+  const when=t=>t?new Date(t).toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'numeric',minute:'2-digit'}):'';
+  const on=k=>d&&d.type===k?' bron':'';
+  const short=b=>b.split(' (')[0];
+  const txt=breadOrderText(c);
+  $('breadAct').innerHTML=`<button class="btn btn-ghost btn-sm" onclick="NBX.go('daily')">Daily working</button>`;
+  let h=`<section class="card"><div class="card-head"><span class="step">&#127838;</span><h2>Order for the bakery</h2>
+      <span class="hint" style="margin-left:auto">${c.at?'ideal last changed '+esc(when(c.at)):'ideal: the built-in figures'}</span></div>
+    <div class="brrow">
+      <label>Outlet dispatch date <input type="date" id="brDate" value="${esc(v)}"></label>
+      <div class="seg lg" id="brType">${[['','Auto'+(d?' — '+d.auto+' day':'')],['single','Single day'],['double','Double day']]
+        .map(([k,l])=>`<button data-k="${k}" class="${pick===k?'on':''}">${esc(l)}</button>`).join('')}</div>
+      ${d&&d.picked?'<span class="tag tag-warn">day chosen by hand for this date</span>':''}
+    </div>
+    ${d?`<p class="hint" style="margin-bottom:12px">Bread ordered for this working reaches the factory on the evening of ${esc(DMY(d.work))} and goes to the outlets on
+      <strong>${esc(wd(d.date))}, ${esc(DMY(d.date))}</strong>. For that dispatch the Dispatch Schedule has ${d.two} outlet${d.two===1?'':'s'} on a double day and ${d.one} on a single day,
+      so Auto is a <strong>${d.auto} day</strong>. This order uses the <strong>${d.type} day</strong> ideal.${v!==daily&&daily?' <span style="color:#8a5a12">Daily working is on another date ('+esc(DMY(new Date(daily+'T00:00:00')))+'); the day chosen here is for the date shown here.</span>':''}</p>`
+      :'<div class="banner banner-err">Pick the outlet dispatch date first.</div>'}
+    <div class="table-wrap"><table class="brt"><thead><tr>
+      <th>Bread</th><th style="width:90px">Ordered in</th>
+      <th class="${on('single').trim()}" style="width:150px">Ideal — single day</th>
+      <th class="${on('double').trim()}" style="width:150px">Ideal — double day</th>
+      <th style="width:170px">Less today's excess</th>
+      <th style="width:150px">Order for the bakery</th></tr></thead><tbody>
+    ${c.rows.map(r=>`<tr>
+      <td>${esc(r.item)}</td><td style="text-align:center">${esc(r.uom)}</td>
+      <td class="${on('single').trim()}" style="text-align:center"><input type="number" min="0" step="1" class="brq" data-b="${esc(r.item)}" data-f="single" value="${r.single}"></td>
+      <td class="${on('double').trim()}" style="text-align:center"><input type="number" min="0" step="1" class="brq" data-b="${esc(r.item)}" data-f="double" value="${r.double}"></td>
+      <td style="text-align:center"><input type="number" min="0" step="1" class="brq" data-b="${esc(r.item)}" data-f="xs" value="${r.typed?r.excess:''}" placeholder="${r.ran?r.ran:'0'}">
+        ${!r.typed&&r.ran?'<div class="hint" style="font-size:11px">from today\'s working</div>':''}</td>
+      <td class="brord">${d?fmtQty(r.order)+' '+esc(r.uom):'—'}</td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="hint" style="margin-top:10px">Type over an ideal to change it: it is saved at once, for every computer, and the figures it replaces are kept below.
+      <strong>Order = ideal of the day less today's excess.</strong> Excess is bread the factory held over the outlets' punch and sent out today;
+      ${c.run?'it is filled from today\'s working and can be typed over.':'it is filled by itself once today\'s working is generated in this browser, or type it.'}
+      Brownie is ordered in pieces.</p>
+    ${txt?`<div style="display:flex;align-items:center;gap:10px;margin:16px 0 8px"><strong>Message for the bakery</strong>
+      <button class="btn btn-primary btn-sm" onclick="NBX.breadCopy(this)">Copy</button>
+      <button class="btn btn-ghost btn-sm" onclick="NBX.breadXsClear()">Clear typed excess</button></div>
+      <div class="bread" id="brTxt">${esc(txt)}</div>`:''}
+  </section>
+  <section class="card"><div class="card-head"><h2>Ideal figures kept</h2>
+      <span class="hint" style="margin-left:auto">the newest 12 changes</span></div>
+    <div class="table-wrap"><table><thead><tr><th style="width:210px">Used until</th>${BREAD_ITEMS.map(b=>`<th>${esc(short(b))}<br><span style="font-weight:400;opacity:.8">single / double</span></th>`).join('')}<th style="width:120px"></th></tr></thead><tbody>
+    <tr><td><strong>In use now</strong></td>${c.rows.map(r=>`<td style="text-align:center"><strong>${r.single} / ${r.double}</strong></td>`).join('')}<td></td></tr>
+    ${(c.hist||[]).map((x,i)=>`<tr><td>${esc(when(x.at))}</td>${BREAD_ITEMS.map(b=>{const q=(x.std||{})[b]||{};return `<td style="text-align:center">${esc(q.single)} / ${esc(q.double)}</td>`;}).join('')}
+      <td style="text-align:center"><button class="btn btn-ghost btn-sm" onclick="NBX.breadUse(${i})">Use these</button></td></tr>`).join('')}
+    <tr><td class="hint">Built into the app</td>${BREAD_ITEMS.map(b=>`<td style="text-align:center" class="hint">${BREAD_STD[b].single} / ${BREAD_STD[b].double}</td>`).join('')}
+      <td style="text-align:center"><button class="btn btn-ghost btn-sm" onclick="NBX.breadUse(-1)">Use these</button></td></tr>
+    </tbody></table></div>
+  </section>`;
+  body.innerHTML=h;
+  $('brDate').onchange=()=>{NBX.br.date=$('brDate').value;nbRenderBreadPage();};
+  body.querySelectorAll('#brType button').forEach(bn=>bn.onclick=()=>{
+    if(!v){nbToast('Pick the outlet dispatch date first.',true);return;}
+    breadTypeSet(v,bn.dataset.k);nbRenderBreadPage();try{renderBread();}catch(e){}});
+  body.querySelectorAll('input.brq').forEach(el=>el.onchange=()=>{
+    const b=el.dataset.b,f=el.dataset.f,raw=String(el.value).trim();
+    if(f==='xs'){const xs=brXsLoad(v);if(raw==='')delete xs[b];else xs[b]=Math.max(0,num(raw));brXsSave(v,xs);nbRenderBreadPage();return;}
+    if(raw===''||!isFinite(+raw)||+raw<0){nbToast('Type a number, 0 or more.',true);nbRenderBreadPage();return;}
+    const I=breadIdeal(),std={};BREAD_ITEMS.forEach(x=>std[x]={single:I.std[x].single,double:I.std[x].double});
+    std[b][f]=+raw;
+    if(breadIdealSave(std)){nbToast(short(b)+': '+f+' day ideal is now '+(+raw)+'. Saved for every computer.');try{nbLog('Bread ideal changed: '+b+' '+f+' day = '+(+raw));}catch(e){}}
+    nbRenderBreadPage();try{renderBread();}catch(e){}});
+}
+NBX.breadCopy=function(bn){const t=($('brTxt')||{}).textContent||'';
+  navigator.clipboard.writeText(t).then(()=>{const o=bn.textContent;bn.textContent='Copied';setTimeout(()=>bn.textContent=o,1500);}).catch(()=>nbToast('Could not copy. Select the text and copy it.',true));};
+NBX.breadXsClear=function(){brXsSave(NBX.br.date,{});nbRenderBreadPage();};
+NBX.breadUse=function(i){
+  const I=breadIdeal(),src=i<0?BREAD_STD:((I.hist[i]||{}).std||null); if(!src)return;
+  const std={};BREAD_ITEMS.forEach(b=>{const q=src[b]||BREAD_STD[b];std[b]={single:num(q.single),double:num(q.double)};});
+  if(!confirm('Use these ideal figures for every computer?\n\n'+BREAD_ITEMS.map(b=>b.split(' (')[0]+': single '+std[b].single+', double '+std[b].double).join('\n')+'\n\nThe figures in use now are kept in the list.'))return;
+  if(breadIdealSave(std)){nbToast('Ideal bread figures changed. Saved for every computer.');try{nbLog('Bread ideal: '+(i<0?'built-in figures':'earlier figures')+' put back');}catch(e){}}
+  else nbToast('These are the figures already in use.');
+  nbRenderBreadPage();try{renderBread();}catch(e){}
+};
+
 /* ---------- navigation ---------- */
 NBX.view='dash';
 NBX.go=function(v){
@@ -5058,7 +5221,7 @@ NBX.go=function(v){
   document.querySelectorAll('#nav a.ni').forEach(a=>a.classList.toggle('on',a.dataset.v===v));
   try{localStorage.setItem('nb_view',v);}catch(e){}
   const r={dash:nbRenderDash,master:nbRenderMaster,ideal:nbRenderIdeal,sched:nbRenderSched,
-    outlets:nbRenderOutlets,formats:nbRenderFormats,backup:nbRenderBackup,daily:nbRenderDaily}[v];
+    outlets:nbRenderOutlets,formats:nbRenderFormats,backup:nbRenderBackup,daily:nbRenderDaily,bread:nbRenderBreadPage}[v];
   try{r&&r();}catch(e){console.error(e);nbToast('Could not open this page: '+e.message,true);}
   window.scrollTo({top:0});
 };
@@ -6354,7 +6517,10 @@ NBX.restoreAll=function(){
  function currentPayload(){
    var ref={}; try{for(var k in (REF||{})){var v=REF[k]; if(v&&v.b64&&!v.builtin) ref[k]=pick(v);}}catch(e){}
    var plink={}; try{plink=Object.assign({},PLINK||{});}catch(e){}
-   return {ref:ref, plink:plink, plinkAt:linksAt()};
+   var out={ref:ref, plink:plink, plinkAt:linksAt()};
+   /* ideal bread order (Bread Order page): travels only once it has been changed somewhere */
+   try{var bi=breadIdeal(); if(bi.at) out.bread={std:bi.std,at:bi.at,hist:bi.hist};}catch(e){}
+   return out;
  }
  /* product links: the newer set wins (the earlier build let the dashboard's copy overwrite this browser's on every load) */
  var L_AT='nb_plink_at';
@@ -6390,7 +6556,9 @@ NBX.restoreAll=function(){
  };
  function applyRemote(remote){
    try{
-     var p=(remote&&remote.payload)||{}, refChanged=false, linksChanged=false;
+     var p=(remote&&remote.payload)||{}, refChanged=false, linksChanged=false, breadChanged=false;
+     /* ideal bread order: the later change wins */
+     try{ if(p.bread && p.bread.std && (+p.bread.at||0)>breadIdeal().at){ localStorage.setItem(BREAD_IDEAL_KEY,JSON.stringify(p.bread)); breadChanged=true; } }catch(_){ }
      if(p.plink && typeof p.plink==='object' && Object.keys(p.plink).length){
        var rAt=+p.plinkAt||0, lAt=linksAt(), mine={};
        try{mine=JSON.parse(localStorage.getItem(PLINK_KEY)||'{}')||{};}catch(_){mine={};}
@@ -6411,7 +6579,8 @@ NBX.restoreAll=function(){
        }
        if(refChanged){ try{localStorage.setItem(REF_KEY,JSON.stringify(cur));}catch(_){ } }
      }
-     if(!refChanged && !linksChanged) return;
+     if(!refChanged && !linksChanged && !breadChanged) return;
+     try{ if(breadChanged) renderBread(); }catch(_){ }
      try{ if(linksChanged) loadLinks(); }catch(_){ }
      try{ if(refChanged){ loadRef(); applyRef(); } }catch(_){ }
      try{ NBX_preferManaged(); }catch(_){ }
@@ -6436,6 +6605,7 @@ NBX.restoreAll=function(){
          var p=j.payload||{}, sref=p.ref||{}, mine=currentPayload(), push=false;
          for(var k in mine.ref){var a=mine.ref[k],b=sref[k]; if(!b||!b.b64||whenMs(a.when)>whenMs(b.when))push=true;}
          if(linksAt()>(+p.plinkAt||0))push=true;
+         try{ if(breadIdeal().at>(+((p.bread||{}).at)||0))push=true; }catch(_){ }
          if(push)sendNow(false); else lastSentJSON=JSON.stringify(mine);
        }catch(e){}
      }).catch(function(){});

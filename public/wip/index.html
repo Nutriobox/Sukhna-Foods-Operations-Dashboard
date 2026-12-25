@@ -1247,7 +1247,8 @@
     document.getElementById('wipSetCtl').innerHTML = (WK === 'wip' && live ? '<span class="rsw" id="wipRobotSw"></span>' : '')
       + (WK === 'wip' && live ? '<button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '')
       + (WK === 'fg' ? '<button type="button" class="qbtn" onclick="fgPrintSettings()" title="Printer names / IPs, sticker position, net weights, QR text">Print settings</button>' : '')
-      + (WK === 'fg' && live ? '<button type="button" class="qbtn" onclick="fgDevices()" title="Screens / laptops running our Sukhna Print app: pair a new one, see their printers">Devices</button>' : '');
+      + (WK === 'fg' && live ? '<button type="button" class="qbtn" onclick="fgDevices()" title="Screens / laptops running our Sukhna Print app: pair a new one, see their printers">Devices</button>' : '')
+      + ((WK === 'fg' || WK === 'sp') && live ? '<button type="button" class="qbtn" onclick="svSwitchOpen()" title="Print 2 sample stickers first; the rest prints after the supervisor approves them">Sticker check</button>' : '');
     fgPrintsOn(); wipRobotPaint();
   }
   // FG inside our app: which device prints (stays on the page, not in Settings)
@@ -1897,6 +1898,13 @@
      One line says where the stickers went and why they wait, and what the slip did. */
   function fgScreenBadge(p, n, prev, reprint, esc){
     var s = p.screen, at = s.at ? new Date(s.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    var v = p.verify;   // owner 2026-12-25: sticker verification (sample of 2 first)
+    if (v && !(v.state === 'approved' && v.rest && v.rest.status === 'printed') && !(v.state === 'approved' && !v.rest)){
+      var vt = v.state === 'rejected' ? 'Sample rejected' + (v.by ? ' by ' + esc(v.by) : '') : v.state === 'nosplit' ? 'Sample could not be made: check below'
+        : v.state === 'approved' ? 'Approved: printing the rest on ' + esc(v.device) : v.sample && v.sample.status === 'printed' ? 'Sample printed on ' + esc(v.device) + ': waiting for the supervisor'
+        : 'Printing 2 sample stickers on ' + esc(v.device);
+      return '<span class="pst"><span class="qs ' + (v.state === 'rejected' || v.state === 'nosplit' ? 'qf' : 'qp') + '">' + vt + n + '</span>' + prev + reprint + '</span>';
+    }
     var slip = p.status === 'printed' ? 'slip printed' : p.status === 'failed' ? 'slip NOT printed' : 'slip pending';
     var back = /no printer for|not connected|did not take the job|Bridge|no TSC|no TVS/.test(String(s.note || ''));
     var cls, txt, why = '';
@@ -2015,7 +2023,7 @@
     fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id, printer: printer || undefined }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
-        if (!(d && d.ok)){ fgRpEnd('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the reprint; try again. PACT is not touched.'); return; }
+        if (!(d && d.ok)){ fgRpEnd('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : d && d.error === 'awaiting_check' ? 'These stickers are waiting for the supervisor\'s sample check (box at the bottom of the page). Approve or reject the 2 sample stickers there; nothing more is printed until then.' : 'The server did not take the reprint; try again. PACT is not touched.'); return; }
         info = { at: d.at || new Date().toISOString() };
         if (fgRp){ fgRp.step = d.unchanged ? 'A sticker print for this challan was already waiting' : d.screen ? 'Sent to the screen: waiting for it to print' : 'Waiting for the robot'; fgRpTick(); }
       });
@@ -3671,5 +3679,6 @@
 <script src="/wip/fg-robot.js"></script>
 <script src="/wip/calibrate.js"></script>
 <script src="/wip/printer-pick.js"></script>
+<script src="/wip/sticker-check.js"></script>
 </body>
 </html>

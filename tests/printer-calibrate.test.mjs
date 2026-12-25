@@ -232,3 +232,12 @@ test("the choice: only a proper screen and serial; only for a sticker job made a
   assert.equal(choiceFits(c, { created_at: new Date(NOW + 8 * 86400000).toISOString() }), false);
   assert.equal(choiceFits(c, {}), false);
 });
+
+test("PACT labels: the printer chosen on the page travels in the job's file name", async () => {
+  const { printerPart, printerInPath } = await import("../src/lib/printer-calibrate.ts");
+  const path = (p) => "_print/jobs/911d2096-2405-43e9-bc19-c84346ae85c7/si-1798199562480-0csi78" + p + ".prn";
+  assert.equal(printerInPath(path(printerPart("TEAT26160236"))), "TEAT26160236");
+  for (const bad of ["", undefined, null, 5, "../x", "a b", "x".repeat(60)]) { assert.equal(printerPart(bad), ""); assert.equal(printerInPath(path(printerPart(bad))), ""); }
+  assert.equal(printerInPath("_print/jobs/x/DASH-FG-797-small-20261225-113941.prn"), "");
+  assert.equal(printerInPath(null), "");
+});

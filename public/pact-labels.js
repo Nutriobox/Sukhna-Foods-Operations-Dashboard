@@ -281,7 +281,13 @@
     return SERVER.loading;
   }
   function appDevice() { try { var d = JSON.parse(localStorage.getItem("sukhna_device_v1") || "null"); return d && d.id ? d : null; } catch (e) { return null; } }
+  /* Stock Inward in Chrome on a PC (owner 2026-12-25: "the in-house app code and setting is different, do not merge
+   * anything"): always this computer's own Chrome print box. The in-house app's screens and printers (P1, P2) are not
+   * looked at. Inside the in-house app (Android: "; wv)", Windows: Electron) and on Android nothing changes, and the
+   * other pages that use this file (Closing Stock, PMR, Outlet dispatch) do not set the flag. */
+  function chromeOnly() { return !!window.SUKHNA_LABELS_IN_CHROME && !/; wv\)|Android|Electron/i.test(navigator.userAgent || ""); }
   function printVia() {
+    if (chromeOnly()) return { mode: "box", ip: "", device: "", inApp: false, chrome: true };
     var v = {}; try { v = JSON.parse(localStorage.getItem(VIA_KEY) || "{}") || {}; } catch (e) { /* default */ }
     var app = appDevice();
     // A screen that was unpaired (or re-paired under a new id) is skipped, so one re-pairing does not stop every label
@@ -347,16 +353,69 @@
     return jobs;
   }
   /* Sends label pictures to a screen's Sukhna Print app (like FG stickers). Resolves { ok, error }. */
+  /* Which label printer of the screen (owner 2026-12-25: the Cold Section screen has two, and its app prints nothing when
+   * a job does not name one). Chosen once per screen and sticker size, remembered in this Chrome, shown next to the
+   * label layout. Asked with the popup of the FG page (/wip/printer-pick.js) when none is chosen, or the chosen one is
+   * not connected any more. A screen whose app cannot send to one named printer is not asked: as before. */
+  var PRN_KEY = "si-print-printer", PICKING = null, PRN_NAMES = {};   // serial -> "P1 (TE244)", for the messages
+  function sentTo(name, prn) { return (PRN_NAMES[prn] ? PRN_NAMES[prn] + " on " : "") + name; }
+  function prnMap() { try { return JSON.parse(localStorage.getItem(PRN_KEY) || "{}") || {}; } catch (e) { return {}; } }
+  function prnId(device) { return device + "|" + (labelSheet().w > 60 ? "big" : "small"); }
+  function savePrinter(serial) {
+    var via = printVia(), m = prnMap(); if (serial) m[prnId(via.device)] = serial; else delete m[prnId(via.device)];
+    try { localStorage.setItem(PRN_KEY, JSON.stringify(m)); } catch (e) { /* no storage: asked each time */ }
+    try { window.dispatchEvent(new Event("si-label-sheet")); } catch (e) { /* ignore */ }
+  }
+  /* { list: [{ serial, name, model }], chosen } of the screen the labels go to; an empty list = nothing to choose. */
+  async function printerChoices() {
+    await loadServer();
+    var via = printVia(), none = { list: [], chosen: "", ask: false };
+    if (via.mode !== "device" || !via.device) return none;
+    var d = null; try { d = await (await fetch("/api/screen-printers?device=" + encodeURIComponent(via.device), { cache: "no-store" })).json(); } catch (e) { return none; }
+    if (!d || !d.ok || !d.choose) return none;
+    var list = (d.printers || []).filter(function (p) { return p.serial; }), was = prnMap()[prnId(via.device)] || "";
+    list.forEach(function (p) { PRN_NAMES[p.serial] = p.name + (p.model ? " (" + p.model + ")" : ""); });
+    if (!d.online) list = [];   // the screen is not answering: what it said last is not a printer that is there now
+    return { list: list, ask: true, online: !!d.online, screen: d.screen, chosen: list.some(function (p) { return p.serial === was; }) ? was : list.length === 1 ? list[0].serial : "" };
+  }
+  /* The serial to print on; "" = the screen is not asked; null = Cancel was pressed. */
+  function wantedPrinter() {
+    if (PICKING) return PICKING;
+    PICKING = (async function () {
+      var c = await printerChoices();
+      if (c.chosen || !c.ask) return c.chosen;
+      // Said at once, never a box that waits: a bill just posted must still be marked as posted.
+      NO_PRINTER = "no printer was chosen, nothing was sent";
+      if (!c.list.length) { NO_PRINTER = c.online ? "no label printer is plugged into " + c.screen + " by USB: plug it in, switch it on, wait a minute" : c.screen + " is not answering: open the Sukhna Print app on that screen"; return null; }
+      if (!window.pickPrinter) await loadScript("/wip/printer-pick.js");
+      if (!document.getElementById("prPickCss")) {
+        var st = document.createElement("style"); st.id = "prPickCss";
+        st.textContent = "#prPick{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:2147483600;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#101828}#prPick .box{background:#fff;border-radius:14px;padding:18px 20px;width:min(460px,94vw);max-height:90vh;overflow:auto;font-size:14px;box-sizing:border-box}#prPick h3{margin:0 0 4px;font-size:18px}#prPick .hint{color:#6b7280;font-size:12.5px;margin:0 0 10px}#prPick .bad{color:#b91c1c;font-weight:700;line-height:1.45}#prPick .pr{display:flex;align-items:center;gap:12px;border:2px solid #e2e8e4;border-radius:12px;padding:13px 14px;margin:8px 0;cursor:pointer}#prPick .pr.on{border-color:#1E4221;background:#f0fdf4}#prPick .pr.no{opacity:.6;cursor:default}#prPick .pr input{width:22px;height:22px;flex:none;margin:0}#prPick .pr span{flex:1;min-width:0}#prPick .pr b{display:block;font-size:16px}#prPick .pr small{color:#6b7280;font-size:12px}#prPick .pr em{color:#b91c1c;font-style:normal}#prPick .pr i{color:#15803d;font-style:normal;font-weight:700;font-size:12px}#prPick .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap}#prPick .acts button{border:1px solid #d0d5dd;background:#fff;color:#344054;border-radius:9px;padding:9px 16px;font:600 14px system-ui,Arial,sans-serif;cursor:pointer}#prPick .acts button.prim{background:#1E4221;border-color:#1E4221;color:#fff}#prPick .acts button:disabled{opacity:.45;cursor:default}";
+        document.head.appendChild(st);
+      }
+      var p = await new Promise(function (res) { window.pickPrinter({ device: printVia().device, what: "The " + sheetText() + " stickers", go: "Print" }, res); });
+      if (p === null) return null;
+      if (!p) return "";
+      savePrinter(p.serial);
+      return p.serial;
+    })();
+    var end = function () { PICKING = null; };
+    PICKING.then(end, end);
+    return PICKING;
+  }
+  var NO_PRINTER = "no printer was chosen, nothing was sent";
+
   async function printOnDevice(images, ref, onStep) {
     await loadServer();
     var via = printVia(), s = labelSheet();
     if (!via.device) return { ok: false, error: "no screen chosen for labels (Roll settings)" };
+    var prn = await wantedPrinter(); if (prn === null) return { ok: false, error: NO_PRINTER };
     var name = deviceName(via.device), ids = [];
     var jobs = await rowsToJobs(images, onStep);
     for (var j = 0; j < jobs.length; j++) {
       if (onStep) onStep("Sending rows " + jobs[j].first + " to " + jobs[j].last + " of " + jobs[j].total + " to " + name + "\u2026");
       var d;
-      try { d = await (await fetch("/api/si-print", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "device", device_id: via.device, ref: ref || "labels", rows: jobs[j].rows, size: s.w > 60 ? "big" : "small", b64: b64(jobs[j].bytes) }) })).json(); }
+      try { d = await (await fetch("/api/si-print", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "device", device_id: via.device, printer: prn, ref: ref || "labels", rows: jobs[j].rows, size: s.w > 60 ? "big" : "small", b64: b64(jobs[j].bytes) }) })).json(); }
       catch (e) { return { ok: false, error: "the labels did not reach the dashboard (internet?)" }; }
       if (!d || !d.ok) return { ok: false, error: d && d.error === "screen_not_paired" ? "the screen chosen for labels is no longer paired (Roll settings)" : "the dashboard did not take the labels (" + ((d && d.error) || "error") + ")" };
       ids.push(d.id);
@@ -382,13 +441,14 @@
     await loadServer();
     var via = printVia(), s = labelSheet();
     if (!via.device) return { ok: false, labels: -1, error: "no screen chosen for labels (Roll settings)" };
+    var prn = await wantedPrinter(); if (prn === null) return { ok: false, labels: -1, error: NO_PRINTER };
     var name = deviceName(via.device), ids = [], row = [], rows = [], rowNo = 0, sentErr = "";
     var post = async function (part, first) {
       var chunks = [], total = 0;
       for (var r = 0; r < part.length; r++) { var t = await rowTspl(part[r], s); chunks.push(t); total += t.length; }
       var all = new Uint8Array(total), o = 0; chunks.forEach(function (ch) { all.set(ch, o); o += ch.length; });
       var d;
-      try { d = await (await fetch("/api/si-print", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "device", device_id: via.device, ref: ref || "labels", rows: part.length, size: s.w > 60 ? "big" : "small", b64: b64(all) }) })).json(); }
+      try { d = await (await fetch("/api/si-print", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "device", device_id: via.device, printer: prn, ref: ref || "labels", rows: part.length, size: s.w > 60 ? "big" : "small", b64: b64(all) }) })).json(); }
       catch (e) { sentErr = "the labels did not reach the dashboard (internet?)"; return; }
       if (!d || !d.ok) { sentErr = d && d.error === "screen_not_paired" ? "the screen chosen for labels is no longer paired (Roll settings)" : "the dashboard did not take the labels (" + ((d && d.error) || "error") + ")"; return; }
       ids.push(d.id);
@@ -419,7 +479,7 @@
       }
     }
     if (left.length) return { ok: false, labels: count, error: name + " did not print within 2 minutes (is its Sukhna Print app open and online?)" };
-    return { ok: true, labels: count, device: name };
+    return { ok: true, labels: count, device: name, to: sentTo(name, prn) };
   }
 
   /* Sends label pictures to the bridge through the office print program. Resolves { ok, error }. */
@@ -460,10 +520,11 @@
     if (!/^\/PACTALLUSUREAPI\/Attachments\//i.test(path)) return null;
     var via = printVia(), s = labelSheet();
     if (!via.device) return null;
+    var prn = noPrint() ? "" : await wantedPrinter(); if (prn === null) return { labels: -1, via: "bridge", error: NO_PRINTER };
     var name = deviceName(via.device), d;
     if (onStep) onStep("Sending the labels to " + name + "\u2026");
     try { d = await (await fetch("/api/si-print", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "pdf", device_id: via.device, ref: ref || "labels", path: path.split("?")[0], sheet: s, dry: noPrint() }) })).json(); }
+      body: JSON.stringify({ action: "pdf", device_id: via.device, printer: prn, ref: ref || "labels", path: path.split("?")[0], sheet: s, dry: noPrint() }) })).json(); }
     catch (e) { return null; }
     speedMark("stickers made");
     if (d && d.timing && SPEED) SPEED.server = d.timing + ", " + (path.split("?")[0].split("/").pop());
@@ -484,7 +545,7 @@
     }
     if (left.length) return { labels: d.labels, via: "bridge", device: name, error: name + " did not print within 2 minutes (is its Sukhna Print app open and online?)" };
     speedMark("printed");
-    return { labels: d.labels, via: "bridge", device: name, error: "" };
+    return { labels: d.labels, via: "bridge", device: name, to: sentTo(name, prn), error: "" };
   }
 
   /* Opens the print box for PACT's label PDF on the chosen sticker roll.
@@ -504,7 +565,7 @@
       try { data = await (await fetch(path, { cache: "no-store" })).arrayBuffer(); }
       catch (e) { return { labels: -1, via: "bridge", error: "PACT's label file could not be read on this device" }; }
       var sr = await streamToDevice(data, ref, onStep);
-      return { labels: sr.labels, via: "bridge", device: sr.device || "", error: sr.ok ? "" : sr.error };
+      return { labels: sr.labels, via: "bridge", device: sr.device || "", to: sr.to || "", error: sr.ok ? "" : sr.error };
     }
     try { images = await readPactLabels(await (await fetch(path, { cache: "no-store" })).arrayBuffer()); }
     catch (e) {
@@ -569,14 +630,14 @@
       '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">' +
       F.map(function (f) { return '<label style="font-size:12px;color:#667085">' + f[1] + (f[0] === "across" ? "" : " (mm)") + '<input type="number" data-k="' + f[0] + '" step="' + f[3] + '"' + (f[2] != null ? ' min="' + f[2] + '"' : "") + ' style="display:block;width:100%;box-sizing:border-box;margin-top:3px;padding:7px 8px;border:1px solid #d0d5dd;border-radius:7px;font:inherit;color:#101828"></label>'; }).join("") + "</div>" +
       '<p data-a="paper" style="margin:12px 0 4px;font-weight:600"></p>' +
-      '<div style="border:1px solid #eaecf0;border-radius:8px;padding:10px 12px;margin:8px 0"><b>Print on</b>' +
+      '<div data-a="viabox"' + (chromeOnly() ? ' hidden' : '') + ' style="border:1px solid #eaecf0;border-radius:8px;padding:10px 12px;margin:8px 0"><b>Print on</b>' +
       '<label style="display:block;margin-top:6px"><input type="radio" name="si-via" value="device"> Screen with the Sukhna Print app (like FG stickers): <select data-a="dev" style="padding:5px 7px;border:1px solid #d0d5dd;border-radius:7px;font:inherit;max-width:230px"></select></label>' +
       '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="box"> This computer\u2019s print box</label>' +
       '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="bridge"> Office print program to bridge address <input data-a="ip" placeholder="192.168.1.179" style="width:130px;padding:5px 7px;border:1px solid #d0d5dd;border-radius:7px;font:inherit"></label>' +
       '<small data-a="vianote" style="color:#667085;display:block;margin-top:4px"></small></div>' +
       '<ul style="margin:4px 0 12px;padding-left:18px;color:#667085;font-size:13px"><li>In the print box: the <b>label printer</b>, Margins <b>None</b>, Scale <b>100</b>, no headers and footers.</li><li>The printer\u2019s paper size must be the paper shown above, Portrait, no rotation (Label printer setup adds it).</li><li>If the print sits a little off the sticker, correct it with Shift right / Shift down.</li></ul>' +
       '<label style="display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:9px 11px;border:1px dashed #d0d5dd;border-radius:8px;font-size:13px;cursor:pointer"><input type="checkbox" data-a="noprint"> <span><b>Test speed, don\u2019t print</b> (this device only): Print labels runs PACT and makes the stickers, prints nothing, and shows how long each part took.</span></label>' +
-      '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button data-a="saveall" style="padding:9px 14px;border:1px solid #1E4221;color:#1E4221;border-radius:8px;background:#fff;cursor:pointer" title="Roll and screen become the default on every computer and screen">Save for all screens</button><button data-a="test" style="padding:9px 14px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer">Print a test row</button><button data-a="ok" style="padding:9px 16px;border:0;border-radius:8px;background:#1E4221;color:#fff;font-weight:600;cursor:pointer">Done</button></div></div>';
+      '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button data-a="saveall"' + (chromeOnly() ? " hidden" : "") + ' style="padding:9px 14px;border:1px solid #1E4221;color:#1E4221;border-radius:8px;background:#fff;cursor:pointer" title="Roll and screen become the default on every computer and screen">Save for all screens</button><button data-a="test" style="padding:9px 14px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer">Print a test row</button><button data-a="ok" style="padding:9px 16px;border:0;border-radius:8px;background:#1E4221;color:#fff;font-weight:600;cursor:pointer">Done</button></div></div>';
     document.body.appendChild(wrap);
     var fill = function () {
       var s = labelSheet(), p = paperOf(s);
@@ -618,5 +679,5 @@
     });
   }
 
-  window.SukhnaPactLabels = { noPrint: noPrint, speedStart: speedStart, speedMark: speedMark, speedEnd: speedEnd, warm: function () { if (window.SukhnaPactPanel) window.SukhnaPactPanel.warm(); }, openWindow: openWindow, pactInPanel: pactInPanel, openPactPanel: openPactPanel, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
+  window.SukhnaPactLabels = { noPrint: noPrint, speedStart: speedStart, speedMark: speedMark, speedEnd: speedEnd, warm: function () { if (window.SukhnaPactPanel) window.SukhnaPactPanel.warm(); }, openWindow: openWindow, pactInPanel: pactInPanel, openPactPanel: openPactPanel, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, printerChoices: printerChoices, savePrinter: savePrinter, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
 })();

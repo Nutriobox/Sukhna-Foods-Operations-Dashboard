@@ -671,7 +671,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                               <span className="upfrac">{upCount}/{b.items.length} items to Pact</span>
                             </span>}
                       {(up || !b.voided) && (printedIds.has(b.id)
-                        ? <button className="btn btn-printed" onClick={(e) => { e.stopPropagation(); setPrintId(b.id); }} title="View the labels printed for this bill"><Icon n="check" size={14} />Printed</button>
+                        ? <button className="btn btn-printed" style={{ cursor: "pointer" }} onClick={(e) => { e.stopPropagation(); setPrintId(b.id); }} title="Printed already. Click to print again, also on another printer"><Icon n="printer" size={14} />Print again</button>
                         : <button className="btn btn-print" onClick={(e) => { e.stopPropagation(); setPrintId(b.id); }} title="Print PACT stickers"><Icon n="printer" size={14} />Print</button>)}
                       <button className="btn btn-ghost" onClick={(e) => { e.stopPropagation(); openModal(b.id); }}><Icon n="eye" size={14} />View</button>
                       <button className="btn btn-void" disabled={b.voided} onClick={(e) => { e.stopPropagation(); voidBill(b.id); }}><Icon n="ban" size={14} />Void</button>
@@ -695,11 +695,15 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} setChecks={setChecks} downloadTxt={downloadTxt} replaceScan={replaceScan} setBillNo={setBillNo} />}
 
       {/* PACT upload form */}
-      {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} setBillNo={setBillNo} onConfirm={() => { uploadAll(pactActive.id); setPactId(null); }} />}
+      {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} setBillNo={setBillNo} onConfirm={(labels) => {
+        uploadAll(pactActive.id); setPactId(null);
+        // The stickers of a bill just posted: printed = noted; not printed = its print window opens, so it is not missed (owner 2026-12-25).
+        if (labels === "printed") setPrintedIds((prev) => new Set(prev).add(pactActive.id)); else if (labels === "failed") setPrintId(pactActive.id);
+      }} />}
 
       {/* Product master list */}
       {/* Print labels popup */}
-      {printActive && <PrintLabel b={printActive} printed={printedIds.has(printActive.id)} onClose={() => setPrintId(null)} onPrinted={(id) => { setPrintedIds((prev) => new Set(prev).add(id)); setPrintId(null); ping("Labels sent to print — the Print button is now locked for this bill."); }} />}
+      {printActive && <PrintLabel b={printActive} printed={printedIds.has(printActive.id)} onClose={() => setPrintId(null)} onPrinted={(id) => { setPrintedIds((prev) => new Set(prev).add(id)); }} />}
 
       {pmOpen && <ProductMaster onClose={() => setPmOpen(false)} />}
       {smOpen && <SupplierMaster onClose={() => setSmOpen(false)} />}
@@ -1187,7 +1191,7 @@ const noteExp = (b: Bill, i: number): string => { const all = Array.from((b.note
 
 const asCopy = (x: { vendor: string; vendorGst?: string; invoice: string; dateFull?: string; note?: string }) => ({ supplier: matchSupplier(x.vendorGst || "", x.vendor).supplier?.name || x.vendor, invoice: x.invoice, dateFull: x.dateFull, note: x.note });
 const readingDates = new Set<number>();   // bills whose photo is being read again for the dates
-function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patchItems, setBillNo }: { setBillNo: (id: number, invoice: string) => void; b: Bill; bills: Bill[]; onClose: () => void; onConfirm: () => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
+function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patchItems, setBillNo }: { setBillNo: (id: number, invoice: string) => void; b: Bill; bills: Bill[]; onClose: () => void; onConfirm: (labels?: "printed" | "failed") => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
   const [vEdit, setVEdit] = useState<string | null>(null);   // PACT voucher correction (posted bills)
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
   const sup = useMemo(() => matchSupplier(b.vendorGst, b.vendor), [b]);
@@ -1515,7 +1519,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
 
   // After PACT confirms: keep each line's PACT batch on the bill. The labels are printed by PACT itself
   // (the robot reopens the voucher and presses Save & Barcode), not by this page.
-  function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string; qty?: number }[] | null | undefined) {
+  function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string; qty?: number }[] | null | undefined, labels?: "printed" | "failed") {
     const byLine = new Map((batches || []).map((x) => [Number(x.line), x]));
     try {
       let line = 0;   // PACT numbers only the lines it was given
@@ -1524,7 +1528,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
         patchItem(b.id, i, { ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}), ...(xs.length > 1 ? { pactBatches: xs.map(({ batch, mfg, exp, qty }) => ({ batch, mfg, exp, qty })) } : {}) });
       });
     } catch { /* ignore */ }
-    setTimeout(onConfirm, 3500);
+    setTimeout(() => onConfirm(labels), 3500);
   }
 
   async function doPush() {
@@ -1533,6 +1537,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     const job = buildJob(false);
     if (typeof job === "string") { setPushErr(job); return; }
     if (!getLabelLayout()) { setPushErr("Choose the label layout first (the \"Label layout\" box)."); return; }
+    if (LABEL_PRINTERS.list.length && labelPrinterMissing()) { setPushErr(labelPrinterMissing()); return; }   // a missing printer never holds a posting back
     setPushing(true);
     const t0 = Date.now(); setPushStart(t0);
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
@@ -1546,9 +1551,9 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     if (fin.ok && fin.posted) {
       markUnsure(false);
       const sure = fin.docNoConfirmed !== false && !!fin.docNo;
-      const lab = fin.labels === "printed" ? (fin.labelVia === "bridge" ? " Labels sent to the printer." : " The label print box is open, set to your sticker roll: choose the label printer and press Print.") : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
+      const lab = fin.labels === "printed" ? (fin.labelVia === "bridge" ? ` ${fin.labelCount && fin.labelCount > 0 ? fin.labelCount + " labels" : "Labels"} sent to ${fin.labelTo || "the printer"}.` : " The label print box is open, set to your sticker roll: choose the label printer and press Print.") : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): the print window opens now.` : "";
       setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}).${lab}` : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
-      afterPosted(sure ? fin.docNo || "" : "", fin.batches);
+      afterPosted(sure ? fin.docNo || "" : "", fin.batches, fin.labels === "printed" ? "printed" : sure ? "failed" : undefined);
       return;
     }
     if (fin.unsure) { markUnsure(true); setPushErr(`PACT did not confirm this bill (after ${took}), so it may or may not be saved. ${fin.error || ""}. Search bill ${b.invoice} in PACT's Stock Inward list before you post it again.`); return; }
@@ -1903,6 +1908,7 @@ function PrintLabel({ b: bill, printed, onClose, onPrinted }: { b: Bill; printed
     const doc = billVoucher(b.items);
     if (!doc) { setLblMsg("No PACT voucher number on this bill."); return; }
     if (!getLabelLayout()) { setLblMsg("Choose the label layout first (the \"Label layout\" box)."); return; }
+    if (labelPrinterMissing()) { setLblMsg(labelPrinterMissing()); return; }
     const w = openPactWindow("Printing labels · " + doc);
     if (!w) { setLblMsg("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     setLblBusy(true); setLblMsg("Opening PACT in this Chrome…");
@@ -1911,8 +1917,8 @@ function PrintLabel({ b: bill, printed, onClose, onPrinted }: { b: Bill; printed
     const r = await runInPact(w, { jobId: `lbl-${b.id}-${t0}`, dryRun: false, mode: "labels", docNo: doc, bill: { billNo: b.invoice, items: first ? [{ code: first.pactCode }] : [] } },
       (st) => setLblMsg(`${st} (${Math.round((Date.now() - t0) / 1000)} s)`));
     setLblBusy(false);
-    if (r.ok && r.labels === "printed") { setLblMsg(`Labels ready for your sticker roll: choose the label printer and press Print (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
-    else setLblMsg("Labels not printed: " + (r.error || r.labels || "PACT stopped"));
+    if (r.ok && r.labels === "printed") { setLblMsg(r.labelVia === "bridge" ? `${r.labelCount && r.labelCount > 0 ? r.labelCount + " labels" : "Labels"} sent to ${r.labelTo || "the printer"} (${Math.round((Date.now() - t0) / 1000)} s). Nothing came out? Choose the other printer and press Print again.` : `Labels ready for your sticker roll: choose the label printer and press Print (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
+    else setLblMsg("Labels not printed: " + String(r.error || r.labels || "PACT stopped").replace(/^not printed: ?/, ""));
   }
   // Stickers carry the PACT batch number, so a bill must be in PACT first.
   const [pbLoaded, setPbLoaded] = useState(b.items.every((it) => !!it.pactBatch));
@@ -1964,7 +1970,7 @@ function PrintLabel({ b: bill, printed, onClose, onPrinted }: { b: Bill; printed
           <span className={"pstatus " + (anyReview || notInPact ? "bad" : "ok")}>{!anyReview && notInPact ? <><Icon n="alert" size={16} />{b.items.every((it) => it.uploaded) ? "This bill is in PACT, but its PACT batch number was not recorded here, so labels cannot be printed from this page." : "Not in PACT yet: post this bill in PACT first. The labels carry the PACT batch number."}</> : anyReview ? <><Icon n="alert" size={16} />A product's purchase unit is in review — fix it in Upload to PACT before printing</> : printed ? <><Icon n="check" size={16} />Already printed · {totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</> : <><Icon n="printer" size={16} />{totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</>}</span>
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button>
           {printed
-            ? <button className="btn btn-printed" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title="Already printed: PACT prints them again" onClick={() => { if (!lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing…" : "Printed · Print again"}</button>
+            ? <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title="Already printed: PACT prints them again" onClick={() => { if (!lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing…" : "Print again"}</button>
             : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title={notInPact ? "Post this bill in PACT first" : "PACT prints the labels on its label printer (Save & Barcode on this voucher)"} onClick={() => { if (!notInPact && !lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing…" : "Print labels"}</button>}
         </div>
       </div>
@@ -4657,6 +4663,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
   async function reprint(v: PactSiVoucher) {
     if (lblBusy) return;
     if (!getLabelLayout()) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: choose the label layout at the top first" })); return; }
+    if (labelPrinterMissing()) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: " + labelPrinterMissing() })); return; }
     const w = openPactWindow("Printing labels · " + v.docNo);
     if (!w) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: Chrome blocked the PACT window (allow pop-ups for this site)" })); return; }
     setLblBusy(v.docNo); const s0 = Date.now();
@@ -4798,7 +4805,40 @@ function LabelLayoutSelect() {
         {LABEL_LAYOUTS.map((x) => <option key={x} value={x}>{x}</option>)}
       </select>
       <StickerRollButton />
+      <LabelPrinterSelect />
     </label>
+  );
+}
+
+// Which label printer of the screen the labels go to (owner 2026-12-25): only the ones plugged into its USB now, read
+// again every 10 s. One = taken by itself; two or more = a person picks, because only a person sees which roll is in which.
+type LabelPrinters = { list: { serial: string; name: string; model: string }[]; chosen: string; ask: boolean; online?: boolean; screen?: string };
+let LABEL_PRINTERS: LabelPrinters = { list: [], chosen: "", ask: false };
+/** "" = go on; else what to do before printing. Said before PACT is opened, not a minute later. */
+const labelPrinterMissing = () => {
+  const c = LABEL_PRINTERS;
+  return !c.ask || c.chosen ? "" : c.list.length ? "Choose the printer first (the \"Printer\" box)." : c.online ? `No label printer is plugged into ${c.screen} by USB. Plug it in, switch it on, and wait a minute.` : `${c.screen} is not answering. Open the Sukhna Print app on that screen.`;
+};
+function LabelPrinterSelect() {
+  const [c, setC] = useState<LabelPrinters>(LABEL_PRINTERS);
+  useEffect(() => {
+    let live = true, busy = false;
+    const read = () => { if (busy || document.hidden) return; busy = true; labelsLib().then((L) => L.printerChoices()).then((x) => { LABEL_PRINTERS = x; if (live) setC(x); }).catch(() => {}).finally(() => { busy = false; }); };
+    read();
+    const t = setInterval(read, 10000);
+    window.addEventListener("si-label-sheet", read);
+    return () => { live = false; clearInterval(t); window.removeEventListener("si-label-sheet", read); };
+  }, []);
+  if (!c.ask) return null;
+  if (!c.list.length) return <span style={{ color: "#b42318", fontWeight: 600 }}>{c.online ? `No USB printer on ${c.screen}` : `${c.screen} is offline`}</span>;
+  if (c.list.length === 1) return <span title={`Plugged into ${c.screen} by USB`} style={{ color: "#027a48", fontWeight: 600 }}>{c.list[0].name} ({c.list[0].model}) · USB</span>;
+  return (
+    <select aria-label="Label printer" title={`Label printers plugged into ${c.screen} by USB now`} value={c.chosen}
+      onChange={(e) => { const v = e.target.value; LABEL_PRINTERS = { ...c, chosen: v }; setC(LABEL_PRINTERS); labelsLib().then((L) => L.savePrinter(v)); }}
+      style={{ padding: "7px 8px", border: "1px solid " + (c.chosen ? "#d0d5dd" : "#f04438"), borderRadius: 8 }}>
+      <option value="">Printer…</option>
+      {c.list.map((p) => <option key={p.serial} value={p.serial}>{p.name} ({p.model}) · USB connected</option>)}
+    </select>
   );
 }
 
@@ -5068,6 +5108,7 @@ function SiBills({ bills, onOpen }: { bills: Bill[]; onOpen: (id: number) => voi
     if (busy) return;
     const layout = lay[v.docNo] || getLabelLayout();
     if (!layout) { setNote((m) => ({ ...m, [v.docNo]: "Choose the label layout on this voucher first" })); return; }
+    if (labelPrinterMissing()) { setNote((m) => ({ ...m, [v.docNo]: labelPrinterMissing() })); return; }
     const w = openPactWindow("Printing labels · " + v.docNo);
     if (!w) { setNote((m) => ({ ...m, [v.docNo]: "Chrome blocked the PACT window: allow pop-ups for this site" })); return; }
     setBusy(v.docNo); const t0 = Date.now();
@@ -5076,7 +5117,7 @@ function SiBills({ bills, onOpen }: { bills: Bill[]; onOpen: (id: number) => voi
     const r = await runInPact(w, { jobId: `lbl-${v.docNo}-${t0}`, dryRun: false, mode: "labels", labelLayout: layout, docNo: v.docNo, bill: { billNo: v.billNo || "", supplier: v.supplier, items: v.lines[0] ? [{ code: v.lines[0].code }] : [] } }, say);
     setBusy(null);
     const took = (r as any).took ? ` (${(r as any).took})` : "";
-    setNote((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? (r.labelVia === "bridge" ? "Labels sent to the printer" + took : "Labels ready: choose the label printer and press Print") : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
+    setNote((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? (r.labelVia === "bridge" ? `Labels sent to ${r.labelTo || "the printer"}` + took : "Labels ready: choose the label printer and press Print") : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
   }
 
   const [look, setLook] = useState<SiVoucher | null>(null);   // voucher shown by Preview
