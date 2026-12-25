@@ -2811,7 +2811,7 @@
   function wipAutoTime(d){ return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
   function wipAutoNote(t){ document.querySelectorAll('.wipAutoNote').forEach(function(e){ e.textContent = WK === 'wip' ? t : ''; });
     var b = document.getElementById('wipRefreshBtn'); if (b) b.title = WK === 'wip' ? t : ''; }
-  function wipAutoMark(){ wipAutoAt = new Date(); wipAutoNote('Last refreshed ' + wipAutoTime(wipAutoAt) + ' · auto every 5 min'); }
+  function wipAutoMark(){ wipAutoAt = new Date(); wipAutoNote('Last refreshed ' + wipAutoTime(wipAutoAt)); }
   function wipAutoBlocked(){
     if (wipLockBusy || wipSyncBusy) return 'a submit or PACT sync is running';
     if (wipJobMode && wipJobRows.some(function(r){ return r.dirty; })) return 'a typed challan is not submitted yet';
