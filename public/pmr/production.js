@@ -612,9 +612,11 @@
       var on = P.open === d.date, M = on ? P.cache[d.date] : null, dd = d.date.split('-').reverse().join('-'), nj = d.jobs.filter(function (j) { return !P.isTest(j.name); }).length;
       var h = '<div class="pr-day" id="day' + d.date + '"><div class="pr-h"><button class="pr-f" onclick="PmrProduction.toggle(\'' + d.date + '\')">' + (on ? '📂' : '📁') + ' <b>' + dd + '</b><span class="muted">' + (nj ? ' · ' + nj + ' jobs' : '') +
         (d.synced ? ' · <span style="color:var(--ok)">synced ' + new Date(d.synced).toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) + '</span>' : ' · not synced') + '</span></button>' +
-        '<button class="btn" onclick="PmrProduction.syncOne(\'' + d.date + '\')">⟳ Sync</button><button class="btn" id="xlp' + d.date + '" title="Excel of the primary production (batch) products only" onclick="PmrProduction.excel(\'' + d.date + '\',\'primary\')">⬇ Primary</button>' +
-        '<button class="btn" id="xls' + d.date + '" title="Excel of the secondary packing (carton) products only" onclick="PmrProduction.excel(\'' + d.date + '\',\'secondary\')">⬇ Secondary</button>' +
-        '<button class="btn prim" id="xl' + d.date + '" title="Excel with primary and secondary together" onclick="PmrProduction.excel(\'' + d.date + '\')">⬇ Club Excel</button></div>';
+        '<button class="btn" onclick="PmrProduction.syncOne(\'' + d.date + '\')">⟳ Sync</button><button class="btn" id="xlp' + d.date + '" title="Excel of the primary production (batch) products only" onclick="PmrProduction.excel(\'' + d.date + '\',\'primary\')">⬇ Excel Primary</button>' +
+        '<button class="btn" id="xls' + d.date + '" title="Excel of the secondary packing (carton) products only" onclick="PmrProduction.excel(\'' + d.date + '\',\'secondary\')">⬇ Excel Secondary</button>' +
+        '<button class="btn prim" id="xl' + d.date + '" title="Excel with primary and secondary together" onclick="PmrProduction.excel(\'' + d.date + '\')">⬇ Excel Club</button>' +
+        [['primary', 'p', '⬇ PDF Primary', 'the primary production (batch) jobs'], ['secondary', 's', '⬇ PDF Secondary', 'the secondary packing (carton) jobs'], ['', 'c', '⬇ PDF Club', 'all jobs, primary and secondary']].map(function (k) {
+          return '<button class="btn" id="pd' + k[1] + d.date + '" title="PDF of ' + k[3] + ': one job on one page" onclick="PmrProduction.pdfFile(\'' + d.date + '\',\'' + k[0] + '\')">' + k[2] + '</button>'; }).join('') + '</div>';
       if (on && P.dayErr) h += '<div class="pr-p err">' + esc(P.dayErr) + '</div>';
       else if (on && !M) h += '<div class="pr-p muted">Loading…</div>';
       else if (on) {
@@ -648,6 +650,112 @@
       a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       a.download = 'RM_Job_Allocation_' + (part ? part + '_' : '') + date.split('-').reverse().join('-') + '.xlsx'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
     } catch (e) { alert('Excel: ' + (e.message || e)); }
+    if (b) { b.disabled = false; b.textContent = was; }
+  };
+
+  // ---------- PDF: one job on one page (owner 25-12-2026: "for all primary job i need pdf 1 job 1 page i need in
+  // pdf option as well") ----------
+  // The same figures as a product tab of the Excel (batch columns only), drawn so that a job never runs over its page:
+  // the batches go side by side, or in blocks one under the other when that gives bigger letters, and the whole table
+  // is scaled to the page. kind as in P.workbook: 'primary', 'secondary' or the club file.
+  P.pdf = function (JsPDF, M, kind) {
+    var part = P.KIND[kind] || '', prods = part ? M.products.filter(function (p) { return !!p.pack === (kind === 'secondary'); }) : M.products;
+    var doc = new JsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
+    var PW = 297, PH = 210, MX = 8, W = PW - 2 * MX, TOP = 7, HEAD = 13, FOOT = 10, H = PH - TOP - HEAD - FOOT;
+    var ddmm = M.date.split('-').reverse().join('-'), nf = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    var num = function (v) { v = +v || 0; return Math.abs(v) < 0.005 ? '-' : nf.format(v); };
+    // the PDF's own letters are Latin only
+    var lat = function (t) { return String(t == null ? '' : t).replace(/[\u2013\u2014]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/\u00B7/g, '-').replace(/\u00D7/g, 'x').replace(/\u2026/g, '...').replace(/[^\x20-\x7E\xA0-\xFF]/g, '?'); };
+    var NAVY = [47, 84, 150], GRID = [150, 150, 150], YEL = [255, 242, 204], ORA = [252, 228, 214], LITE = [221, 235, 247];
+    // one cell: border, fill, and its text made smaller and then cut so that it never leaves the cell
+    var cell = function (x, y, w, h, t, o) {
+      o = o || {}; doc.setDrawColor(GRID[0], GRID[1], GRID[2]); doc.setLineWidth(0.1);
+      if (o.fill) { doc.setFillColor(o.fill[0], o.fill[1], o.fill[2]); doc.rect(x, y, w, h, o.plain ? 'F' : 'FD'); } else if (!o.plain) doc.rect(x, y, w, h, 'S');
+      t = lat(t); if (!t) return;
+      var fs = o.size, pad = Math.min(1.2, w * 0.06), max = w - 2 * pad;
+      doc.setFont('helvetica', o.bold ? 'bold' : 'normal'); doc.setFontSize(fs);
+      var tw = doc.getTextWidth(t);
+      if (tw > max) {
+        doc.setFontSize(Math.max(fs * 0.7, fs * max / tw));
+        if (doc.getTextWidth(t) > max) { var u = t; while (u.length > 1 && doc.getTextWidth(u + '..') > max) u = u.slice(0, -1); t = u + '..'; }
+      }
+      var c = o.color || [0, 0, 0]; doc.setTextColor(c[0], c[1], c[2]);
+      doc.text(t, o.align === 'right' ? x + w - pad : o.align === 'center' ? x + w / 2 : x + pad, y + h / 2, { align: o.align || 'left', baseline: 'middle' });
+    };
+    if (!prods.length) throw new Error(kind === 'secondary' ? 'No secondary packing (carton) job on this date.' : kind === 'primary' ? 'No primary (batch) job on this date.' : 'No product on this date.');
+    prods.forEach(function (p, pi) {
+      if (pi) doc.addPage();
+      var unit = p.pack ? 'carton' : 'batch', nb = Math.max(1, p.batches.length), nl = p.lines.length, no = p.out.length;
+      // title, the line under it, the foot
+      cell(MX, TOP, W, 7, p.name + '  -  ' + p.total + ' ' + unit, { plain: 1, bold: 1, size: 13 });
+      cell(MX, TOP + 7, W, 4.5, 'Production date ' + ddmm + ' - BOM ' + p.bom.bomCode + ' - FP per batch (BOM header) ' + (p.bom.batchSize || '-') + ' ' + (p.bom.batchUom || '') + ' - Job ' + p.jobs.map(function (j) { return j.code || j.name; }).join(', ') +
+        (p.pmrs && p.pmrs.length ? ' - ' + (p.pmrs.length > 2 ? p.pmrs[0] + ' to ' + p.pmrs[p.pmrs.length - 1].split('/').pop() : p.pmrs.join(', ')) : ''), { plain: 1, size: 7.5, color: [90, 90, 90] });
+      cell(MX, PH - 6.5, W, 4, 'RM Job Allocation - production of ' + ddmm + (part ? ' - ' + part : '') + '      Page ' + (pi + 1) + ' of ' + prods.length, { plain: 1, size: 7, color: [90, 90, 90], align: 'center' });
+      if (M.src === 'pact' && p.lines.some(function (l) { return l.offI.some(Boolean) || l.offU.some(Boolean); })) cell(MX, PH - 10, W, 3.5, 'Orange = the PMR quantity in PACT is not BOM x batch.', { plain: 1, size: 6.5, color: [90, 90, 90] });
+      // sizes at scale 1 (mm), then the arrangement that gives the biggest letters on one page
+      var fix = [8, 15, 60, 13, 27, 11], fixW = fix.reduce(function (a, b) { return a + b; }, 0), bw = 19, rh = 5.2, gap = 3;
+      var blkH = (2 + Math.max(1, nl)) * rh + (no ? (1.3 + no) * rh : 0), best = null;
+      for (var K = nb; K >= 1; K--) {
+        var nblk = Math.ceil(nb / K), sc = Math.min(W / (fixW + K * 2 * bw), H / (nblk * blkH + (nblk - 1) * gap), 1.3);
+        if (!best || sc > best.sc + 1e-6) best = { K: K, sc: sc, nblk: nblk };
+      }
+      var s = best.sc, K2 = best.K, fs = 8 * s, r = rh * s;
+      // spare width goes to the material name
+      var spare = W / s - (fixW + Math.min(K2, nb) * 2 * bw); if (spare > 0) { fix = fix.slice(); fix[2] += Math.min(spare, 40); }
+      var y = TOP + HEAD;
+      for (var blk = 0; blk < best.nblk; blk++) {
+        var from = blk * K2, upto = Math.min(nb, from + K2), x = MX, xs = [], hd = { fill: NAVY, color: [255, 255, 255], bold: 1, align: 'center', size: fs };
+        ['S.No', 'RM Code', 'Raw Material', 'Stage', 'Warehouse', 'Units'].forEach(function (h, i) { cell(x, y, fix[i] * s, 2 * r, h, hd); xs.push(x); x += fix[i] * s; });
+        var bx = x;
+        for (var k = from; k < upto; k++) {
+          var b = p.batches[k] || { q: 1 }, x0 = bx + (k - from) * 2 * bw * s;
+          cell(x0, y, 2 * bw * s, r, 'Batch ' + (k + 1) + (b.q !== 1 ? ' (' + b.q + (p.pack ? ' ctn' : ' x batch') + ')' : ''), hd);
+          cell(x0, y + r, bw * s, r, 'Issue Qty', hd); cell(x0 + bw * s, y + r, bw * s, r, 'Used Qty', hd);
+        }
+        y += 2 * r;
+        p.lines.forEach(function (l, i) {
+          [i + 1, l.code, l.name, 'Stage ' + l.stage, l.wh, l.uom].forEach(function (t, c) { cell(xs[c], y, fix[c] * s, r, t, { size: fs, align: c === 2 ? 'left' : 'center' }); });
+          for (var k = from; k < upto; k++) {
+            var x0 = bx + (k - from) * 2 * bw * s;
+            cell(x0, y, bw * s, r, num(l.iss[k]), { size: fs, align: 'right', fill: l.offI[k] ? ORA : null });
+            cell(x0 + bw * s, y, bw * s, r, num(l.usd[k]), { size: fs, align: 'right', fill: l.offU[k] ? ORA : null });
+          }
+          y += r;
+        });
+        if (!nl) { cell(MX, y, (fixW + (upto - from) * 2 * bw) * s, r, 'No BOM lines for this job.', { size: fs }); y += r; }
+        if (no) {
+          cell(MX, y + 0.3 * r, 80 * s, r, 'OUTPUT (ideal as per BOM)', { plain: 1, bold: 1, size: fs }); y += 1.3 * r;
+          p.out.forEach(function (o) {
+            ['', o.code, o.name + (o.kind === 'WIP' && !/WIP\s*$/i.test(o.name) ? ' WIP' : ''), '', 'Stage ' + o.stage + ' - ' + o.kind, o.uom].forEach(function (t, c) { cell(xs[c], y, fix[c] * s, r, t, { size: fs, fill: YEL, align: c === 2 ? 'left' : 'center' }); });
+            for (var k = from; k < upto; k++) {
+              var x0 = bx + (k - from) * 2 * bw * s, b = p.batches[k] || { q: 1 };
+              cell(x0, y, bw * s, r, num(o.qty * b.q), { size: fs, align: 'right', fill: YEL }); cell(x0 + bw * s, y, bw * s, r, '', { fill: YEL });
+            }
+            y += r;
+          });
+        }
+        y += gap * s;
+      }
+      p.pdfScale = s;   // for the checks
+    });
+    return doc;
+  };
+  var loadJsPDF = function () {
+    if (window.jspdf && window.jspdf.jsPDF) return Promise.resolve();
+    return ['https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js', 'https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js'].reduce(function (pr, src) {
+      return pr.catch(function () { return new Promise(function (ok, bad) { var s = document.createElement('script'); s.src = src; s.onload = function () { window.jspdf && window.jspdf.jsPDF ? ok() : bad(new Error('x')); }; s.onerror = function () { bad(new Error('The PDF maker could not be loaded. Check the internet and try again.')); }; document.head.appendChild(s); }); });
+    }, Promise.reject());
+  };
+  P.pdfFile = async function (date, kind) {
+    var part = P.KIND[kind] || '';
+    if (!dayOf(date).synced) { if (confirm('This date is not synced yet.\n\nOK = read it from PACT first (about 30 seconds), then make the PDF\nCancel = make a plan-only PDF (BOM × batches)') && !(await P.syncOne(date))) return; }
+    var b = $('pd' + (part ? kind.charAt(0) : 'c') + date), was = b && b.textContent; if (b) { b.disabled = true; b.textContent = 'Making…'; }
+    try {
+      await loadJsPDF();
+      var M = await P.get(date), blob = P.pdf(window.jspdf.jsPDF, M, kind).output('blob'), a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'RM_Job_Allocation_' + (part ? part + '_' : '') + date.split('-').reverse().join('-') + '.pdf'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+    } catch (e) { alert('PDF: ' + (e.message || e)); }
     if (b) { b.disabled = false; b.textContent = was; }
   };
 })();

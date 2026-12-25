@@ -7,7 +7,8 @@ export const dynamic = "force-dynamic";
 //   POST { date, data } | { date, club } | { folders }          replaces that date's report / the folder list
 // club = PACT's "Club RM Report" of the date (owner 2026-12-22: total material for tomorrow + dairy order): one row per
 // PMR line with requested, PACT stock and issued quantity.
-// Kept in costing_snapshots (report "ja:Y-M-D" / "club:Y-M-D" / "ja:folders"), one row each. Signed-in only: see isToolsProtectedPath.
+// Kept in costing_snapshots (report "ja:Y-M-D" / "club:Y-M-D" / "ja:folders"), one row each.
+// No e-mail code since 2026-12-25 (owner's choice, see isToolsProtectedPath): open like the other PMR routes.
 const SUPABASE_URL = process.env.SUPABASE_URL!;
 const SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY!;
 const HEAD = ["PMR No", "Doc Date", "Job", "Batch", "BOM", "Stage", "Warehouse", "Line", "Product Code", "Product Name", "Units", "Wastage", "Qty"];
