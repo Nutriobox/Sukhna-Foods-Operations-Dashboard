@@ -2865,6 +2865,20 @@
     if (WK === 'wip') wipAutoMark();
     return true;
   }
+  /* Measurement only (owner 2026-12-25: "measure the complete transaction-to-data-availability time" on the real
+     screens): 8 s after an automatic reload, one line goes to the existing /api/client-log with the screen name, the
+     change stamps, the server time of the answer and how long the list took. Nothing is shown, nothing else is sent. */
+  function syncNote(kind, d, seen){
+    setTimeout(function(){
+      try {
+        var es = performance.getEntriesByType('resource').filter(function(e){ return /\/api\/(sp-jobs|wip-jobs)/.test(e.name); }), e = es[es.length - 1];
+        var end = e ? performance.timeOrigin + e.responseEnd : 0, dev = '';
+        try { dev = (JSON.parse(localStorage.getItem('sukhna_device_v1')) || {}).name || ''; } catch (x) {}
+        var line = [dev || 'no screen', kind, JSON.stringify(d.v), 'server_at', d.at, 'list_ms', end > seen ? Math.round(end - seen) : -1].join(' ');
+        fetch('/api/client-log', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ src: 'auto-sync', msgs: [line] }), keepalive: true }).catch(function(){});
+      } catch (x) {}
+    }, 8000);
+  }
   function syncTick(){
     if (wipIsSample || document.hidden || syncBusy) return;
     var kind = WK;
@@ -2880,7 +2894,7 @@
       if (syncDone[kind] === undefined) syncDone[kind] = syncPrev ? syncKey(kind, syncPrev) : k;
       syncPrev = d.v;
       if (k !== syncDone[kind]) syncWant[kind] = k;
-      if (syncWant[kind] && syncReload()){ syncDone[kind] = syncWant[kind]; delete syncWant[kind]; }
+      if (syncWant[kind] && syncReload()){ syncDone[kind] = syncWant[kind]; delete syncWant[kind]; syncNote(kind, d, Date.now()); }
     });
   }
   setInterval(syncTick, SYNC_MS);
