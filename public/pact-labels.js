@@ -281,7 +281,13 @@
     return SERVER.loading;
   }
   function appDevice() { try { var d = JSON.parse(localStorage.getItem("sukhna_device_v1") || "null"); return d && d.id ? d : null; } catch (e) { return null; } }
+  /* Stock Inward in Chrome on a PC (owner 2026-12-25: "the in-house app code and setting is different, do not merge
+   * anything"): always this computer's own Chrome print box. The in-house app's screens and printers (P1, P2) are not
+   * looked at. Inside the in-house app (Android: "; wv)", Windows: Electron) and on Android nothing changes, and the
+   * other pages that use this file (Closing Stock, PMR, Outlet dispatch) do not set the flag. */
+  function chromeOnly() { return !!window.SUKHNA_LABELS_IN_CHROME && !/; wv\)|Android|Electron/i.test(navigator.userAgent || ""); }
   function printVia() {
+    if (chromeOnly()) return { mode: "box", ip: "", device: "", inApp: false, chrome: true };
     var v = {}; try { v = JSON.parse(localStorage.getItem(VIA_KEY) || "{}") || {}; } catch (e) { /* default */ }
     var app = appDevice();
     // A screen that was unpaired (or re-paired under a new id) is skipped, so one re-pairing does not stop every label
@@ -624,14 +630,14 @@
       '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px">' +
       F.map(function (f) { return '<label style="font-size:12px;color:#667085">' + f[1] + (f[0] === "across" ? "" : " (mm)") + '<input type="number" data-k="' + f[0] + '" step="' + f[3] + '"' + (f[2] != null ? ' min="' + f[2] + '"' : "") + ' style="display:block;width:100%;box-sizing:border-box;margin-top:3px;padding:7px 8px;border:1px solid #d0d5dd;border-radius:7px;font:inherit;color:#101828"></label>'; }).join("") + "</div>" +
       '<p data-a="paper" style="margin:12px 0 4px;font-weight:600"></p>' +
-      '<div style="border:1px solid #eaecf0;border-radius:8px;padding:10px 12px;margin:8px 0"><b>Print on</b>' +
+      '<div data-a="viabox"' + (chromeOnly() ? ' hidden' : '') + ' style="border:1px solid #eaecf0;border-radius:8px;padding:10px 12px;margin:8px 0"><b>Print on</b>' +
       '<label style="display:block;margin-top:6px"><input type="radio" name="si-via" value="device"> Screen with the Sukhna Print app (like FG stickers): <select data-a="dev" style="padding:5px 7px;border:1px solid #d0d5dd;border-radius:7px;font:inherit;max-width:230px"></select></label>' +
       '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="box"> This computer\u2019s print box</label>' +
       '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="bridge"> Office print program to bridge address <input data-a="ip" placeholder="192.168.1.179" style="width:130px;padding:5px 7px;border:1px solid #d0d5dd;border-radius:7px;font:inherit"></label>' +
       '<small data-a="vianote" style="color:#667085;display:block;margin-top:4px"></small></div>' +
       '<ul style="margin:4px 0 12px;padding-left:18px;color:#667085;font-size:13px"><li>In the print box: the <b>label printer</b>, Margins <b>None</b>, Scale <b>100</b>, no headers and footers.</li><li>The printer\u2019s paper size must be the paper shown above, Portrait, no rotation (Label printer setup adds it).</li><li>If the print sits a little off the sticker, correct it with Shift right / Shift down.</li></ul>' +
       '<label style="display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:9px 11px;border:1px dashed #d0d5dd;border-radius:8px;font-size:13px;cursor:pointer"><input type="checkbox" data-a="noprint"> <span><b>Test speed, don\u2019t print</b> (this device only): Print labels runs PACT and makes the stickers, prints nothing, and shows how long each part took.</span></label>' +
-      '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button data-a="saveall" style="padding:9px 14px;border:1px solid #1E4221;color:#1E4221;border-radius:8px;background:#fff;cursor:pointer" title="Roll and screen become the default on every computer and screen">Save for all screens</button><button data-a="test" style="padding:9px 14px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer">Print a test row</button><button data-a="ok" style="padding:9px 16px;border:0;border-radius:8px;background:#1E4221;color:#fff;font-weight:600;cursor:pointer">Done</button></div></div>';
+      '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button data-a="saveall"' + (chromeOnly() ? " hidden" : "") + ' style="padding:9px 14px;border:1px solid #1E4221;color:#1E4221;border-radius:8px;background:#fff;cursor:pointer" title="Roll and screen become the default on every computer and screen">Save for all screens</button><button data-a="test" style="padding:9px 14px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer">Print a test row</button><button data-a="ok" style="padding:9px 16px;border:0;border-radius:8px;background:#1E4221;color:#fff;font-weight:600;cursor:pointer">Done</button></div></div>';
     document.body.appendChild(wrap);
     var fill = function () {
       var s = labelSheet(), p = paperOf(s);
