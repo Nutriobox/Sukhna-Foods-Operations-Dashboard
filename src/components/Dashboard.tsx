@@ -1533,6 +1533,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     const job = buildJob(false);
     if (typeof job === "string") { setPushErr(job); return; }
     if (!getLabelLayout()) { setPushErr("Choose the label layout first (the \"Label layout\" box)."); return; }
+    if (LABEL_PRINTERS.list.length && labelPrinterMissing()) { setPushErr(labelPrinterMissing()); return; }   // a missing printer never holds a posting back
     setPushing(true);
     const t0 = Date.now(); setPushStart(t0);
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
@@ -1903,6 +1904,7 @@ function PrintLabel({ b: bill, printed, onClose, onPrinted }: { b: Bill; printed
     const doc = billVoucher(b.items);
     if (!doc) { setLblMsg("No PACT voucher number on this bill."); return; }
     if (!getLabelLayout()) { setLblMsg("Choose the label layout first (the \"Label layout\" box)."); return; }
+    if (labelPrinterMissing()) { setLblMsg(labelPrinterMissing()); return; }
     const w = openPactWindow("Printing labels · " + doc);
     if (!w) { setLblMsg("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     setLblBusy(true); setLblMsg("Opening PACT in this Chrome…");
@@ -1912,7 +1914,7 @@ function PrintLabel({ b: bill, printed, onClose, onPrinted }: { b: Bill; printed
       (st) => setLblMsg(`${st} (${Math.round((Date.now() - t0) / 1000)} s)`));
     setLblBusy(false);
     if (r.ok && r.labels === "printed") { setLblMsg(`Labels ready for your sticker roll: choose the label printer and press Print (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
-    else setLblMsg("Labels not printed: " + (r.error || r.labels || "PACT stopped"));
+    else setLblMsg("Labels not printed: " + String(r.error || r.labels || "PACT stopped").replace(/^not printed: ?/, ""));
   }
   // Stickers carry the PACT batch number, so a bill must be in PACT first.
   const [pbLoaded, setPbLoaded] = useState(b.items.every((it) => !!it.pactBatch));
@@ -4657,6 +4659,7 @@ function PactSiListView({ bills, onClose }: { bills: Bill[]; onClose: () => void
   async function reprint(v: PactSiVoucher) {
     if (lblBusy) return;
     if (!getLabelLayout()) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: choose the label layout at the top first" })); return; }
+    if (labelPrinterMissing()) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: " + labelPrinterMissing() })); return; }
     const w = openPactWindow("Printing labels · " + v.docNo);
     if (!w) { setLbl((m) => ({ ...m, [v.docNo]: "Not printed: Chrome blocked the PACT window (allow pop-ups for this site)" })); return; }
     setLblBusy(v.docNo); const s0 = Date.now();
@@ -4803,23 +4806,34 @@ function LabelLayoutSelect() {
   );
 }
 
-// Which label printer of the screen the labels go to (owner 2026-12-25). Shown only when that screen has more than one.
+// Which label printer of the screen the labels go to (owner 2026-12-25): only the ones plugged into its USB now, read
+// again every 10 s. One = taken by itself; two or more = a person picks, because only a person sees which roll is in which.
+type LabelPrinters = { list: { serial: string; name: string; model: string }[]; chosen: string; ask: boolean; online?: boolean; screen?: string };
+let LABEL_PRINTERS: LabelPrinters = { list: [], chosen: "", ask: false };
+/** "" = go on; else what to do before printing. Said before PACT is opened, not a minute later. */
+const labelPrinterMissing = () => {
+  const c = LABEL_PRINTERS;
+  return !c.ask || c.chosen ? "" : c.list.length ? "Choose the printer first (the \"Printer\" box)." : c.online ? `No label printer is plugged into ${c.screen} by USB. Plug it in, switch it on, and wait a minute.` : `${c.screen} is not answering. Open the Sukhna Print app on that screen.`;
+};
 function LabelPrinterSelect() {
-  const [c, setC] = useState<{ list: { serial: string; name: string; model: string }[]; chosen: string; screen?: string }>({ list: [], chosen: "" });
+  const [c, setC] = useState<LabelPrinters>(LABEL_PRINTERS);
   useEffect(() => {
     let live = true, busy = false;
-    const read = () => { if (busy) return; busy = true; labelsLib().then((L) => L.printerChoices()).then((x) => { if (live) setC(x); }).catch(() => {}).finally(() => { busy = false; }); };
+    const read = () => { if (busy || document.hidden) return; busy = true; labelsLib().then((L) => L.printerChoices()).then((x) => { LABEL_PRINTERS = x; if (live) setC(x); }).catch(() => {}).finally(() => { busy = false; }); };
     read();
+    const t = setInterval(read, 10000);
     window.addEventListener("si-label-sheet", read);
-    return () => { live = false; window.removeEventListener("si-label-sheet", read); };
+    return () => { live = false; clearInterval(t); window.removeEventListener("si-label-sheet", read); };
   }, []);
-  if (c.list.length < 2) return null;
+  if (!c.ask) return null;
+  if (!c.list.length) return <span style={{ color: "#b42318", fontWeight: 600 }}>{c.online ? `No USB printer on ${c.screen}` : `${c.screen} is offline`}</span>;
+  if (c.list.length === 1) return <span title={`Plugged into ${c.screen} by USB`} style={{ color: "#027a48", fontWeight: 600 }}>{c.list[0].name} ({c.list[0].model}) · USB</span>;
   return (
-    <select aria-label="Label printer" title={`Label printer on ${c.screen || "the screen"}`} value={c.chosen}
-      onChange={(e) => { const v = e.target.value; setC({ ...c, chosen: v }); labelsLib().then((L) => L.savePrinter(v)); }}
+    <select aria-label="Label printer" title={`Label printers plugged into ${c.screen} by USB now`} value={c.chosen}
+      onChange={(e) => { const v = e.target.value; LABEL_PRINTERS = { ...c, chosen: v }; setC(LABEL_PRINTERS); labelsLib().then((L) => L.savePrinter(v)); }}
       style={{ padding: "7px 8px", border: "1px solid " + (c.chosen ? "#d0d5dd" : "#f04438"), borderRadius: 8 }}>
       <option value="">Printer…</option>
-      {c.list.map((p) => <option key={p.serial} value={p.serial}>{p.name} ({p.model})</option>)}
+      {c.list.map((p) => <option key={p.serial} value={p.serial}>{p.name} ({p.model}) · USB connected</option>)}
     </select>
   );
 }
@@ -5090,6 +5104,7 @@ function SiBills({ bills, onOpen }: { bills: Bill[]; onOpen: (id: number) => voi
     if (busy) return;
     const layout = lay[v.docNo] || getLabelLayout();
     if (!layout) { setNote((m) => ({ ...m, [v.docNo]: "Choose the label layout on this voucher first" })); return; }
+    if (labelPrinterMissing()) { setNote((m) => ({ ...m, [v.docNo]: labelPrinterMissing() })); return; }
     const w = openPactWindow("Printing labels · " + v.docNo);
     if (!w) { setNote((m) => ({ ...m, [v.docNo]: "Chrome blocked the PACT window: allow pop-ups for this site" })); return; }
     setBusy(v.docNo); const t0 = Date.now();

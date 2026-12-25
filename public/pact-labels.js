@@ -362,19 +362,23 @@
   /* { list: [{ serial, name, model }], chosen } of the screen the labels go to; an empty list = nothing to choose. */
   async function printerChoices() {
     await loadServer();
-    var via = printVia(), none = { list: [], chosen: "" };
+    var via = printVia(), none = { list: [], chosen: "", ask: false };
     if (via.mode !== "device" || !via.device) return none;
     var d = null; try { d = await (await fetch("/api/screen-printers?device=" + encodeURIComponent(via.device), { cache: "no-store" })).json(); } catch (e) { return none; }
     if (!d || !d.ok || !d.choose) return none;
     var list = (d.printers || []).filter(function (p) { return p.serial; }), was = prnMap()[prnId(via.device)] || "";
-    return { list: list, screen: d.screen, chosen: list.some(function (p) { return p.serial === was; }) ? was : list.length === 1 ? list[0].serial : "" };
+    if (!d.online) list = [];   // the screen is not answering: what it said last is not a printer that is there now
+    return { list: list, ask: true, online: !!d.online, screen: d.screen, chosen: list.some(function (p) { return p.serial === was; }) ? was : list.length === 1 ? list[0].serial : "" };
   }
   /* The serial to print on; "" = the screen is not asked; null = Cancel was pressed. */
   function wantedPrinter() {
     if (PICKING) return PICKING;
     PICKING = (async function () {
       var c = await printerChoices();
-      if (c.chosen || c.list.length < 2) return c.chosen;
+      if (c.chosen || !c.ask) return c.chosen;
+      // Said at once, never a box that waits: a bill just posted must still be marked as posted.
+      NO_PRINTER = "no printer was chosen, nothing was sent";
+      if (!c.list.length) { NO_PRINTER = c.online ? "no label printer is plugged into " + c.screen + " by USB: plug it in, switch it on, wait a minute" : c.screen + " is not answering: open the Sukhna Print app on that screen"; return null; }
       if (!window.pickPrinter) await loadScript("/wip/printer-pick.js");
       if (!document.getElementById("prPickCss")) {
         var st = document.createElement("style"); st.id = "prPickCss";
