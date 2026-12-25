@@ -40,7 +40,7 @@ test("two FG jobs that both fit: nothing is guessed; two challans of one job: bo
   assert.deepEqual(two.map((x) => x.doc), ["FGRN-26-27/9240", "FGRN-26-27/9250"]);
 });
 
-test("the answer never carries a lot or a product code, and the page reads it as FG passed", () => {
+test("the answer never carries a lot or a product code, and the page keeps it LOCKED until PACT gives the lot", () => {
   const L = postedLot(postedFgFor(CARTON, 1, [row()]));
   assert.equal(L.status, "none"); assert.deepEqual(L.lots, []); assert.equal(L.fg_code, null); assert.deepEqual(L.fgrn, ["FGRN-26-27/9240"]);
   assert.match(L.note, /FGRN-26-27\/9240 posted in PACT by the FG robot/);
@@ -48,7 +48,9 @@ test("the answer never carries a lot or a product code, and the page reads it as
   const src = readFileSync(new URL("../public/wip/index.html", import.meta.url), "utf8");
   const fn = src.match(/function spFgPassed\(b\)\{[^\n]*\}/)[0];
   const spFgPassed = vm.runInNewContext("(" + fn.replace("function spFgPassed", "function") + ")");
-  assert.equal(spFgPassed({ sp_fg_lot: L }), true);
+  assert.equal(spFgPassed({ sp_fg_lot: L }), false);
+  assert.equal(spFgPassed({ sp_fg_lot: { status: "one", lots: [{ lot: "FNO704/24122601" }] } }), true);
+  assert.equal(spFgPassed({ sp_fg_lot: { status: "many" } }), false);
   assert.equal(spFgPassed({ sp_fg_lot: insideFgLot(CARTON, 1, [], []) }), false);
 });
 

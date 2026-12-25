@@ -1167,7 +1167,7 @@
              + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>' : '');
           // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
-          : !issued ? ['lock', WK === 'sp' && b.sp_fg_lot ? 'FG not passed' : !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
+          : !issued ? ['lock', WK === 'sp' && b.sp_fg_lot ? (spFgFound(b) ? 'FG lot not ready' : 'FG not passed') : !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
           : ['open', 'Open'];
         body += '<tr class="brow b-' + state[0] + '">'
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
@@ -1527,11 +1527,15 @@
      batch also opens once the FG receipt of the product inside it is found (sp_fg_lot from /api/sp-jobs; 'none' = FG
      receipt found but no stock line, 'many_fg' = more than one FG product). 'no_fg' / 'no_date' = FG not passed. An
      issued batch stays open as before. The Secondary robot still checks the FG lot itself and stops if it does not match. */
-  function spFgPassed(b){ var L = b && b.sp_fg_lot; return !!(L && L.status && L.status !== 'no_fg' && L.status !== 'no_date'); }
+  function spFgFound(b){ var L = b && b.sp_fg_lot; return !!(L && L.status && L.status !== 'no_fg' && L.status !== 'no_date'); }
+  /* Owner 2026-12-25: "Secondary does not appear ready for processing until all mandatory batch and lot details are
+     available". Ready = the FG receipt is found AND PACT gives exactly one lot for it ('one'). Receipt found but the
+     lot not there yet ('none', 'many', 'many_fg', or posted by the FG robot a moment ago) = locked, "FG lot not ready". */
+  function spFgPassed(b){ var L = b && b.sp_fg_lot; return !!(L && L.status === 'one'); }
   /* FG (owner 2026-12-24: "WIP not done (locked) is okay but ... PM not issued (locked) so remove this validation"):
      packing material not issued no longer locks an FG batch. The small "PM issued / PM not issued" tag stays as
      information only. "WIP not done" and "Not issued" lock as before. */
-  function wkOpen(b){ return WK === 'sp' ? (wkIssued(b) || spFgPassed(b)) : wkIssued(b) && (WK === 'fg' ? wkWipDone(b) : wkProduced(b)); }
+  function wkOpen(b){ return WK === 'sp' ? (b && b.sp_fg_lot ? spFgPassed(b) : wkIssued(b)) : wkIssued(b) && (WK === 'fg' ? wkWipDone(b) : wkProduced(b)); }
   function wkHash(rest){ return '#' + (WK !== 'wip' ? WK + (rest ? '&' : '') : '') + (rest || ''); }
   function wipSetKind(k){
     WK = (k === 'fg' || k === 'sp') ? k : 'wip';
@@ -3397,7 +3401,7 @@
         // colour collapse into one row, e.g. "Batch 1 to 5" green, "Batch 1, 6" red.
         var merged = [], byKey = {};
         (q ? jobMatches : wkJobs(g)).forEach(function(j){
-          var iss = wkOpen(j), why = iss ? '' : WK === 'sp' && j.sp_fg_lot ? 'fg' : !wkIssued(j) ? 'issue' : WK === 'fg' ? (wkWipDone(j) ? 'pm' : 'wip') : 'prod';
+          var iss = wkOpen(j), why = iss ? '' : WK === 'sp' && j.sp_fg_lot ? (spFgFound(j) ? 'lot' : 'fg') : !wkIssued(j) ? 'issue' : WK === 'fg' ? (wkWipDone(j) ? 'pm' : 'wip') : 'prod';
           var green = wipRowGreen(j, iss);
           var k = (j.name || '') + '|' + (iss ? 1 : 0) + why + '|' + (green ? 'g' : 'r');
           if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, green: green, why: why, batches: [] }; merged.push(byKey[k]); }
@@ -3420,7 +3424,7 @@
             + '<td class="batchno">'+wipBatchLabel(j.batches)+'</td>'
             + '<td>' + (issued
                 ? '<span class="issue-yes">Yes <button type="button" class="editpost">Edit Post</button></span>'
-                : '<span class="issue-no">' + (j.why === 'fg' ? 'FG not passed (locked)' : j.why === 'wip' ? 'WIP not done (locked)' : j.why === 'pm' ? 'PM not issued (locked)' : j.why === 'prod' ? 'No Stock Production (locked)' : 'No (locked)') + '</span>') + '</td>'
+                : '<span class="issue-no">' + (j.why === 'lot' ? 'FG lot not ready (locked)' : j.why === 'fg' ? 'FG not passed (locked)' : j.why === 'wip' ? 'WIP not done (locked)' : j.why === 'pm' ? 'PM not issued (locked)' : j.why === 'prod' ? 'No Stock Production (locked)' : 'No (locked)') + '</span>') + '</td>'
             + '<td>'+fmtDate(g.date)+'</td>';
           if (issued){
             jr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date + '&job=' + encodeURIComponent(j.name)); });
