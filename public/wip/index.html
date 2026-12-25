@@ -1628,8 +1628,9 @@
                    // FG only (owner 2026-12-19): PACT sticker type; FG Label sends nothing extra
                    sticker_layout: kind === 'fg' && x.layout ? String(x.layout) : undefined,
                    // FG (owner 2026-12-18): the device whose app page submitted it gets the print.
-                   // Secondary too (owner 2026-12-23): only recorded, so its robot box is known; WIP sends nothing
-                   device_id: (kind === 'fg' || kind === 'sp') && fgDevice() ? fgDevice().id : undefined,
+                   // Secondary too (owner 2026-12-23): only recorded, so its robot box is known
+                   // WIP (owner 2026-12-25): the slip prints on the screen it was entered on
+                   device_id: fgDevice() ? fgDevice().id : undefined,
                    // owner 2026-12-24: the sticker printer chosen in the popup (FG / Secondary only)
                    printer: (kind === 'fg' || kind === 'sp') && x.printer ? x.printer : undefined };
         }) }) })
@@ -2489,7 +2490,7 @@
   function wipReprint(id){
     if (wipLockBusy) return;
     var date = wipCurrentDate;
-    fetch('/api/wip-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id }) })
+    fetch('/api/wip-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id, device_id: fgDevice() ? fgDevice().id : undefined }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok)){ wipLockShow('err', 'Print not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the print request; try again. PACT is not touched.', true); return; }

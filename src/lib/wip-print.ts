@@ -157,6 +157,49 @@ export function autoPrintable(q: WipQueueRow, s: WipPrintSettings): boolean {
 export const productOfJob = (jobName: string | null | undefined) =>
   String(jobName || "").replace(/\s+\d{2}-\d{2}-\d{4}.*$/, "").trim() || String(jobName || "");
 
+/* ---- Each slip prints on the screen it came from (owner 2026-12-25: "WIP submitted from MIS Screen must print only on
+   the slip printer connected to MIS Screen ... do not use a common or global default printer"). The screen's id is noted
+   when the challan is submitted (or Reprint is pressed); the print program draws the slip as before and the slip goes in
+   that screen's own print queue (print_requests, size "slip"), which only that screen's Sukhna Print app reads. ---- */
+export const SLIP_ONLINE_S = 180;          // a screen that reported within this many seconds is on
+export const SLIP_WAIT_S = 180;            // a slip the screen has not taken by then is withdrawn, so it cannot print late
+export const SLIP_REPORT_S = 900;          // taken, but the screen never said printed or failed
+export type SlipScreen = { id: string; name: string; active: boolean; last_seen: string | null; printers: unknown };
+export type SlipRequest = { id: number; status: string; note: string | null; created_at: string; updated_at: string };
+
+/** Pure, tested. Where the screen of a challan is noted. */
+export const slipScreenPath = (entryId: number) => `_print/wip-screens/${entryId}.json`;
+export const slipRef = (ref: string) => `${ref}-SLIP`;
+/** Pure, tested. The slip printer reported by a screen's app and connected now. */
+export function hasSlipPrinter(printers: unknown): boolean {
+  return Array.isArray(printers) && printers.some((p) => !!p && p.connected === true && /^TVS$/i.test(String(p.maker || "").trim()));
+}
+/** Pure, tested. Why the slip cannot print on its own screen now, or "" when it can. Never names another screen. */
+export function slipScreenProblem(noted: string | null, d: SlipScreen | null, now: number): string {
+  if (!noted) return "slip NOT printed: this challan was not entered on a registered screen. Press Reprint on the screen that should print it";
+  if (!d || !d.active) return "slip NOT printed: the screen it was entered on is no longer registered. Press Reprint on the screen that should print it";
+  const seen = Date.parse(String(d.last_seen || ""));
+  if (!Number.isFinite(seen) || now - seen > SLIP_ONLINE_S * 1000) return `slip NOT printed: ${d.name} is offline. Open Sukhna Print on it, then press Reprint`;
+  if (!hasSlipPrinter(d.printers)) return `slip NOT printed: no slip printer is connected to ${d.name}. Connect it, then press Reprint`;
+  return "";
+}
+/** Pure, tested. A print job handed to a screen keeps the queue number in its note while it waits. */
+export const sentNote = (id: number, screen: string) => `sent #${id} to ${screen}`.slice(0, 200);
+export function sentId(note: string | null | undefined): number | null { const m = /^sent #(\d+) to /.exec(String(note || "")); return m ? Number(m[1]) : null; }
+export const sentScreen = (note: string | null | undefined) => String(note || "").replace(/^sent #\d+ to /, "") || "the screen";
+/** Pure, tested. What the screen's queue says about a slip: still waiting, printed, failed (with the reason), or
+ *  "withdraw" = nobody took it in time. */
+export function slipOutcome(r: SlipRequest | null, screen: string, now: number): { state: "wait" | "printed" | "failed" | "withdraw"; note: string } {
+  if (!r) return { state: "failed", note: `slip NOT printed on ${screen}: its print job is gone. Press Reprint` };
+  if (r.status === "printed") return { state: "printed", note: "" };
+  if (r.status === "queued") return now - Date.parse(r.created_at) > SLIP_WAIT_S * 1000
+    ? { state: "withdraw", note: `slip NOT printed: ${screen} did not take it (offline?). Open Sukhna Print on it, then press Reprint` } : { state: "wait", note: "" };
+  if (r.status === "sending") return now - Date.parse(r.updated_at) > SLIP_REPORT_S * 1000
+    ? { state: "failed", note: `${screen} took the slip but did not say if it printed. Check the paper before Reprint` } : { state: "wait", note: "" };
+  if (r.status === "cancelled" && now - Date.parse(r.updated_at) < 30_000) return { state: "wait", note: "" };   // being handed over
+  return { state: "failed", note: `slip NOT printed on ${screen}: ${r.note || "print failed"}`.slice(0, 400) };
+}
+
 const DATE_G = /\b\d{2}\/\d{2}\/\d{4}\b/g;
 /**
  * The WIP desktop robot's result.json of the run that posted (pact-worker/fg-desktop/wip_desktop.py,

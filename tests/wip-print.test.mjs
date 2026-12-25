@@ -95,3 +95,24 @@ test("robot result.json -> read-back (real log of DASH-WIP-189)", () => {
   const cut = P.slipFromResult({ ...res, log: [log[6].replace("Generate", "G".repeat(600))] }, row());
   assert.equal(cut.product, "CHILLI PANEER MOMOS (32 GMS/500 GMS)");                             // cut log line is not trusted for the name
 });
+
+test("each slip prints on its own screen (owner 2026-12-25)", () => {
+  const t = Date.parse("2026-12-25T06:00:00Z"), tvs = { name: "TVS RP 3230", maker: "TVS", connected: true };
+  const d = (o = {}) => ({ id: "x", name: "Cold Section", active: true, last_seen: "2026-12-25T05:59:30Z", printers: [tvs], ...o });
+  assert.equal(P.slipScreenProblem("x", d(), t), "");
+  assert.match(P.slipScreenProblem(null, null, t), /not entered on a registered screen/);
+  assert.match(P.slipScreenProblem("x", null, t), /no longer registered/);
+  assert.match(P.slipScreenProblem("x", d({ active: false }), t), /no longer registered/);
+  assert.match(P.slipScreenProblem("x", d({ last_seen: "2026-12-25T05:50:00Z" }), t), /Cold Section is offline/);
+  assert.match(P.slipScreenProblem("x", d({ printers: [{ ...tvs, connected: false }, { name: "TSC TE244", maker: "TSC", connected: true }] }), t), /no slip printer is connected to Cold Section/);
+  assert.equal(P.sentId(P.sentNote(12, "MIS Section")), 12);
+  assert.equal(P.sentScreen(P.sentNote(12, "MIS Section")), "MIS Section");
+  assert.equal(P.sentId("reprint requested"), null);
+  const r = (o) => ({ id: 1, status: "queued", note: null, created_at: "2026-12-25T05:59:00Z", updated_at: "2026-12-25T05:59:00Z", ...o });
+  assert.equal(P.slipOutcome(r(), "S", t).state, "wait");
+  assert.equal(P.slipOutcome(r({ created_at: "2026-12-25T05:50:00Z" }), "S", t).state, "withdraw");
+  assert.equal(P.slipOutcome(r({ status: "sending" }), "S", t).state, "wait");
+  assert.equal(P.slipOutcome(r({ status: "printed" }), "S", t).state, "printed");
+  assert.match(P.slipOutcome(r({ status: "failed", note: "paper out" }), "S", t).note, /on S: paper out/);
+  assert.equal(P.slipOutcome(null, "S", t).state, "failed");
+});
