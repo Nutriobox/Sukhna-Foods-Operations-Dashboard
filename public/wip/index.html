@@ -2811,7 +2811,7 @@
   function wipAutoTime(d){ return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
   function wipAutoNote(t){ document.querySelectorAll('.wipAutoNote').forEach(function(e){ e.textContent = WK === 'wip' ? t : ''; });
     var b = document.getElementById('wipRefreshBtn'); if (b) b.title = WK === 'wip' ? t : ''; }
-  function wipAutoMark(){ wipAutoAt = new Date(); wipAutoNote('Last refreshed ' + wipAutoTime(wipAutoAt)); }
+  function wipAutoMark(){ wipAutoAt = new Date(); wipAutoNote('Last refreshed ' + wipAutoTime(wipAutoAt) + ' · auto every 15 sec'); }
   function wipAutoBlocked(){
     if (wipLockBusy || wipSyncBusy) return 'a submit or PACT sync is running';
     if (wipJobMode && wipJobRows.some(function(r){ return r.dirty; })) return 'a typed challan is not submitted yet';
@@ -2865,6 +2865,20 @@
   /* Measurement only (owner 2026-12-25: "measure the complete transaction-to-data-availability time" on the real
      screens): 8 s after an automatic reload, one line goes to the existing /api/client-log with the screen name, the
      change stamps, the server time of the answer and how long the list took. Nothing is shown, nothing else is sent. */
+  function syncDev(){ try { return (JSON.parse(localStorage.getItem('sukhna_device_v1')) || {}).name || 'no screen'; } catch (x) { return 'no screen'; } }
+  function syncSay(line){ try { fetch('/api/client-log', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ src: 'auto-sync', msgs: [line] }), keepalive: true }).catch(function(){}); } catch (x) {} }
+  /* One line when the page has loaded, and one when a wanted reload has been waiting for more than 15 s (with the
+     reason), so a screen that does not update can be found without standing in front of it. Nothing is shown. */
+  setTimeout(function(){ syncSay(syncDev() + ' ' + WK + ' LOADED hidden=' + document.hidden); }, 10000);
+  var syncWaitAt = 0, syncWaitSaid = false;
+  function syncWaiting(kind){
+    if (!syncWaitAt){ syncWaitAt = Date.now(); syncWaitSaid = false; return; }
+    if (syncWaitSaid || Date.now() - syncWaitAt < 15000) return;
+    syncWaitSaid = true;
+    var view = document.getElementById('view-wip'), entry = document.getElementById('wipEntry'), a = document.activeElement;
+    var why = wipAutoBlocked() || (!view || !view.classList.contains('on') ? 'another page is shown' : 'job page without a date');
+    syncSay(syncDev() + ' ' + kind + ' WAITING ' + why + (a && a.tagName ? ' (focus ' + a.tagName + (a.id ? '#' + a.id : '') + ')' : ''));
+  }
   function syncNote(kind, d, seen){
     setTimeout(function(){
       try {
@@ -2872,7 +2886,7 @@
         var end = e ? performance.timeOrigin + e.responseEnd : 0, dev = '';
         try { dev = (JSON.parse(localStorage.getItem('sukhna_device_v1')) || {}).name || ''; } catch (x) {}
         var line = [dev || 'no screen', kind, JSON.stringify(d.v), 'server_at', d.at, 'list_ms', end > seen ? Math.round(end - seen) : -1].join(' ');
-        fetch('/api/client-log', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ src: 'auto-sync', msgs: [line] }), keepalive: true }).catch(function(){});
+        syncSay(line);
       } catch (x) {}
     }, 8000);
   }
@@ -2891,7 +2905,7 @@
       if (syncDone[kind] === undefined) syncDone[kind] = syncPrev ? syncKey(kind, syncPrev) : k;
       syncPrev = d.v;
       if (k !== syncDone[kind]) syncWant[kind] = k;
-      if (syncWant[kind] && syncReload()){ syncDone[kind] = syncWant[kind]; delete syncWant[kind]; syncNote(kind, d, Date.now()); }
+      if (syncWant[kind]){ if (syncReload()){ syncDone[kind] = syncWant[kind]; delete syncWant[kind]; syncWaitAt = 0; syncNote(kind, d, Date.now()); } else syncWaiting(kind); }
     });
   }
   setInterval(syncTick, SYNC_MS);
