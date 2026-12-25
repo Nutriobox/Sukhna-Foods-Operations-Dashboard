@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 
 function open(dir) {
-  for (const d of ['', 'snapshots', 'reports', 'pact-print', 'outbox']) fs.mkdirSync(path.join(dir, d), { recursive: true });
+  for (const d of ['', 'snapshots', 'reports', 'pact-print', 'outbox', 'pact-vouchers']) fs.mkdirSync(path.join(dir, d), { recursive: true });
   const p = (...a) => path.join(dir, ...a);
   const readJson = (file, dflt) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return dflt; } };
   const writeAtomic = (file, text) => { const t = `${file}.${process.pid}.tmp`; fs.writeFileSync(t, text); fs.renameSync(t, file); };

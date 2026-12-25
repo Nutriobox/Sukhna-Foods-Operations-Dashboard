@@ -475,15 +475,26 @@ const AI_MARK = /entered by ai|created by ai/i;
  * Unknown = the two disagree. `skip` = vouchers to leave out (already there at the window start).
  * queues[key] = rows { pact_doc } | null (queue not readable -> that module is Unavailable, never 0).
  */
-function classifyUsage({ docs, queues, date, skip }) {
+/** What pact-fetch.js saved (exact creation time, PACT server local time) -> Map doc -> { doc, created, at, narr }. */
+function vouchersFromFetch(json, offsetMin) {
+  const docs = new Map();
+  for (const v of (json && json.vouchers) || []) {
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(String(v.created || ''));
+    if (!v.doc || !m) continue;
+    docs.set(v.doc, { doc: v.doc, created: m[1], at: atLocal(m[1], +m[2] * 60 + +m[3], offsetMin) + +m[4] * 1000, narr: v.narr || '' });
+  }
+  return docs;
+}
+function classifyUsage({ docs, queues, date, skip, w }) {
   const out = {};
   for (const m of USAGE_MODULES) {
     const q = queues[m.key];
-    if (!q) { out[m.key] = { dashboard: null, direct: null, unknown: null, unknownDocs: [] }; continue; }
+    if (!q || !docs) { out[m.key] = { dashboard: null, direct: null, unknown: null, unknownDocs: [] }; continue; }
     const claimed = new Set(q.map((r) => docKey(r.pact_doc)).filter(Boolean));
     const r = { dashboard: 0, direct: 0, unknown: 0, unknownDocs: [], dashDocs: [], directDocs: [] };
     for (const v of docs.values()) {
-      if (!v.doc.startsWith(m.prefix + '-') || v.created !== date || (skip && skip.has(v.doc))) continue;
+      if (!v.doc.startsWith(m.prefix + '-') || (skip && skip.has(v.doc))) continue;
+      if (w ? !(v.at >= w.start && v.at < w.end) : v.created !== date) continue;   // exact creation time when PACT gave one
       const marker = AI_MARK.test(v.narr), inQ = claimed.has(docKey(v.doc));
       if (marker && inQ) { r.dashboard++; r.dashDocs.push(v.doc); }
       else if (!marker && !inQ) { r.direct++; r.directDocs.push(v.doc); }
@@ -515,5 +526,5 @@ function renderUsage({ date, period, usage, notes }) {
 
 module.exports = {
   MODULES, hm, localDate, localClock, atLocal, windowOf, inWin, addDays, prettyDate, clock12, parseCsv, docKey, normJob, batchNo,
-  docsFromProcessFlow, mergeDocs, parseVoucherExport, classifyUsage, renderUsage, USAGE_MODULES, printTxn, screenTable, renderShort, classifyModule, countLabels, refKind, classifyPrints, classifyPactPrints, renderReport, pct,
+  docsFromProcessFlow, mergeDocs, parseVoucherExport, vouchersFromFetch, classifyUsage, renderUsage, USAGE_MODULES, printTxn, screenTable, renderShort, classifyModule, countLabels, refKind, classifyPrints, classifyPactPrints, renderReport, pct,
 };

@@ -424,3 +424,67 @@ test('Dashboard vs Direct PACT from the PACT voucher report: marker + queue agre
   assert.match(core.renderUsage({ date: DATE, period: 'x', usage: u3, notes: [] }), /\*Primary FG\*\nUnavailable[\s\S]*Total Direct PACT Entries: Unavailable/);
   assert.strictEqual(core.parseVoucherExport('something else').ok, false);
 });
+
+test('daily usage message: exact creation times decide the 6-12 window; PACT read too early or missing = Unavailable, then retried', async () => {
+  const v = (doc, hhmmss, narr = '') => ({ doc, created: `${DATE}T${hhmmss}.123`, narr });
+  const vouchers = [
+    v('RFP-26-27/101', '07:10:00', 'Entered by AI - DASH-WIP-1'), v('RFP-26-27/102', '07:20:00'),
+    v('RFP-26-27/90', '05:59:59'), v('RFP-26-27/103', '11:59:59'), v('RFP-26-27/104', '12:00:00'),
+    v('FGRN-26-27/901', '08:00:00', 'Created by AI'), v('FGRN-26-27/902', '08:30:00'),
+    v('SSP-26-27/402', '09:30:00'), v('SIP-26-27/5001', '06:00:00'), v('ITP-26-27/1', '09:00:00'),
+  ];
+  const mk = () => { const cfg = tokenCfg({ messageFormat: 'usage', waitForDataMinutes: 30 }); return { cfg, st: stateLib.open(cfg.stateDir), db: world(), wa: fakeWhatsApp(0) }; };
+  const go = (x, when, fetchVouchers) => tick({ cfg: x.cfg, state: x.st, reader: fakeReader(x.db), nowMs: Date.parse(ist(when)), fetchImpl: x.wa, fetchVouchers });
+  const writer = (x, at, calls) => async (date) => { calls.n++; fs.writeFileSync(x.st.p('pact-vouchers', `${date}.json`), JSON.stringify({ date, fetchedAt: ist(at), vouchers })); return 'ok'; };
+
+  const a = mk(), calls = { n: 0 };
+  a.db.at('noon');
+  assert.deepStrictEqual(await go(a, '12:10', writer(a, '12:10', calls)), [`sent ${DATE}`, `cleanup ${DATE}`]);
+  const t = a.wa.sent[0].body.text.body;
+  assert.match(t, /^\*SUKHNA DASHBOARD USAGE REPORT\*\nDate: 25-Dec-2026\nReporting Period: 6:00 AM - 12:00 PM/);
+  assert.match(t, /\*Material Issue\*\nDashboard: 0\nDirect PACT: 1\n/);                 // SIP at 06:00:00 is inside
+  assert.match(t, /\*WIP\*\nDashboard: 1\nDirect PACT: 2\nDashboard Usage: 33\.3%/);      // 102 and 103; 90 (05:59:59) and 104 (12:00:00) are outside
+  assert.match(t, /\*Primary FG\*\nDashboard: 1\nDirect PACT: 1\n/);
+  assert.match(t, /\*Secondary\*\nDashboard: 0\nDirect PACT: 1\n/);
+  assert.match(t, /Total Dashboard Entries: 2\nTotal Direct PACT Entries: 5\nOverall Dashboard Usage: 28\.6%\nDirect PACT Usage: 71\.4%\nUnknown Entries: 0/);
+  assert.ok(!fs.existsSync(a.st.p('pact-vouchers', `${DATE}.json`)));                      // temporary file removed after delivery
+  assert.strictEqual(calls.n, 1);
+
+  // PACT cannot be read: waits, tries again each run, then sends "Unavailable" (never zeros)
+  const b = mk(), cb = { n: 0 };
+  b.db.at('noon');
+  const fail = async () => { cb.n++; return 'not logged in'; };
+  assert.deepStrictEqual(await go(b, '12:10', fail), [`waiting ${DATE}`]);
+  assert.deepStrictEqual(await go(b, '12:20', fail), [`waiting ${DATE}`]);
+  assert.deepStrictEqual(await go(b, '12:41', fail), [`sent ${DATE}`, `cleanup ${DATE}`]);
+  assert.strictEqual(cb.n, 3);
+  assert.match(b.wa.sent[0].body.text.body, /\*WIP\*\nUnavailable[\s\S]*Total Dashboard Entries: Unavailable[\s\S]*PACT voucher data could not be read/);
+
+  // a read taken before the window closed is not accepted; the next run reads again
+  const c = mk(), cc = { n: 0 };
+  c.db.at('noon');
+  fs.writeFileSync(c.st.p('pact-vouchers', `${DATE}.json`), JSON.stringify({ date: DATE, fetchedAt: ist('11:50'), vouchers }));
+  assert.deepStrictEqual(await go(c, '12:10', writer(c, '12:11', cc)), [`sent ${DATE}`, `cleanup ${DATE}`]);
+  assert.strictEqual(cc.n, 1);
+});
+
+test('PACT fetch: only this report and the location list are added to the existing guard; rows are reduced to unique vouchers', () => {
+  const pf = require('../pact-fetch');
+  const guard = { apiPath: (u) => (u.split('/api/')[1] || '').split('?')[0] };
+  const s = { guard, reportId: '10283' };
+  const req = (method, url, body) => ({ method: () => method, url: () => url, postData: () => (body ? JSON.stringify(body) : null) });
+  const base = 'http://h:1/PACTAPI/api/';
+  assert.strictEqual(pf.extraAllowed(req('GET', base + 'Report/GetReport?param=[0,10283,%2210080%22,%22519%22,1]'), s), true);
+  assert.strictEqual(pf.extraAllowed(req('GET', base + 'Report/GetReport?param=[0,10999,%2210080%22,%22519%22,1]'), s), false);
+  assert.strictEqual(pf.extraAllowed(req('POST', base + 'Report/ReportDataSet', { QueryCode: 'RPT022', p2: '10283' }), s), true);
+  assert.strictEqual(pf.extraAllowed(req('POST', base + 'Report/ReportDataSet', { QueryCode: 'RPT022', p2: '10247' }), s), false);
+  assert.strictEqual(pf.extraAllowed(req('POST', base + 'Report/SaveReport', { id: 10283 }), s), false);
+  assert.strictEqual(pf.extraAllowed(req('POST', base + 'Inventory/SaveDocument', { x: 1 }), s), false);
+  assert.strictEqual(pf.extraAllowed(req('GET', base + 'Common/setAuditPrint?param=[4,50,10283]'), s), false);
+  const text = JSON.stringify({ Columns: [['a', 'aVer', 'b', 'c', 'd', 'e', 'f', 'g']], Tables: [[
+    { a: 'RFP-26-27/1', b: 34, c: '2026-12-25T08:00:01.5', d: null, e: '26-27/', f: 'U', g: 'x' },
+    { a: 'RFP-26-27/1', b: 34, c: '2026-12-25T08:00:01.5', d: 'Entered by AI - DASH-WIP-9', e: '26-27/', f: 'U', g: 'x' },
+    { a: 'REPORT TOTAL', b: null, c: null, d: null, e: null, f: null, g: null }]] });
+  const r = pf.reduce(text);
+  assert.deepStrictEqual([r.lines, r.vouchers.length, r.vouchers[0].narr, r.vouchers[0].created], [3, 1, 'Entered by AI - DASH-WIP-9', '2026-12-25T08:00:01.5']);
+});

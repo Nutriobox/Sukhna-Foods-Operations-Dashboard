@@ -33,7 +33,8 @@ const DEFAULTS = {
   envFile: 'C:/Users/Admin/Documents/GitHub/Sukhna-Foods-Operations-Dashboard/pact-worker/.env.local',
   stateDir: '',                         // '' = %LOCALAPPDATA%/SukhnaUsageReport
   send: { mode: 'off' },
-  messageFormat: 'short',               // 'short' = per screen table (owner 25 Dec); 'long' = full report
+  messageFormat: 'short',               // 'usage' = Dashboard vs Direct PACT from PACT's voucher report; 'short' = per screen table; 'long' = full report
+  pactReportId: '10283', pactReportTitle: 'DASH Usage Vouchers Created', pactLocationName: 'Factory',
   areas: [                              // which devices belong to which area: names as on the Devices window
     { name: 'Cold Section', android: ['Cold Section'], laptop: ['Cold Section Screen'] },
     { name: 'Momo Area', android: ['Momo Area'], laptop: [] },
@@ -59,10 +60,17 @@ function readPactPrint(st, cfg) {
   return pp;
 }
 
+/** Runs pact-fetch.js as its own program (its own Chrome profile and window); never throws. */
+function fetchVouchers(date) {
+  try {
+    const out = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'pact-fetch.js'), 'fetch', date], { encoding: 'utf8', timeout: 7 * 60000, windowsHide: true });
+    return String(out.stdout || out.error || '').trim().split('\n').pop().slice(0, 300) || 'no answer';
+  } catch (e) { return 'failed to start: ' + String(e.message).slice(0, 120); }
+}
 function cleanup(st, cfg, date, entry) {
   const w = core.windowOf(date, cfg);
   const gone = [];
-  for (const f of [st.p('snapshots', `${date}.json`), st.p('reports', `${date}.json`), st.p('reports', `${date}.txt`), st.p('outbox', `${date}.txt`)]) if (st.rm(f)) gone.push(path.basename(path.dirname(f)) + '/' + path.basename(f));
+  for (const f of [st.p('snapshots', `${date}.json`), st.p('reports', `${date}.json`), st.p('reports', `${date}.txt`), st.p('outbox', `${date}.txt`), st.p('pact-vouchers', `${date}.json`)]) if (st.rm(f)) gone.push(path.basename(path.dirname(f)) + '/' + path.basename(f));
   const pr = st.prunePactPrint(cfg.pactPrintDir || undefined, entry.pactPrintIds || [], w.start - 3 * 86400000);
   st.setLedger(date, { cleaned: true, cleanedAt: new Date().toISOString() });
   st.log(`cleanup ${date}: removed ${gone.join(', ') || 'no files'}; print log lines removed ${pr.removed}, kept ${pr.kept}`);
@@ -110,6 +118,20 @@ async function tick(opt = {}) {
       const snap = st.readJson(st.p('snapshots', `${date}.json`), null);
       const pp = readPactPrint(st, cfg);
       const rep = await build.buildReport({ reader, date, cfg, snapshot: snap, pactPrint: pp, nowMs });
+      if (cfg.messageFormat === 'usage') {
+        // owner 25 Dec: the daily message is Dashboard vs Direct PACT, counted from PACT's own voucher report
+        const vf = st.p('pact-vouchers', `${date}.json`);
+        let fetched = st.readJson(vf, null);
+        const isFresh = (f) => !!(f && f.date === date && Date.parse(f.fetchedAt) >= wd.end);
+        if (!isFresh(fetched) && (opt.fetchVouchers || !opt.reader)) {
+          const res = opt.fetchVouchers ? await opt.fetchVouchers(date) : fetchVouchers(date);
+          st.log(`PACT voucher read for ${date}: ${res}`);
+          fetched = st.readJson(vf, null);
+        }
+        const u = await build.buildUsage({ reader, date, cfg, fetched, nowMs });
+        rep.text = u.text; rep.complete = u.complete; rep.usage = u.usage;
+        if (!u.complete) rep.status.sync = { ok: false, reason: 'PACT voucher data not read yet' };
+      }
       if (!rep.complete && nowMs < wd.sendAt + cfg.waitForDataMinutes * 60000) {
         st.setLedger(date, { status: 'waiting', lastError: rep.status.sync.ok ? 'some data not readable yet' : rep.status.sync.reason });
         st.log(`report ${date}: waiting for complete data (${rep.status.sync.reason || 'read errors'})`); did.push(`waiting ${date}`); continue;
