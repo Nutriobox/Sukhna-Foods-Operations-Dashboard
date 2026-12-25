@@ -90,7 +90,7 @@
   .note{color:var(--danger);font-size:12.5px;margin-top:4px;word-break:break-word}
   .track{height:6px;background:#e5ebe7;border-radius:4px;margin-top:6px;overflow:hidden;max-width:420px}
   .fill{height:100%;background:var(--accent)}
-  .prog{font-size:12.5px;color:var(--mut);margin-top:4px}
+  .prog{font-size:12.5px;color:var(--mut);margin-top:4px;white-space:pre-line}
   .job{border-top:1px solid var(--line);padding:10px 14px 10px 24px}
   .job .jn{font-weight:700}.job .jno{color:var(--brand);font-weight:700;font-size:13px;margin:2px 0 4px}
   .pmr{display:flex;gap:14px;font-size:13px;padding:3px 0;border-top:1px dashed var(--line)}
@@ -638,6 +638,41 @@ function renderSubmitted() {
 // ---------- post in this Chrome ----------
 // Jobs first, then each job's PMRs batch by batch. Every voucher number is saved as soon as PACT gives it, so the
 // Submitted list fills in job by job, and a stopped run resumes where it stopped (done vouchers are skipped).
+// PACT on show while it works on this page (owner 25-12-2026: "why you remove view window in pmr show in pact").
+// The shared PACT panel keeps PACT behind its wait card since 24-12-2026 (asked for the bill screens: "only Cancel"),
+// and its "Show PACT" button went with that. On this page PACT is on show again while PMRs are posted: view only
+// (only the robot works in it), "Hide PACT" on its bar, "Show PACT" on the wait card. Everything is put back when the
+// run ends, because the panel is kept for the next job of this page.
+const pactView = { w: null, on: false, old: null,
+  els() { const wrap = document.querySelector('[data-pact-panel]'); if (!wrap || !wrap.firstChild || wrap.firstChild === wrap.lastChild) return null; const box = wrap.firstChild, card = wrap.lastChild; return { box, card, bar: box.firstChild, f: box.querySelector('iframe'), stepEl: card.querySelector('[data-k="step"]'), cancel: card.querySelector('[data-k="cancel"]') }; },
+  start(w) {
+    try {
+      this.stop(); if (!w || !w.__isPanel || typeof w.__panelShow !== 'function') return;
+      const e = this.els(); if (!e || !e.f || !e.bar) return;
+      this.w = w; this.old = { step: e.stepEl ? e.stepEl.style.cssText : '', width: e.card.style.width };
+      const mk = (k, text, css, fn) => { const b = document.createElement('button'); b.setAttribute('data-pmr', k); b.textContent = text; b.style.cssText = css + ';font-family:system-ui,Segoe UI,Arial;font-weight:600;cursor:pointer'; b.onclick = fn; return b; };
+      if (e.cancel) e.cancel.parentNode.insertBefore(mk('show', 'Show PACT', 'border:1px solid #1E4221;background:#fff;color:#1E4221;border-radius:9px;padding:9px 16px;font-size:14px', () => this.show()), e.cancel);
+      e.bar.insertBefore(mk('hide', 'Hide PACT', 'border:0;border-radius:7px;padding:6px 12px;font-size:13px', () => this.hide()), e.bar.lastChild);
+    } catch (er) { /* the wait card stays as it is */ }
+  },
+  show() { try { const e = this.els(); if (!this.w || !e) return; this.w.__panelShow('🔒 View only · ' + String(state.runStep || 'PACT is working').split('\n')[0]); e.f.style.pointerEvents = 'none'; this.on = true; } catch (er) { /* closed */ } },
+  hide() { try { const e = this.els(); if (e && e.f) e.f.style.pointerEvents = ''; this.on = false; if (this.w) this.w.__panelHide(); } catch (er) { /* closed */ } },
+  // the step: on PACT's bar when PACT is on show; a status of several lines (the PACT windows) makes the card wider
+  text(t) {
+    try {
+      const e = this.els(); if (!this.w || !e) return; const many = String(t).indexOf('\n') >= 0;
+      if (e.stepEl) { e.stepEl.style.whiteSpace = 'pre-line'; e.stepEl.style.textAlign = many ? 'left' : ''; e.stepEl.style.fontSize = many ? '13px' : ''; }
+      e.card.style.width = many ? 'min(860px,94vw)' : this.old.width;
+      if (this.on && e.bar.firstChild) e.bar.firstChild.textContent = '🔒 View only · ' + String(t).split('\n')[0];
+    } catch (er) { /* closed */ }
+  },
+  stop() {
+    try {
+      const e = this.els(); document.querySelectorAll('[data-pact-panel] [data-pmr]').forEach((b) => b.remove());
+      if (e) { if (e.f) e.f.style.pointerEvents = ''; if (this.old) { if (e.stepEl) e.stepEl.style.cssText = this.old.step; e.card.style.width = this.old.width; } }
+    } catch (er) { /* gone */ }
+    this.w = null; this.on = false; this.old = null;
+  } };
 function openPactForPmr() {
   // In-page PACT panel (hidden, timer card, "Show PACT"), not a pop-up: a pop-up that ended up behind the dashboard
   // stopped drawing (Chrome pauses covered windows), so PACT never finished loading (2026-12-19 test).
@@ -676,7 +711,7 @@ async function postInChrome(id, w0, resume) {
     lanesOk = await pf;
     if (!lanesOk && !confirm(POPUP_ASK)) { try { if (w.__isPanel) w.__keep(false); } catch (e) { /* closed */ } try { w.close(); } catch (e) { /* closed */ } awake.off(); state.running = null; renderSubmitted(); return; }
   }
-  const step = (t) => { try { if (w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } state.runStep = t; const el = document.getElementById('run' + id); if (el) el.textContent = t; };
+  const step = (t) => { try { if (w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } pactView.text(t); state.runStep = t; const el = document.getElementById('run' + id); if (el) el.textContent = t; };
   let onMsg = null, ok = false, t0 = Date.now();
   // PACT only runs at full speed while this tab is in front: say so in the tab title
   const title0 = document.title, onVis = () => { document.title = document.hidden && !awake.ok() ? '⏸ Open this tab - PACT is waiting' : title0; };
@@ -703,6 +738,7 @@ async function postInChrome(id, w0, resume) {
     const code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text();
     const sc = w.document.createElement('script'); sc.textContent = code; w.document.head.appendChild(sc);
     if (typeof w.sukhnaPmrJob !== 'function') throw new Error('could not start in the PACT window');
+    pactView.start(w);
     onMsg = (e) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) step(e.data.sukhnaPactStep.text); };
     w.addEventListener('message', onMsg);
     const guard = (pr) => Promise.race([pr, (async () => { while (!w.closed) await new Promise((r) => setTimeout(r, 1000)); return { ok: false, error: 'the PACT window was closed' }; })()]);
@@ -714,6 +750,7 @@ async function postInChrome(id, w0, resume) {
     const folder = jobFolder(row.production_date || p.group.productionDate);
     const pendNow = pmrs.filter((x) => !done.has(x.jobBomCode + '#' + x.batchNo));
     const lanes = lanesOk ? splitLanes(jobs, pendNow, laneCount(pendNow.length), jobNo) : [];
+    if (lanes.length <= 1) pactView.show();   // one window: PACT itself is on show; several: the card shows every window
     if (lanes.length > 1) {
       try {
         if (jobs.some((j) => !jobNo[j.bomCode])) {
@@ -731,7 +768,7 @@ async function postInChrome(id, w0, resume) {
             loadSubmitted();
           } }));
         lanesUsed = laneStats.windows;
-      } catch (e) { if (!e.popups) throw e; lanesFell = true; $('laneTxt').style.color = '#c0392b'; $('laneTxt').textContent = POPUP_HELP + ' This run goes on in the one window.'; }
+      } catch (e) { if (!e.popups) throw e; lanesFell = true; $('laneTxt').style.color = '#c0392b'; $('laneTxt').textContent = POPUP_HELP + ' This run goes on in the one window.'; pactView.show(); }
     }
     for (const j of jobs) {
       if (jobNo[j.bomCode]) continue;
@@ -778,7 +815,7 @@ async function postInChrome(id, w0, resume) {
     try { await progress(id, { op: 'error', note: 'Stopped: ' + msg + ' — press Post in Chrome to continue from here.' }); } catch (e2) { /* claim failed */ }
     alert('PMR posting stopped: ' + msg);
   } finally {
-    document.removeEventListener('visibilitychange', onVis); document.title = title0; awake.off();
+    document.removeEventListener('visibilitychange', onVis); document.title = title0; awake.off(); pactView.stop();
     if (onMsg) try { w.removeEventListener('message', onMsg); } catch (e) { /* closed */ }
     try { if (w.__isPanel) w.__keep(ok); } catch (e) { /* closed */ }
     try { w.close(); } catch (e) { /* closed */ }
@@ -893,10 +930,17 @@ async function runLanes(id, lanes, o) {
   const one = (fn) => { const p = q.then(fn, fn); q = p.catch(() => {}); return p; };   // one save at a time
   const send = (m) => { try { ch.postMessage(Object.assign({ run }, m)); } catch (e) { /* closed */ } };
   const fail = (t) => { if (!failed) failed = t; send({ t: 'stop' }); };
-  const paint = () => { const s = Math.round((Date.now() - t0) / 1000); o.step((st.some((x) => x.hid && !x.end) ? '⚠ A PACT window is covered or minimised and has almost stopped: keep all PACT windows in front · ' : '') + st.length + ' PACT windows · ' + st.reduce((t, x) => t + x.n, 0) + ' of ' + total + ' PMRs' + (o.dry ? ' prepared' : ' posted') + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' · ' + st.map((x) => 'W' + (x.k + 1) + ' ' + x.n + '/' + x.items.length + (x.end ? ' ✓' : '')).join('  ')); };
+  // one line for every PACT window: how many of its PMRs are posted and what it is doing now (owner 25-12-2026:
+  // "i need to show all 4 screen status")
+  const paint = () => {
+    const s = Math.round((Date.now() - t0) / 1000);
+    o.step((st.some((x) => x.hid && !x.end) ? '⚠ A PACT window is covered or minimised and has almost stopped: keep all PACT windows in front\n' : '') +
+      st.length + ' PACT windows · ' + st.reduce((t, x) => t + x.n, 0) + ' of ' + total + ' PMRs' + (o.dry ? ' prepared' : ' posted') + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + '\n' +
+      st.map((x) => 'Window ' + (x.k + 1) + ' · ' + x.n + ' of ' + x.items.length + (x.end ? ' · ✓ finished' : (x.hid ? ' · ⚠ COVERED' : '') + (x.txt ? ' · ' + x.txt : x.ready ? ' · starting' : ' · opening…'))).join('\n'));
+  };
   ch.onmessage = (e) => {
     const m = e.data || {}, s = st[m.k]; if (!s || m.run !== run) return;
-    s.last = Date.now();
+    s.last = Date.now(); if (typeof m.txt === 'string') s.txt = m.txt.slice(0, 130);
     const b = s.items[m.i] || {}, ack = (what, ok, error) => send({ t: 'ack', k: s.k, i: m.i, what, ok, error });
     if (m.t === 'hidden') s.hid = true; else if (m.t === 'shown') s.hid = false;
     if (m.t === 'ready') s.ready = true;
