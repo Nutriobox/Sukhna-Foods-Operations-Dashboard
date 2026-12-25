@@ -62,7 +62,7 @@ export function fromLiveMaster(products: any[]): PactProduct[] {
     if (!name || !code || x?.isGhost) continue;
     const levels: Record<string, Level> = {};
     for (const k of ["L1", "L2", "L3"]) { const l = x?.levels?.[k]; if (l && String(l.u ?? "").trim()) levels[k] = { u: String(l.u).trim(), s: typeof l.s === "number" && Number.isFinite(l.s) ? l.s : null }; }
-    out.push({ name, code, units: Array.from(new Set(Object.values(levels).map((l) => l.u))), levels, printLevel: x?.printLevel ?? null, idealWarehouse: String(x?.idealWarehouse ?? ""), scanBatches: !!x?.scanBatches, ...(x?.group ? { group: String(x.group) } : {}) } as PactProduct);
+    out.push({ name, code, units: Array.from(new Set(Object.values(levels).map((l) => l.u))), levels, printLevel: x?.printLevel ?? null, idealWarehouse: String(x?.idealWarehouse ?? ""), scanBatches: !!x?.scanBatches, ...(x?.group && String(x.group).trim() !== "-" ? { group: String(x.group).trim() } : {})   /* PACT writes "-" for no category */ } as PactProduct);
   }
   return out;
 }
