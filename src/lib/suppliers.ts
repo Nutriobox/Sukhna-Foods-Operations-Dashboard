@@ -35,8 +35,10 @@ const normGst = (g: string) => {
   return [...s].map((c, i) => (i > 11 ? c : (i > 1 && i < 7) || i === 11 ? ({ "0": "O", "1": "I", "5": "S", "8": "B" } as Record<string, string>)[c] || c : ({ O: "0", I: "1", S: "5", B: "8" } as Record<string, string>)[c] || c)).join("");
 };
 /** Both GSTINs are complete and they are different companies' (one company's branches share the middle ten). */
-export function otherCompany(a: string, b: string): boolean {
+export function otherCompany(a: string, b: string, sameName = false): boolean {
   const x = normGst(a), y = normGst(b);
+  // With the same whole name, one wrong character is a misread, not another company (06AAHFC7366R1ZK for ...7866..., bill 26/769).
+  if (sameName && x.length === 15 && y.length === 15 && [...x].filter((c, i) => c !== y[i]).length === 1) return false;
   return x.length === 15 && y.length === 15 && x.slice(2, 12) !== y.slice(2, 12);
 }
 
