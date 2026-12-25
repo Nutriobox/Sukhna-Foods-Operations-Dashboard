@@ -66,7 +66,9 @@ const AUTOLOGIN = `<script>(function(){try{
   // Only inside the dashboards' PACT panel (an iframe): the screens' label prints and, since 2026-12-19, PMR posting
   // from any PC. A PACT opened on its own is left for the person to log in.
   if (window.top === window) return;
-  var tries = 0, last = 0, log = function(s){ try { window.__sukhnaLog && window.__sukhnaLog(s); } catch (e) {} };
+  // A.tries / A.last are shared with the dashboard (src/lib/pactInPage.ts login), which presses Log in itself when this
+  // has not logged in, and must not press at the same moment (two presses at once made PACT answer 500).
+  var A = window.__sukhnaAuto = { tries: 0, last: 0 }, log = function(s){ try { window.__sukhnaLog && window.__sukhnaLog(s); } catch (e) {} };
   var vis = function(e){ return e && e.getBoundingClientRect().width > 0; };
   // PACT's first login after the screen's app was closed while logged in answers 500 at InitLoginSession and leaves
   // an "Error! ... InitLoginSession ..." box on PACT's screen, which stopped the print (2026-12-19). The second
@@ -76,17 +78,17 @@ const AUTOLOGIN = `<script>(function(){try{
     try {
       var em = loginErr();
       if (em) { var ok = Array.prototype.find.call(em.querySelectorAll("button"), function(x){ return vis(x); });
-        log("autologin: closing PACT's login error box"); if (ok) ok.click(); last = Date.now() - 9000; return; }
+        log("autologin: closing PACT's login error box"); if (ok) ok.click(); A.last = Date.now() - 9000; return; }
       // PACT is open: keep watching (the screens keep one PACT all day; if its session ends, log in again).
-      if (document.querySelector(".PACTTabItemTitle")) { if (tries) log("autologin: PACT open after " + tries + " press(es)"); tries = 0; return; }
+      // The visible login box decides: PACT can show its login again over tabs that are still in the page (session ended).
       var u = Array.prototype.find.call(document.querySelectorAll("#txtUserName"), vis);
-      if (!u) return;
+      if (!u) { if (Array.prototype.some.call(document.querySelectorAll(".PACTTabItemTitle"), vis)) { if (A.tries) log("autologin: PACT open after " + A.tries + " press(es)"); A.tries = 0; } return; }
       var rem = Array.prototype.some.call(document.querySelectorAll("input[type=checkbox]"), function(c){ var l = c.closest("label") || c.parentElement; return vis(c) && c.checked && /remember/i.test((l && l.textContent) || ""); });
       if (!u.value.trim() || !rem) return;
-      if (tries >= 2 || Date.now() - last < 12000) { if (tries >= 2 && Date.now() - last > 300000) tries = 0; return; }
+      if (A.tries >= 2 || Date.now() - A.last < 12000) { if (A.tries >= 2 && Date.now() - A.last > 300000) A.tries = 0; return; }
       var b = Array.prototype.find.call(document.querySelectorAll("button"), function(x){ return /^\\s*log\\s*in\\s*$/i.test(x.innerText || "") && vis(x); });
       if (!b) return;
-      tries++; last = Date.now(); log("autologin: pressing Log in (" + tries + ")"); b.click();
+      A.tries++; A.last = Date.now(); log("autologin: pressing Log in (" + A.tries + ")"); b.click();
     } catch (e) { log("autologin error " + e); }
   }, 1500);
 }catch(e){}})();</script>`;

@@ -1466,7 +1466,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
     // Post in THIS Chrome from the web app itself (owner 2026-12-16: "all settings in the web app only"):
     // PACT opens in its own window under this site's address and this page fills it (src/lib/pactInPage.ts).
-    const w = openPactWindow("Posting the bill to PACT");   // the timer counts up from 0:00 until PACT has finished (owner 2026-12-25)
+    const w = openPactWindow("Posting the bill to PACT", undefined, true);   // the timer counts up from 0:00 until PACT has finished (owner 2026-12-25)
     if (!w) { setPushing(false); setPushErr("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     const fin = await runInPact(w, job, say);
     setPushing(false);

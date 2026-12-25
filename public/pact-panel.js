@@ -8,7 +8,9 @@
  * complete"). begin(title, limit) counts down from that many seconds and then goes away. Either way the run itself is
  * never cut off, because stopping PACT in the middle of a save can leave a voucher nobody knows about.
  * PACT itself is shown only when somebody has to log in.
- * After a run that failed, the frame is thrown away so the next run starts from a clean PACT. */
+ * After a run that failed, the frame is thrown away so the next run starts from a clean PACT.
+ * fresh(ms): throws away a kept PACT that has sat idle longer than ms, because its PACT session may have ended
+ * meanwhile (2026-12-25: a bill was posted into a PACT kept since the page was opened). */
 (function () {
   if (window.SukhnaPactPanel) return;
   var URL_ = "/PACTALLUSUREWEB/index.html";
@@ -54,26 +56,27 @@
       '<button data-k="save" style="display:none;border:0;background:#059669;color:#fff;border-radius:9px;padding:9px 22px;font:600 14px ' + FONT + ';cursor:pointer">Save</button></div>';
     wrap.appendChild(box); wrap.appendChild(card);
     document.body.appendChild(wrap);
-    var p = { wrap: wrap, box: box, f: f, card: card, barText: barText, barTime: barTime, run: null,
+    var p = { wrap: wrap, box: box, f: f, card: card, barText: barText, barTime: barTime, run: null, at: Date.now(),
       q: function (k) { return card.querySelector('[data-k="' + k + '"]'); } };
-    p.q("cancel").onclick = stopBtn.onclick = function () { if (p.run) p.run.end(false); };
+    p.q("cancel").onclick = stopBtn.onclick = function () { if (p.run) p.run.end(false, "cancel"); };
     return p;
   }
   function kbd(on) { try { P.f.contentWindow.__sukhnaSetKbd(on); } catch (e) { /* not loaded yet */ } }
   function show(why) { if (!P) return; kbd(true); P.box.style.opacity = "1"; P.box.style.pointerEvents = "auto"; P.card.style.display = "none"; P.barText.textContent = why || "PACT"; }
   function hide() { if (!P) return; kbd(false); P.box.style.opacity = "0"; P.box.style.pointerEvents = "none"; P.card.style.display = "block"; }
-  function idle() { if (!P) return; hide(); P.wrap.style.visibility = "hidden"; P.wrap.style.pointerEvents = "none"; }
+  function idle() { if (!P) return; P.at = Date.now(); hide(); P.wrap.style.visibility = "hidden"; P.wrap.style.pointerEvents = "none"; }
   function drop() { if (!P) return; try { P.wrap.remove(); } catch (e) { /* gone */ } P = null; }
 
   /** Start PACT in the background (hidden), so it is loaded and logged in before the first print. */
   function warm() { if (inPanel() && !alive()) { drop(); P = build(); } }
+  function fresh(ms) { if (P && !P.run && Date.now() - (P.at || 0) > ms) drop(); }
 
   /** One run (a print or a post): pauses the page and returns a Window-like handle on the kept PACT.
    *  handle.close() ends the run; it keeps PACT for the next run if the run went well (handle.__keep(true)). */
   function begin(title, limit) {
     if (!alive()) { drop(); P = build(); }
-    if (P.run) P.run.end(false);
-    var p = P, t0 = Date.now(), gone = false, keep = false;
+    if (P.run) P.run.end(false, "another");
+    var p = P, t0 = Date.now(), gone = false, keep = false, why = "";
     p.q("title").textContent = title || "Working in PACT";
     p.q("step").textContent = "Opening PACT\u2026";
     function clock(s) { return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
@@ -89,8 +92,8 @@
       }
       p.q("time").textContent = t; p.barTime.textContent = t;
     }, 1000);
-    var run = { end: function (ok) {
-      if (gone) return; gone = true; clearInterval(tick); if (p.run === run) p.run = null;
+    var run = { end: function (ok, by) {
+      if (gone) return; gone = true; why = by || ""; clearInterval(tick); if (p.run === run) p.run = null;
       if (ok && P === p) idle(); else if (P === p) drop();
     } };
     p.run = run;
@@ -111,6 +114,7 @@
     return new Proxy({}, {
       get: function (_t, k) {
         if (k === "closed") return gone || !p.wrap.isConnected;
+        if (k === "__endedBy") return why;   /* "cancel" = Cancel was pressed, "another" = another job began on this page */
         if (k === "close") return function () { run.end(keep); };
         if (Object.prototype.hasOwnProperty.call(api, k)) return api[k];
         var w = p.f.contentWindow;
@@ -122,5 +126,5 @@
     });
   }
 
-  window.SukhnaPactPanel = { inPanel: inPanel, warm: warm, begin: begin };
+  window.SukhnaPactPanel = { inPanel: inPanel, warm: warm, fresh: fresh, begin: begin };
 })();

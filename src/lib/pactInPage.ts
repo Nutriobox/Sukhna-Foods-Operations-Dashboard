@@ -41,10 +41,11 @@ function pactInPanel(): boolean { return !!(panel() && panel().inPanel()); }
 /** Starts the kept PACT in the background on the screens, so the first print does not wait for PACT to load. */
 export function warmPact() { try { panel()?.warm(); } catch { /* not on a screen */ } }
 
-export function openPactWindow(title?: string, limit?: number): Window | null {
+export function openPactWindow(title?: string, limit?: number, post = false): Window | null {
   // On every PC too (owner 2026-12-24: "I don't want to see this page, I want time counting"): PACT works hidden
   // behind a card with a timer and Cancel, shown only for the login. The separate window is only for when the panel did not load.
-  if (panel()) return panel().begin(title || "Working in PACT", limit);
+  // A bill is never posted into a PACT that has sat idle for minutes: its session may have ended meanwhile.
+  if (panel()) { try { if (post) panel().fresh?.(5 * 60000); } catch { /* an older panel script */ } return panel().begin(title || "Working in PACT", limit); }
   const n = Math.floor(Math.random() * 6);
   return window.open(PACT_PAGE, `pact-si-${Date.now()}`, `popup=yes,width=1480,height=1000,left=${20 + n * 40},top=${10 + n * 30}`);
 }
@@ -55,37 +56,71 @@ const vis = (e: Element | null | undefined) => !!e && (e as HTMLElement).getBoun
 // is enough to press Log in (2026-12-19). If the press does not log in, the person is asked as before.
 function rememberOn(d: Document): boolean { return [...d.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].some((c) => c.checked && /remember/i.test(((c.closest("label") || c.parentElement)?.textContent) || "")); }
 
+/**
+ * Waits until PACT is open and logged in. Root causes of "the login is filled but nothing happens" (2026-12-25):
+ * PACT's page pressed Log in only twice and then waited 5 minutes for a person; it did not press at all when PACT
+ * showed its login over tabs still in the page; and PACT's own address answered 404 after its session ended.
+ * Now, in the panel, the dashboard presses Log in itself when PACT's page has not logged in after 25 s (never at the
+ * same moment as PACT's page), reloads a PACT that is not PACT any more, and shows PACT to a person only when PACT
+ * asks something or refuses the saved login. Nothing is typed, here or there: the login is the one PACT has saved.
+ */
 async function login(w: Window, onStep: (s: string) => void) {
-  const t0 = Date.now();
-  let pressed = 0, asked = false, lastPress = 0;
+  const t0 = Date.now(), isPanel = !!(w as any).__isPanel;
+  let pressed = 0, asked = false, lastPress = 0, loginSince = 0, boxSince = 0, reloaded = false, said = "";
+  const notes: string[] = [];
+  const note = (t: string) => { if (notes.length < 30) notes.push(`${Math.round((Date.now() - t0) / 1000)}s ${t}`); };
+  // What happened, for the next time it is slow or fails (never anything that was typed): read with SQL on client_logs.
+  const report = (how: string) => { try { fetch("/api/client-log", { method: "POST", headers: { "content-type": "application/json" }, keepalive: true, body: JSON.stringify({ src: "si-login", msgs: [`${how} after ${Math.round((Date.now() - t0) / 1000)} s${isPanel ? "" : " (window)"}: ${notes.join("; ")}`] }) }).catch(() => {}); } catch { /* only a note */ } };
+  const ask = (text: string) => { if (!asked && isPanel) (w as any).__panelShow(text); asked = true; onStep(text); };
   for (;;) {
     await sleep(500);
-    if (w.closed) throw new Error("the PACT window was closed");
-    let st: { ready: boolean; login: boolean; filled: boolean } | null = null;
+    if (w.closed) {
+      const by = isPanel ? String((w as any).__endedBy || "") : "";
+      report("stopped" + (by ? " (" + by + ")" : ""));
+      throw new Error(by === "cancel" ? "Cancel was pressed while PACT was logging in" : by === "another" ? "another PACT job started on this page and took PACT over" : "the PACT window was closed");
+    }
+    let st: { ready: boolean; login: boolean; filled: boolean; box: string; dead: boolean } | null = null;
     try {
       const d = w.document;
       const u = [...d.querySelectorAll<HTMLInputElement>("#txtUserName")].find(vis);
       const p = [...d.querySelectorAll<HTMLInputElement>("#txtPassword")].find(vis);
-      st = { ready: [...d.querySelectorAll(".PACTTabItemTitle")].some(vis) && ![...d.querySelectorAll("modal-container")].some(vis), login: !!u || /#\/login/i.test(w.location.hash), filled: !!(u && u.value.trim() && p && (p.value || rememberOn(d))) };
+      const box = [...d.querySelectorAll<HTMLElement>("modal-container")].find(vis);
+      st = {
+        ready: [...d.querySelectorAll(".PACTTabItemTitle")].some(vis) && !box, login: !!u || /#\/login/i.test(w.location.hash),
+        filled: !!(u && u.value.trim() && p && (p.value || rememberOn(d))), box: box ? (box.innerText || "").replace(/\s+/g, " ").trim().slice(0, 160) : "",
+        // PACT's scripts are gone: an error page is in its place (PACT not reachable, or an address PACT went to by itself)
+        dead: d.readyState === "complete" && !d.querySelector('script[src^="main."]'),
+      };
     } catch { /* the window is still loading */ }
     const since = Date.now() - t0;
-    if (st && st.ready && !st.login) { if (asked && (w as any).__isPanel) (w as any).__panelHide(); await sleep(1200); return; }
+    if (st && st.ready && !st.login) { note("PACT open"); if (since > 30000) report("slow"); if (asked && isPanel) (w as any).__panelHide(); await sleep(1200); return; }
+    if (st && st.dead && since > 6000 && !reloaded) { reloaded = true; note("not PACT (" + w.location.pathname + "): loading PACT again"); try { w.location.replace(PACT_PAGE); } catch { /* next round */ } continue; }
+    if (st && st.login) { if (!loginSince) { loginSince = Date.now(); note("login page" + (st.filled ? ", saved login filled" : ", no saved login")); } } else loginSince = 0;
+    if (st && st.box && st.box !== said) { said = st.box; note("PACT says: " + said); }
+    boxSince = st && st.box ? boxSince || Date.now() : 0;
+    const onLogin = loginSince ? Date.now() - loginSince : 0;
     if (st && st.login && since > 2000) {
-      // In the screens' panel, PACT's own page presses Log in (see /PACTALLUSUREWEB/index.html); pressing here too
-      // raced it and PACT answered 500 (2026-12-19). Wait for it, then ask a person if still on the login.
-      // On a PC with no saved PACT login there is nothing to wait for: ask sooner.
-      if ((w as any).__isPanel && since < (st.filled || pactInPanel() ? 60000 : 15000)) { /* PACT's page is logging in */ }
-      else if (st.filled && !(w as any).__isPanel && pressed < 3 && Date.now() - lastPress > 6000 && !asked) {
-        pressed++; lastPress = Date.now();
-        onStep("Logging in to PACT…");
+      const A = isPanel ? ((w as any).__sukhnaAuto as { tries: number; last: number } | undefined) : undefined;
+      const quiet = Date.now() - Math.max(lastPress, A?.last || 0);   // since anybody last pressed Log in
+      const press = () => {
+        pressed++; lastPress = Date.now(); if (A) A.last = lastPress;
+        onStep("Logging in to PACT…"); note("dashboard pressed Log in (" + pressed + ")");
         try { const b = [...w.document.querySelectorAll("button")].find((x) => /^\s*log\s*in\s*$/i.test(x.innerText || "") && vis(x)); if (b) b.click(); } catch { /* retry */ }
-      } else if (!st.filled || pressed >= 3 || (w as any).__isPanel) {
-        if (!asked && (w as any).__isPanel) (w as any).__panelShow("Log in to PACT (tick Remember me). It continues by itself.");
-        asked = true;
-        onStep((w as any).__isPanel ? "Log in to PACT (tick Remember me). It continues by itself." : "Log in to PACT in the window that opened (tick Remember me). It continues by itself.");
-      }
+      };
+      if (isPanel) {
+        // PACT's own page presses Log in first (see /PACTALLUSUREWEB/index.html); pressing at the same moment raced it
+        // and PACT answered 500 (2026-12-19). So: only after 25 s on the login, and 12 s after anybody's last press.
+        const known = /InitLoginSession|UserLoginCheck/i.test(st.box);   // PACT's page closes this one itself and presses again
+        if (st.box && !known && Date.now() - boxSince > 6000) ask(`PACT asks: "${st.box.slice(0, 90)}". Answer it in PACT. It continues by itself.`);
+        else if (st.filled && !st.box && !asked && onLogin > 25000 && pressed < 3 && quiet > 12000) press();
+        else if (!asked && onLogin > (st.filled || pactInPanel() ? 70000 : 15000)) ask(st.filled ? "PACT did not accept its saved login. Press Log in in PACT. It continues by itself." : "Log in to PACT (tick Remember me). It continues by itself.");
+      } else if (st.filled && pressed < 3 && Date.now() - lastPress > 6000 && !asked) press();
+      else if (!st.filled || pressed >= 3) { asked = true; onStep("Log in to PACT in the window that opened (tick Remember me). It continues by itself."); }
     }
-    if (since > (asked ? 5 * 60000 : 90000)) throw new Error(asked ? "nobody logged in to PACT within 5 minutes" : "PACT did not open within 90 s");
+    if (since > (asked ? 5 * 60000 : 90000)) {
+      report("gave up");
+      throw new Error((asked ? "nobody logged in to PACT within 5 minutes" : st && st.dead ? "PACT is not reachable from this PC right now" : "PACT did not open within 90 s") + (said ? ` (PACT said: ${said})` : ""));
+    }
   }
 }
 
