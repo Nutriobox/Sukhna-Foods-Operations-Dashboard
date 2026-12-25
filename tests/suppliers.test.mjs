@@ -25,3 +25,8 @@ test("a supplier of another company is told apart, a branch is not", () => {
   assert.equal(otherCompany("07AAEFO3820E1ZX", "09AAEFO3820E1ZI"), false);
   assert.equal(otherCompany("", "09AAEFO3820E1ZI"), false);
 });
+test("a name spaced differently on the bill is the same supplier, part of a name is not", () => {
+  assert.equal(matchSupplier("06AAHFC7366R1ZK", "COSMOS ECO FRIENDS").supplier?.name, "Cosmos Ecofriends");
+  assert.equal(matchSupplier("", "Cosmos Eco Friends Pvt. Ltd.").supplier?.name, "Cosmos Ecofriends");
+  assert.equal(matchSupplier("", "ECO FRIENDS").supplier, null);
+});

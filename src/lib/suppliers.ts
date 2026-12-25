@@ -73,6 +73,10 @@ export function matchSupplier(gst: string, name: string): SupplierMatch {
   if (known && BY_GST.has(known[1])) return { supplier: BY_GST.get(known[1]) as Supplier, by: "name", score: 1 };
   const qt = tokens(name);
   if (!qt.length) return { supplier: null, by: null, score: 0 };
+  // The same name spaced differently: "COSMOS ECO FRIENDS" on the bill, "Cosmos Ecofriends" in PACT (bill 26/769, whose
+  // GSTIN was also read one digit wrong). Only the whole name counts, and only when one supplier has it.
+  const whole = qt.join(""), same = whole.length >= 6 ? SUP.filter((s) => tokens(s.name).join("") === whole) : [];
+  if (same.length === 1) return { supplier: same[0], by: "name", score: 1 };
   const qset = new Set(qt);
   let best: Supplier | null = null;
   let bestScore = 0;
