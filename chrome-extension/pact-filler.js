@@ -30,6 +30,7 @@ async function sukhnaFillStockInward(job) {
     try { window.postMessage({ sukhnaPactStep: s }, '*'); } catch (e) { /* ignore */ }
   };
   const fail = (msg) => { const e = new Error(msg); e.pact = true; throw e; };
+  let saving = false;   // Save was pressed and PACT has not answered: the bill may be in PACT
 
   // ---------- helpers ----------
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -338,7 +339,23 @@ async function sukhnaFillStockInward(job) {
     // STI-26-27/2860 was saved this way). Post only if that button is not on the screen.
     const postBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
     if (!postBtn) fail('Post button not found');
-    step('Saving (Ctrl+S)');
+    // Owner 2026-12-24: the web app shows Cancel and Save; nothing is saved before Save is pressed there.
+    if (job.waitSave) {
+      window.__sukhnaSave = false;
+      step(`Ready to save: ${items.map((it, r) => `${cellText(r, 4)} ${cellText(r, 8)} ${cellText(r, 7)}, expiry ${cellText(r, 14)}`).join('; ').slice(0, 400)}`, { needSave: true });
+      await until(() => window.__sukhnaSave === true, { timeout: 5 * 60000, every: 150, what: 'the Save button (nothing posted)' });
+      checkError();
+    }
+    // PACT says why it refuses in a bar on the tab (.lblDispMsg) that is gone after 5 s (2026-12-24: a bill was
+    // refused and nobody saw the reason). Every text in it since the press is kept here.
+    const bar = () => [...document.querySelectorAll('.lblDispMsg')].filter(vis).map((e) => (e.innerText || '').replace(/\s+/g, ' ').trim()).filter(Boolean).join(' | ');
+    for (let i = 0; i < 30 && bar(); i++) await sleep(200);   // an older message must not be taken for the answer
+    const barSaid = [];
+    let early = [];   // said before the save went out: only a warning, PACT saved anyway
+    const hearBar = () => { const t = bar(); if (t && !barSaid.includes(t) && !early.includes(t)) barSaid.push(t); };
+    const refusal = () => barSaid.filter((t) => !/^\W*(saving|loading|please wait|saved|success)/i.test(t)).join(' | ').slice(0, 300);
+    step('Saving in PACT');
+    saving = true;
     // PACT confirms with a short banner "Saved as STI-26-27/2851 [Posted]" and then clears the
     // form for the next entry. The banner is gone in a few seconds, so watch for it from before the click.
     // The number shown on the open form is only PACT's NEXT number: if someone else posts first, this
@@ -352,14 +369,20 @@ async function sukhnaFillStockInward(job) {
       const m = String(txt || '').match(/Saved as\s+(\S+)\s*\[\s*Posted\s*\]/i);
       if (m) { if (!banner) { banner = m[0].replace(/\s+/g, ' ').trim(); savedNo = m[1]; } }   // the banner is PACT's own word: it wins over the reply sniff
     };
-    const mo = new MutationObserver((muts) => { for (const mu of muts) { const t = mu.target; seen(t && t.nodeType === 3 ? t.nodeValue : ''); mu.addedNodes && mu.addedNodes.forEach((n) => seen(n.textContent)); } });
+    const mo = new MutationObserver((muts) => { for (const mu of muts) { const t = mu.target; seen(t && t.nodeType === 3 ? t.nodeValue : ''); mu.addedNodes && mu.addedNodes.forEach((n) => seen(n.textContent)); } hearBar(); });
     mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
     const xhrSend = XMLHttpRequest.prototype.send;
     const xhrOpen = XMLHttpRequest.prototype.open;
     let saveStarted = false;
+    let saveReply = 0;     // when PACT's server answered the save
+    let replyBad = '';     // the save call itself failed (no answer, 500 ...): the bill may still be in
+    let pending = 0;       // calls PACT is still waiting for (its own checks before the save)
     XMLHttpRequest.prototype.open = function (m, u, ...rest) { try { this.__siUrl = String(u || ''); } catch (e) { /* ignore */ } return xhrOpen.call(this, m, u, ...rest); };
     XMLHttpRequest.prototype.send = function (...args) {
-      if (/\/Set\w*Document/i.test(this.__siUrl || '')) saveStarted = true;
+      const isSave = /\/(Set\w*(Document|InvDoc)|PostInventoryDocument|PostVoucherSave)/i.test(this.__siUrl || '') && !/_Validate/i.test(this.__siUrl || '');
+      if (isSave && !saveStarted) { saveStarted = true; hearBar(); early = barSaid.splice(0); }
+      pending++;
+      try { this.addEventListener('loadend', () => { pending--; if (isSave) { saveReply = Date.now(); if (this.status < 200 || this.status >= 300) replyBad = this.status ? `PACT's server answered ${this.status}` : "PACT's server did not answer"; } }); } catch (e) { pending--; }
       try { this.addEventListener('load', () => { try { if (!savedNo && typeof this.responseText === 'string' && this.responseText.length < 200000) { const m = this.responseText.match(NO_RE); if (m) savedNo = m[0]; } } catch (e) { /* not text */ } }); } catch (e) { /* ignore */ }
       return xhrSend.apply(this, args);
     };
@@ -368,11 +391,17 @@ async function sukhnaFillStockInward(job) {
     // Owner 2026-12-18: Ctrl+S is PACT's shortcut to save the document. Press it first; if PACT has not
     // started saving within 3 s (the shortcut did not take), press the Post button instead. Never both.
     {
-      const tgt = document.activeElement && document.activeElement !== document.body ? document.activeElement : document.body;
+      // PACT listens for Ctrl+S on the voucher form only, so the key must be pressed inside it.
+      const no = q('#TxtVoucherNo');
+      const tgt = vis(no) ? no : postBtn;
       for (const t of ['keydown', 'keyup']) tgt.dispatchEvent(new KeyboardEvent(t, { key: 's', code: 'KeyS', keyCode: 83, which: 83, ctrlKey: true, bubbles: true, cancelable: true }));
-      for (let i = 0; i < 15 && !saveStarted && !banner && !modals().length; i++) await sleep(200);
-      if (!saveStarted && !banner && !modals().length) { step('Ctrl+S did not save: pressing Post'); postBtn.click(); } else step('Saved with Ctrl+S');
+      // 3 s; longer (to 20 s) while PACT is still busy with its own checks. If it refused, Post is not pressed as well.
+      for (let i = 0; i < (pending > 0 ? 100 : 15) && !saveStarted && !banner && !modals().length && !refusal(); i++) await sleep(200);
+      if (!saveStarted && !banner && !modals().length && !refusal()) { step('Saving with the Post button'); postBtn.click(); } else step(saveStarted || banner ? 'Saving in PACT' : 'PACT is showing a message');
     }
+    // Any other message PACT puts up instead of saving (6 s, no save started) is reported in its own words.
+    let boxSince = 0, barSince = 0, idleSince = 0;
+    const words = () => [...modals(), ...[...document.querySelectorAll('.toast-message, .toast-error, .toast-title, .alert-danger')].filter(vis)].map((e) => (e.innerText || '').replace(/\s+/g, ' ').trim()).concat(barSaid).filter(Boolean).join(' | ').slice(0, 300);
     const result = await until(async () => {
       if (!banner) { const live = [...document.querySelectorAll('body *')].find((e) => e.children.length === 0 && /Saved as/i.test(e.textContent || '')); if (live) seen(live.textContent); }
       if (banner) return { posted: true, title: banner };
@@ -383,12 +412,37 @@ async function sukhnaFillStockInward(job) {
       // a "do you want to post" question: answer Yes / Ok once
       const ask = modals().find((m) => /\?/.test(m.innerText || '') && [...m.querySelectorAll('button')].some((b) => /^(yes|ok)$/i.test(b.innerText.trim())));
       if (ask && !ask.__answered) { ask.__answered = true; [...ask.querySelectorAll('button')].find((b) => /^(yes|ok)$/i.test(b.innerText.trim())).click(); return null; }
+      if (saveStarted || !modals().length) boxSince = 0;
+      else if (!boxSince) boxSince = Date.now();
+      else if (Date.now() - boxSince > 6000) return { stuck: words() };
+      // PACT's bar: refused before sending (nothing sent for 3 s after it), or refused by PACT's server (its reply came).
+      hearBar();
+      if (refusal() && !modals().length && (saveStarted ? saveReply : pending <= 0)) {
+        if (!barSince) barSince = Date.now();
+        else if (Date.now() - barSince > 3000) return { refused: refusal() };
+      } else barSince = 0;
+      // Both ways of saving were pressed and PACT has sent nothing and asked nothing for 15 s: it is not going to.
+      if (saveStarted || pending > 0 || modals().length) idleSince = 0;
+      else if (!idleSince) idleSince = Date.now();
+      else if (Date.now() - idleSince > 15000) fail('PACT is not saving');
       const t = titleText();
       if (/posted/i.test(t)) return { posted: true, title: t };
       const toast = [...document.querySelectorAll('.toast-message, .toast-success, .toast-title')].filter(vis).map((e) => e.innerText.trim()).join(' ');
       if (/saved|posted|success/i.test(toast) && !/draft/i.test(t)) return { posted: true, title: t, toast };
       return null;
-    }, { timeout: 45000, every: 400, what: 'PACT to confirm the Post' });
+    }, { timeout: 45000, every: 400, what: 'PACT to confirm the Post' }).catch((e) => {
+      const w = words();
+      // No save call left PACT and it is not busy: the bill cannot be in PACT.
+      if (!saveStarted && pending <= 0 && !barSaid.some((x) => /saved/i.test(x))) { saving = false; fail('PACT did not start saving and nothing was sent, so this bill is not saved. ' + (w ? 'PACT shows: ' + w : postBtn.disabled ? 'Its Post button is switched off' : 'PACT gave no reason')); }
+      fail(e.message + (replyBad ? '. ' + replyBad : '') + (w ? '. PACT shows: ' + w : ''));
+    });
+    if (result.refused) {
+      // Sure that it is not in PACT unless the save call failed on the way or PACT named a voucher.
+      if (!replyBad && !savedNo) saving = false;
+      fail((saving ? 'PACT says: ' : 'PACT did not save this bill. PACT says: ') + result.refused + (replyBad ? ` (${replyBad})` : ''));
+    }
+    if (result.stuck) fail('PACT shows: ' + result.stuck);
+    saving = false;
     if (result.posted && !savedNo) await sleep(1500);   // give PACT's banner / reply a moment
     unhook();
     if (result.err) fail('Post did not go through. ' + result.err);
@@ -414,7 +468,7 @@ async function sukhnaFillStockInward(job) {
     try { if (typeof window.__sukhnaUnhook === 'function') window.__sukhnaUnhook(); } catch (x) { /* ignore */ }
     const msg = e && e.message ? e.message : String(e);
     step('Stopped: ' + msg, { done: true, error: msg });
-    return { ok: false, posted: false, error: msg, log };
+    return { ok: false, posted: false, unsure: saving, error: msg, log };
   }
 }
 

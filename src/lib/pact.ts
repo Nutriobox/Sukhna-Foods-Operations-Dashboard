@@ -41,20 +41,25 @@ const tokenize = (s: string) =>
 const CAT_TOKENS: string[][] = CATALOG.map((p) => tokenize(p.name));
 
 function score(qTokens: string[], t: string[]): number {
-  if (!qTokens.length || !t.length) return 0;
+  // Each word counts once: "Diet Coke - box [24 can/box]" says "box" twice, and that made it "RE232 box" (2026-12-24).
+  const a = new Set(qTokens), b = new Set(t);
+  if (!a.size || !b.size) return 0;
   let inter = 0;
-  for (const w of qTokens) if (t.includes(w)) inter++;
-  return inter / Math.min(qTokens.length, t.length);
+  a.forEach((w) => { if (b.has(w)) inter++; });
+  return inter / Math.min(a.size, b.size);
 }
 
-// Best-matching product for a bill line name (always returns one).
+// Best-matching product for a bill line name (always returns one). A finished good (FG..., made here) only when nothing
+// that is bought fits half as well: "Diet Coke" the menu item is not what a supplier sells.
 export function matchProduct(name: string): { product: PactProduct; score: number } {
   const q = tokenize(name);
-  let bi = 0, bs = 0;
+  let bi = 0, bs = 0, ri = 0, rs = 0;
   for (let i = 0; i < CATALOG.length; i++) {
     const s = score(q, CAT_TOKENS[i]) + (CATALOG[i].units.length ? 1e-6 : 0);
     if (s > bs) { bs = s; bi = i; }
+    if (s > rs && !/^FG/i.test(CATALOG[i].code || "")) { rs = s; ri = i; }
   }
+  if (rs > 0.5) { bs = rs; bi = ri; }
   return { product: CATALOG[bi], score: Math.max(0, Math.min(1, bs)) };
 }
 

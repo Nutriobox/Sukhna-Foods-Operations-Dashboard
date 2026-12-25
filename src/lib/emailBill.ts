@@ -34,7 +34,7 @@ export function toBill(x: any, history: BillHistory | null, warnings: string[], 
     const gst = r2((net * rate) / 100);
     return {
       name: it.name, hsn: it.hsn || match?.hsn || "", qty: it.qty, uom, price: it.price, net,
-      taxRate: `${rate}%`, gst, gross: r2(net + gst), uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}), ...(it.exp ? { exp: it.exp } : {}),
+      taxRate: `${rate}%`, gst, gross: r2(net + gst), uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}), ...(it.exp ? { exp: it.exp } : {}), ...(it.mfgMonth ? { mfgMonth: true } : {}), ...(it.batches ? { batches: it.batches } : {}),
       ...(prod ? { pactCode: match!.code, pactProduct: prod.name, pactUnit: match!.pack || (pactPack(prod, it.qty, uom, it.name)?.unit ?? ""), ...(match!.auto ? { autoPick: true } : {}) } : match ? { review: true } : {}),
     };
   });

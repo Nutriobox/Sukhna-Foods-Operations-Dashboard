@@ -2,20 +2,23 @@
 
 import React, { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bill, Item } from "@/lib/types";
-import { validate, allUploaded, canUpload, BUYER_GST, BUYER_NAME } from "@/lib/validate";
+import { expiryFor, type ShelfLife } from "@/lib/shelfLife";
+import { expState, localDay, mfgState, rowQty, startBatches, type BatchRow, type DateState } from "@/lib/billDates";
+import { isoDate } from "@/lib/purchaseInvoice";
+import { validate, allUploaded, canUpload, billChecksOff, cleared, BUYER_GST, BUYER_NAME } from "@/lib/validate";
 import type { BillHistory } from "@/lib/stockHistory";
-import { shareWord, type LineMatch } from "@/lib/historyMatch";
+import { BILL_NAMES, aliasOf, keyOf, shareWord, type LineMatch } from "@/lib/historyMatch";
 import { billOfVoucher, billsWithoutVoucher, photoName, photoOf, photoPage, vouchersOfBill, PHOTO_DIR, type Found } from "@/lib/voucherBill";
 import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
 import { chargeGstRate } from "@/lib/charges";
 import { vendorGstin } from "@/lib/buyer";
-import { sameBill } from "@/lib/sameBill";
+import { repeatBill, sameBill } from "@/lib/sameBill";
 import { convFactor, lineFactor, needsCount, pactPack, type LevelMap } from "@/lib/units";
 import { inr, inrShort } from "@/lib/format";
 import { supabase } from "@/lib/supabaseClient";
 import { rowToBill, billToRow } from "@/lib/data";
 import { DUPLICATE_NOTE, isEmailBill } from "@/lib/emailBill";
-import { batchParts, batchesByItem } from "@/lib/siBatches";
+import { batchParts } from "@/lib/siBatches";
 import { SI_CHECKS, SI_ALWAYS, setChecksOff, checkOn, stampSeen, stampsOn } from "@/lib/siChecks";
 import { Icon } from "./icons";
 import { TileInfoButton } from "./TileInfo";
@@ -72,7 +75,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [pactId, setPactId] = useState<number | null>(null);
   const [pmOpen, setPmOpen] = useState(false);
   const [smOpen, setSmOpen] = useState(false);
-  const [billOpen, setBillOpen] = useState<false | "upload" | "add">(false);
+  const openAdd = useRef<(m: "choose" | "upload" | "add") => void>(() => {});   // the Add bill windows, see AddBillFlow
   // Stock Inward Chrome extension (owner 2026-12-16): download + install steps, and whether this Chrome has it.
   // Stock Inward Chrome extension (owner 2026-12-16 17:08): when THIS Chrome has it, posting happens here
   // (new PACT window, Remember me, Save & Barcode, print here); otherwise the robot PC posts.
@@ -83,7 +86,6 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   // Stock Inward pages (owner 2026-12-18): home (See all bills / Add bill) -> bills (PACT list, print) or
   // inbox (the bills entered here, as before). The heavy inbox is only drawn when it is opened.
   const [siPage, setSiPage] = useState<"home" | "bills" | "inbox">("home");
-  const [addChoice, setAddChoice] = useState(false);
   const [labelSetupOpen, setLabelSetupOpen] = useState(false);
   const [flowOpen, setFlowOpen] = useState(false);
   const [soCreateOpen, setSoCreateOpen] = useState(false);
@@ -225,9 +227,8 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
 
   // Manually add a bill to the dashboard (same shape as the seed bills), so it
   // lands in the Invoice Inbox and flows through verify -> Upload to PACT -> Print.
-  async function addBill(nb: Bill, keepOpen = false) {
+  async function addBill(nb: Bill) {
     setBills((prev) => [nb, ...prev]);
-    if (!keepOpen) setBillOpen(false);
     ping(`Bill added — ${nb.vendor} · ${nb.invoice}.`);
     if (!supabase) return;
     try {
@@ -291,7 +292,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     setBills((prev) =>
       prev.map((b) => {
         if (b.id !== id) return b;
-        if (validate(b).status !== "OK" || b.voided || b.items[idx].uploaded) return b;
+        if (!cleared(b) || b.voided || b.items[idx].uploaded) return b;
         const items = b.items.map((it, i) => (i === idx ? { ...it, uploaded: true } : it));
         const nb: Bill = { ...b, items, voided: items.every((x) => x.uploaded) ? true : b.voided };
         persist(nb);
@@ -305,13 +306,27 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     setBills((prev) =>
       prev.map((b) => {
         if (b.id !== id) return b;
-        if (validate(b).status !== "OK" || b.voided) return b;
+        if (!cleared(b) || b.voided) return b;
         const nb: Bill = { ...b, items: b.items.map((it) => ({ ...it, uploaded: true })), voided: true };
         persist(nb);
         ping(`${b.vendor} · ${b.invoice} — all items uploaded to Pact, entry voided`);
         return nb;
       })
     );
+  }
+
+  // Validation On/Off for one bill (owner 2026-12-24). Off lets a bill whose checks do not match go to PACT.
+  function setChecks(id: number, on: boolean) {
+    setBills((prev) =>
+      prev.map((b) => {
+        if (b.id !== id || b.voided || allUploaded(b)) return b;
+        const nb: Bill = { ...b, items: b.items.map((it) => ({ ...it, checksOff: on ? undefined : true })) };
+        persist(nb);
+        return nb;
+      })
+    );
+    const b = bills.find((x) => x.id === id);
+    if (b) ping(`${b.vendor} · ${b.invoice}: validation is ${on ? "On" : "Off"}`);
   }
 
   function voidBill(id: number) {
@@ -415,14 +430,15 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       if (validate(b).status !== "OK") return;
       if (stampVer[scan]) return;
       setStampVer((m) => ({ ...m, [scan]: { status: "checking", ok: false, verified: false, gateNo: false, storeChecked: false } }));
-      fetchStamp(scan).then((res) => setStampVer((m) => ({ ...m, [scan]: { ...res, status: "done" } })));
+      stampLane(() => fetchStamp(scan)).then((res) => setStampVer((m) => ({ ...m, [scan]: { ...res, status: "done" } })));
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inboxOpen, visibleKey, checksOff]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Overall status across all 5 checks (3 offline + Gate + Store Checked stamps).
-  function fiveStatus(b: Bill): "OK" | "REVIEW" | "CHECKING" | "VOID" {
+  function fiveStatus(b: Bill): "OK" | "OFF" | "REVIEW" | "CHECKING" | "VOID" {
     if (b.voided) return "VOID";
+    if (billChecksOff(b)) return "OFF";
     if (validate(b).status !== "OK") return "REVIEW";
     if (!stampsOn()) return "OK";   // both stamp checks are switched off
     const scan = (b as unknown as { scanUrl?: string }).scanUrl;
@@ -468,7 +484,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
           <div className="spacer" />
           {view === "stock" && siPage !== "inbox" && <>
             <button className="pmbtn" onClick={() => setLabelSetupOpen(true)} title="One-time setup of the label printer on this PC"><Icon n="printer" size={14} />Label printer setup</button>
-            {siPage === "bills" && <button className="pmbtn add" onClick={() => setAddChoice(true)}><Icon n="plus" size={14} />Add bill</button>}
+            {siPage === "bills" && <button className="pmbtn add" onClick={() => openAdd.current("choose")}><Icon n="plus" size={14} />Add bill</button>}
           </>}
           {view === "stock" && siPage === "inbox" && <>
             <button className="pmbtn guide" onClick={() => setFlowOpen(true)} title="Step-by-step: how the dashboard maps to PACT"><Icon n="file" size={14} />PACT flow guide</button>
@@ -500,8 +516,8 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
             }}><Icon n="refresh" size={14} />Sync product master from PACT</button>
             <button className="pmbtn" onClick={() => setPactListOpen(true)} title="Every Stock Inward voucher in PACT, with its lines, batches and a label reprint"><Icon n="inbox" size={14} />PACT Stock Inward</button>
             <button className="pmbtn" onClick={() => setLabelSetupOpen(true)} title="One-time setup of the 50 x 50 mm label printer on this PC"><Icon n="printer" size={14} />Label printer setup</button>
-            <button className="pmbtn add" onClick={() => setBillOpen("add")} title="Type a bill in: party, products, quantity, unit level. No photo needed."><Icon n="plus" size={14} />Add Bill</button>
-            <button className="pmbtn add" onClick={() => setBillOpen("upload")} title="Upload a photo or PDF of the bill"><Icon n="upload" size={14} />Bill Upload</button>
+            <button className="pmbtn add" onClick={() => openAdd.current("add")} title="Type a bill in: party, products, quantity, unit level. No photo needed."><Icon n="plus" size={14} />Add Bill</button>
+            <button className="pmbtn add" onClick={() => openAdd.current("upload")} title="Upload a photo or PDF of the bill"><Icon n="upload" size={14} />Bill Upload</button>
           </>}
           {view === "sales" && <>
             <button className="pmbtn so" onClick={() => soInputRef.current?.click()}><Icon n="upload" size={14} />Upload Sales Order</button>
@@ -522,7 +538,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
           : view === "sales"
           ? <SalesPage key={"so" + priceVer} orders={salesOrders} onUpload={() => soInputRef.current?.click()} supaOk={!!supabase} exportedIds={exportedSO} onExport={markExported} />
           : siPage === "home"
-          ? <SiHome pending={bills.filter((x) => !x.voided && !x.items.every((it) => it.uploaded)).length} onBills={() => setSiPage("bills")} onAdd={() => setAddChoice(true)} onInbox={() => setSiPage("inbox")} />
+          ? <SiHome pending={bills.filter((x) => !x.voided && !x.items.every((it) => it.uploaded)).length} onBills={() => setSiPage("bills")} onAdd={() => openAdd.current("choose")} onInbox={() => setSiPage("inbox")} />
           : siPage === "bills"
           ? <SiBills bills={bills} onOpen={openModal} />
           : (
@@ -565,7 +581,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
               <span className="c-v">Vendor</span>
               <span className="c-inv">Invoice</span>
               <span className="c-items">Number of items</span>
-              <span className="c-verify">Bill uploaded verification</span>
+              <span className="c-verify slim">Bill uploaded verification</span>
               <span className="c-amt">Amount</span>
               <span className="c-act">Actions</span>
             </div>
@@ -588,9 +604,10 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                     </span>
                     <span className="c-inv">{b.invoice}</span>
                     <span className="c-items"><span className="itcount">{b.items.length}</span></span>
-                    <span className="c-verify">
+                    <span className="c-verify slim">
                       {(() => {
                         const st = fiveStatus(b);
+                        if (st === "OFF") return <span className="pill voff" title="Validation was switched off for this bill"><Icon n="shield" size={12} />Validation off</span>;
                         if (st === "VOID") return <span className="pill void"><Icon n="lock" size={12} />{up ? "Uploaded" : "Voided"}</span>;
                         if (st === "OK") return <span className="pill ok"><Icon n="check" size={12} />OK</span>;
                         if (st === "CHECKING") return <span className="pill chk"><Icon n="refresh" size={12} />Checking…</span>;
@@ -598,7 +615,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                       })()}
                     </span>
                     <span className="c-amt tnum">₹{inr(b.grandTotal)}</span>
-                    <span className="c-act">
+                    <span className="c-act wide">
                       {up
                         ? <span className="upcol">
                             <button className="btn btn-done" onClick={(e) => { e.stopPropagation(); setPactId(b.id); }} title="View what was uploaded to PACT (read-only)"><Icon n="eye" size={14} />Uploaded to Pact · View</button>
@@ -609,12 +626,12 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                           : <span className="upcol">
                               {(() => {
                                 const st = fiveStatus(b);
-                                if (st === "OK") return <button className="btn btn-primary" onClick={(e) => { e.stopPropagation(); setPactId(b.id); }}><Icon n="upload" size={14} />Upload to Pact</button>;
+                                if (st === "OK" || st === "OFF") return <button className="btn btn-primary" onClick={(e) => { e.stopPropagation(); setPactId(b.id); }}><Icon n="upload" size={14} />Upload to Pact</button>;
                                 // "Add bill" entries have no scanned bill, so the two stamp checks cannot run. They stay
                                 // marked Review, but can still be opened for PACT once the 3 arithmetic checks pass.
                                 if (st === "REVIEW" && /^Added by hand/.test(b.note || "") && !(b as unknown as { scanUrl?: string }).scanUrl && validate(b).status === "OK")
                                   return <button className="btn btn-primary" onClick={(e) => { e.stopPropagation(); setPactId(b.id); }} title="Added by hand (no scanned bill): the Gate No. and Store Checked stamp checks were not run"><Icon n="upload" size={14} />Upload to Pact</button>;
-                                return <button className="btn btn-primary" disabled title={st === "CHECKING" ? "Verifying bill stamps…" : "All 5 checks must pass before upload"}><Icon n="upload" size={14} />Upload to Pact</button>;
+                                return <button className="btn btn-primary" disabled title={st === "CHECKING" ? "Verifying bill stamps…" : "All 5 checks must pass before upload, or switch Validation off"}><Icon n="upload" size={14} />Upload to Pact</button>;
                               })()}
                               <span className="upfrac">{upCount}/{b.items.length} items to Pact</span>
                             </span>}
@@ -623,6 +640,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                         : <button className="btn btn-print" onClick={(e) => { e.stopPropagation(); setPrintId(b.id); }} title="Print PACT stickers"><Icon n="printer" size={14} />Print</button>)}
                       <button className="btn btn-ghost" onClick={(e) => { e.stopPropagation(); openModal(b.id); }}><Icon n="eye" size={14} />View</button>
                       <button className="btn btn-void" disabled={b.voided} onClick={(e) => { e.stopPropagation(); voidBill(b.id); }}><Icon n="ban" size={14} />Void</button>
+                      <ValidationSwitch b={b} st={fiveStatus(b)} stamp={b.scanUrl ? stampVer[b.scanUrl] : undefined} set={setChecks} />
                     </span>
                   </div>
                 );
@@ -639,10 +657,10 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
 
       {/* Modal */}
       {checksOpen && <ChecksPanel off={checksOff} at={checksAt} onApply={applyOff} onClose={() => setChecksOpen(false)} />}
-      {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} downloadTxt={downloadTxt} replaceScan={replaceScan} />}
+      {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} setChecks={setChecks} downloadTxt={downloadTxt} replaceScan={replaceScan} />}
 
       {/* PACT upload form */}
-      {pactActive && <PactUpload b={pactActive} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} onConfirm={() => { uploadAll(pactActive.id); setPactId(null); }} />}
+      {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} onConfirm={() => { uploadAll(pactActive.id); setPactId(null); }} />}
 
       {/* Product master list */}
       {/* Print labels popup */}
@@ -677,27 +695,8 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
           </div>
         </div>
       )}
-      {addChoice && (
-        <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) setAddChoice(false); }}>
-          <div className="pmodal" style={{ maxWidth: 560 }}>
-            <div className="phead">
-              <span className="pbadge"><Icon n="plus" size={15} /></span>
-              <div className="pttl"><h2>Add bill</h2><span className="sub">How do you want to enter it?</span></div>
-              <button className="mclose" onClick={() => setAddChoice(false)}><Icon n="x" size={16} /></button>
-            </div>
-            <div className="pbody" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, padding: 20 }}>
-              <button className="sicard" onClick={() => { setAddChoice(false); setSiPage("inbox"); setBillOpen("upload"); }}>
-                <span className="sicard-ic"><Icon n="upload" size={22} /></span><b>Photo of the bill</b><span>Upload a photo or PDF. The items are read from it.</span>
-              </button>
-              <button className="sicard" onClick={() => { setAddChoice(false); setSiPage("inbox"); setBillOpen("add"); }}>
-                <span className="sicard-ic"><Icon n="file" size={22} /></span><b>Add manually</b><span>Type the party, products, quantity and dates.</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       {pactListOpen && <PactSiListView bills={bills} onClose={() => setPactListOpen(false)} />}
-      {billOpen && <BillEntry startMode={billOpen === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1} onAttach={attachScan} existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ id: x.id, vendor: x.vendor, vendorGst: x.vendorGst, invoice: x.invoice, open: !x.voided && !x.items.some((it) => it.uploaded) }))} scans={bills.map((x) => x.scanUrl || "")} onClose={() => setBillOpen(false)} onSave={(nb, openPact, keepOpen) => { addBill(nb, keepOpen); if (openPact) setPactId(nb.id); }} />}
+      <AddBillFlow opener={openAdd} bills={bills} onAttach={attachScan} onInbox={() => setSiPage("inbox")} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
       {/* Manual sales order entry */}
@@ -714,8 +713,46 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   function openModal(id: number) { setModalTab("scan"); setModalId(id); }
 }
 
+// The inbox checks the stamps of every open bill. Over plain http (the PC version) the browser sends only 6 requests at a
+// time, so posting, the expiry dates and the label code waited behind ~90 of them: use 4 there. https has no such limit.
+let stampBusy = 0;
+const stampWaiting: (() => void)[] = [];
+async function stampLane<T>(run: () => Promise<T>): Promise<T> {
+  const lanes = window.location.protocol === "http:" ? 4 : Infinity;
+  if (stampBusy >= lanes) await new Promise<void>((go) => stampWaiting.push(go));   // the one that ends hands its lane over
+  else stampBusy++;
+  try { return await run(); } finally { const next = stampWaiting.shift(); if (next) next(); else stampBusy--; }
+}
+
 const missingStamps = (s: { gateNo: boolean; storeChecked: boolean }) =>
   [!s.gateNo && "Gate No.", !s.storeChecked && "Store Checked"].filter(Boolean).join(" and ") + (s.gateNo || s.storeChecked ? " stamp" : " stamps");
+
+/** What does not match on a bill, in words. */
+function failedChecks(b: Bill, stamp?: { ok: boolean; verified: boolean; gateNo: boolean; storeChecked: boolean }): string[] {
+  const l = validate(b).checks.filter((c) => c.status === "fail").map((c) => `${c.label}: ${c.detail}`);
+  if (!stampsOn()) return l;
+  if (stamp) stamp = stampSeen(stamp);
+  if (!b.scanUrl) l.push("No bill photo, so the two stamps cannot be checked");
+  else if (stamp && stamp.ok && !stamp.verified) l.push(`${missingStamps(stamp)} not found on the bill photo`);
+  return l;
+}
+
+// Owner 2026-12-24: green Pass when every check matches, red Fail when one does not. Pressing it switches validation off / on.
+function ValidationSwitch({ b, st, stamp, set, big }: { b: Bill; st: "OK" | "OFF" | "REVIEW" | "CHECKING" | "VOID"; stamp?: { ok: boolean; verified: boolean; gateNo: boolean; storeChecked: boolean }; set: (id: number, on: boolean) => void; big?: boolean }) {
+  const off = billChecksOff(b);
+  const word = off ? "Off" : st === "OK" ? "Pass" : st === "REVIEW" ? "Fail" : st === "CHECKING" ? "Wait" : "—";
+  const bad = off || st !== "REVIEW" ? [] : failedChecks(b, stamp);
+  const btn = <button type="button" role="switch" aria-checked={!off} aria-label={`Validation: ${word}`} className={"vbtn" + (off ? " off" : st === "REVIEW" ? " fail" : st === "OK" ? "" : " wait") + (big ? " big" : "")} disabled={b.voided || allUploaded(b) || !b.items.length}
+    title={off ? "Validation is off: this bill can go to PACT without the checks. Press to switch it on again." : st === "REVIEW" ? `Validation failed:\n${bad.map((x) => "- " + x).join("\n")}\nPress to switch validation off for this bill.` : st === "CHECKING" ? "Still looking for the stamps on the bill photo" : "All checks match. Press to switch validation off for this bill."}
+    onClick={(e) => {
+      e.stopPropagation();
+      if (off) { set(b.id, true); return; }
+      const bad = failedChecks(b, stamp);
+      if (bad.length && !window.confirm(`Switch validation off for ${b.vendor}, bill ${b.invoice}?\n\nThese do not match:\n${bad.map((x) => "- " + x).join("\n")}\n\nThe bill can then be uploaded to PACT as it is.`)) return;
+      set(b.id, false);
+    }}><i />{big ? `Validation ${word}` : word}</button>;
+  return big ? btn : <span className="vbill">{btn}<span className="cap">Validation</span></span>;
+}
 
 // Validation switches (owner 2026-12-24): opened by a double-click on the profile photo. A switched-off check is
 // skipped on every bill, on every PC (src/lib/siChecks.ts).
@@ -765,7 +802,8 @@ function ChecksPanel({ off, at, onApply, onClose }: { off: string[]; at: Record<
   );
 }
 
-function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, downloadTxt, replaceScan }: {
+function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, setChecks, downloadTxt, replaceScan }: {
+  setChecks: (id: number, on: boolean) => void;
   replaceScan: (b: Bill, file: File) => Promise<string>;
   b: Bill; tab: "scan" | "data"; setTab: (t: "scan" | "data") => void; onClose: () => void;
   uploadItem: (id: number, i: number) => void; openPact: (id: number) => void; voidBill: (id: number) => void; downloadTxt: (id: number) => void;
@@ -786,6 +824,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
   const stampDone = noStamps || (!!dstamp && dstamp.status === "done");
   const stampAbsent = !noStamps && stampDone && dstamp!.ok && !dstamp!.verified;   // vision ran, a stamp is missing
   const stampMissing = stampAbsent ? missingStamps(dstamp!) : "";
+  const failCount = v.checks.filter((c) => c.status === "fail").length + (stampAbsent ? (dstamp!.gateNo ? 0 : 1) + (dstamp!.storeChecked ? 0 : 1) : 0);
   const photoRef = useRef<HTMLInputElement>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoErr, setPhotoErr] = useState("");
@@ -799,7 +838,8 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
   // Cleared to push once the 3 hard checks pass and stamps are done AND not
   // definitively absent — a transient auto-check failure never blocks (the
   // operator verifies the scan manually in that case).
-  const fiveOkLocal = v.status === "OK" && stampDone && !stampAbsent;
+  const off = !b.voided && billChecksOff(b);
+  const fiveOkLocal = off || (v.status === "OK" && stampDone && !stampAbsent);
   const offN = ["item", "buyer", "totals", "gateNo", "storeChecked"].filter((k) => !checkOn(k)).length;   // of the 5 checks, how many are switched off
 
   const itemUpBtn = (i: number) => {
@@ -819,6 +859,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
           <div><h2>{b.vendor}</h2><div className="sub">Invoice {b.invoice} · {b.dateFull} · GSTIN {b.vendorGst}</div></div>
           {b.voided
             ? <span className="pill void" style={{ marginLeft: "auto", fontSize: 11.5, padding: "5px 11px" }}><Icon n="lock" size={12} />{up ? "Uploaded" : "Voided"}</span>
+            : off ? <span className="pill voff" style={{ marginLeft: "auto", fontSize: 11.5, padding: "5px 11px" }}><Icon n="shield" size={12} />Validation off</span>
             : <span className={"pill " + (v.status === "OK" && !stampAbsent ? "ok" : "err")} style={{ marginLeft: "auto", fontSize: 11.5, padding: "5px 11px" }}>{v.status === "OK" && !stampAbsent ? <><Icon n="check" size={12} />Verified</> : <><Icon n="alert" size={12} />Needs review</>}</span>}
           <button className="mclose" onClick={onClose}><Icon n="x" size={16} /></button>
         </div>
@@ -878,7 +919,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
                 <div className="tr grand"><span className="l">Grand Total</span><span className="a tnum">₹{inr(b.grandTotal)}</span></div>
               </div>
               <div className="checks">
-                <h3>Validation — 5 checks</h3>
+                <h3>Validation — 5 checks{off ? " (switched off for this bill)" : ""}</h3>
                 {v.checks.map((c, i) => (
                   <div key={i} className={"chk " + c.status}>
                     <span className="ico"><Icon n={c.status === "pass" ? "check" : c.status === "fail" ? "x" : "dash"} size={13} /></span>
@@ -907,18 +948,19 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
         </div>
 
         <div className="mfoot" style={stampAbsent ? { flexWrap: "wrap", justifyContent: "flex-end" } : undefined}>
-          <span style={stampAbsent ? { flexBasis: "100%" } : undefined} className={"status-big " + (b.voided ? "void" : v.status !== "OK" ? "err" : !stampDone ? "warn" : stampAbsent ? "err" : stampUnavailable ? "warn" : "ok")}>
-            {b.voided ? <><Icon n="lock" size={17} />{up ? "Uploaded to Pact · frozen" : "Voided · frozen"}</> : v.status !== "OK" ? <><Icon n="alert" size={17} />1 check failed — review needed</> : !stampDone ? <><Icon n="shield" size={17} />Verifying bill stamps…</> : stampAbsent ? <><Icon n="alert" size={17} />{photoBusy ? "Checking the new photo…" : photoErr || (dstamp!.digital ? "This is the supplier’s own PDF, so it has no stamps. Add a photo or scan of the stamped paper bill here" : `${stampMissing} not found on the scan. Stamp the paper bill, then add its photo here`)}</> : stampUnavailable ? <><Icon n="shield" size={17} />3 checks passed · stamps couldn't be auto-checked — verify the scan, then upload</> : <><Icon n="shield" size={17} />{offN ? `${5 - offN} check${5 - offN === 1 ? "" : "s"} passed · ${offN} switched off` : "All 5 checks passed"}</>}
+          <span style={stampAbsent ? { flexBasis: "100%" } : undefined} className={"status-big " + (b.voided || off ? "void" : v.status !== "OK" ? "err" : !stampDone ? "warn" : stampAbsent ? "err" : stampUnavailable ? "warn" : "ok")}>
+            {b.voided ? <><Icon n="lock" size={17} />{up ? "Uploaded to Pact · frozen" : "Voided · frozen"}</> : off ? <><Icon n="shield" size={17} />Validation is off</> : v.status !== "OK" ? <><Icon n="alert" size={17} />{failCount} check{failCount === 1 ? "" : "s"} failed — review needed</> : !stampDone ? <><Icon n="shield" size={17} />Verifying bill stamps…</> : stampAbsent ? <><Icon n="alert" size={17} />{photoBusy ? "Checking the new photo…" : photoErr || (dstamp!.digital ? "This is the supplier’s own PDF, so it has no stamps. Add a photo or scan of the stamped paper bill here" : `${stampMissing} not found on the scan. Stamp the paper bill, then add its photo here`)}</> : stampUnavailable ? <><Icon n="shield" size={17} />3 checks passed · stamps couldn't be auto-checked — verify the scan, then upload</> : <><Icon n="shield" size={17} />{offN ? `${5 - offN} check${5 - offN === 1 ? "" : "s"} passed · ${offN} switched off` : "All 5 checks passed"}</>}
           </span>
           {stampAbsent && !b.voided && v.status === "OK" && <>
             <input ref={photoRef} type="file" accept="image/*,application/pdf,.pdf" hidden onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ""; newPhoto(x); }} />
             <button className="btn btn-ghost" style={{ padding: "10px 15px" }} disabled={photoBusy} onClick={() => photoRef.current?.click()}><Icon n="image" size={14} />{photoBusy ? "Checking…" : "Add stamped photo / PDF"}</button>
           </>}
           <button className="btn btn-void" style={{ padding: "10px 15px" }} disabled={b.voided || photoBusy} onClick={() => voidBill(b.id)}><Icon n="ban" size={14} />Void</button>
+          <ValidationSwitch b={b} st={b.voided ? "VOID" : off ? "OFF" : v.status !== "OK" || (!scanUrl && !noStamps) || stampAbsent ? "REVIEW" : !stampDone ? "CHECKING" : "OK"} stamp={stampDone ? dstamp! : undefined} set={setChecks} big />
           {b.voided
             ? <button className="btn btn-done" style={{ padding: "10px 15px" }}><Icon n="check" size={14} />{up ? "Uploaded" : "Voided"}</button>
             : !fiveOkLocal
-              ? <button className="btn btn-primary" disabled style={{ padding: "10px 15px" }} title={stampAbsent ? stampMissing + " not found on the scan" : "All 5 checks must pass"}><Icon n="upload" size={14} />Upload all to Pact</button>
+              ? <button className="btn btn-primary" disabled style={{ padding: "10px 15px" }} title={stampAbsent ? stampMissing + " not found on the scan" : "All 5 checks must pass, or switch Validation off"}><Icon n="upload" size={14} />Upload all to Pact</button>
               : <button className="btn btn-primary" style={{ padding: "10px 15px" }} onClick={() => openPact(b.id)}><Icon n="upload" size={14} />Upload all to Pact</button>}
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button>
         </div>
@@ -927,7 +969,8 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, d
   );
 }
 
-type Batch = { id: number; mfg: string; exp: string; qty: number | "" };   // exp "" = PACT sets it from the product's shelf life
+type Batch = BatchRow;   // exp "" = worked out from past purchases (see expOf); expSet: a person typed or cleared it
+const DATE_WORD: Record<DateState, string> = { "": "", missing: "enter date", future: "in the future", before: "before mfg", expired: "expired" };
 
 const fmtQty = (n: number) => Number(n.toFixed(3)).toLocaleString("en-IN");
 
@@ -984,16 +1027,24 @@ async function fetchStamp(scan: string): Promise<StampCheck> {
 // scrolling modal, unlike a native <select> whose direction the browser picks.
 // `first` = the likeliest choices, shown at the top until something is typed. Without them the list starts with
 // "1 Boiled Egg", and a stray click put that on a bill (owner 2026-12-24).
+// The product list is long: it is sorted once, when a box on it is first opened (sorting in every box as a form
+// appeared froze Add bill for half a second).
+const byName = new Intl.Collator("en", { sensitivity: "base" }).compare;
+const SORTED = new WeakMap<string[], string[]>();
+const sortedOnce = (o: string[]) => { let s = SORTED.get(o); if (!s) { s = [...o].sort(byName); SORTED.set(o, s); } return s; };
+let supCodes: Map<string, string> | null = null;
+const supplierCode = (name: string) => { if (!supCodes) { supCodes = new Map(); for (const x of ALL_SUPPLIERS) if (!supCodes.has(x.name)) supCodes.set(x.name, x.code || ""); } return supCodes.get(name) || ""; };
 function Combobox({ value, options, first, onChange, disabled, placeholder, codeFor }: { value: string; options: string[]; first?: string[]; onChange: (v: string) => void; disabled?: boolean; placeholder?: string; codeFor?: (o: string) => string }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [rect, setRect] = useState<{ left: number; top?: number; bottom?: number; width: number; maxH?: number } | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
-  const sorted = useMemo(() => [...options].sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" })), [options]);
   // Google-style: when typing, show only matches (name OR code), ranked so the
   // closest matches are at the top (starts-with > word-start > contains).
   const filtered = useMemo(() => {
+    if (!open) return [];
+    const sorted = sortedOnce(options);
     const t = q.trim().toLowerCase();
     if (!t) return first?.length ? [...first, ...sorted.filter((o) => !first.includes(o))] : sorted;
     const rank = (o: string) => {
@@ -1007,9 +1058,9 @@ function Combobox({ value, options, first, onChange, disabled, placeholder, code
     return sorted
       .map((o) => ({ o, r: rank(o) }))
       .filter((x) => x.r < 99)
-      .sort((a, b) => a.r - b.r || a.o.localeCompare(b.o, "en", { sensitivity: "base" }))
+      .sort((a, b) => a.r - b.r || byName(a.o, b.o))
       .map((x) => x.o);
-  }, [sorted, q, codeFor, first]);
+  }, [open, options, q, codeFor, first]);
   // Opens below the box, or above it when the on-screen keyboard (or the screen edge) leaves too little room.
   const place = () => {
     const r = btnRef.current?.getBoundingClientRect(); if (!r) return;
@@ -1074,11 +1125,12 @@ const NO_PRODUCT: PactProduct = { name: "", units: [], levels: {}, printLevel: n
 const unitFor = (it: Item, prod: PactProduct, own: string | null): string =>
   it.pactUnit || (it.pactCode ? pactPack(prod, it.qty, it.uom, it.name)?.unit : "") || (it.pactUnit === "" ? "" : own || "");
 
-const dmyToIso = (d?: string) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || ""); return m ? `${m[3]}-${m[2]}-${m[1]}` : ""; };
 // The expiry read from the bill. Bills added before 24 Dec 2026 have it only in the note: used when it can only be this item's.
-const billExp = (b: Bill, it: Item): string => dmyToIso(it.pactExp) || it.exp || (b.items.length === 1 ? (/\bEXP: (\d{4}-\d{2}-\d{2})(?!.*\bEXP: )/.exec(b.note || "")?.[1] || "") : "");
+// The note has them in the order of the lines, so with several lines there must be one for each.
+const noteExp = (b: Bill, i: number): string => { const all = Array.from((b.note || "").matchAll(/\bEXP: (\d{4}-\d{2}-\d{2})/g), (m) => m[1]); return all.length === b.items.length ? all[i] : ""; };
 
-function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill; onClose: () => void; onConfirm: () => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void }) {
+const asCopy = (x: { vendor: string; vendorGst?: string; invoice: string; dateFull?: string; note?: string }) => ({ supplier: matchSupplier(x.vendorGst || "", x.vendor).supplier?.name || x.vendor, invoice: x.invoice, dateFull: x.dateFull, note: x.note });
+function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem }: { b: Bill; bills: Bill[]; onClose: () => void; onConfirm: () => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void }) {
   const [vEdit, setVEdit] = useState<string | null>(null);   // PACT voucher correction (posted bills)
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
   const sup = useMemo(() => matchSupplier(b.vendorGst, b.vendor), [b]);
@@ -1093,25 +1145,37 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   // Is this bill in PACT already? Looked up in the synced Stock Inward report (up to an hour old).
   const [inPact, setInPact] = useState<SiVoucher[]>([]);
   const [ackInPact, setAckInPact] = useState(false);
+  // Save was pressed for this bill but PACT did not confirm: it may be in PACT, so it is not posted again before somebody looked.
+  const unsureKey = `si-unsure-${b.id}`;
+  const [unsure, setUnsure] = useState(() => { try { return !!localStorage.getItem(unsureKey); } catch { return false; } });
+  const [ackUnsure, setAckUnsure] = useState(false);
+  const markUnsure = (v: boolean) => { setUnsure(v); setAckUnsure(false); try { if (v) localStorage.setItem(unsureKey, new Date().toISOString()); else localStorage.removeItem(unsureKey); } catch { /* ignore */ } };
+  // The same paper bill, posted from this dashboard already (another copy of it in the inbox). Known at once, without waiting
+  // for PACT's report, and not to be ticked away: it doubles the stock.
+  const [cancelledThere, setCancelledThere] = useState<string[]>([]);   // vouchers a person says were cancelled in PACT, one by one
+  const twin = useMemo(() => { const me = asCopy(b); return Array.from(new Set(bills.filter((x) => x.id !== b.id && repeatBill(me, asCopy(x))).flatMap((x) => x.items.filter((it) => it.uploaded && it.pactDocNo).map((it) => it.pactDocNo as string)))); }, [b, bills]);
+  const twinDocs = twin.filter((d) => !cancelledThere.includes(d)), twinDoc = twinDocs[0] || "";
+  const postedTwice = twinDocs.length > 0 && checkOn("inPact");
   const [pactAsked, setPactAsked] = useState<"" | "done" | "failed">("");
   useEffect(() => {
     if (b.voided || b.items.every((it) => it.uploaded)) return;
     if (!checkOn("inPact")) { setPactAsked("done"); return; }   // switched off in the validation settings
     let on = true;
     const late = setTimeout(() => { if (on) setPactAsked((a) => a || "failed"); }, 10000);   // never hold a bill back for long
-    siReport().then((l) => {
-      if (!on) return;
-      if (l) setInPact(l.filter((v) => billOfVoucher(v, [b], (x) => matchSupplier(x.vendorGst, x.vendor).supplier?.name || x.vendor)));
-      setPactAsked(l ? "done" : "failed");
-    });
+    const add = (vs: SiVoucher[]) => setInPact((m) => [...m, ...vs.filter((v) => !m.some((x) => x.docNo === v.docNo))]);
+    const recent = siReport().then((l) => { if (on && l) add(l.filter((v) => billOfVoucher(v, [b], (x) => matchSupplier(x.vendorGst, x.vendor).supplier?.name || x.vendor))); return !!l; });
+    // the report covers only the last weeks: older vouchers come from the purchase history
+    const older = fetch("/api/in-pact?" + new URLSearchParams({ vendor: b.vendor, gst: b.vendorGst, invoice: b.invoice, date: isoDate(b.dateFull) }), { cache: "no-store" })
+      .then((r) => r.json()).then((d) => { if (on && d?.ok) add(d.vouchers); return !!d?.ok; }).catch(() => false);
+    Promise.all([recent, older]).then((ok) => { if (on) setPactAsked(ok.every(Boolean) ? "done" : "failed"); });
     return () => { on = false; clearTimeout(late); };
   }, [b]);
   const [nameOk, setNameOk] = useState<Record<number, string>>({});   // odd product a person said is right
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDay();
 
-  const [batches, setBatches] = useState<Record<number, Batch[]>>(() =>
-    Object.fromEntries(b.items.map((it, i) => [i, [{ id: 0, mfg: dmyToIso(it.pactMfg) || it.mfg || today, exp: billExp(b, it), qty: 0 }]]))
-  );
+  // Dates come from the bill, or are typed in: a date that was not read stays blank (owner 2026-12-25).
+  const [batchRows, setBatches] = useState<Record<number, Batch[]>>(() =>
+    Object.fromEntries(b.items.map((it, i) => [i, startBatches(it, noteExp(b, i))])));
   const [editing, setEditing] = useState<Record<number, boolean>>({});
   const [selProduct, setSelProduct] = useState<Record<number, string>>(() =>
     Object.fromEntries(b.items.map((it, i) => [i, it.pactProduct || (it.review && !lines[i].confidence ? "" : lines[i].product)])));
@@ -1127,6 +1191,11 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const [packEdit, setPackEdit] = useState<Record<string, string | undefined>>({});
   const [pushing, setPushing] = useState(false);
   const [pushErr, setPushErr] = useState<string>("");
+  // The rows with their quantity in the purchase unit picked now.
+  const batches: Record<number, Batch[]> = Object.fromEntries(b.items.map((it, i) => {
+    const f = selUnit[i] ? lineFactor(prodFor(i, lines[i].billName), it, selUnit[i]) : null;
+    return [i, (batchRows[i] || []).map((x) => ({ ...x, qty: rowQty(x, f) }))];
+  }));
 
   const setBatch = (i: number, bi: number, patch: Partial<Batch>) =>
     setBatches((m) => ({ ...m, [i]: m[i].map((x, k) => (k === bi ? { ...x, ...patch } : x)) }));
@@ -1141,8 +1210,8 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     setBatches((m) => {
       const c = m[i];
       // First split (1 -> 2) zeroes the original row too, so all rows start at 0 for manual entry.
-      const base = c.length === 1 ? c.map((x) => ({ ...x, qty: 0 as number | "" })) : c;
-      return { ...m, [i]: [...base, { ...c[c.length - 1], id: nid, qty: 0 }] };
+      const base = c.length === 1 ? c.map((x) => ({ ...x, qty: 0 as number | "", read: undefined })) : c;
+      return { ...m, [i]: [...base, { ...c[c.length - 1], id: nid, qty: 0, read: undefined }] };
     });
   };
   const removeBatch = (i: number, bi: number) =>
@@ -1164,13 +1233,42 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     setPackEdit((s) => { const c = { ...s }; Object.keys(c).forEach((k) => { if (k.startsWith(`${i}:`)) delete c[k]; }); return c; });
   };
 
+  // A line left for review whose wording is known by now (BILL_NAMES): settle it when the bill is opened.
+  useEffect(() => {
+    if (allUploaded(b) || b.voided) return;
+    const mine = BILL_NAMES.filter((a) => keyOf(a.vendor) === keyOf(sup.supplier?.name || b.vendor));
+    b.items.forEach((it, i) => {
+      const a = it.review && !it.pactProduct && !it.uploaded && !it.skip ? aliasOf(it.name, mine) : undefined;
+      const p = a && productByCode(a.code);
+      if (!a || !p) return;
+      const u = a.unit || pactPack(p, it.qty, it.uom, it.name)?.unit || "";
+      setSelProduct((s) => ({ ...s, [i]: p.name })); setSelUnit((s) => ({ ...s, [i]: u }));
+      patchItem(b.id, i, { pactProduct: p.name, pactCode: a.code, pactUnit: u, review: undefined, autoPick: true });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [b.id]);
+
   // Lines whose number of packs still has to be counted: the bill gives only a weight.
   const uncounted = b.items.filter((it, i) => { const p = prodFor(i, lines[i].billName); return !it.skip && needsCount(p, it.uom, selUnit[i] || "", it.name) && lineFactor(p, it, selUnit[i]) == null; }).length;
   const left = b.items.filter((it) => it.skip), allLeft = left.length === b.items.length;   // lines not going to PACT
   const unmatched = b.items.filter((it, i) => !it.skip && !selUnit[i]).length + uncounted;
-  const datesReady = Object.values(batches).every((arr) => arr.every((bt) => !!bt.mfg));
-  const expBad = (x: Batch) => !!x.exp && !!x.mfg && x.exp <= x.mfg;
-  const expOK = !checkOn("expiry") || b.items.every((it, i) => it.skip || !(batches[i] || []).some(expBad));
+  // Expiry date by itself (owner 2026-12-24): from the bill if it is printed there, else from the product's past purchases.
+  const [life, setLife] = useState<Record<string, ShelfLife>>({});
+  const codeAt = (i: number) => { const p = prodFor(i, lines[i].billName); return selProduct[i] ? String(p.code || "").toUpperCase() : ""; };
+  const lifeCodes = Array.from(new Set(b.items.map((it, i) => (it.uploaded || it.skip ? "" : codeAt(i))).filter(Boolean))).sort().join(",");
+  useEffect(() => {
+    if (!lifeCodes) return;
+    let on = true;
+    fetch(`/api/shelf-life?codes=${encodeURIComponent(lifeCodes)}`).then((r) => r.json()).then((d) => { if (on && d?.ok) setLife((m) => ({ ...m, ...d.life })); }).catch(() => { /* left blank: PACT sets it */ });
+    return () => { on = false; };
+  }, [lifeCodes]);
+  const expOf = (i: number, x: Batch) => x.exp || (x.expSet || b.items[i].uploaded ? "" : expiryFor(life[codeAt(i)], x.mfg, today));
+  // Lines with a date to correct, by line number. Expired goods are shown in red but can be booked in.
+  const linesWith = (bad: (i: number, x: Batch) => boolean) => b.items.map((it, i) => (!it.skip && !it.uploaded && (batches[i] || []).some((x) => bad(i, x)) ? i + 1 : 0)).filter(Boolean);
+  const mfgNeed = linesWith((_, x) => mfgState(x.mfg, today) === "missing"), mfgLate = linesWith((_, x) => mfgState(x.mfg, today) === "future");
+  const expNeed = linesWith((i, x) => checkOn("expiry") && !!x.mfg && !expOf(i, x)), expEarly = linesWith((i, x) => checkOn("expiry") && expState(expOf(i, x), x.mfg, today) === "before");
+  const datesOk = !mfgNeed.length && !mfgLate.length && !expNeed.length && !expEarly.length;
+  const nos = (l: number[]) => `item${l.length > 1 ? "s" : ""} ${l.join(", ")}`;
   const allUp = b.items.every((it) => it.uploaded);
   const qtyAllOK = b.items.every((itm, i2) => {
     const bs2 = batches[i2] || [];
@@ -1186,7 +1284,23 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const oddName = (i: number) => { const it = b.items[i], p = selProduct[i]; return checkOn("oddName") && !!p && !it.skip && !it.uploaded && nameOk[i] !== p && isMade(p, prodFor(i, lines[i].billName).code) && !shareWord(lines[i].billName, p); };
   const odd = b.items.filter((_, i) => oddName(i)).length;
   const toReview = odd + (checkOn("review") ? b.items.filter((it) => it.review && !it.uploaded && !it.skip).length : 0);
-  const canConfirm = !allLeft && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && toReview === 0 && unmatched === 0 && datesReady && expOK && !allUp && qtyAllOK && supplierOk;
+  const canConfirm = !allLeft && !postedTwice && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && (!unsure || ackUnsure) && toReview === 0 && unmatched === 0 && datesOk && !allUp && qtyAllOK && supplierOk;
+
+  // Everything that still stops the posting, said at once (one at a time, the next reason only showed after the first was fixed).
+  const todo = [
+    postedTwice && `this bill is already in PACT as ${twinDocs.join(" and ")}`,
+    unmatched > 0 && `${unmatched} item${unmatched > 1 ? "s have" : " has"} no purchase unit`,
+    toReview > 0 && `pick the PACT product for ${toReview} item${toReview > 1 ? "s" : ""}`,
+    mfgNeed.length > 0 && `enter the manufactured date of ${nos(mfgNeed)} (not found on the bill)`,
+    mfgLate.length > 0 && `the manufactured date of ${nos(mfgLate)} is in the future`,
+    expNeed.length > 0 && `enter the expiry date of ${nos(expNeed)}`,
+    expEarly.length > 0 && `the expiry date of ${nos(expEarly)} must be after the manufactured date`,
+    !qtyAllOK && "the batch quantities must add up to the purchase quantity",
+    !supplierOk && "pick the supplier",
+    inPact.length > 0 && !ackInPact && "the bill looks to be in PACT already",
+    duplicate && !ackDuplicate && "tick that this is a different delivery",
+    unsure && !ackUnsure && "look in PACT first, the bill may be saved already",
+  ].filter(Boolean) as string[];
 
   // Posting works like WIP (owner 2026-12-16): the bill goes into the PACT queue (/api/si-inbox) and
   // the Stock Inward robot on the PACT PC (pact-worker/si_agent.js, run-si-local.bat) posts it in the
@@ -1202,37 +1316,45 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
   const elapsed = (from: number) => { const s = Math.max(0, Math.round((Date.now() - from) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
   useEffect(() => () => { pollRef.current = -1; }, []);
 
-  const lineOf = useRef<number[]>([]);   // bill item of each PACT line of the job last built
+  // The batches of line i as PACT gets them: one PACT line each (that is how PACT holds several manufactured dates of one
+  // product). Rows with the same dates are one batch.
+  const pactRows = (i: number, whole: number) => {
+    const bs = batches[i] || [];
+    const out: { mfg: string; exp: string; qty: number }[] = [];
+    bs.forEach((x) => {
+      const mfg = isoToDMY(x.mfg || ""), exp = isoToDMY(expOf(i, x)), qty = bs.length > 1 ? Number(x.qty) || 0 : whole;
+      const same = out.find((o) => o.mfg === mfg && o.exp === exp);
+      if (same) same.qty += qty; else out.push({ mfg, exp, qty });
+    });
+    return out;
+  };
+
   function buildJob(dryRun: boolean): PactStockInwardJob | string {
     const items: PactStockInwardItem[] = [];
-    lineOf.current = [];
     for (let i = 0; i < lines.length; i++) {
       if (b.items[i].skip) continue;
       const l = lines[i];
       const prod = prodFor(i, l.billName);
       const code = prod.code || productCode(prod.name);
       if (!code) return `Line ${i + 1}: "${prod.name}" has no PACT product code.`;
-      const bs = batches[i] || [];
       const unit = selUnit[i] || "";
       const l1u = prod.levels.L1 ? prod.levels.L1.u : (prod.units[0] || unit);
       const uf = lineFactor(prod, b.items[i], unit);
       if (uf == null && needsCount(prod, b.items[i].uom, unit, b.items[i].name)) return `Line ${i + 1}: enter how many ${unit} came. The bill gives only ${b.items[i].qty} ${b.items[i].uom}.`;
       const purchaseQty = l.qty != null ? l.qty * (uf ?? 1) : 0;
       const packSize = convFactor(prod, unit, l1u);
-      const baseQty = Math.round(purchaseQty * (packSize ?? 1) * 1000) / 1000;
+      if (!(purchaseQty > 0)) return `Line ${i + 1}: quantity must be more than 0.`;
       // Post at the level of the unit chosen (L1 / L2 / L3); fall back to L1 (base) units.
       const lvl = (Object.keys(prod.levels) as ("L1" | "L2" | "L3")[]).find((k) => canonUnit(prod.levels[k]!.u) === canonUnit(unit));
       // A split line goes to PACT as one line per batch, each with its own dates and quantity (src/lib/siBatches.ts).
-      const parts = batchParts(purchaseQty, bs);
-      if (typeof parts === "string") return `Line ${i + 1}: ${parts}`;
-      for (const part of parts) {
-        const mfg = isoToDMY(part.mfg), exp = isoToDMY(part.exp);
-        if (!mfg) return `Line ${i + 1}: manufactured date missing.`;
-        const base = parts.length > 1 ? Math.round(part.qty * (packSize ?? 1) * 1000) / 1000 : baseQty;
+      const wrong = batchParts(purchaseQty, (batches[i] || []).map((x) => ({ qty: x.qty, mfg: x.mfg, exp: expOf(i, x) })));
+      if (typeof wrong === "string") return `Line ${i + 1}: ${wrong}`;
+      const parts = pactRows(i, purchaseQty);
+      for (const { mfg, exp, qty } of parts) {
+        const baseQty = Math.round(qty * (packSize ?? 1) * 1000) / 1000;
         items.push(lvl
-          ? { code, name: prod.name, unitLevel: lvl, unit: prod.levels[lvl]!.u, qty: part.qty, baseQty: base, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) }
-          : { code, name: prod.name, unitLevel: "L1", unit: l1u, qty: base, baseQty: base, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) });
-        lineOf.current.push(i);
+          ? { code, name: prod.name, unitLevel: lvl, unit: prod.levels[lvl]!.u, qty: Math.round(qty * 1000) / 1000, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) }
+          : { code, name: prod.name, unitLevel: "L1", unit: l1u, qty: baseQty, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) });
       }
     }
     const supplier = chosenSup ? chosenSup.name : b.vendor;
@@ -1242,11 +1364,11 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     return {
       jobId: `si-${b.id}-${Date.now()}`,
       dryRun,
-      dedupeKey: `${chosenSup ? chosenSup.code : supplier}|${b.invoice}`.toUpperCase(),
+      dedupeKey: `${chosenSup?.code || supplier}|${b.invoice}`.toUpperCase(),
       bill: {
         company: "Factory",
         supplier,
-        supplierCode: chosenSup ? chosenSup.code : undefined,
+        supplierCode: chosenSup?.code || undefined,
         billNo: b.invoice,
         billDate,
         narration: `Sukhna Ops Dashboard bill #${b.id}`,
@@ -1257,10 +1379,14 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
 
   // After PACT confirms: keep each line's PACT batch on the bill. The labels are printed by PACT itself
   // (the robot reopens the voucher and presses Save & Barcode), not by this page.
-  function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string }[] | null | undefined) {
-    const byItem = batchesByItem(lineOf.current, batches);   // PACT numbers only the lines it was given; a split line has several
+  function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string; qty?: number }[] | null | undefined) {
+    const byLine = new Map((batches || []).map((x) => [Number(x.line), x]));
     try {
-      b.items.forEach((it, i) => { if (it.skip) return; const x = byItem.get(i); patchItem(b.id, i, { ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}) }); });
+      let line = 0;   // PACT numbers only the lines it was given
+      b.items.forEach((it, i) => { if (it.skip) return;
+        const xs = pactRows(i, 0).map(() => byLine.get(++line)).filter(Boolean) as { batch: string; mfg: string; exp: string; qty?: number }[], x = xs[0];
+        patchItem(b.id, i, { ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}), ...(xs.length > 1 ? { pactBatches: xs.map(({ batch, mfg, exp, qty }) => ({ batch, mfg, exp, qty })) } : {}) });
+      });
     } catch { /* ignore */ }
     setTimeout(onConfirm, 3500);
   }
@@ -1282,12 +1408,14 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
     setPushing(false);
     const took = elapsed(t0);
     if (fin.ok && fin.posted) {
+      markUnsure(false);
       const sure = fin.docNoConfirmed !== false && !!fin.docNo;
       const lab = fin.labels === "printed" ? (fin.labelVia === "bridge" ? " Labels sent to the printer." : " The label print box is open, set to your sticker roll: choose the label printer and press Print.") : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): use Print labels in the inbox.` : "";
       setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}).${lab}` : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
       afterPosted(sure ? fin.docNo || "" : "", fin.batches);
       return;
     }
+    if (fin.unsure) { markUnsure(true); setPushErr(`PACT did not confirm this bill (after ${took}), so it may or may not be saved. ${fin.error || ""}. Search bill ${b.invoice} in PACT's Stock Inward list before you post it again.`); return; }
     setPushErr(`Not posted (after ${took}): ${fin.error || "PACT stopped"}`);
   }
 
@@ -1298,7 +1426,7 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
           <span className="pbadge"><Icon n="upload" size={15} /></span>
           <div className="pttl">
             <h2>Upload to PACT</h2>
-            <div className="sub">{lines.length} line item{lines.length > 1 ? "s" : ""} matched against PACT item master</div>
+            <div className="sub">{lines.length} line item{lines.length > 1 ? "s" : ""} matched against PACT item master{billChecksOff(b) && !allUp ? " · Validation is off for this bill: compare it with the paper bill" : ""}</div>
           </div>
           <button className="mclose" onClick={onClose}><Icon n="x" size={16} /></button>
         </div>
@@ -1422,17 +1550,19 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
                   const rPrintUom = rLvl ? rLvl.u : "—";
                   const rPackNum = rLvl && rLvl.s != null ? String(rLvl.s) : "—";
                   const rPackVal = packEdit[rk] !== undefined ? (packEdit[rk] || "—") : rPackNum;
+                  const exp = expOf(i, bt), ms = done ? "" : mfgState(bt.mfg, today), es = done || (!bt.mfg && !exp) ? "" : expState(exp, bt.mfg, today), calc = !done && !bt.exp && !!exp;
+                  const mfgHint = done || ms ? "" : bt.month ? "month only, check day" : bt.mfg && bt.mfg === it.mfg && bt.mfg === isoDate(b.dateFull) ? "same as bill date, check" : "";
                   return (
                     <div className="pbatch6" key={bt.id}>
-                      <div className="pf"><span className="pk">Manufactured Date</span>
-                        <input type="date" className="pdate" value={bt.mfg} disabled={done} onChange={(e) => setBatch(i, bi, { mfg: e.target.value })} />
+                      <div className="pf"><span className="pk">Manufactured Date{ms ? <span className="ureview bad"><Icon n="alert" size={11} />{DATE_WORD[ms]}</span> : mfgHint ? <span className="ureview"><Icon n="alert" size={11} />{mfgHint}</span> : ""}</span>
+                        <input type="date" className={"pdate" + (ms ? " need" : mfgHint ? " calc" : "")} aria-label="Manufactured Date" aria-invalid={!!ms} value={bt.mfg} max={today} disabled={done} title={ms === "missing" ? "No manufactured date was found on the bill. Enter the one on the pack." : undefined} onChange={(e) => setBatch(i, bi, { mfg: e.target.value, month: false })} />
                       </div>
-                      <div className="pf"><span className="pk">Expiry Date{!done && (expBad(bt) ? <span className="ureview"><Icon n="alert" size={11} />before mfg</span> : bt.exp && bt.exp < today ? <span className="ureview"><Icon n="alert" size={11} />expired</span> : !bt.exp ? <span className="pedit" style={{ whiteSpace: "nowrap" }}> · optional</span> : "")}</span>
-                        <input type="date" className="pdate" aria-label="Expiry Date" value={bt.exp} disabled={done} title="Left blank, PACT works it out from the product's shelf life" onChange={(e) => setBatch(i, bi, { exp: e.target.value })} />
+                      <div className="pf"><span className="pk">Expiry Date{es ? <span className="ureview bad"><Icon n="alert" size={11} />{DATE_WORD[es]}</span> : calc ? <span className="pedit" style={{ whiteSpace: "nowrap" }}> · calculated, check pack</span> : ""}</span>
+                        <input type="date" className={"pdate" + (es ? " need" : calc ? " calc" : "")} aria-label="Expiry Date" aria-invalid={!!es} value={exp} disabled={done} title={calc ? "Worked out from the shelf life of this product in past purchases. Compare it with the pack and correct it if it differs." : es === "missing" ? "Not found on the bill, and past purchases do not agree on a shelf life. Enter the date on the pack." : undefined} onChange={(e) => setBatch(i, bi, { exp: e.target.value, expSet: true })} />
                       </div>
                       <div className="pf"><span className="pk">Quantity / Mfg Date</span>
                         {qtyEditable
-                          ? <input type="number" min={0} className="pnuminp tnum" value={bt.qty} onChange={(e) => setBatch(i, bi, { qty: e.target.value === "" ? "" : Number(e.target.value) })} />
+                          ? <input type="number" min={0} className="pnuminp tnum" value={bt.qty} onChange={(e) => setBatch(i, bi, { qty: e.target.value === "" ? "" : Number(e.target.value), read: undefined })} />
                           : <span className="pv tnum">{splitMode ? bt.qty : fmtQty(effQty ?? 0)}</span>}
                       </div>
                       <div className="pf"><span className="pk">UOM</span>{unit ? <span className="pv">{unit}</span> : <span className="pv bad"><Icon n="alert" size={11} />—</span>}</div>
@@ -1482,29 +1612,37 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
         </div>
 
         <div className="pfoot">
-          <span className={"pstatus " + (allLeft || unmatched > 0 || toReview > 0 || !qtyAllOK || (inPact.length > 0 && !ackInPact && !allUp) ? "bad" : allUp ? "ok" : !datesReady || !expOK ? "warn" : !supplierOk ? "warn" : "ok")}>
+          <span className={"pstatus " + (allLeft || (postedTwice && !allUp) || unmatched > 0 || toReview > 0 || !qtyAllOK || (((inPact.length > 0 && !ackInPact) || (unsure && !ackUnsure)) && !allUp) ? "bad" : allUp ? "ok" : !datesOk ? "bad" : !supplierOk ? "warn" : "ok")}>
             {allLeft
               ? <><Icon n="alert" size={16} />Every item is left out, so there is nothing to post</>
+              : !allUp && postedTwice
+              ? <><Icon n="alert" size={16} />Already posted in PACT as {twinDocs.join(" and ")}. Posting it again would double the stock, so it is blocked. Void this copy.</>
+              : !allUp && todo.length > 1
+              ? <><Icon n="alert" size={16} />{todo.length} things to fix before posting: {todo.map((x, k) => `${k + 1}) ${x}`).join("; ")}</>
               : unmatched > 0
               ? <><Icon n="alert" size={16} />{unmatched} item{unmatched > 1 ? "s" : ""} not matched — upload blocked</>
               : toReview > 0
               ? <><Icon n="alert" size={16} />Pick the PACT product for {toReview} item{toReview > 1 ? "s" : ""} — upload blocked</>
               : allUp
                 ? <><Icon n="check" size={16} />All items uploaded</>
-                : !datesReady
-                  ? <><Icon n="alert" size={16} />Select a manufactured date for every batch</>
-                  : !expOK
-                    ? <><Icon n="alert" size={16} />The expiry date must be after the manufactured date</>
+                : !datesOk
+                  ? <><Icon n="alert" size={16} />{todo[0] ? todo[0][0].toUpperCase() + todo[0].slice(1) : ""}</>
                   : !qtyAllOK
                     ? <><Icon n="alert" size={16} />Split quantities must equal the purchase quantity</>
                     : !pactAsked
                       ? <><Icon n="refresh" size={16} />Checking if this bill is in PACT already…</>
+                    : unsure && !ackUnsure && !allUp
+                    ? <><Icon n="alert" size={16} />Look in PACT first: this bill may be saved already</>
                     : inPact.length > 0 && !ackInPact
                       ? <><Icon n="alert" size={16} />This bill looks to be in PACT already — upload blocked</>
                     : !supplierOk
                       ? <><Icon n="alert" size={16} />Supplier not in PACT master — confirm below to push</>
                       : <><Icon n="shield" size={16} />{left.length ? `Ready to push without ${left.length} item${left.length > 1 ? "s" : ""} (₹${inr(left.reduce((a, x) => a + x.gross, 0))} not posted)` : "All items matched · ready to push"}</>}
           </span>
+          {postedTwice && !allUp && !pushing && (
+            <button type="button" className="pmini" title="Only when that voucher was cancelled or deleted in PACT"
+              onClick={() => { if (window.confirm(`Was voucher ${twinDoc} cancelled or deleted in PACT?\n\nPress OK only after you looked in PACT. If it is still there, posting this bill again counts the same stock twice.`)) setCancelledThere((l) => [...l, twinDoc]); }}>{twinDoc} was cancelled in PACT</button>
+          )}
           {duplicate && !allUp && (
             <label className="pstatus warn" style={{ maxWidth: 470, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>
               <input type="checkbox" checked={ackDuplicate} onChange={(e) => setAckDuplicate(e.target.checked)} />
@@ -1512,10 +1650,16 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
             </label>
           )}
           {pactAsked === "failed" && !inPact.length && !allUp && !pushDone && <span className="pstatus warn" style={{ maxWidth: 420 }}><Icon n="alert" size={16} />Could not check if this bill is in PACT already. Look in PACT first.</span>}
-          {inPact.length > 0 && !allUp && !pushDone && (
+          {inPact.length > 0 && !allUp && !pushDone && !postedTwice && (
             <label className="pstatus bad" style={{ maxWidth: 520, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>
               <input type="checkbox" checked={ackInPact} onChange={(e) => setAckInPact(e.target.checked)} />
               <Icon n="alert" size={16} /><span>Already in PACT? {inPact.slice(0, 2).map((v) => `${v.docNo} of ${v.date.split("-").reverse().join("/")}: ${v.lines.slice(0, 3).map((x) => `${x.name} ${fmtQty(x.uom && x.qty != null ? x.qty : x.baseQty)} ${x.uom || "base"}`).join(", ")}${v.lines.length > 3 ? ` +${v.lines.length - 3} more` : ""}`).join(" · ")}. Tick only if this is different stock.</span>
+            </label>
+          )}
+          {unsure && !allUp && !pushing && !pushDone && (
+            <label className="pstatus bad" style={{ maxWidth: 420, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>
+              <input type="checkbox" checked={ackUnsure} onChange={(e) => setAckUnsure(e.target.checked)} />
+              <span>The last posting was not confirmed. Tick only after you looked in PACT and bill {b.invoice} is not there.</span>
             </label>
           )}
           {!sup.supplier && checkOn("supplier") && (
@@ -1535,9 +1679,9 @@ function PactUpload({ b, onClose, onConfirm, uploadItem, patchItem }: { b: Bill;
           <LabelLayoutSelect />
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>{pushing ? "Close" : "Cancel"}</button>
           <button className="btn btn-primary" style={{ padding: "10px 15px" }} disabled={!canConfirm || pushing}
-            title={canConfirm ? "Opens PACT in this Chrome, saves the bill (Ctrl+S) and opens its labels (Actions > Barcode) for printing" : "Every item must have a purchase unit and a manufactured date"}
+            title={allUp ? "This bill is in PACT. It cannot be posted a second time." : canConfirm ? "Fills the bill in PACT, saves it when you press Save, and opens its labels for printing" : (todo.length ? "Not yet: " + todo.join("; ") : "Every item must have a purchase unit and a manufactured date")}
             onClick={() => doPush()}>
-            <Icon n="upload" size={14} />{pushing ? "Posting in PACT…" : "Confirm & Post in PACT"}
+            <Icon n={allUp ? "check" : "upload"} size={14} />{pushing ? "Posting in PACT…" : allUp ? `Already posted${billVoucher(b.items) ? " · " + billVoucher(b.items) : ""}` : postedTwice ? "Already in PACT" : "Confirm & Post in PACT"}
           </button>
         </div>
       </div>
@@ -2832,7 +2976,7 @@ function SalesOrderStatus({ order, onClose }: { order: SalesOrder; onClose: () =
   );
 }
 
-type DraftItem = { name: string; hsn: string; qty: string; uom: string; price: string; rate: string; mfg: string; exp?: string; net?: string; match?: LineMatch; pactCode?: string; pactUnit?: string; count?: string };
+type DraftItem = { name: string; hsn: string; qty: string; uom: string; price: string; rate: string; mfg: string; exp?: string; mfgMonth?: boolean; batches?: Item["batches"]; net?: string; match?: LineMatch; pactCode?: string; pactUnit?: string; count?: string };
 // The PACT unit and quantity of a scanned line: the unit picked by hand, else worked out from the pack sizes.
 // The unit to count in when the bill gives only a weight: the one picked, else the product's single piece.
 function countUnit(it: { name?: string; uom: string; pactUnit?: string }, prod: { levels: LevelMap }) {
@@ -2880,10 +3024,14 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
   const [checking, setChecking] = useState(true);
   const [err, setErr] = useState("");
   const [getting, setGetting] = useState("");
+  const [signIn, setSignIn] = useState(false);   // on the live site the mailbox is read only after the email-code sign-in
   async function load() {
     setErr(""); setChecking(true);
     try {
-      const d = await (await fetch("/api/email-inbox")).json();
+      const res = await fetch("/api/email-inbox");
+      setSignIn(res.status === 401);
+      if (res.status === 401) return;
+      const d = await res.json();
       if (d.ok) { MAIL_BOX = d.mailbox || ""; MAIL_LIST = d.files; setFiles(d.files); }
       else setErr(d.reason === "not_configured" ? "The mailbox isn’t connected yet. Put its 16-letter Google app password after GMAIL_APP_PASSWORD= in .env.local, save, and press Check again." : d.error || "Could not read the mailbox.");
     } catch { setErr("Could not read the mailbox. Check the connection and try again."); }
@@ -2899,6 +3047,7 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
     setErr(""); setGetting(m.message + m.file);
     try {
       const r = await fetch(`/api/email-inbox?message=${m.message}&file=${m.file}&name=${encodeURIComponent(m.name)}`);
+      if (r.status === 401) { setSignIn(true); setGetting(""); return; }
       if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || "HTTP " + r.status);
       onPick(new File([await r.blob()], m.name, { type: m.type }), m);
     } catch (e) { setErr("Could not fetch " + m.name + ": " + String((e as Error).message || e)); setGetting(""); }
@@ -2911,6 +3060,7 @@ function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; o
     <div className="mailbox">
       <div className="mailbox-h"><b>Bills from the scanner{MAIL_BOX ? " in " + MAIL_BOX : ""}, last 30 days</b><button type="button" className="beadd" disabled={checking} onClick={load}><Icon n="refresh" size={13} />{checking && files ? "Checking for new…" : "Check again"}</button></div>
       {err && <div className="behist review" style={{ margin: "0 0 8px" }}><Icon n="alert" size={14} /><span className="behist-t">{err}</span></div>}
+      {signIn && <div className="behist review" style={{ margin: "0 0 8px" }}><Icon n="alert" size={14} /><span className="behist-t">Sign in with your email code to read the scanner mailbox. It lasts 12 hours on this PC.</span><a className="beadd" href="/tools-login?next=/" style={{ textDecoration: "none" }}>Sign in</a></div>}
       {!files && checking && <div className="mailbox-e"><span className="bespin" />Checking the mailbox…</div>}
       {files && files.length === 0 && <div className="mailbox-e">No PDF or image from the scanner in the last 30 days.</div>}
       {files && files.length > 0 && !open && <div className="mailbox-t">Click a file to see the bill and fill the form from it.</div>}
@@ -3014,7 +3164,45 @@ function BillPreview({ file, page, startOpen }: { file: File; page: number; star
   return max ? createPortal(box, document.body) : box;
 }
 
-type InDashboard = { id: number; vendor: string; vendorGst?: string; invoice: string; open: boolean };
+type InDashboard = { id: number; vendor: string; vendorGst?: string; invoice: string; dateFull?: string; note?: string; open: boolean };
+// Owner 2026-12-24 ("Add bill takes too much time"): these windows keep their own state, so opening or closing one does
+// not draw the bill list (130+ rows) again. The list is shown only once a bill was added or a photo attached.
+function AddBillFlow({ opener, bills, onAttach, onInbox, onSave }: { opener: React.MutableRefObject<(m: "choose" | "upload" | "add") => void>; bills: Bill[]; onAttach: (b: InDashboard, url: string) => Promise<string>; onInbox: () => void; onSave: (b: Bill, openPact?: boolean) => void }) {
+  const [choice, setChoice] = useState(false);
+  const [mode, setMode] = useState<false | "upload" | "add">(false);
+  const changed = useRef(false);
+  useEffect(() => { opener.current = (m) => { changed.current = false; if (m === "choose") setChoice(true); else setMode(m); }; }, [opener]);
+  const close = () => { setMode(false); if (changed.current) onInbox(); };
+  return (
+    <>
+      {choice && (
+        <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) setChoice(false); }}>
+          <div className="pmodal" style={{ maxWidth: 560 }}>
+            <div className="phead">
+              <span className="pbadge"><Icon n="plus" size={15} /></span>
+              <div className="pttl"><h2>Add bill</h2><span className="sub">How do you want to enter it?</span></div>
+              <button className="mclose" onClick={() => setChoice(false)}><Icon n="x" size={16} /></button>
+            </div>
+            <div className="pbody" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, padding: 20 }}>
+              <button className="sicard" onClick={() => { setChoice(false); setMode("upload"); }}>
+                <span className="sicard-ic"><Icon n="upload" size={22} /></span><b>Photo of the bill</b><span>Upload a photo or PDF. The items are read from it.</span>
+              </button>
+              <button className="sicard" onClick={() => { setChoice(false); setMode("add"); }}>
+                <span className="sicard-ic"><Icon n="file" size={22} /></span><b>Add manually</b><span>Type the party, products, quantity and dates.</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {mode && <BillEntry startMode={mode === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1}
+        onAttach={(b, url) => { changed.current = true; return onAttach(b, url); }}
+        existing={bills.filter((x) => !x.voided || x.items.some((it) => it.uploaded)).map((x) => ({ id: x.id, vendor: x.vendor, vendorGst: x.vendorGst, invoice: x.invoice, dateFull: x.dateFull, note: x.note, open: !x.voided && !x.items.some((it) => it.uploaded) }))}
+        scans={bills.map((x) => x.scanUrl || "")} onClose={close}
+        onSave={(nb, openPact, keepOpen) => { changed.current = true; onSave(nb, openPact); if (!keepOpen) close(); }} />}
+    </>
+  );
+}
+
 function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [], startMode = "pdf" }: { onAttach: (b: InDashboard, url: string) => Promise<string>; scans?: string[]; startMode?: "pdf" | "add"; nextId: number; onClose: () => void; onSave: (b: Bill, openPact?: boolean, keepOpen?: boolean) => void; existing?: InDashboard[] }) {
   const [vendor, setVendor] = useState("");
   const [vendorGst, setVendorGst] = useState("");
@@ -3180,6 +3368,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
         rate: it.rate == null || it.rate === "" ? String(history?.items?.[i]?.gst ?? "") : String(parseFlexNum(it.rate)),
         mfg: parseFlexDate(it.mfg),
         exp: parseFlexDate(it.exp) || undefined,
+        mfgMonth: it.mfgMonth || undefined, batches: it.batches,
         net: it.net == null || it.net === "" ? undefined : String(parseFlexNum(it.net)),
       })));
     } else {
@@ -3244,7 +3433,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
       otherCharges: charges.filter((c) => c.label.trim() || num(c.amount)).map((c) => ({ label: c.label.trim(), amount: num(c.amount), ...(chargeGst(c) ? { gst: Math.round(chargeGst(c) * 100) / 100 } : {}) })),
       note: note.trim() || undefined,
       scanUrl: scanUrl || undefined,
-      items: items.map((it) => { const l = line(it); return { name: it.name.trim(), hsn: it.hsn.trim(), qty: num(it.qty), uom: it.uom.trim() || "Nos", price: it.price === "" ? null : num(it.price), net: Math.round(l.net * 100) / 100, taxRate: `${num(it.rate)}%`, gst: Math.round(l.gst * 100) / 100, gross: Math.round(l.gross * 100) / 100, uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}), ...(it.exp ? { exp: it.exp } : {}), ...(it.pactCode && productByCode(it.pactCode) ? { pactCode: it.pactCode, pactProduct: productByCode(it.pactCode)!.name, pactUnit: draftPack(it, productByCode(it.pactCode)!)?.unit ?? "", ...(countUnit(it, productByCode(it.pactCode)!) && num(it.count || "") > 0 ? { pactQty: num(it.count || "") } : {}), ...(it.match?.auto && it.pactCode === it.match.code ? { autoPick: true } : {}) } : it.match ? { review: true } : {}) }; }),
+      items: items.map((it) => { const l = line(it); return { name: it.name.trim(), hsn: it.hsn.trim(), qty: num(it.qty), uom: it.uom.trim() || "Nos", price: it.price === "" ? null : num(it.price), net: Math.round(l.net * 100) / 100, taxRate: `${num(it.rate)}%`, gst: Math.round(l.gst * 100) / 100, gross: Math.round(l.gross * 100) / 100, uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}), ...(it.exp ? { exp: it.exp } : {}), ...(it.mfgMonth ? { mfgMonth: true } : {}), ...(it.batches ? { batches: it.batches } : {}), ...(it.pactCode && productByCode(it.pactCode) ? { pactCode: it.pactCode, pactProduct: productByCode(it.pactCode)!.name, pactUnit: draftPack(it, productByCode(it.pactCode)!)?.unit ?? "", ...(countUnit(it, productByCode(it.pactCode)!) && num(it.count || "") > 0 ? { pactQty: num(it.count || "") } : {}), ...(it.match?.auto && it.pactCode === it.match.code ? { autoPick: true } : {}) } : it.match ? { review: true } : {}) }; }),
       voided: false,
     };
   }
@@ -3252,7 +3441,8 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
   const preview = build();
   const check = validate(preview);
   const sameText = (p?: string, q?: string) => !!p?.trim() && p.trim().toLowerCase() === q?.trim().toLowerCase();
-  const same = existing.filter((x) => sameText(x.invoice, invoice) && (sameText(x.vendorGst, vendorGst) || sameText(x.vendor, vendor))).sort((p, q) => q.id - p.id);
+  const me = asCopy(preview), blank0 = !vendor.trim() || !invoice.trim();
+  const same = existing.filter((x) => (sameText(x.invoice, invoice) && (sameText(x.vendorGst, vendorGst) || sameText(x.vendor, vendor))) || (!blank0 && repeatBill(me, asCopy(x)))).sort((p, q) => q.id - p.id);
   const inDashboard = same.length > 0;
   const target = same.find((x) => x.open); // the entry a stamped photo can go on
   const stamp = scanStamp && scanStamp.url === scanUrl ? stampSeen(scanStamp) : null;
@@ -3383,7 +3573,9 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
                     <input value={it.uom} onChange={(e) => setItem(i, { uom: e.target.value })} list="be-units" style={{ boxSizing: "border-box" }} />
                     <input value={it.price} onChange={(e) => setItem(i, { price: e.target.value })} inputMode="decimal" placeholder="0.00" style={{ boxSizing: "border-box", textAlign: "right" }} />
                     <input value={it.rate} onChange={(e) => setItem(i, { rate: e.target.value })} inputMode="decimal" placeholder="%" style={{ boxSizing: "border-box", textAlign: "right" }} />
-                    <input type="date" value={it.mfg} onChange={(e) => setItem(i, { mfg: e.target.value })} style={{ boxSizing: "border-box" }} />
+                    {it.batches
+                      ? <span title={it.batches.map((x) => `${x.mfg || "?"} to ${x.exp || "?"}${x.qty ? `, ${x.qty} ${it.uom}` : ""}`).join("\n")} style={{ fontSize: 12, fontWeight: 700, alignSelf: "center" }}>{it.batches.length} batches read</span>
+                      : <input type="date" value={it.mfg} onChange={(e) => setItem(i, { mfg: e.target.value, mfgMonth: undefined })} style={{ boxSizing: "border-box" }} />}
                     <span className="benet">{inr(l.net)}</span>
                     <button className="bex" title="Remove line" onClick={() => delItem(i)} disabled={items.length === 1}><Icon n="x" size={13} /></button>
                   </div>
@@ -3484,7 +3676,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
 // unit come from the PACT supplier / product master, so nothing has to be
 // matched later; the bill joins the inbox and opens Upload to PACT ready to post.
 type AddRow = { product: string; level: string; qty: string; price: string; rate: string; mfg: string };
-function AddBill({ nextId, existing, onClose, onSave, onUpload, onEmail }: { onEmail: () => void; nextId: number; existing: { vendor: string; invoice: string }[]; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; onUpload: () => void }) {
+function AddBill({ nextId, existing, onClose, onSave, onUpload, onEmail }: { onEmail: () => void; nextId: number; existing: InDashboard[]; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; onUpload: () => void }) {
   const today = new Date().toISOString().slice(0, 10);
   const [sup, setSup] = useState("");
   const [billNo, setBillNo] = useState("");
@@ -3520,7 +3712,7 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload, onEmail }: { onE
   if (!billNo.trim()) headErrs.push("Enter the bill number.");
   if (!billDate) headErrs.push("Pick the bill date.");
   else if (billDate > today) headErrs.push("Bill date is in the future.");
-  const dup = supRec && billNo.trim() && existing.some((x) => x.vendor.trim().toLowerCase() === supRec.name.toLowerCase() && x.invoice.trim().toLowerCase() === billNo.trim().toLowerCase());
+  const dup = supRec && billNo.trim() && existing.some((x) => repeatBill({ supplier: supRec.name, invoice: billNo }, asCopy(x)));
   if (dup) headErrs.push("This party already has a bill with this number in the inbox.");
   const seen = new Set<string>();
   // Owner 2026-12-16: the same product may be on several lines when the unit level or the manufactured
@@ -3570,7 +3762,7 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload, onEmail }: { onE
           <div className="beform">
             <div className="besec">Bill details</div>
             <div className="begrid">
-              <label className="befield"><span>Party name (PACT supplier)</span><Combobox value={sup} options={supNames} onChange={setSup} placeholder="Search supplier…" codeFor={(o) => (ALL_SUPPLIERS.find((x) => x.name === o)?.code || "")} /></label>
+              <label className="befield"><span>Party name (PACT supplier)</span><Combobox value={sup} options={supNames} onChange={setSup} placeholder="Search supplier…" codeFor={supplierCode} /></label>
               <label className="befield"><span>Party GSTIN</span><input value={supRec?.gstin || ""} readOnly placeholder="from the PACT master" /></label>
               <label className="befield"><span>Bill number</span><input value={billNo} onChange={(e) => setBillNo(e.target.value)} placeholder="e.g. SSF/2026/118" /></label>
               <label className="befield"><span>Bill date</span><input type="date" value={billDate} max={today} onChange={(e) => setBillDate(e.target.value)} /></label>

@@ -97,7 +97,7 @@ export const billVoucher = (items: { pactDocNo?: string }[]): string => {
 // in PACT web and presses Save & Barcode (PACT prints the labels on this PC's label printer).
 export const LOCAL_HELPER = "http://127.0.0.1:8791";
 export const HELPER_ZIP = "/extension/sukhna-pact-helper.zip";
-export type LocalResult = { ok?: boolean; posted?: boolean; labelsOnly?: boolean; docNo?: string; docNoConfirmed?: boolean; expectedNo?: string; error?: string; labels?: string; labelUrl?: string; labelVia?: string; batches?: { line: number; batch: string; mfg: string; exp: string }[]; log?: string[] };
+export type LocalResult = { ok?: boolean; posted?: boolean; unsure?: boolean /* Save was pressed but PACT did not confirm: it may be saved */; labelsOnly?: boolean; docNo?: string; docNoConfirmed?: boolean; expectedNo?: string; error?: string; labels?: string; labelUrl?: string; labelVia?: string; batches?: { line: number; batch: string; mfg: string; exp: string }[]; log?: string[] };
 
 /** { host } when the helper answers on this PC, else null. */
 export async function localHelper(): Promise<{ host: string; running: number } | null> {

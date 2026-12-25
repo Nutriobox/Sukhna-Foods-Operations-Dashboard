@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { gstinsClose, isDaySwap, isMisreadOf, isOurName, vendorGstin } from "../src/lib/buyer.ts";
+import { gstinsClose, isDaySwap, isMisreadOf, isNearOurName, isOurName, vendorGstin } from "../src/lib/buyer.ts";
 const OURS = "09AANCA9064A1ZL";
 test("our name with or without a space, not other companies", () => {
   for (const n of ["Allsure Services Pvt Ltd", "All Sure Services Pvt Ltd", "M/s ALL-SURE SERVICES"]) assert.ok(isOurName(n), n);
   for (const n of ["Sure Services", "All Services", "Ballsure Ltd", ""]) assert.ok(!isOurName(n), n);
+});
+test("our name misread by a letter, not other firms", () => {
+  for (const n of ["Alisure Services Private Limited", "Allure Services Private Limited", "AI LUSURE SERVICES PVT LTD", "ALLUSURE SERVICES", "M/s Alisure Services", "All Sure Services"]) assert.ok(isNearOurName(n), n);
+  for (const n of ["SS Foods", "NUTRIBOX NOIDA SECTOR-63", "All Services", "Sure Services", "Assure Foods", "Insure Services", ""]) assert.ok(!isNearOurName(n), n);
 });
 test("only look-alike characters count as a misread of our GSTIN", () => {
   assert.ok(isMisreadOf("09AANCA9064A1Z1", OURS));
