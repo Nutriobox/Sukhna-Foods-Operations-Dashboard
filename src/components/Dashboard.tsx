@@ -9,7 +9,7 @@ import { validate, allUploaded, canUpload, billChecksOff, cleared, BUYER_GST, BU
 import type { BillHistory } from "@/lib/stockHistory";
 import { BILL_NAMES, aliasOf, keyOf, shareWord, type LineMatch } from "@/lib/historyMatch";
 import { billOfVoucher, billsWithoutVoucher, photoName, photoOf, photoPage, vouchersOfBill, PHOTO_DIR, type Found } from "@/lib/voucherBill";
-import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
+import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, setCatalog, fromLiveMaster, catalogVersion, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
 import { chargeGstRate } from "@/lib/charges";
 import { vendorGstin } from "@/lib/buyer";
 import { repeatBill, sameBill } from "@/lib/sameBill";
@@ -169,6 +169,20 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   }, []);
   const [modalTab, setModalTab] = useState<"scan" | "data">("scan");
   const [toast, setToast] = useState<{ msg: string; show: boolean }>({ msg: "", show: false });
+  // PACT's current product master replaces the copy bundled with the code (lib/pact.ts): when the page opens, and
+  // again after "Sync product master from PACT". 0 = it could not be read, and the list in use stays.
+  const [, setPmVer] = useState(0);
+  const [pmSync, setPmSync] = useState(0);   // when the sync that is running began
+  const [, pmTick] = useState(0);
+  const loadMaster = async (fresh = false): Promise<number> => {
+    try {
+      const d = await (await fetch("/api/product-master" + (fresh ? "?fresh=1" : ""), { cache: "no-store" })).json();
+      if (d && d.ok && d.source === "pact-live" && setCatalog(fromLiveMaster(d.products))) { setPmVer(catalogVersion()); return CATALOG.length; }
+    } catch { /* the list in use stays */ }
+    return 0;
+  };
+  useEffect(() => { loadMaster(); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!pmSync) return; const t = setInterval(() => pmTick((x) => x + 1), 1000); return () => clearInterval(t); }, [pmSync]);
 
   // Pull live data from Supabase if configured; otherwise stay on seed data.
   useEffect(() => {
@@ -493,30 +507,35 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
             <button className="pmbtn guide" onClick={() => setFlowOpen(true)} title="Step-by-step: how the dashboard maps to PACT"><Icon n="file" size={14} />PACT flow guide</button>
             <button className="pmbtn" onClick={() => setPmOpen(true)}><Icon n="file" size={14} />View product master</button>
             <button className="pmbtn" onClick={() => setSmOpen(true)}><Icon n="mail" size={14} />View supplier master</button>
-            <button className="pmbtn ghost" onClick={async () => {
+            <button className="pmbtn ghost" disabled={!!pmSync} onClick={async () => {
+              if (pmSync) return;   // a second press queued a second PACT login, and the two logins tripped each other
+              const t0 = Date.now();
+              setPmSync(t0);
               try {
-                ping("Syncing Product Master from PACT…");
-                const t0 = Date.now();
+                ping("Syncing Product Master from PACT. It takes about a minute…", 6000);
+                const baseline = await fetch("/api/costing/pm", { cache: "no-store" }).then(r => r.json()).then(j => j.synced_at || "").catch(() => "");
                 const q = await fetch("/api/sync-costing?report=pm", { method: "POST" });
                 const qj = await q.json().catch(() => ({}));
-                if (!qj.ok) { ping("Could not queue sync: " + (qj.error || q.status)); return; }
-                // Poll /api/costing/pm until synced_at advances past our start
-                const baseline = await fetch("/api/costing/pm", { cache: "no-store" }).then(r => r.json()).then(j => j.synced_at || "").catch(() => "");
-                const deadline = Date.now() + 180000;
+                if (!qj.ok) { ping("Could not queue sync: " + (qj.error || q.status), 8000); return; }
+                // Poll /api/costing/pm until a copy newer than the one that was there before this press arrives
+                const deadline = Date.now() + 240000;
+                let why = "";
                 while (Date.now() < deadline) {
                   await new Promise(r => setTimeout(r, 4000));
                   const j = await fetch("/api/costing/pm", { cache: "no-store" }).then(r => r.json()).catch(() => ({}));
                   if (j.synced_at && j.synced_at !== baseline) {
                     const secs = Math.round((Date.now() - t0) / 1000);
-                    // Bust the /api/product-master in-memory cache for callers
-                    await fetch("/api/product-master?fresh=1", { cache: "no-store" }).catch(() => {});
-                    ping("Product Master synced from PACT (" + (j.row_count || "?") + " products, " + secs + "s)");
+                    // The fresh master is read again (this also renews the server's copy) and put to use on this page.
+                    const n = await loadMaster(true);
+                    ping("Product Master synced from PACT (" + (n || j.row_count || "?") + " products, " + secs + "s)" + (n ? "" : ". Reload the page to use it."), 8000);
                     return;
                   }
+                  if (j.last_attempt && j.last_attempt.status === "failed" && Date.parse(j.last_attempt.synced_at) > t0) why = String(j.last_attempt.error || "").split(" · ")[0].slice(0, 120);
                 }
-                ping("Sync queued but hasn't finished yet — try again in a minute.");
-              } catch (e) { ping("Sync failed: " + ((e as Error).message || "unknown")); }
-            }}><Icon n="refresh" size={14} />Sync product master from PACT</button>
+                ping(why ? "PACT did not give the product master: " + why + ". Try again in a minute." : "Sync queued but hasn’t finished yet — try again in a minute.", 10000);
+              } catch (e) { ping("Sync failed: " + ((e as Error).message || "unknown"), 8000); }
+              finally { setPmSync(0); }
+            }}><Icon n="refresh" size={14} />{pmSync ? `Syncing… ${Math.floor((Date.now() - pmSync) / 60000)}:${String(Math.floor((Date.now() - pmSync) / 1000) % 60).padStart(2, "0")}` : "Sync product master from PACT"}</button>
             <button className="pmbtn" onClick={() => setPactListOpen(true)} title="Every Stock Inward voucher in PACT, with its lines, batches and a label reprint"><Icon n="inbox" size={14} />PACT Stock Inward</button>
             <button className="pmbtn" onClick={() => setLabelSetupOpen(true)} title="One-time setup of the 50 x 50 mm label printer on this PC"><Icon n="printer" size={14} />Label printer setup</button>
             <button className="pmbtn add" onClick={() => openAdd.current("add")} title="Type a bill in: party, products, quantity, unit level. No photo needed."><Icon n="plus" size={14} />Add Bill</button>
@@ -1146,7 +1165,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   const [selSupplierName, setSelSupplierName] = useState<string>(sup.supplier ? sup.supplier.name : "");
   const supplierNames = useMemo(() => ALL_SUPPLIERS.map((sp) => sp.name), []);
   const chosenSup = useMemo(() => ALL_SUPPLIERS.find((sp) => sp.name === selSupplierName) || null, [selSupplierName]);
-  const allNames = useMemo(() => CATALOG.map((p) => p.name), []);
+  const allNames = useMemo(() => CATALOG.map((p) => p.name), [catalogVersion()]);   // eslint-disable-line react-hooks/exhaustive-deps
   const likes = useMemo(() => b.items.map((it) => likeNames(it.name)), [b]);
   // Is this bill in PACT already? Looked up in the synced Stock Inward report (up to an hour old).
   const [inPact, setInPact] = useState<SiVoucher[]>([]);
@@ -2551,8 +2570,12 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
 
 type PriceRow = { code: string; name: string; customer: string; unit: string; rate: number | null; wef: string };
 let PRICES: PriceRow[] = PRICE_CHART as PriceRow[];
-const CAT_LEVELS = (() => { const m = new Map<string, (typeof CATALOG)[number]["levels"]>(); for (const c of CATALOG) { if (c.levels && Object.keys(c.levels).length) m.set(c.name.trim().toLowerCase(), c.levels); } return m; })();
-function productLevels(name: string) { return CAT_LEVELS.get((name || "").trim().toLowerCase()) || null; }
+// Worked out again when the product master is replaced by PACT's current one.
+let CAT_LEVELS = new Map<string, (typeof CATALOG)[number]["levels"]>(), CAT_LEVELS_OF = -1;
+function productLevels(name: string) {
+  if (CAT_LEVELS_OF !== catalogVersion()) { CAT_LEVELS_OF = catalogVersion(); CAT_LEVELS = new Map(); for (const c of CATALOG) { if (c.levels && Object.keys(c.levels).length) CAT_LEVELS.set(c.name.trim().toLowerCase(), c.levels); } }
+  return CAT_LEVELS.get((name || "").trim().toLowerCase()) || null;
+}
 function unitConversion(name: string, unit: string): number | null {
   const lv = productLevels(name); if (!lv) return null;
   const u = (unit || "").trim().toLowerCase();
@@ -3320,7 +3343,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
   // PACT vouchers that already hold this invoice (from the purchase history)
   const [posted, setPosted] = useState<{ docNo: string; date: string }[]>([]);
   const [postedSame, setPostedSame] = useState(false); // found by products and quantities, not by invoice number
-  const pactByLabel = useMemo(() => new Map(CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => [`${p.name} [${p.code}]`, p])), []);
+  const pactByLabel = useMemo(() => new Map(CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => [`${p.name} [${p.code}]`, p])), [catalogVersion()]);   // eslint-disable-line react-hooks/exhaustive-deps
   const pactLabels = useMemo(() => Array.from(pactByLabel.keys()), [pactByLabel]);
 
   async function onScan(e: React.ChangeEvent<HTMLInputElement>) {
@@ -3753,7 +3776,7 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload, onEmail }: { onE
   const [tried, setTried] = useState(false);
   const supNames = useMemo(() => ALL_SUPPLIERS.map((x) => x.name), []);
   // label "Name [CODE]": PACT names repeat (e.g. three "Quinoa"), codes do not
-  const prodByLabel = useMemo(() => new Map(CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => [`${p.name} [${p.code}]`, p])), []);
+  const prodByLabel = useMemo(() => new Map(CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => [`${p.name} [${p.code}]`, p])), [catalogVersion()]);   // eslint-disable-line react-hooks/exhaustive-deps
   const prodLabels = useMemo(() => Array.from(prodByLabel.keys()), [prodByLabel]);
   const supRec = ALL_SUPPLIERS.find((x) => x.name === sup) || null;
   const num = (v: string) => { const n = parseFloat(v); return isFinite(n) ? n : NaN; };
@@ -4144,8 +4167,8 @@ function ProductMaster({ onClose }: { onClose: () => void }) {
   const nf = (n: number) => (Math.round(n * 100) / 100).toLocaleString("en-IN");
 
   const filtered = useMemo(() =>
-    ql ? CATALOG.filter((p) => p.name.toLowerCase().includes(ql) || String(p.code || "").toLowerCase().includes(ql) || groupOf(p).toLowerCase().includes(ql)) : CATALOG,
-    [ql]); // eslint-disable-line react-hooks/exhaustive-deps
+    ql ? CATALOG.filter((p) => p.name.toLowerCase().includes(ql) || String(p.code || "").toLowerCase().includes(ql) || groupOf(p).toLowerCase().includes(ql)) : CATALOG.slice(),
+    [ql, catalogVersion()]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Group the filtered rows, ordered by the production flow (Uncategorised last).
   const groups = useMemo(() => {
@@ -4221,7 +4244,7 @@ function ProductMaster({ onClose }: { onClose: () => void }) {
     } catch { setNote("Sync trigger failed — showing the last synced inventory."); setSyncing(false); }
   };
 
-  const selectedProducts = useMemo(() => CATALOG.filter((p) => sel.has(p.code || p.name)), [sel]);
+  const selectedProducts = useMemo(() => CATALOG.filter((p) => sel.has(p.code || p.name)),[sel, catalogVersion()]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // Real-time refresh: when a sync fires anywhere (same browser or another
   // device), /public/js/sync-refresh.js dispatches an 'ops-sync-update' event
