@@ -190,16 +190,38 @@ async function main() {
     st.log('test report ' + key + ': built and put in the outbox');
     console.log('test report ' + key + ' is in the outbox'); return;
   }
+  // Dashboard vs Direct PACT from an export of PACT's report "DASH Usage Vouchers Created"
+  //   node run.js usage-build <export.txt> [YYYY-MM-DD] ["period text"] [baseline-export.txt]
+  if (cmd === 'usage-build') {
+    const st = stateLib.open(cfg.stateDir);
+    const nowMs = Date.now(), off = cfg.timezoneOffsetMinutes;
+    const date = process.argv[4] || core.localDate(nowMs, off);
+    const hhmm = core.localClock(nowMs, off);
+    const parsed = core.parseVoucherExport(fs.readFileSync(arg, 'utf8'));
+    if (!parsed.ok) throw new Error('this file is not an export of the PACT report "DASH Usage Vouchers Created"');
+    const base = process.argv[6] ? core.parseVoucherExport(fs.readFileSync(process.argv[6], 'utf8')) : null;
+    const errors = {};
+    const queues = await src.readQueues(src.makeReader(cfg), errors);
+    const usage = core.classifyUsage({ docs: parsed.docs, queues, date, skip: base && base.ok ? new Set(base.docs.keys()) : null });
+    const notes = ['Source: PACT report of vouchers by creation date and narration, checked against the Dashboard posting queues.'];
+    for (const [k, v] of Object.entries(errors)) notes.push(`Could not read ${k}: ${v}`);
+    const text = core.renderUsage({ date, period: process.argv[5] || `12:00 AM - ${core.clock12(core.hm(hhmm))}`, usage, notes });
+    const key = `${date}-usage-${hhmm.replace(':', '')}`;
+    st.writeAtomic(st.p('outbox', key + '.txt'), text);
+    st.setLedger(key, { status: 'held', test: true, builtAt: new Date(nowMs).toISOString(), tempFiles: [path.resolve(arg)].concat(process.argv[6] ? [path.resolve(process.argv[6])] : []) });
+    st.log('usage report ' + key + ': built from ' + path.basename(arg));
+    console.log(text); console.log('\n[in the outbox as ' + key + ']'); return;
+  }
   // called only after the message was SEEN as sent: records it (so it is never sent twice) and cleans up
   if (cmd === 'mark-sent') {
     const st = stateLib.open(cfg.stateDir);
-    if (!/^\d{4}-\d{2}-\d{2}(-test-\d{4})?$/.test(arg || '')) throw new Error('use: node run.js mark-sent YYYY-MM-DD [note]');
+    if (!/^\d{4}-\d{2}-\d{2}(-(test|usage)-\d{4})?$/.test(arg || '')) throw new Error('use: node run.js mark-sent YYYY-MM-DD [note]');
     const e = st.ledger()[arg];
     if (!e) throw new Error(`no report was built for ${arg}`);
     if (e.status === 'sent') { console.log(`${arg} is already marked sent`); return; }
     const entry = st.setLedger(arg, { status: 'sent', sentAt: new Date().toISOString(), sentTo: { 'whatsapp-web': process.argv[4] || 'sent' }, lastError: null });
     st.log(`report ${arg}: marked SENT (${process.argv[4] || 'whatsapp web'})`);
-    if (e.test) { st.rm(st.p('outbox', arg + '.txt')); st.setLedger(arg, { cleaned: true }); console.log(arg + ' (test) marked sent, its outbox file removed'); return; }
+    if (e.test) { st.rm(st.p('outbox', arg + '.txt')); for (const f of e.tempFiles || []) if (path.resolve(f).startsWith(path.resolve(cfg.stateDir))) st.rm(f); st.setLedger(arg, { cleaned: true }); console.log(arg + ' (test) marked sent, its outbox file removed'); return; }
     cleanup(st, cfg, arg, entry); console.log(`${arg} marked sent, temporary files removed`); return;
   }
   if (cmd === 'status') { console.log(JSON.stringify(stateLib.open(cfg.stateDir).ledger(), null, 1)); return; }

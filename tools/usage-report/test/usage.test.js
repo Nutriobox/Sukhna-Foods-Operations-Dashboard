@@ -391,3 +391,36 @@ test('short message: per area, FG / WIP / Secondary, Android and Laptop; a trans
   assert.match(r.text, /\*MIS\*   Android \| Laptop\nFG: 3 \| -\nWIP: 1 \| -\nSecondary: 0 \| -/);
   assert.match(r.text, /\* = device was not reachable/);
 });
+
+test('Dashboard vs Direct PACT from the PACT voucher report: marker + queue agree, disagreement is Unknown, lines counted once', () => {
+  const head = 'Doc No,Document Type,CreatedDate,Narration,Doc Prefix,User Name,Doc Date';
+  const text = [head,
+    'RFP-26-27/101,34.000,25/12/2026,Entered by AI - DASH-WIP-1,26-27/,CARahul,25/12/2026',
+    'RFP-26-27/101,34.000,25/12/2026,Entered by AI - DASH-WIP-1,26-27/,CARahul,25/12/2026',   // second line of the same voucher
+    'RFP-26-27/102,34.000,25/12/2026,,26-27/,CARahul,25/12/2026',                             // typed in PACT
+    'RFP-26-27/99,34.000,24/12/2026,,26-27/,CARahul,24/12/2026',                              // created yesterday
+    'FGRN-26-27/901,34.000,25/12/2026,Created by AI,26-27/,CARahul,25/12/2026',
+    'FGRN-26-27/902,34.000,25/12/2026,"note, with comma",26-27/,CARahul,25/12/2026',
+    'FGRN-26-27/903,34.000,25/12/2026,,26-27/,CARahul,25/12/2026',                            // queue claims it, no marker
+    'SSP-26-27/401,34.000,25/12/2026,,26-27/,CARahul,25/12/2026',
+    'I-NB05/77,11.000,25/12/2026,,NB05/,API,25/12/2026',                                      // outlet POS invoice: not one of the four modules
+  ].join('\r\n');
+  const p = core.parseVoucherExport(text);
+  assert.strictEqual(p.ok, true); assert.strictEqual(p.docs.size, 8);
+  const queues = { issue: [], wip: [{ pact_doc: 'RFP-26-27/101' }], fg: [{ pact_doc: '26-27/901' }, { pact_doc: '26-27/903' }], sp: [] };
+  const u = core.classifyUsage({ docs: p.docs, queues, date: DATE });
+  assert.deepStrictEqual([u.wip.dashboard, u.wip.direct, u.wip.unknown], [1, 1, 0]);
+  assert.deepStrictEqual([u.fg.dashboard, u.fg.direct, u.fg.unknown, u.fg.unknownDocs[0]], [1, 1, 1, 'FGRN-26-27/903']);
+  assert.deepStrictEqual([u.sp.dashboard, u.sp.direct], [0, 1]);
+  const t = core.renderUsage({ date: DATE, period: '6:00 AM - 12:00 PM', usage: u, notes: [] });
+  assert.match(t, /\*WIP\*\nDashboard: 1\nDirect PACT: 1\nDashboard Usage: 50\.0%/);
+  assert.match(t, /\*Material Issue\*\nDashboard: 0\nDirect PACT: 0\nDashboard Usage: no entries/);
+  assert.match(t, /Total Dashboard Entries: 2\nTotal Direct PACT Entries: 3\nOverall Dashboard Usage: 40\.0%\nDirect PACT Usage: 60\.0%\nUnknown Entries: 1/);
+  // a 6:00 export as baseline: only what was created after it counts
+  const u2 = core.classifyUsage({ docs: p.docs, queues, date: DATE, skip: new Set(['RFP-26-27/102']) });
+  assert.strictEqual(u2.wip.direct, 0);
+  // an unreadable queue makes that module Unavailable, not 0
+  const u3 = core.classifyUsage({ docs: p.docs, queues: { ...queues, fg: null }, date: DATE });
+  assert.match(core.renderUsage({ date: DATE, period: 'x', usage: u3, notes: [] }), /\*Primary FG\*\nUnavailable[\s\S]*Total Direct PACT Entries: Unavailable/);
+  assert.strictEqual(core.parseVoucherExport('something else').ok, false);
+});

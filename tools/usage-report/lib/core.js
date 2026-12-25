@@ -436,7 +436,84 @@ function renderShort(r) {
   return L.join('\n');
 }
 
+// ---------- Dashboard vs Direct PACT from PACT's own report (owner 25 Dec) ----------
+/**
+ * PACT report "DASH Usage Vouchers Created" exported as text (comma separated, one line per voucher LINE):
+ *   Doc No,Document Type,CreatedDate,Narration,Doc Prefix,User Name,Doc Date
+ * -> Map doc -> { doc, created: 'YYYY-MM-DD', narr }. A voucher with many lines is kept once.
+ * The narration may itself hold commas: the first 3 and the last 3 cells are fixed, the rest is narration.
+ */
+function parseVoucherExport(text) {
+  const docs = new Map();
+  const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  const head = (lines.shift() || '').split(',').map((s) => s.trim());
+  if (head[0] !== 'Doc No' || head[2] !== 'CreatedDate' || head[3] !== 'Narration') return { ok: false, docs };
+  for (const l of lines) {
+    if (!l) continue;
+    const cells = l.split(',');
+    if (cells.length < 7) continue;
+    const doc = cells[0].trim();
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(cells[2].trim());
+    if (!/\/\d+$/.test(doc) || !m) continue;
+    const narr = cells.slice(3, cells.length - 3).join(',').trim();
+    const e = docs.get(doc);
+    if (!e) docs.set(doc, { doc, created: `${m[3]}-${m[2]}-${m[1]}`, narr });
+    else if (narr && !e.narr) e.narr = narr;
+  }
+  return { ok: true, docs };
+}
+const USAGE_MODULES = [
+  { key: 'issue', label: 'Material Issue', prefix: 'SIP' },
+  { key: 'wip', label: 'WIP', prefix: 'RFP' },
+  { key: 'fg', label: 'Primary FG', prefix: 'FGRN' },
+  { key: 'sp', label: 'Secondary', prefix: 'SSP' },
+];
+const AI_MARK = /entered by ai|created by ai/i;
+/**
+ * Dashboard = PACT narration carries the AI marker AND the Dashboard's own queue recorded that voucher.
+ * Direct PACT = no marker and no queue row claims it (the robot always writes the marker, so this was typed in PACT).
+ * Unknown = the two disagree. `skip` = vouchers to leave out (already there at the window start).
+ * queues[key] = rows { pact_doc } | null (queue not readable -> that module is Unavailable, never 0).
+ */
+function classifyUsage({ docs, queues, date, skip }) {
+  const out = {};
+  for (const m of USAGE_MODULES) {
+    const q = queues[m.key];
+    if (!q) { out[m.key] = { dashboard: null, direct: null, unknown: null, unknownDocs: [] }; continue; }
+    const claimed = new Set(q.map((r) => docKey(r.pact_doc)).filter(Boolean));
+    const r = { dashboard: 0, direct: 0, unknown: 0, unknownDocs: [], dashDocs: [], directDocs: [] };
+    for (const v of docs.values()) {
+      if (!v.doc.startsWith(m.prefix + '-') || v.created !== date || (skip && skip.has(v.doc))) continue;
+      const marker = AI_MARK.test(v.narr), inQ = claimed.has(docKey(v.doc));
+      if (marker && inQ) { r.dashboard++; r.dashDocs.push(v.doc); }
+      else if (!marker && !inQ) { r.direct++; r.directDocs.push(v.doc); }
+      else { r.unknown++; r.unknownDocs.push(v.doc); }
+    }
+    out[m.key] = r;
+  }
+  return out;
+}
+function renderUsage({ date, period, usage, notes }) {
+  const L = ['*SUKHNA DASHBOARD USAGE REPORT*', `Date: ${prettyDate(date)}`, `Reporting Period: ${period}`];
+  let d = 0, p = 0, u = 0, missing = false;
+  for (const m of USAGE_MODULES) {
+    const x = usage[m.key];
+    L.push('', `*${m.label}*`);
+    if (x.dashboard == null) { L.push('Unavailable'); missing = true; continue; }
+    L.push(`Dashboard: ${x.dashboard}`, `Direct PACT: ${x.direct}`);
+    L.push(`Dashboard Usage: ${x.dashboard + x.direct ? pct(x.dashboard, x.dashboard + x.direct) : 'no entries'}`);
+    if (x.unknown) L.push(`Unknown: ${x.unknown}`);
+    d += x.dashboard; p += x.direct; u += x.unknown;
+  }
+  L.push('', '*Overall Summary*');
+  L.push(`Total Dashboard Entries: ${missing ? 'Unavailable' : d}`, `Total Direct PACT Entries: ${missing ? 'Unavailable' : p}`);
+  L.push(`Overall Dashboard Usage: ${!missing && d + p ? pct(d, d + p) : 'Unavailable'}`, `Direct PACT Usage: ${!missing && d + p ? pct(p, d + p) : 'Unavailable'}`);
+  L.push(`Unknown Entries: ${u}`);
+  for (const n of notes || []) L.push(`- ${n}`);
+  return L.join('\n');
+}
+
 module.exports = {
   MODULES, hm, localDate, localClock, atLocal, windowOf, inWin, addDays, prettyDate, clock12, parseCsv, docKey, normJob, batchNo,
-  docsFromProcessFlow, mergeDocs, printTxn, screenTable, renderShort, classifyModule, countLabels, refKind, classifyPrints, classifyPactPrints, renderReport, pct,
+  docsFromProcessFlow, mergeDocs, parseVoucherExport, classifyUsage, renderUsage, USAGE_MODULES, printTxn, screenTable, renderShort, classifyModule, countLabels, refKind, classifyPrints, classifyPactPrints, renderReport, pct,
 };
