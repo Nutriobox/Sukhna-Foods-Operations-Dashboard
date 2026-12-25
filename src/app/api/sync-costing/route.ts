@@ -37,6 +37,22 @@ async function enqueue(reports: Report[]) {
   if (!sbUrl || !sbKey) {
     return { status: 500, body: { ok: false, error: "SUPABASE_URL / SUPABASE_SERVICE_KEY not configured on the server." } };
   }
+  const base = sbUrl.replace(/\/$/, "");
+  // A report that is already waiting or being read is not queued again: each job is its own PACT login on the
+  // worker, and two at once trip each other ("Login did not complete — still on /login", 2026-12-25: every
+  // request arrived twice a few seconds apart and the second one often failed). Only the last 3 minutes count,
+  // so a job that got stuck cannot hold the report back.
+  const waiting = new Map<string, string>();
+  try {
+    const since = new Date(Date.now() - 3 * 60000).toISOString();
+    const r = await fetch(`${base}/rest/v1/pact_jobs?select=id,invoice&status=in.(queued,processing)&invoice=in.(${reports.map((k) => `"csync:costing-${k}"`).join(",")})&created_at=gte.${encodeURIComponent(since)}&order=created_at.desc`, {
+      headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` }, cache: "no-store",
+    });
+    if (r.ok) for (const j of (await r.json()) as { id: string; invoice: string }[]) { const k = j.invoice.replace("csync:costing-", ""); if (!waiting.has(k)) waiting.set(k, j.id); }
+  } catch { /* the check could not be made: queue as before */ }
+  const already = reports.filter((k) => waiting.has(k)).map((k) => ({ report: k as string, jobId: waiting.get(k) as string, already: true }));
+  reports = reports.filter((k) => !waiting.has(k));
+  if (!reports.length) return { status: 200, body: { ok: true, queued: already } };
   const jobs = reports.map((k) => ({
     id: crypto.randomUUID(),
     // "csync:" (not "sync:") so OLD worker builds on other machines — which
@@ -49,7 +65,7 @@ async function enqueue(reports: Report[]) {
     payload: { __sync: `costing-${k}`, report: k },
   }));
   try {
-    const r = await fetch(`${sbUrl.replace(/\/$/, "")}/rest/v1/pact_jobs`, {
+    const r = await fetch(`${base}/rest/v1/pact_jobs`, {
       method: "POST",
       headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}`, "content-type": "application/json", Prefer: "return=minimal" },
       body: JSON.stringify(jobs),
@@ -62,7 +78,7 @@ async function enqueue(reports: Report[]) {
     const msg = e instanceof Error ? e.message : String(e);
     return { status: 500, body: { ok: false, error: "Enqueue error: " + msg } };
   }
-  return { status: 200, body: { ok: true, queued: jobs.map((j) => ({ report: (j.payload as { report: string }).report, jobId: j.id })) } };
+  return { status: 200, body: { ok: true, queued: [...already, ...jobs.map((j) => ({ report: (j.payload as { report: string }).report, jobId: j.id }))] } };
 }
 
 export async function POST(req: Request) {

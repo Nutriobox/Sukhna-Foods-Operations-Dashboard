@@ -9,7 +9,7 @@ import { validate, allUploaded, canUpload, billChecksOff, cleared, BUYER_GST, BU
 import type { BillHistory } from "@/lib/stockHistory";
 import { BILL_NAMES, aliasOf, keyOf, shareWord, type LineMatch } from "@/lib/historyMatch";
 import { billOfVoucher, billsWithoutVoucher, photoName, photoOf, photoPage, vouchersOfBill, PHOTO_DIR, type Found } from "@/lib/voucherBill";
-import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
+import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, setCatalog, fromLiveMaster, catalogVersion, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
 import { chargeGstRate } from "@/lib/charges";
 import { vendorGstin } from "@/lib/buyer";
 import { repeatBill, sameBill } from "@/lib/sameBill";
@@ -169,6 +169,20 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   }, []);
   const [modalTab, setModalTab] = useState<"scan" | "data">("scan");
   const [toast, setToast] = useState<{ msg: string; show: boolean }>({ msg: "", show: false });
+  // PACT's current product master replaces the copy bundled with the code (lib/pact.ts): when the page opens, and
+  // again after "Sync product master from PACT". 0 = it could not be read, and the list in use stays.
+  const [, setPmVer] = useState(0);
+  const [pmSync, setPmSync] = useState(0);   // when the sync that is running began
+  const [, pmTick] = useState(0);
+  const loadMaster = async (fresh = false): Promise<number> => {
+    try {
+      const d = await (await fetch("/api/product-master" + (fresh ? "?fresh=1" : ""), { cache: "no-store" })).json();
+      if (d && d.ok && d.source === "pact-live" && setCatalog(fromLiveMaster(d.products))) { setPmVer(catalogVersion()); return CATALOG.length; }
+    } catch { /* the list in use stays */ }
+    return 0;
+  };
+  useEffect(() => { loadMaster(); }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!pmSync) return; const t = setInterval(() => pmTick((x) => x + 1), 1000); return () => clearInterval(t); }, [pmSync]);
 
   // Pull live data from Supabase if configured; otherwise stay on seed data.
   useEffect(() => {
@@ -285,6 +299,19 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
         if (b.id !== id) return b;
         const items = b.items.map((it, i) => (patches[i] ? { ...it, ...patches[i] } : it));
         const nb: Bill = { ...b, items };
+        persist(nb);
+        return nb;
+      })
+    );
+  }
+
+  // Bill number corrected in the Upload to PACT window (owner 2026-12-25). The number first read stays on the first line.
+  function setBillNo(id: number, invoice: string) {
+    setBills((prev) =>
+      prev.map((b) => {
+        if (b.id !== id || b.voided || b.invoice === invoice || b.items.some((it) => it.uploaded)) return b;
+        const was = b.items[0]?.billNoWas || b.invoice;
+        const nb: Bill = { ...b, invoice, items: b.items.map((it, i) => (i ? it : { ...it, billNoWas: was === invoice ? undefined : was })) };
         persist(nb);
         return nb;
       })
@@ -493,30 +520,35 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
             <button className="pmbtn guide" onClick={() => setFlowOpen(true)} title="Step-by-step: how the dashboard maps to PACT"><Icon n="file" size={14} />PACT flow guide</button>
             <button className="pmbtn" onClick={() => setPmOpen(true)}><Icon n="file" size={14} />View product master</button>
             <button className="pmbtn" onClick={() => setSmOpen(true)}><Icon n="mail" size={14} />View supplier master</button>
-            <button className="pmbtn ghost" onClick={async () => {
+            <button className="pmbtn ghost" disabled={!!pmSync} onClick={async () => {
+              if (pmSync) return;   // a second press queued a second PACT login, and the two logins tripped each other
+              const t0 = Date.now();
+              setPmSync(t0);
               try {
-                ping("Syncing Product Master from PACT…");
-                const t0 = Date.now();
+                ping("Syncing Product Master from PACT. It takes about a minute…", 6000);
+                const baseline = await fetch("/api/costing/pm", { cache: "no-store" }).then(r => r.json()).then(j => j.synced_at || "").catch(() => "");
                 const q = await fetch("/api/sync-costing?report=pm", { method: "POST" });
                 const qj = await q.json().catch(() => ({}));
-                if (!qj.ok) { ping("Could not queue sync: " + (qj.error || q.status)); return; }
-                // Poll /api/costing/pm until synced_at advances past our start
-                const baseline = await fetch("/api/costing/pm", { cache: "no-store" }).then(r => r.json()).then(j => j.synced_at || "").catch(() => "");
-                const deadline = Date.now() + 180000;
+                if (!qj.ok) { ping("Could not queue sync: " + (qj.error || q.status), 8000); return; }
+                // Poll /api/costing/pm until a copy newer than the one that was there before this press arrives
+                const deadline = Date.now() + 240000;
+                let why = "";
                 while (Date.now() < deadline) {
                   await new Promise(r => setTimeout(r, 4000));
                   const j = await fetch("/api/costing/pm", { cache: "no-store" }).then(r => r.json()).catch(() => ({}));
                   if (j.synced_at && j.synced_at !== baseline) {
                     const secs = Math.round((Date.now() - t0) / 1000);
-                    // Bust the /api/product-master in-memory cache for callers
-                    await fetch("/api/product-master?fresh=1", { cache: "no-store" }).catch(() => {});
-                    ping("Product Master synced from PACT (" + (j.row_count || "?") + " products, " + secs + "s)");
+                    // The fresh master is read again (this also renews the server's copy) and put to use on this page.
+                    const n = await loadMaster(true);
+                    ping("Product Master synced from PACT (" + (n || j.row_count || "?") + " products, " + secs + "s)" + (n ? "" : ". Reload the page to use it."), 8000);
                     return;
                   }
+                  if (j.last_attempt && j.last_attempt.status === "failed" && Date.parse(j.last_attempt.synced_at) > t0) why = String(j.last_attempt.error || "").split(" · ")[0].slice(0, 120);
                 }
-                ping("Sync queued but hasn't finished yet — try again in a minute.");
-              } catch (e) { ping("Sync failed: " + ((e as Error).message || "unknown")); }
-            }}><Icon n="refresh" size={14} />Sync product master from PACT</button>
+                ping(why ? "PACT did not give the product master: " + why + ". Try again in a minute." : "Sync queued but hasn’t finished yet — try again in a minute.", 10000);
+              } catch (e) { ping("Sync failed: " + ((e as Error).message || "unknown"), 8000); }
+              finally { setPmSync(0); }
+            }}><Icon n="refresh" size={14} />{pmSync ? `Syncing… ${Math.floor((Date.now() - pmSync) / 60000)}:${String(Math.floor((Date.now() - pmSync) / 1000) % 60).padStart(2, "0")}` : "Sync product master from PACT"}</button>
             <button className="pmbtn" onClick={() => setPactListOpen(true)} title="Every Stock Inward voucher in PACT, with its lines, batches and a label reprint"><Icon n="inbox" size={14} />PACT Stock Inward</button>
             <button className="pmbtn" onClick={() => setLabelSetupOpen(true)} title="One-time setup of the 50 x 50 mm label printer on this PC"><Icon n="printer" size={14} />Label printer setup</button>
             <button className="pmbtn add" onClick={() => openAdd.current("add")} title="Type a bill in: party, products, quantity, unit level. No photo needed."><Icon n="plus" size={14} />Add Bill</button>
@@ -663,7 +695,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} setChecks={setChecks} downloadTxt={downloadTxt} replaceScan={replaceScan} />}
 
       {/* PACT upload form */}
-      {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} onConfirm={() => { uploadAll(pactActive.id); setPactId(null); }} />}
+      {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} setBillNo={setBillNo} onConfirm={() => { uploadAll(pactActive.id); setPactId(null); }} />}
 
       {/* Product master list */}
       {/* Print labels popup */}
@@ -1136,7 +1168,7 @@ const noteExp = (b: Bill, i: number): string => { const all = Array.from((b.note
 
 const asCopy = (x: { vendor: string; vendorGst?: string; invoice: string; dateFull?: string; note?: string }) => ({ supplier: matchSupplier(x.vendorGst || "", x.vendor).supplier?.name || x.vendor, invoice: x.invoice, dateFull: x.dateFull, note: x.note });
 const readingDates = new Set<number>();   // bills whose photo is being read again for the dates
-function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patchItems }: { b: Bill; bills: Bill[]; onClose: () => void; onConfirm: () => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
+function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patchItems, setBillNo }: { setBillNo: (id: number, invoice: string) => void; b: Bill; bills: Bill[]; onClose: () => void; onConfirm: () => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
   const [vEdit, setVEdit] = useState<string | null>(null);   // PACT voucher correction (posted bills)
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
   const sup = useMemo(() => matchSupplier(b.vendorGst, b.vendor), [b]);
@@ -1146,11 +1178,31 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   const [selSupplierName, setSelSupplierName] = useState<string>(sup.supplier ? sup.supplier.name : "");
   const supplierNames = useMemo(() => ALL_SUPPLIERS.map((sp) => sp.name), []);
   const chosenSup = useMemo(() => ALL_SUPPLIERS.find((sp) => sp.name === selSupplierName) || null, [selSupplierName]);
-  const allNames = useMemo(() => CATALOG.map((p) => p.name), []);
+  const allNames = useMemo(() => CATALOG.map((p) => p.name), [catalogVersion()]);   // eslint-disable-line react-hooks/exhaustive-deps
   const likes = useMemo(() => b.items.map((it) => likeNames(it.name)), [b]);
   // Is this bill in PACT already? Looked up in the synced Stock Inward report (up to an hour old).
   const [inPact, setInPact] = useState<SiVoucher[]>([]);
   const [ackInPact, setAckInPact] = useState(false);
+  // Correcting the bill number: everything that was found under the old number is looked up again under the new one.
+  const [noEdit, setNoEdit] = useState<string | null>(null);
+  const noWas = b.items[0]?.billNoWas || "";
+  const saveNo = () => {
+    const v = (noEdit || "").trim().replace(/\s+/g, " ");
+    setNoEdit(null);
+    if (!v || v === b.invoice) return;
+    setInPact([]); setAckInPact(false); setAckDuplicate(false); setPactAsked("");
+    setBillNo(b.id, v);
+  };
+  // The number first read on the bill is in PACT: said, not blocked (owner 2026-12-25: a different number is posted).
+  const [wasInPact, setWasInPact] = useState("");
+  useEffect(() => {
+    setWasInPact("");
+    if (!noWas || keyOf(noWas) === keyOf(b.invoice)) return;
+    let on = true;
+    fetch("/api/in-pact?" + new URLSearchParams({ vendor: b.vendor, gst: b.vendorGst, invoice: noWas, date: isoDate(b.dateFull) }), { cache: "no-store" })
+      .then((r) => r.json()).then((d) => { if (on && d?.ok) setWasInPact((d.vouchers as SiVoucher[]).slice(0, 2).map((v) => v.docNo).join(" and ")); }).catch(() => {});
+    return () => { on = false; };
+  }, [noWas, b.invoice, b.vendor, b.vendorGst, b.dateFull]);
   // Save was pressed for this bill but PACT did not confirm: it may be in PACT, so it is not posted again before somebody looked.
   const unsureKey = `si-unsure-${b.id}`;
   const [unsure, setUnsure] = useState(() => { try { return !!localStorage.getItem(unsureKey); } catch { return false; } });
@@ -1348,10 +1400,11 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   const oddName = (i: number) => { const it = b.items[i], p = selProduct[i]; return checkOn("oddName") && !!p && !it.skip && !it.uploaded && nameOk[i] !== p && isMade(p, prodFor(i, lines[i].billName).code) && !shareWord(lines[i].billName, p); };
   const odd = b.items.filter((_, i) => oddName(i)).length;
   const toReview = odd + (checkOn("review") ? b.items.filter((it) => it.review && !it.uploaded && !it.skip).length : 0);
-  const canConfirm = !allLeft && !postedTwice && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && (!unsure || ackUnsure) && toReview === 0 && unmatched === 0 && datesOk && !allUp && qtyAllOK && supplierOk;
+  const canConfirm = noEdit === null && !allLeft && !postedTwice && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && (!unsure || ackUnsure) && toReview === 0 && unmatched === 0 && datesOk && !allUp && qtyAllOK && supplierOk;
 
   // Everything that still stops the posting, said at once (one at a time, the next reason only showed after the first was fixed).
   const todo = [
+    noEdit !== null && "save the bill number first",
     postedTwice && `this bill is already in PACT as ${twinDocs.join(" and ")}`,
     unmatched > 0 && `${unmatched} item${unmatched > 1 ? "s have" : " has"} no purchase unit`,
     toReview > 0 && `pick the PACT product for ${toReview} item${toReview > 1 ? "s" : ""}`,
@@ -1466,7 +1519,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     const say = (m: string) => setPushSteps((prev) => (prev[prev.length - 1] === m ? prev : [...prev.slice(-11), m]));
     // Post in THIS Chrome from the web app itself (owner 2026-12-16: "all settings in the web app only"):
     // PACT opens in its own window under this site's address and this page fills it (src/lib/pactInPage.ts).
-    const w = openPactWindow("Posting the bill to PACT");   // the timer counts up from 0:00 until PACT has finished (owner 2026-12-25)
+    const w = openPactWindow("Posting the bill to PACT", undefined, true);   // the timer counts up from 0:00 until PACT has finished (owner 2026-12-25)
     if (!w) { setPushing(false); setPushErr("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     const fin = await runInPact(w, job, say);
     setPushing(false);
@@ -1499,10 +1552,19 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
           <div className="pmi"><span className="pmk">Party name{chosenSup ? <span className="pedit"> · PACT master</span> : <span className="ureview" title="Pick the PACT supplier this bill belongs to."><Icon n="alert" size={11} />select supplier</span>}</span>
             <Combobox value={selSupplierName} options={supplierNames} disabled={allUp} onChange={(v) => setSelSupplierName(v)} placeholder="Search supplier…" />
             <span className="pfrom">from bill: {b.vendor}</span>
-            {chosenSup && !allUp && otherCompany(chosenSup.gstin, b.vendorGst) && <span className="ureview" style={{ marginTop: 4 }} title={`GST on the bill: ${b.vendorGst}. GST of ${chosenSup.name} in PACT: ${chosenSup.gstin}.`}><Icon n="alert" size={11} />Not the supplier on this bill</span>}
+            {chosenSup && !allUp && otherCompany(chosenSup.gstin, b.vendorGst, sup.by === "name" && sup.score === 1 && sup.supplier?.name === chosenSup.name) && <span className="ureview" style={{ marginTop: 4 }} title={`GST on the bill: ${b.vendorGst}. GST of ${chosenSup.name} in PACT: ${chosenSup.gstin}.`}><Icon n="alert" size={11} />Not the supplier on this bill</span>}
           </div>
           <div className="pmi"><span className="pmk">Party GST</span><span className="pmv tnum">{chosenSup ? chosenSup.gstin : (b.vendorGst || "—")}</span></div>
-          <div className="pmi"><span className="pmk">Bill number</span><span className="pmv">{b.invoice}</span></div>
+          <div className="pmi"><span className="pmk">Bill number</span>
+            {noEdit === null
+              ? <span className="pmv">{b.invoice || "—"} {!allUp && !pushing && !pushDone && !b.items.some((it) => it.uploaded) && <button className="mini" onClick={() => setNoEdit(b.invoice)} title="Correct the bill number to match the paper bill">Edit</button>}</span>
+              : <span className="pmv">
+                  <input autoFocus aria-label="Bill number" value={noEdit} maxLength={60} onChange={(e) => setNoEdit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") saveNo(); if (e.key === "Escape") { e.stopPropagation(); setNoEdit(null); } }} style={{ width: 150 }} />{" "}
+                  <button className="mini" disabled={!keyOf(noEdit)} onClick={saveNo}>Save</button>{" "}
+                  <button className="mini" onClick={() => setNoEdit(null)}>Cancel</button>
+                </span>}
+            {noWas && noWas !== b.invoice && <span className="pfrom">from bill: {noWas}</span>}
+          </div>
           <div className="pmi"><span className="pmk">Bill date</span><span className="pmv">{b.dateFull}</span></div>
           <div className="pmi"><span className="pmk">Delivery date</span><span className="pmv">{(b as any).deliveryDate || "—"}</span></div>
           {allUp && (
@@ -1720,6 +1782,9 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
               <input type="checkbox" checked={ackInPact} onChange={(e) => setAckInPact(e.target.checked)} />
               <Icon n="alert" size={16} /><span>Already in PACT? {inPact.slice(0, 2).map((v) => `${v.docNo} of ${v.date.split("-").reverse().join("/")}: ${v.lines.slice(0, 3).map((x) => `${x.name} ${fmtQty(x.uom && x.qty != null ? x.qty : x.baseQty)} ${x.uom || "base"}`).join(", ")}${v.lines.length > 3 ? ` +${v.lines.length - 3} more` : ""}`).join(" · ")}. Tick only if this is different stock.</span>
             </label>
+          )}
+          {wasInPact && !inPact.length && !allUp && !pushDone && (
+            <span className="pstatus warn" style={{ maxWidth: 470 }}><Icon n="alert" size={16} />Bill {noWas}, the number first read here, is in PACT as {wasInPact}. Post only if {b.invoice} is a different delivery.</span>
           )}
           {unsure && !allUp && !pushing && !pushDone && (
             <label className="pstatus bad" style={{ maxWidth: 420, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>
@@ -2551,8 +2616,12 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
 
 type PriceRow = { code: string; name: string; customer: string; unit: string; rate: number | null; wef: string };
 let PRICES: PriceRow[] = PRICE_CHART as PriceRow[];
-const CAT_LEVELS = (() => { const m = new Map<string, (typeof CATALOG)[number]["levels"]>(); for (const c of CATALOG) { if (c.levels && Object.keys(c.levels).length) m.set(c.name.trim().toLowerCase(), c.levels); } return m; })();
-function productLevels(name: string) { return CAT_LEVELS.get((name || "").trim().toLowerCase()) || null; }
+// Worked out again when the product master is replaced by PACT's current one.
+let CAT_LEVELS = new Map<string, (typeof CATALOG)[number]["levels"]>(), CAT_LEVELS_OF = -1;
+function productLevels(name: string) {
+  if (CAT_LEVELS_OF !== catalogVersion()) { CAT_LEVELS_OF = catalogVersion(); CAT_LEVELS = new Map(); for (const c of CATALOG) { if (c.levels && Object.keys(c.levels).length) CAT_LEVELS.set(c.name.trim().toLowerCase(), c.levels); } }
+  return CAT_LEVELS.get((name || "").trim().toLowerCase()) || null;
+}
 function unitConversion(name: string, unit: string): number | null {
   const lv = productLevels(name); if (!lv) return null;
   const u = (unit || "").trim().toLowerCase();
@@ -3320,7 +3389,7 @@ function BillEntry({ nextId, onClose, onSave, onAttach, existing = [], scans = [
   // PACT vouchers that already hold this invoice (from the purchase history)
   const [posted, setPosted] = useState<{ docNo: string; date: string }[]>([]);
   const [postedSame, setPostedSame] = useState(false); // found by products and quantities, not by invoice number
-  const pactByLabel = useMemo(() => new Map(CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => [`${p.name} [${p.code}]`, p])), []);
+  const pactByLabel = useMemo(() => new Map(CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => [`${p.name} [${p.code}]`, p])), [catalogVersion()]);   // eslint-disable-line react-hooks/exhaustive-deps
   const pactLabels = useMemo(() => Array.from(pactByLabel.keys()), [pactByLabel]);
 
   async function onScan(e: React.ChangeEvent<HTMLInputElement>) {
@@ -3753,7 +3822,7 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload, onEmail }: { onE
   const [tried, setTried] = useState(false);
   const supNames = useMemo(() => ALL_SUPPLIERS.map((x) => x.name), []);
   // label "Name [CODE]": PACT names repeat (e.g. three "Quinoa"), codes do not
-  const prodByLabel = useMemo(() => new Map(CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => [`${p.name} [${p.code}]`, p])), []);
+  const prodByLabel = useMemo(() => new Map(CATALOG.filter((p) => p.code && Object.keys(p.levels).length).map((p) => [`${p.name} [${p.code}]`, p])), [catalogVersion()]);   // eslint-disable-line react-hooks/exhaustive-deps
   const prodLabels = useMemo(() => Array.from(prodByLabel.keys()), [prodByLabel]);
   const supRec = ALL_SUPPLIERS.find((x) => x.name === sup) || null;
   const num = (v: string) => { const n = parseFloat(v); return isFinite(n) ? n : NaN; };
@@ -4144,8 +4213,8 @@ function ProductMaster({ onClose }: { onClose: () => void }) {
   const nf = (n: number) => (Math.round(n * 100) / 100).toLocaleString("en-IN");
 
   const filtered = useMemo(() =>
-    ql ? CATALOG.filter((p) => p.name.toLowerCase().includes(ql) || String(p.code || "").toLowerCase().includes(ql) || groupOf(p).toLowerCase().includes(ql)) : CATALOG,
-    [ql]); // eslint-disable-line react-hooks/exhaustive-deps
+    ql ? CATALOG.filter((p) => p.name.toLowerCase().includes(ql) || String(p.code || "").toLowerCase().includes(ql) || groupOf(p).toLowerCase().includes(ql)) : CATALOG.slice(),
+    [ql, catalogVersion()]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Group the filtered rows, ordered by the production flow (Uncategorised last).
   const groups = useMemo(() => {
@@ -4221,7 +4290,7 @@ function ProductMaster({ onClose }: { onClose: () => void }) {
     } catch { setNote("Sync trigger failed — showing the last synced inventory."); setSyncing(false); }
   };
 
-  const selectedProducts = useMemo(() => CATALOG.filter((p) => sel.has(p.code || p.name)), [sel]);
+  const selectedProducts = useMemo(() => CATALOG.filter((p) => sel.has(p.code || p.name)),[sel, catalogVersion()]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // Real-time refresh: when a sync fires anywhere (same browser or another
   // device), /public/js/sync-refresh.js dispatches an 'ops-sync-update' event

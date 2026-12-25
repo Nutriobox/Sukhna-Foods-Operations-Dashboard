@@ -240,9 +240,20 @@ async function sukhnaFillStockInward(job) {
       const tag = `line ${r + 1} ${it.code}`;
       step(`${tag}: product`);
       const pc = await clickCell(r, 2);
-      const ed = await until(() => editorIn(pc), { timeout: 4000, what: `${tag} product box` });
+      let ed = await until(() => editorIn(pc), { timeout: 4000, what: `${tag} product box` });
       await typeInto(ed, it.code);
-      await pickSuggestion(it.code);
+      // PACT's list sometimes does not answer the typing (2026-12-25: line 3 of a bill stopped there, and went through on
+      // the next run). The code is typed once more before giving up; nothing is on the line yet, so nothing can double.
+      try { await pickSuggestion(it.code, { timeout: 5000 }); }
+      catch (e) {
+        checkError();
+        if (cellText(r, 4)) throw e;
+        step(`${tag}: PACT's list did not open, typing the code again`);
+        const again = editorIn(await clickCell(r, 2)) || ed;
+        await typeInto(again, it.code);
+        await pickSuggestion(it.code);
+        ed = again;
+      }
       key(ed, 'Enter');
       await until(() => cellText(r, 4), { timeout: 10000, what: `${tag} product name to load` });
       const pname = cellText(r, 4);
