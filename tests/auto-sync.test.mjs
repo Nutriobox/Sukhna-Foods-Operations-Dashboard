@@ -134,13 +134,15 @@ test("page: a change between two questions around a page switch is not lost", as
   await p.tick(V({ fg: "f2" })); assert.deepEqual(p.calls, ["list"]);
 });
 
-test("PACT is read again by itself: every 3 minutes, one at a time, working hours only", () => {
+test("PACT is read again by itself: 15 seconds after the last read ended, one at a time, working hours only", () => {
   const day = Date.parse("2026-12-25T08:00:00Z"), night = Date.parse("2026-12-25T19:00:00Z");   // 13:30 and 00:30 IST
   const ago = (t, s) => new Date(t - s * 1000).toISOString();
   assert.equal(needRegularRead(null, day), true);
-  assert.equal(needRegularRead({ status: "done", requested_at: ago(day, 200) }, day), true);
-  assert.equal(needRegularRead({ status: "done", requested_at: ago(day, 100) }, day), false, "3-minute gap");
+  assert.equal(needRegularRead({ status: "done", requested_at: ago(day, 130), finished_at: ago(day, 20) }, day), true);
+  assert.equal(needRegularRead({ status: "done", requested_at: ago(day, 130), finished_at: ago(day, 5) }, day), false, "15 seconds after the end");
+  assert.equal(needRegularRead({ status: "error", requested_at: ago(day, 130), finished_at: ago(day, 5) }, day), false);
+  assert.equal(needRegularRead({ status: "done", requested_at: ago(day, 10) }, day), false, "no end time: counted from the ask");
   assert.equal(needRegularRead({ status: "running", requested_at: ago(day, 600) }, day), false, "one at a time");
   assert.equal(needRegularRead({ status: "queued", requested_at: ago(day, 2400) }, day), true, "an abandoned request does not block");
-  assert.equal(needRegularRead({ status: "done", requested_at: ago(night, 3600) }, night), false, "not at night");
+  assert.equal(needRegularRead({ status: "done", requested_at: ago(night, 3600), finished_at: ago(night, 3500) }, night), false, "not at night");
 });

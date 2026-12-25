@@ -67,7 +67,7 @@ export function postedLot(p: PostedFg[]) {
   };
 }
 
-export type SyncReq = { status: string; requested_at: string } | null;
+export type SyncReq = { status: string; requested_at: string; finished_at?: string | null } | null;
 /** Ask for one PACT read? Only when a robot post is newer than the last read asked for, none is open, and the
  *  last one was asked at least `gapMs` ago. `stuckMs`: an open request older than this is treated as abandoned. */
 export function needPactRead(newestPost: string, last: SyncReq, now: number, gapMs = 2 * 60 * 1000, stuckMs = 30 * 60 * 1000): boolean {
@@ -82,14 +82,17 @@ export function needPactRead(newestPost: string, last: SyncReq, now: number, gap
 }
 
 /** Owner 2026-12-25 ("i want auto sync", "No clicking Sync from PACT"): while a screen is open, PACT is read again
- *  by itself. One read takes about 2 minutes, so the next one is asked `everyMs` after the last was asked, never
- *  while one is open, and only in working hours (06:30 to 22:30 IST). */
-export function needRegularRead(last: SyncReq, now: number, everyMs = 3 * 60 * 1000, stuckMs = 30 * 60 * 1000): boolean {
+ *  by itself. One read takes about 100 seconds and cannot be made shorter from our side, so "every 15 second"
+ *  (owner, same day) = the next read is asked `everyMs` (15 s) after the last one ENDED, never while one is open,
+ *  and only in working hours (06:30 to 22:30 IST). */
+export function needRegularRead(last: SyncReq, now: number, everyMs = 15 * 1000, stuckMs = 30 * 60 * 1000): boolean {
   const ist = new Date(now + 5.5 * 3600 * 1000), mins = ist.getUTCHours() * 60 + ist.getUTCMinutes();
   if (mins < 6 * 60 + 30 || mins > 22 * 60 + 30) return false;
   if (!last) return true;
   const asked = Date.parse(last.requested_at);
   if (!isFinite(asked)) return true;
   const open = last.status === "queued" || last.status === "running";
-  return now - asked >= (open ? stuckMs : everyMs);
+  if (open) return now - asked >= stuckMs;
+  const ended = Date.parse(String(last.finished_at || ""));
+  return now - (isFinite(ended) ? Math.max(ended, asked) : asked) >= everyMs;
 }

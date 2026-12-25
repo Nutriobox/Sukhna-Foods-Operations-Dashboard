@@ -36,7 +36,7 @@ async function build(): Promise<string> {
     top(QUEUE, "updated_at"), top(FG_QUEUE, "updated_at"), top(SP_QUEUE, "updated_at"),
     top(ENTRIES, "created_at", "&kind=eq.wip"), top(ENTRIES, "created_at", "&kind=eq.fg"), top(ENTRIES, "created_at", "&kind=eq.sp"),
     top("pact_process_flow_cache", "synced_at"), top("pact_fg_receipts", "synced_at"), top("sp_packing_snapshots", "synced_at"),
-    one<NonNullable<SyncReq>>("pact_sync_requests?select=status,requested_at&order=id.desc&limit=1"),
+    one<NonNullable<SyncReq>>("pact_sync_requests?select=status,requested_at,finished_at&order=id.desc&limit=1"),
     top(FG_QUEUE, "finished_at", "&status=eq.done&pact_doc=not.is.null"),
   ]);
   const v: Stamps = { wip: newest(wq, we), fg: newest(fq, fe), sp: newest(sq, se), pact: newest(flow, fgrec, spsnap) };
