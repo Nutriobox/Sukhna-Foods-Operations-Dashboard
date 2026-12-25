@@ -18,6 +18,7 @@ public class RulesTest {
                 && Rules.detail("1203:0274", "", false).contains("not allowed yet"));
         ok("slip content is told from label content", Rules.isSlip(new byte[]{0x1b, 0x40, 65}) && Rules.isSlip(new byte[]{'\r', '\n', 0x1d, 1})
                 && !Rules.isSlip("\r\nSIZE 100 mm".getBytes()) && !Rules.isSlip("\r\nGAPDETECT\r\n".getBytes()) && !Rules.isSlip(new byte[0]) && !Rules.isSlip(null));
+        ok("bridge doors: main first, then the always-open one, nothing else", Rules.DOORS.length == 2 && Rules.DOORS[0] == 9100 && Rules.DOORS[1] == 9101);
         System.out.println(bad == 0 ? "app pure checks: all passed" : bad + " FAILED");
         System.exit(bad == 0 ? 0 : 1);
     }

@@ -4,6 +4,11 @@ package com.sukhnafoods.print;
  *  (test/RulesTest.java). */
 final class Rules {
     private Rules() {}
+    /** 1.1.1 (owner 2026-12-25: MIS Section slips failed, the bridge's main door 9100 was found switched off three times).
+     *  The bridge's doors for a job that goes to the label or the slip printer by its own data, on this same screen:
+     *  9100 is the main door and can be switched off in the bridge app; 9101 is always open and does exactly the same.
+     *  Tried in this order; the next one only when a door does not answer at all. Never another screen or printer. */
+    static final int[] DOORS = {9100, 9101};
     static final int CTL_PORT = 9104;                       // Sukhna Print Bridge 4.0 control door
     static final String LIST = "SUKHNA LIST", TO = "SUKHNA TO ";
 

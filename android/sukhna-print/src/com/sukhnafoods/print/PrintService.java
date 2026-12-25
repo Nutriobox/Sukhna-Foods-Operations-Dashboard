@@ -122,18 +122,35 @@ public class PrintService extends Service {
                 a.put(new JSONObject().put("name", name).put("connected", true).put("maker", v == TSC ? "TSC" : "TVS")
                         .put("detail", "USB " + String.format("%04x:%04x", v, d.getProductId())));
             }
-            boolean bridge = bridgeUp();
+            int door = bridgeDoor();
+            boolean bridge = door > 0;
             a.put(new JSONObject().put("name", "Sukhna Print Bridge").put("connected", bridge).put("maker", "")
-                    .put("detail", bridge ? "running on this screen (127.0.0.1:9100)" : "NOT running: open the Sukhna Print Bridge app once"));
+                    .put("detail", bridge ? "running on this screen (127.0.0.1:" + door + ")" : "NOT running: open the Sukhna Print Bridge app once"));
         } catch (Exception e) {
             say("printers not read: " + e.getMessage());
         }
         return a;
     }
 
-    static boolean bridgeUp() {
-        try { Socket s = new Socket(); s.connect(new InetSocketAddress("127.0.0.1", 9100), 2000); s.close(); return true; }
-        catch (Exception e) { return false; }
+    /** The bridge door that answers on this screen (Rules.DOORS, in order), or 0 when none does. */
+    static int bridgeDoor() {
+        for (int port : Rules.DOORS) {
+            try { Socket s = new Socket(); s.connect(new InetSocketAddress("127.0.0.1", port), 2000); s.close(); return port; }
+            catch (Exception e) { /* the next door */ }
+        }
+        return 0;
+    }
+
+    /** Opens the first bridge door that answers. Only a door that does not answer at all is passed over, and nothing
+     *  has been sent by then, so a job can never print twice. */
+    static Socket openBridge() throws java.io.IOException {
+        java.io.IOException first = null;
+        for (int port : Rules.DOORS) {
+            Socket s = new Socket();
+            try { s.connect(new InetSocketAddress("127.0.0.1", port), 3000); return s; }
+            catch (java.io.IOException e) { if (first == null) first = e; try { s.close(); } catch (Exception ignored) { } }
+        }
+        throw first;
     }
 
     boolean hasMaker(int vendor) {
@@ -158,8 +175,7 @@ public class PrintService extends Service {
         if (route != null) return sendTo(printer, data);
         if (!hasMaker(want)) return "no " + (want == TSC ? "TSC label" : "TVS slip") + " printer is plugged into this screen";
         try {
-            Socket s = new Socket();
-            s.connect(new InetSocketAddress("127.0.0.1", 9100), 3000);
+            Socket s = openBridge();
             OutputStream o = s.getOutputStream();
             o.write(data);
             o.flush();
