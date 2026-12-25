@@ -82,6 +82,10 @@ export function clearToolsCookieHeader(): string {
  * Stock Inward page syncs it for staff who never open Costing. Every other
  * costing report (pf, si, bom, bs) is cost data and is protected.
  * /api/sync-costing stays open because the Vercel crons call it.
+ * /api/job-allocation (PMR > Production: the saved copy of PACT's Job Batch Allocation, Club RM and jobs lists)
+ * is open since 2026-12-25, like the other PMR routes: the owner chose "Remove it" when asked, because the 12-hour
+ * code stopped the Production tab, its hourly sync and the update after posting ("why it need sign in option again
+ * and again"). The route itself still checks the columns, the size and the date of everything it is given.
  */
 export function isToolsProtectedPath(path: string): boolean {
   if (path === "/costing" || path.startsWith("/costing/")) return true;
@@ -89,7 +93,6 @@ export function isToolsProtectedPath(path: string): boolean {
   const costingReport = path.match(/^\/api\/costing\/([^/?]+)$/);
   if (costingReport) return costingReport[1] !== "pm";
   if (path === "/api/costing-overrides") return true;
-  if (path === "/api/job-allocation") return true; // PMR > Production: read and write
   if (path === "/api/salary-data") return true;
   if (path === "/api/email-inbox") return true; // reads the scanner mailbox: never open to the internet
   return false;
