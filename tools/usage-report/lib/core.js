@@ -365,7 +365,78 @@ function renderReport(r) {
   return L.join('\n');
 }
 
+// ---------- short message (owner 25 Dec: per screen, FG / WIP / Secondary, Android and Laptop) ----------
+/** "DASH-FG-12-SLIP" / "FGRN-26-27/9259-SLIP" / "SSP-4577" -> { module, key } (one transaction = one key). */
+function printTxn(ref) {
+  const r = String(ref || '').replace(/-SLIP$/i, '');
+  let m;
+  if ((m = /^DASH-(FG|SP|WIP)-(\d+)$/.exec(r))) return { module: m[1].toLowerCase(), key: `D${m[1]}${m[2]}` };
+  if ((m = /^FGRN-(?:\d{2}-\d{2}\/)?(\d+)$/.exec(r))) return { module: 'fg', key: `FGRN${+m[1]}` };
+  if ((m = /^SSP-(?:\d{2}-\d{2}\/)?(\d+)$/.exec(r))) return { module: 'sp', key: `SSP${+m[1]}` };
+  return null;
+}
+/**
+ * Per area: how many transactions were printed through its Android screen and through its laptop (Windows app),
+ * by module. A transaction printed twice (sticker + slip, or a reprint) counts once per device.
+ * areas: [{ name, android: [device names], laptop: [device names] }]
+ */
+function screenTable({ rows, devices, w, cfg, nowMs }) {
+  const byId = Object.fromEntries((devices || []).map((d) => [d.id, d]));
+  const seen = {};
+  for (const r of rows || []) {
+    if (r.status !== 'printed' || !inWin(r.printed_at, w)) continue;
+    if (refKind(r.ref, cfg).type === 'test') continue;
+    const t = printTxn(r.ref); const d = byId[r.device_id];
+    if (!t || !d) continue;
+    const k = `${d.name}|${t.module}`;
+    (seen[k] = seen[k] || new Set()).add(t.key);
+  }
+  const onlineMs = (cfg.screenOnlineSeconds || 300) * 1000;
+  const state = (names) => {
+    const ds = (devices || []).filter((d) => names.includes(d.name) && d.active);
+    if (!ds.length) return { exists: false };
+    // a device counts as reachable for the window if it reported at any time after the window ended or is online now
+    const ok = ds.some((d) => { const t = Date.parse(d.last_seen || ''); return t >= w.end || nowMs - t <= onlineMs; });
+    return { exists: true, ok };
+  };
+  const count = (names, mod) => names.reduce((a, n) => a + ((seen[`${n}|${mod}`] || new Set()).size), 0);
+  const used = new Set();
+  const out = (cfg.areas || []).map((a) => {
+    const and = a.android || [], lap = a.laptop || [];
+    and.concat(lap).forEach((n) => used.add(n));
+    const sa = state(and), sl = state(lap);
+    const cell = (s, names, mod) => (!s.exists ? '-' : String(count(names, mod)) + (s.ok ? '' : '*'));
+    return { name: a.name, rows: ['fg', 'wip', 'sp'].map((m) => ({ mod: m, android: cell(sa, and, m), laptop: cell(sl, lap, m) })), offline: (!sa.exists || sa.ok) && (!sl.exists || sl.ok) ? null : true };
+  });
+  // a device that printed but is in no area is still shown, never dropped
+  for (const d of devices || []) {
+    if (used.has(d.name)) continue;
+    const any = ['fg', 'wip', 'sp'].some((m) => (seen[`${d.name}|${m}`] || new Set()).size);
+    if (!any) continue;
+    const lapt = d.kind === 'windows';
+    out.push({ name: d.name, rows: ['fg', 'wip', 'sp'].map((m) => ({ mod: m, android: lapt ? '-' : String(count([d.name], m)), laptop: lapt ? String(count([d.name], m)) : '-' })) });
+  }
+  return out;
+}
+function renderShort(r) {
+  const L = [];
+  const lbl = { fg: 'FG', wip: 'WIP', sp: 'Secondary' };
+  L.push('*SUKHNA DAILY REPORT*');
+  L.push(`${prettyDate(r.date)} | ${clock12(hm(r.cfg.windowStart))} - ${clock12(hm(r.cfg.windowEnd))}`);
+  if (!r.printing.available) { L.push(''); L.push('Screen data: Unavailable'); return L.join('\n'); }
+  let star = false;
+  for (const a of r.screenTable) {
+    L.push('');
+    L.push(`*${a.name}*   Android | Laptop`);
+    for (const x of a.rows) { L.push(`${lbl[x.mod]}: ${x.android} | ${x.laptop}`); if (/\*/.test(x.android + x.laptop)) star = true; }
+  }
+  L.push('');
+  L.push('(transactions printed; "-" = no such device)');
+  if (star) L.push('* = device was not reachable, count may be incomplete');
+  return L.join('\n');
+}
+
 module.exports = {
   MODULES, hm, localDate, localClock, atLocal, windowOf, inWin, addDays, prettyDate, clock12, parseCsv, docKey, normJob, batchNo,
-  docsFromProcessFlow, mergeDocs, classifyModule, countLabels, refKind, classifyPrints, classifyPactPrints, renderReport, pct,
+  docsFromProcessFlow, mergeDocs, printTxn, screenTable, renderShort, classifyModule, countLabels, refKind, classifyPrints, classifyPactPrints, renderReport, pct,
 };

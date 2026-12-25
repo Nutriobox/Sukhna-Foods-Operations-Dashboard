@@ -16,7 +16,7 @@ const { tick, DEFAULTS } = require('../run');
 
 const DATE = '2026-12-25';
 const ist = (hhmm, date = DATE) => new Date(core.atLocal(date, core.hm(hhmm.slice(0, 5)), 330) + (+(hhmm.slice(6) || 0)) * 1000).toISOString();
-const cfgOf = (over = {}) => ({ ...DEFAULTS, stateDir: fs.mkdtempSync(path.join(os.tmpdir(), 'usage-')), ...over, send: { ...DEFAULTS.send, ...(over.send || {}) } });
+const cfgOf = (over = {}) => ({ ...DEFAULTS, messageFormat: 'long', stateDir: fs.mkdtempSync(path.join(os.tmpdir(), 'usage-')), ...over, send: { ...DEFAULTS.send, ...(over.send || {}) } });
 
 // ---- a pretend Supabase: tables in memory, files in memory, and it counts what was asked of it
 function fakeReader(db) {
@@ -373,4 +373,21 @@ test('direct PACT printing from the Windows print counters (no administrator): o
   const r = await fullReport(world(), cfgOf(), { pactPrint });
   assert.deepStrictEqual([r.pactPrint.jobs, r.pactPrint.pages, r.pactPrint.fromCounters], [5, 4, true]);
   assert.ok(r.notes.some((n) => /print counters/.test(n)));
+});
+
+test('short message: per area, FG / WIP / Secondary, Android and Laptop; a transaction printed twice counts once', async () => {
+  const db = world();
+  db.tables.print_devices.push({ id: 'dev-lap', name: 'Cold Section Screen', kind: 'windows', active: true, last_seen: ist('12:09') });
+  db.tables.print_requests.push({ id: 50, device_id: 'dev-lap', kind: 'wip', ref: 'DASH-WIP-1-SLIP', size: 'slip', file_path: 'j/2.prn', copies: 1, status: 'printed', created_at: ist('07:20'), printed_at: ist('07:20:05') });
+  const cfg = cfgOf({ messageFormat: 'short', areas: [
+    { name: 'Cold Section', android: ['Cold Section'], laptop: ['Cold Section Screen'] },
+    { name: 'Momo Area', android: ['Momo Area'], laptop: [] },
+    { name: 'MIS', android: ['MIS Section'], laptop: [] }] });
+  const r = await fullReport(db, cfg);
+  // MIS: FG = DASH-FG-11 (sticker + slip = 1) + FGRN-901 + FGRN-900 (printed 11:59:59) = 3; WIP slip DASH-WIP-1 = 1
+  // Cold Section (offline since 10:00): FG = FGRN-902 (twice = 1), Secondary DASH-SP-21; its laptop printed one WIP slip
+  assert.match(r.text, /\*Cold Section\*   Android \| Laptop\nFG: 1\* \| 0\nWIP: 0\* \| 1\nSecondary: 1\* \| 0/);
+  assert.match(r.text, /\*Momo Area\*   Android \| Laptop\nFG: - \| -/);
+  assert.match(r.text, /\*MIS\*   Android \| Laptop\nFG: 3 \| -\nWIP: 1 \| -\nSecondary: 0 \| -/);
+  assert.match(r.text, /\* = device was not reachable/);
 });

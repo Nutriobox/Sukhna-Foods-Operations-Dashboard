@@ -109,7 +109,9 @@ async function buildReport({ reader, date, cfg, snapshot, pactPrint, nowMs }) {
   if (approx.length && sync.ok && snap == null) notes.push(`${approx.join(' and ')} PACT counts use the sync's first-seen time (can be some minutes late).`);
 
   const result = { date, cfg: { windowStart: cfg.windowStart, windowEnd: cfg.windowEnd }, transactions, printing, pactPrint: pp, status, notes, builtAt: new Date(nowMs).toISOString() };
-  result.text = core.renderReport(result);
+  result.screenTable = rows ? core.screenTable({ rows, devices: devices || [], w, cfg, nowMs }) : [];
+  result.long = core.renderReport(result);
+  result.text = cfg.messageFormat === 'long' ? result.long : core.renderShort(result);
   /** complete = nothing that could still arrive is missing (used to decide "send now" or "wait and try again") */
   result.complete = sync.ok && printing.available && Object.keys(errors).filter((k) => !/^process-flow /.test(k)).length === 0;
   return result;

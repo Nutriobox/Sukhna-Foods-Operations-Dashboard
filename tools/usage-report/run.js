@@ -33,6 +33,12 @@ const DEFAULTS = {
   envFile: 'C:/Users/Admin/Documents/GitHub/Sukhna-Foods-Operations-Dashboard/pact-worker/.env.local',
   stateDir: '',                         // '' = %LOCALAPPDATA%/SukhnaUsageReport
   send: { mode: 'off' },
+  messageFormat: 'short',               // 'short' = per screen table (owner 25 Dec); 'long' = full report
+  areas: [                              // which devices belong to which area: names as on the Devices window
+    { name: 'Cold Section', android: ['Cold Section'], laptop: ['Cold Section Screen'] },
+    { name: 'Momo Area', android: ['Momo Area'], laptop: [] },
+    { name: 'MIS', android: ['MIS Section', 'MIS Screen'], laptop: [] },
+  ],
 };
 
 function loadConfig(file) {
