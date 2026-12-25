@@ -739,7 +739,11 @@ async function postInChrome(id, w0, resume) {
     const sc = w.document.createElement('script'); sc.textContent = code; w.document.head.appendChild(sc);
     if (typeof w.sukhnaPmrJob !== 'function') throw new Error('could not start in the PACT window');
     pactView.start(w);
-    onMsg = (e) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) step(e.data.sukhnaPactStep.text); };
+    // what is being made (with its Job No and PMR No) stays in front of PACT's own step; the last numbers made are on a second line
+    let head = '', lastJob = '', lastPmr = '';
+    const tally = () => 'Done so far: Jobs ' + Object.keys(jobNo).length + '/' + jobs.length + (lastJob ? ' (last ' + lastJob + ')' : '') + ' · PMRs ' + done.size + '/' + pmrs.length + (lastPmr ? ' (last ' + lastPmr + ')' : '');
+    const sub = (t) => step(head ? head + ' · ' + t + '\n' + tally() : t);
+    onMsg = (e) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) sub(e.data.sukhnaPactStep.text); };
     w.addEventListener('message', onMsg);
     const guard = (pr) => Promise.race([pr, (async () => { while (!w.closed) await new Promise((r) => setTimeout(r, 1000)); return { ok: false, error: 'the PACT window was closed' }; })()]);
     // Several PACT windows at once (owner 23-12-2026: 50 minutes for 41 PMRs, wanted in 15). A product's job and its
@@ -772,27 +776,28 @@ async function postInChrome(id, w0, resume) {
     }
     for (const j of jobs) {
       if (jobNo[j.bomCode]) continue;
-      step('Job ' + (Object.keys(jobNo).length + 1) + '/' + jobs.length + ': ' + j.bomName);
+      head = 'Job ' + (Object.keys(jobNo).length + 1) + '/' + jobs.length + ' · ' + j.bomName; sub('starting');
       const r = await guard(w.sukhnaPmrJob({ bomCode: j.bomCode, bomName: j.bomName, docName: j.docName, batches: j.batches, prodDate, folder: jobFolder(row.production_date || p.group.productionDate),
         outputs: (j.outputs && j.outputs.length ? j.outputs : (state.byCode[j.bomCode] || {}).outputs) || [], reuse: (row.attempts || 0) > 1 }));
       if (!r || !r.ok) throw new Error('Job ' + j.bomName + ': ' + ((r && r.error) || 'PACT stopped'));
-      jobNo[j.bomCode] = r.jobNo; n++;
+      jobNo[j.bomCode] = r.jobNo; n++; lastJob = r.jobNo; head = 'Job ' + r.jobNo + ' made · ' + j.bomName; sub('saving');
       await progressSure(id, { op: 'job', bomCode: j.bomCode, jobNo: r.jobNo, note: 'progress:' + pct() + '|Job ' + r.jobNo + ' made for ' + j.bomName });
       loadSubmitted();
     }
     for (const j of jobs) {
       for (const b of pmrs.filter((x) => x.jobBomCode === j.bomCode).sort((a, c) => a.batchNo - c.batchNo)) {
         if (done.has(j.bomCode + '#' + b.batchNo)) continue;
-        step('PMR ' + j.bomName + ' batch ' + b.batchNo);
+        head = 'PMR ' + (done.size + 1) + '/' + pmrs.length + ' · Job ' + jobNo[j.bomCode] + ' · ' + j.bomName + ' batch ' + b.batchNo; sub('starting');
         const r = await guard(w.sukhnaPmrPost({ jobNo: jobNo[j.bomCode], docName: j.docName, batchNo: b.batchNo, batchQty: b.batchQty || 1, docDate, lines: b.lines || [],
-          beforePost: (no) => progressSure(id, { op: 'pmr', bomCode: j.bomCode, batchNo: b.batchNo, pmrNo: 'unconfirmed ' + no }) }));
+          beforePost: (no) => { if (no) { head += ' · ' + no; sub('posting'); } return progressSure(id, { op: 'pmr', bomCode: j.bomCode, batchNo: b.batchNo, pmrNo: 'unconfirmed ' + no }); } }));
         if (r && !r.ok && r.unsure === false) await progressSure(id, { op: 'pmr', bomCode: j.bomCode, batchNo: b.batchNo, pmrNo: '' }).catch(() => {});   // PACT refused it: nothing was posted
         if (!r || !r.ok) throw new Error('PMR ' + j.bomName + ' batch ' + b.batchNo + ': ' + ((r && r.error) || 'PACT stopped'));
-        done.add(j.bomCode + '#' + b.batchNo); n++;
+        done.add(j.bomCode + '#' + b.batchNo); n++; lastPmr = r.pmrNo; head = r.pmrNo + ' posted · Job ' + jobNo[j.bomCode] + ' · ' + j.bomName + ' batch ' + b.batchNo; sub('saving');
         await progressSure(id, { op: 'pmr', bomCode: j.bomCode, batchNo: b.batchNo, pmrNo: r.pmrNo, note: 'progress:' + pct() + '|' + r.pmrNo + ' posted (' + j.bomName + ' batch ' + b.batchNo + ')' });
         loadSubmitted();
       }
     }
+    head = '';
     const secs = Math.round((Date.now() - t0) / 1000);
     let chk = { text: '', bad: [] };
     try { step('Checking the posted PMRs in PACT…'); chk = await verifyRun(id, w, guard, row.production_date || p.group.productionDate, jobs, pmrs); } catch (e) { chk = { text: ' · not checked in PACT', bad: [] }; }
@@ -936,17 +941,17 @@ async function runLanes(id, lanes, o) {
     const s = Math.round((Date.now() - t0) / 1000);
     o.step((st.some((x) => x.hid && !x.end) ? '⚠ A PACT window is covered or minimised and has almost stopped: keep all PACT windows in front\n' : '') +
       st.length + ' PACT windows · ' + st.reduce((t, x) => t + x.n, 0) + ' of ' + total + ' PMRs' + (o.dry ? ' prepared' : ' posted') + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + '\n' +
-      st.map((x) => 'Window ' + (x.k + 1) + ' · ' + x.n + ' of ' + x.items.length + (x.end ? ' · ✓ finished' : (x.hid ? ' · ⚠ COVERED' : '') + (x.txt ? ' · ' + x.txt : x.ready ? ' · starting' : ' · opening…'))).join('\n'));
+      st.map((x) => 'Window ' + (x.k + 1) + ' · ' + x.n + ' of ' + x.items.length + (x.lastNo ? ' (last ' + x.lastNo + ')' : '') + (x.end ? ' · ✓ finished' : (x.hid ? ' · ⚠ COVERED' : '') + (x.txt ? ' · ' + x.txt : x.ready ? ' · starting' : ' · opening…'))).join('\n'));
   };
   ch.onmessage = (e) => {
     const m = e.data || {}, s = st[m.k]; if (!s || m.run !== run) return;
-    s.last = Date.now(); if (typeof m.txt === 'string') s.txt = m.txt.slice(0, 130);
+    s.last = Date.now(); if (typeof m.txt === 'string') s.txt = m.txt.slice(0, 190);
     const b = s.items[m.i] || {}, ack = (what, ok, error) => send({ t: 'ack', k: s.k, i: m.i, what, ok, error });
     if (m.t === 'hidden') s.hid = true; else if (m.t === 'shown') s.hid = false;
     if (m.t === 'ready') s.ready = true;
-    else if (m.t === 'job') { s.jobs = (s.jobs || 0) + 1; s.jobMs = (s.jobMs || 0) + (m.ms || 0); one(() => o.onJob(b.bomCode, m.jobNo, b.bomName)).then(() => ack('job', true), (er) => { ack('job', false); fail('saving job ' + m.jobNo + ' here: ' + String((er && er.message) || er)); }); }
+    else if (m.t === 'job') { s.lastJob = m.jobNo; s.jobs = (s.jobs || 0) + 1; s.jobMs = (s.jobMs || 0) + (m.ms || 0); one(() => o.onJob(b.bomCode, m.jobNo, b.bomName)).then(() => ack('job', true), (er) => { ack('job', false); fail('saving job ' + m.jobNo + ' here: ' + String((er && er.message) || er)); }); }
     else if (m.t === 'before') one(() => (o.dry ? null : progressSure(id, { op: 'pmr', bomCode: b.bomCode, batchNo: b.batchNo, pmrNo: 'unconfirmed ' + m.no }))).then(() => ack('before', true), (er) => ack('before', false, String((er && er.message) || er)));
-    else if (m.t === 'posted') { s.n++; s.ms += m.ms || 0; one(() => o.onPosted(b, m.pmrNo)).then(() => ack('posted', true), (er) => { ack('posted', false); fail('saving ' + m.pmrNo + ' here: ' + String((er && er.message) || er)); }); }
+    else if (m.t === 'posted') { s.lastNo = m.pmrNo; s.n++; s.ms += m.ms || 0; one(() => o.onPosted(b, m.pmrNo)).then(() => ack('posted', true), (er) => { ack('posted', false); fail('saving ' + m.pmrNo + ' here: ' + String((er && er.message) || er)); }); }
     else if (m.t === 'refused') one(() => (o.dry ? null : progressSure(id, { op: 'pmr', bomCode: b.bomCode, batchNo: b.batchNo, pmrNo: '' }).catch(() => {}))).then(() => ack('refused', true));
     else if (m.t === 'error') fail((b.bomName ? 'PMR ' + b.bomName + ' batch ' + b.batchNo + ': ' : 'PACT window ' + (s.k + 1) + ': ') + m.msg);
     else if (m.t === 'end') { s.end = true; s.endAt = Date.now(); }
