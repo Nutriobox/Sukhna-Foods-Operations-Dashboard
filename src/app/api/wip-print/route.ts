@@ -9,16 +9,23 @@
  *   GET  ?entry_id=N                     -> the checked values + slip lines of one challan (Preview on the WIP page)
  *   GET  ?settings=1                     -> { ok, settings }
  *   GET  ?agent=jobs&pc=NAME (header x-print-agent-key) -> jobs ready to print (only one PC prints; others standby)
- *   POST { action:"reprint", entry_id }  -> posted challan back to print "pending" (never posts again)
+ *   POST { action:"reprint", entry_id, device_id? } -> posted challan back to print "pending" (never posts again);
+ *                                           device_id = the screen it was pressed on, which then prints it
  *   POST { action:"settings", settings } -> printer name / address, label or receipt, on / off (admin)
  *   POST { action:"result", entry_id, ok, error } (agent key) -> printed | failed, from the print program
+ *   POST { action:"slip", entry_id, b64 } (agent key) -> the drawn slip goes in the queue of the challan's own screen
+ * Each slip prints on the screen it came from (owner 2026-12-25): the print program asks with &screens=1, gets only the
+ * slips whose screen is on with a slip printer, and sends the drawn slip back here; that screen's Sukhna Print app prints
+ * it. No common printer address is used. Without &screens=1 (the older program) everything is as before.
  * Table: wip_print_jobs (sql/wip_print_jobs.sql). Settings: Storage fg-robot/_print/wip-settings.json.
  * Robot read-back: fg-robot/_robot/wip/runs/<ref>-<stamp>/result.json (written by the robot as before).
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { DATE_RE, QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 import { leaseDecision, type Lease } from "@/lib/fg-print";
-import { autoPrintable, buildWipPrintData, cleanWipSettings, slipFromResult, wipSlipLines, type WipPrintSettings, type WipQueueRow, type WipRobotSlip } from "@/lib/wip-print";
+import { DEVICES, REQUESTS, deviceIdOf } from "@/lib/print-devices";
+import { noteSlipScreen, readSlipScreen } from "@/lib/wip-slip-screen";
+import { autoPrintable, buildWipPrintData, cleanWipSettings, sentId, sentNote, sentScreen, slipFromResult, slipOutcome, slipRef, slipScreenProblem, wipSlipLines, type SlipRequest, type SlipScreen, type WipPrintSettings, type WipQueueRow, type WipRobotSlip } from "@/lib/wip-print";
 
 export const dynamic = "force-dynamic";
 
@@ -71,6 +78,39 @@ const agentDeny = () => (process.env.FG_PRINT_AGENT_KEY || "").trim().length >= 
   ? json({ ok: false, error: "forbidden" }, 403)
   : json({ ok: false, error: "agent_key_not_set_on_server" }, 503);
 
+/** The screen a challan's slip belongs to: { d } to print on, { why } when it cannot, null when not readable now. */
+async function slipScreen(entryId: number): Promise<{ d?: SlipScreen; why?: string } | null> {
+  const id = await readSlipScreen(entryId);
+  if (id === undefined) return null;
+  const list = id ? await rows<SlipScreen>(`${DEVICES}?select=id,name,active,last_seen,printers&id=eq.${id}`) : [];
+  if (!list) return null;
+  const why = slipScreenProblem(id, list[0] || null, Date.now());
+  return why ? { why } : { d: list[0] };
+}
+const patchJob = (entryId: number, note: string | null | undefined, to: Record<string, unknown>) =>
+  sb(`${JOBS}?entry_id=eq.${entryId}&status=eq.pending&note=${note == null ? "is.null" : "eq." + encodeURIComponent(note)}`,
+    { method: "PATCH", headers: { Prefer: "return=representation" }, body: JSON.stringify({ ...to, updated_at: new Date().toISOString() }) });
+/** Slips already handed to a screen: its answer (printed / failed) goes on the WIP print job. */
+async function settleSent(jobs: Job[]): Promise<void> {
+  const sent = jobs.filter((j) => j.status === "pending" && sentId(j.note));
+  if (!sent.length) return;
+  const reqs = await rows<SlipRequest>(`${REQUESTS}?select=id,status,note,created_at,updated_at&id=in.(${sent.map((j) => sentId(j.note)).join(",")})`);
+  if (!reqs) return;
+  for (const j of sent) {
+    const id = sentId(j.note), o = slipOutcome(reqs.find((r) => r.id === id) || null, sentScreen(j.note), Date.now());
+    if (o.state === "wait") continue;
+    if (o.state === "withdraw") {
+      const w = await sb(`${REQUESTS}?id=eq.${id}&status=eq.queued`, { method: "PATCH", headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ status: "cancelled", note: "not taken in time", updated_at: new Date().toISOString() }) });
+      if (!w.ok || !((await w.json()) as unknown[]).length) continue;        // the screen took it just now
+    }
+    const done = o.state === "printed" ? { status: "printed", note: null, printed_at: new Date().toISOString(), attempts: j.attempts + 1 }
+      : { status: "failed", note: o.note, attempts: j.attempts + 1 };
+    const r = await patchJob(j.entry_id, j.note, done);
+    if (r.ok) Object.assign(j, done);
+  }
+}
+
 async function dataFor(q: WipQueueRow) {
   const slip = q.status === "done" ? await robotSlip(q) : null;
   const d = buildWipPrintData(q, slip);
@@ -104,10 +144,13 @@ export async function GET(req: Request) {
         });
         if (!r.ok) return json({ ok: false, error: "no_table" });
       }
-      const jobs = await rows<Job>(`${JOBS}?select=*&status=eq.pending&order=entry_id.asc&limit=20`);
+      const screens = sp.get("screens") === "1";
+      const jobs = await rows<Job>(`${JOBS}?select=*&status=eq.pending&order=entry_id.asc&limit=${screens ? 60 : 20}`);
       if (!jobs) return json({ ok: false, error: "no_table" });
+      if (screens) await settleSent(jobs);
       const out = [];
       for (const j of jobs) {
+        if (sentId(j.note)) continue;                                        // its screen has it already
         const [q] = (await rows<WipQueueRow>(`${QUEUE}?select=${QCOLS}&entry_id=eq.${j.entry_id}`)) || [];
         if (!q) continue;
         const d = await dataFor(q);
@@ -115,7 +158,14 @@ export async function GET(req: Request) {
         // the robot uploads its run report a little after the queue shows Done: wait for it (10 min)
         const postedAgo = q.finished_at ? Date.now() - Date.parse(q.finished_at) : Infinity;
         if (!d.ready && postedAgo < 10 * 60 * 1000 && d.problems.some((p) => /read-back/.test(p))) continue;
-        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values: d.values, slip: d.slip });
+        let screen: string | undefined;
+        if (screens && d.ready) {
+          const s1 = await slipScreen(j.entry_id);
+          if (!s1) continue;                                                 // not readable now: asked again in 3 s
+          if (s1.why) { await patchJob(j.entry_id, j.note, { status: "failed", note: s1.why, attempts: j.attempts + 1 }); continue; }
+          screen = s1.d!.name;
+        }
+        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values: d.values, slip: d.slip, ...(screen ? { screen } : {}) });
       }
       return json({ ok: true, settings: s, jobs: out });
     }
@@ -136,6 +186,7 @@ export async function GET(req: Request) {
     const ids = qs.map((q) => q.entry_id);
     const jobs = ids.length ? await rows<Job>(`${JOBS}?select=*&entry_id=in.(${ids.join(",")})`) : [];
     if (!jobs) return json({ ok: true, enabled: false, on: false, items: {}, why: "run sql/wip_print_jobs.sql" });
+    await settleSent(jobs);
     const byId = new Map(jobs.map((j) => [j.entry_id, j]));
     const items: Record<string, unknown> = {};
     for (const q of qs) {
@@ -154,7 +205,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
-  let body: { action?: unknown; entry_id?: unknown; settings?: unknown; ok?: unknown; error?: unknown };
+  let body: { action?: unknown; entry_id?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown; b64?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -183,6 +234,30 @@ export async function POST(req: Request) {
       return json({ ok: r.ok });
     }
 
+    if (body?.action === "slip") {
+      // The slip drawn by the print program -> the print queue of the challan's own screen, never another one.
+      if (!agentOk(req)) return agentDeny();
+      const data = Buffer.from(typeof body.b64 === "string" ? body.b64 : "", "base64");
+      if (data.length < 10 || data.length > 2_000_000 || data[0] !== 0x1b) return json({ ok: false, error: "bad_input" }, 400);
+      const [j] = (await rows<Job>(`${JOBS}?select=*&entry_id=eq.${entryId}&status=eq.pending`)) || [];
+      if (!j || sentId(j.note)) return json({ ok: false, error: "not_pending" }, 409);
+      const s1 = await slipScreen(entryId);
+      if (!s1) return json({ ok: false, error: "unavailable" });
+      if (!s1.d) { await patchJob(entryId, j.note, { status: "failed", note: s1.why, attempts: j.attempts + 1 }); return json({ ok: false, error: s1.why }); }
+      const path = `_print/jobs/${s1.d.id}/${slipRef(j.ref)}-${Date.now()}.prn`;
+      const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, { method: "POST", headers: sh({ "content-type": "application/octet-stream" }), body: data });
+      if (!up.ok) return json({ ok: false, error: "unavailable" });
+      // made "cancelled" first and let go only after the job names it, so one slip can never be queued twice
+      const ins = await sb(REQUESTS, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({ device_id: s1.d.id, kind: "wip",
+        ref: slipRef(j.ref), entry_id: entryId, size: "slip", file_path: path, bytes: data.length, copies: 1, status: "cancelled" }) });
+      if (!ins.ok) return json({ ok: false, error: "unavailable" });
+      const [q1] = (await ins.json()) as { id: number }[];
+      const mark = await patchJob(entryId, j.note, { note: sentNote(q1.id, s1.d.name) });
+      if (!mark.ok || !((await mark.json()) as unknown[]).length) return json({ ok: false, error: "not_pending" }, 409);
+      const go = await sb(`${REQUESTS}?id=eq.${q1.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "queued" }) });
+      return json({ ok: go.ok, screen: s1.d.name });
+    }
+
     if (body?.action === "reprint") {
       // Only for a challan the robot has posted; wip_pact_queue is read, never written.
       const [q] = (await rows<WipQueueRow>(`${QUEUE}?select=${QCOLS}&entry_id=eq.${entryId}`)) || [];
@@ -190,6 +265,9 @@ export async function POST(req: Request) {
       if (q.status !== "done" || !q.pact_doc) return json({ ok: false, error: "not_posted" }, 409);
       const [job] = (await rows<Job>(`${JOBS}?select=*&entry_id=eq.${entryId}`)) || [];
       if (job && job.status === "pending") return json({ ok: true, status: "pending", unchanged: true });
+      // owner 2026-12-25: the screen where Reprint is pressed prints it; pressed elsewhere -> the challan's own screen
+      const dev = deviceIdOf(body.device_id);
+      if (dev && dev !== "bad" && !(await noteSlipScreen(entryId, dev))) return json({ ok: false, error: "unavailable" });
       const r = job
         ? await sb(`${JOBS}?entry_id=eq.${entryId}&status=eq.${job.status}`, {
             method: "PATCH", headers: { Prefer: "return=minimal" },

@@ -95,6 +95,30 @@ function target(settings) {
 }
 const bytesFor = (lines, settings) => (settings.format === 'receipt' ? slipEscPos(lines) : slipTspl(lines, settings));
 
+// Owner 2026-12-14 (photo of PACT's own slip): "i want take same font and style WIP and FG slip". On the
+// receipt printer the slip is drawn as a picture in a normal font (slip_picture.js + slip-picture.ps1, next
+// to this file) from the same checked values. If it cannot be drawn, the text slip above is printed as
+// before. A file named slip-text.txt next to this program switches the picture off (old slip, no restart).
+let SP = null;
+try { SP = require('./slip_picture.js'); } catch (e) { SP = null; }
+const pictureOff = () => { try { return fs.existsSync(path.join(HERE, 'slip-text.txt')); } catch (e) { return false; } };
+async function pictureSlip(job) {
+  if (!SP) return { ok: false, error: 'slip_picture.js is not next to this program' };
+  if (pictureOff()) return { ok: false, off: true };
+  if (!job || !job.values) return { ok: false, error: 'no values' };
+  return SP.slipPictureBytes(SP.wipItems(job.values));
+}
+/** The bytes of one slip: the picture slip on a receipt printer, else (or when it cannot be drawn) the text slip. */
+async function slipBytesFor(job, settings, picture = pictureSlip) {
+  if (settings && settings.format === 'receipt') {
+    let p;
+    try { p = await picture(job); } catch (e) { p = { ok: false, error: e.message }; }
+    if (p && p.ok && p.bytes && p.bytes.length) return { bytes: p.bytes, picture: true };
+    return { bytes: bytesFor(job.slip, settings), picture: false, why: p && p.off ? '' : (p && p.error) || 'not drawn' };
+  }
+  return { bytes: bytesFor(job.slip, settings), picture: false, why: '' };
+}
+
 function sendIp(ip, bytes) {
   return new Promise((resolve) => {
     const s = net.connect(9100, ip); let done = false;
@@ -121,11 +145,21 @@ function sendWindows(name, bytes) {
 const send = (t, bytes) => (t.name ? sendWindows(t.name, bytes) : sendIp(t.ip, bytes));
 
 /** One challan = one slip. Not ready (values differ from PACT) = nothing printed. */
-async function printJob(job, settings, sender = send) {
+async function printJob(job, settings, sender = send, picture = pictureSlip, toScreen = (b) => api('POST', '', b)) {
   if (!job.ready) return { ok: false, error: 'not printed: ' + (job.problems || []).join('; ') };
+  // Owner 2026-12-25: the slip goes to the screen the challan was entered on, through that screen's own app
+  // (the dashboard puts it in its print queue). The common printer address is not used and not a fallback.
+  if (job.screen) {
+    const s = await slipBytesFor(job, { format: 'receipt' }, picture);
+    if (s.why) log((job.ref || 'slip') + ' picture slip not drawn (' + s.why + '): the text slip is printed instead');
+    const d = await toScreen({ action: 'slip', entry_id: job.entry_id, b64: s.bytes.toString('base64') });
+    return d && d.ok ? { ok: true, sent: job.screen } : { ok: false, sent: job.screen, error: (d && d.error) || 'no answer' };
+  }
   const t = target(settings);
   if (t.error) return { ok: false, error: t.error };
-  const r = await sender(t, bytesFor(job.slip, settings));
+  const b = await slipBytesFor(job, settings, picture);
+  if (b.why) log((job.ref || 'slip') + ' picture slip not drawn (' + b.why + '): the text slip is printed instead');
+  const r = await sender(t, b.bytes);
   return r.ok ? { ok: true } : { ok: false, error: 'slip NOT printed: ' + r.error };
 }
 
@@ -141,31 +175,8 @@ async function api(method, query, body) {
 const PC = (envVal('WIP_PRINT_PC') || os.hostname() || 'unnamed PC').trim();
 let lastState;
 
-// Stock Inward / Closing Stock labels (owner 2026-12-18): the page makes the printer bytes (PACT's own labels,
-// one row of stickers each) and names the print bridge address; this program only sends them there, port 9100.
-// A job is claimed on the dashboard before it is handed out, so it is never printed by two PCs.
-let siState;
-async function siTick() {
-  const base = (envVal('DASHBOARD_URL') || 'https://opsdashboard.sukhnafoods.com').replace(/\/$/, '');
-  const hdr = { 'content-type': 'application/json', 'x-print-agent-key': envVal('FG_PRINT_AGENT_KEY') };
-  let d;
-  try { d = await (await fetch(base + '/api/si-print?agent=jobs', { headers: hdr })).json(); } catch (e) { d = null; }
-  if (!d || !d.ok) { const e = 'label jobs not read: ' + ((d && d.error) || 'no answer'); if (e !== siState) log(e); siState = e; return; }
-  siState = '';
-  for (const job of d.jobs || []) {
-    let r;
-    try {
-      const f = await fetch(job.url);
-      if (!f.ok) r = { ok: false, error: 'label file not downloaded (HTTP ' + f.status + ')' };
-      else r = await sendIp(job.ip, Buffer.from(await f.arrayBuffer()));
-    } catch (e) { r = { ok: false, error: String(e.message || e) }; }
-    log('labels ' + job.ref + ' (' + job.rows + ' rows) -> ' + job.ip + ': ' + (r.ok ? 'sent' : 'FAILED ' + r.error));
-    try { await fetch(base + '/api/si-print', { method: 'POST', headers: hdr, body: JSON.stringify({ action: 'result', id: job.id, ok: r.ok, error: r.error || null }) }); } catch (e) { log('labels result not reported: ' + e.message); }
-  }
-}
-
 async function tick() {
-  const d = await api('GET', '?agent=jobs&pc=' + encodeURIComponent(PC));
+  const d = await api('GET', '?agent=jobs&screens=1&pc=' + encodeURIComponent(PC));
   if (!d || !d.ok) { const e = 'jobs not read: ' + ((d && d.error) || 'no answer'); if (e !== lastState) log(e); lastState = e; return; }
   const state = d.standby ? 'STANDBY: the WIP print program on ' + d.active_pc + ' is printing; this PC (' + PC + ') prints nothing until that one has been off for 90 s'
     : d.off ? 'ACTIVE on ' + PC + ', but WIP print is switched OFF in Print settings: nothing is printed'
@@ -173,6 +184,10 @@ async function tick() {
   if (state !== lastState) { log(state); lastState = state; }
   for (const job of d.jobs || []) {
     const r = await printJob(job, d.settings || {});
+    if (r.sent) {   // printed / failed comes from the screen itself; not taken by the dashboard = asked again in 3 s
+      log(job.ref + (r.ok ? ' sent to ' + r.sent + ' (' + job.values.rfp + ', qty ' + job.values.qty + ')' : ' NOT sent to ' + r.sent + ': ' + r.error));
+      continue;
+    }
     log(job.ref + ' ' + (r.ok ? 'printed (' + job.values.rfp + ', qty ' + job.values.qty + ')' : 'FAILED ' + r.error));
     await api('POST', '', { action: 'result', entry_id: job.entry_id, ok: r.ok, error: r.error || null });
   }
@@ -213,6 +228,8 @@ function testLines() {
     { text: 'Expiry Date     : 07/01/2000' }, { text: 'Quantity        : 0.000', bold: true }, { text: 'UOM             : Pcs' }, rule,
     { text: 'Nothing was posted in PACT.', center: true }];
 }
+const TEST_VALUES = { rfp: 'RFP-00-00/00000 (TEST)', product: 'TEST PRODUCT - NOT A RECEIPT', code: 'TEST', batch_alloc: 'Batch 0', lot: '', qty: '0.000', uom: 'Pcs',
+  date_time: '01/01/2000 00:00:00', ref: 'TEST SLIP - nothing was posted in PACT' };
 /** --test-page : ONE test slip. No challan, nothing in PACT. */
 async function testPage() {
   const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : ''; };
@@ -227,8 +244,10 @@ async function testPage() {
   }
   const t = target(s);
   if (t.error) { console.log(t.error); return false; }
-  const r = await send(t, bytesFor(testLines(), s));
-  console.log('Test slip (' + s.format + ') to ' + (t.name || t.ip) + ': ' + (r.ok ? 'sent' : 'NOT printed: ' + r.error));
+  const b = await slipBytesFor({ slip: testLines(), values: TEST_VALUES }, s);
+  if (b.why) console.log('Picture slip not drawn (' + b.why + '): sending the text slip');
+  const r = await send(t, b.bytes);
+  console.log('Test slip (' + s.format + (b.picture ? ', picture' : ', text') + ') to ' + (t.name || t.ip) + ': ' + (r.ok ? 'sent' : 'NOT printed: ' + r.error));
   return r.ok;
 }
 
@@ -239,10 +258,9 @@ async function main() {
   log('WIP print program started on ' + PC);
   for (;;) {
     try { await tick(); } catch (e) { const m = 'error: ' + e.message; if (m !== lastState) log(m); lastState = m; }
-    try { await siTick(); } catch (e) { log('labels: ' + e.message); }
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
 }
 
 if (require.main === module) main();
-module.exports = { slipEscPos, slipTspl, target, printJob, bytesFor, testLines };
+module.exports = { slipEscPos, slipTspl, target, printJob, bytesFor, testLines, slipBytesFor, pictureSlip };
