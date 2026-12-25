@@ -1,6 +1,7 @@
 import type { Bill, Validation, CheckResult } from "./types";
 import { inr } from "./format";
 import { isNearOurName, isOurName } from "./buyer";
+import { checkOn, withSwitches } from "./siChecks";
 
 // The buyer this dashboard reconciles every bill against.
 export const BUYER_GST =
@@ -18,8 +19,10 @@ const near = (a: number, b: number, tol = 1) => Math.abs(a - b) <= tol;
  *  2. Buyer       — billed to the configured buyer AND matching GSTIN
  *  3. Totals      — sum(item Net) = Taxable, sum(item GST) = Total GST,
  *                   and Grand Total = Taxable + GST + printed round-off
+ *
+ * A check that is switched off (src/lib/siChecks.ts) is shown as such and never fails.
  */
-export function validate(b: Bill): Validation {
+export function validate(b: Bill, on: (key: string) => boolean = checkOn): Validation {
   const checks: CheckResult[] = [];
 
   // ---- Check 1: item math ----
@@ -100,12 +103,11 @@ export function validate(b: Bill): Validation {
     checks.push({ key: "totals", status: "fail", label: "Totals do NOT reconcile", detail });
   }
 
-  const status = checks.some((c) => c.status === "fail") ? "ERROR" : "OK";
-  return { checks, status };
+  return withSwitches(checks, on);
 }
 
 export const allUploaded = (b: Bill) => b.items.every((i) => i.uploaded);
 /** Validation switched Off by a person: the bill may go to PACT although a check does not match (owner 2026-12-24). */
-export const checksOff = (b: Bill) => b.items.some((i) => i.checksOff);
-export const cleared = (b: Bill) => checksOff(b) || validate(b).status === "OK";
+export const billChecksOff = (b: Bill) => b.items.some((i) => i.checksOff);
+export const cleared = (b: Bill) => billChecksOff(b) || validate(b).status === "OK";
 export const canUpload = (b: Bill) => cleared(b) && !b.voided;

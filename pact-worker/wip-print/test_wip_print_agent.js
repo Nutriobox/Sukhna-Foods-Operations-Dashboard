@@ -48,3 +48,64 @@ test('printJob: prints once when ready; never when values differ or no printer; 
   const off = await A.printJob({ ready: true, slip: lines }, s, async () => ({ ok: false, error: 'printer 192.168.1.119 not reachable (ECONNREFUSED)' }));
   assert.match(off.error, /NOT printed: printer 192.168.1.119 not reachable/);
 });
+
+// ---- picture slip (owner 2026-12-14: "i want take same font and style WIP and FG slip") ----
+const receipt = { printer: '', printer_ip: '192.168.1.179', format: 'receipt' };
+const values = { rfp: 'RFP-26-27/10728', product: 'Chilli Paneer Momos', qty: '100.000', uom: 'Pcs' };
+const PICTURE = Buffer.from([0x1b, 0x40, 0x1d, 0x76, 0x30, 0, 1, 0, 1, 0, 0xff, 0x1d, 0x56, 66, 0]);
+
+test('receipt printer: the slip is sent as the picture, once', async () => {
+  const sent = [], drawn = [];
+  const r = await A.printJob({ ready: true, ref: 'DASH-WIP-1', slip: lines, values }, receipt,
+    async (t, bytes) => { sent.push(bytes); return { ok: true }; }, async (job) => { drawn.push(job.values); return { ok: true, bytes: PICTURE }; });
+  assert.deepEqual(r, { ok: true });
+  assert.equal(sent.length, 1); assert.ok(sent[0].equals(PICTURE));
+  assert.deepEqual(drawn, [values]);                                           // drawn from the same checked values
+});
+
+test('receipt printer: picture not drawn (any reason) = the text slip as before, still one slip', async () => {
+  for (const picture of [async () => ({ ok: false, error: 'Font not found' }), async () => { throw new Error('powershell missing'); },
+    async () => ({ ok: true, bytes: Buffer.alloc(0) }), async () => null, async () => ({ ok: false, off: true })]) {
+    const sent = [];
+    const r = await A.printJob({ ready: true, ref: 'DASH-WIP-1', slip: lines, values }, receipt, async (t, bytes) => { sent.push(bytes); return { ok: true }; }, picture);
+    assert.deepEqual(r, { ok: true });
+    assert.equal(sent.length, 1); assert.ok(sent[0].equals(A.slipEscPos(lines)));
+  }
+});
+
+test('label printer, values that differ from PACT, no printer: the picture is never drawn and the rules stay', async () => {
+  let drawn = 0;
+  const picture = async () => { drawn++; return { ok: true, bytes: PICTURE }; };
+  const sent = [];
+  const ok = async (t, bytes) => { sent.push(bytes); return { ok: true }; };
+  const label = { printer: '', printer_ip: '192.168.1.179', format: 'label', label_w_mm: 101.6, label_h_mm: 101.6 };
+  assert.deepEqual(await A.printJob({ ready: true, slip: lines, values }, label, ok, picture), { ok: true });
+  assert.ok(sent[0].toString('latin1').startsWith('SIZE'));
+  const bad = await A.printJob({ ready: false, problems: ['quantity differs: PACT 7472, challan 100'], slip: lines, values }, receipt, ok, picture);
+  assert.equal(bad.ok, false); assert.match(bad.error, /quantity differs/);
+  assert.match((await A.printJob({ ready: true, slip: lines, values }, { format: 'receipt' }, ok, picture)).error, /not set/);
+  assert.equal(drawn, 0); assert.equal(sent.length, 1);
+});
+
+test('receipt printer: the printer not answering is still reported; nothing is sent twice', async () => {
+  let n = 0;
+  const off = await A.printJob({ ready: true, slip: lines, values }, receipt, async () => { n++; return { ok: false, error: 'printer 192.168.1.179 did not answer' }; },
+    async () => ({ ok: true, bytes: PICTURE }));
+  assert.equal(off.ok, false); assert.match(off.error, /slip NOT printed: printer 192.168.1.179 did not answer/); assert.equal(n, 1);
+});
+
+test('a slip with no values is the text slip (the picture is not guessed)', async () => {
+  const b = await A.slipBytesFor({ ready: true, slip: lines }, receipt);
+  assert.equal(b.picture, false); assert.ok(b.bytes.equals(A.slipEscPos(lines)));
+});
+
+test('a job with its own screen goes to that screen only, never to the common address (owner 2026-12-25)', async () => {
+  const lan = [], up = [], job = { ready: true, ref: 'DASH-WIP-9', entry_id: 9, screen: 'Cold Section', slip: lines, values: { rfp: 'RFP-1', qty: '1' } };
+  const sender = async (t) => { lan.push(t); return { ok: true }; };
+  const r = await A.printJob(job, { printer_ip: '192.168.1.179', format: 'label' }, sender, async () => ({ ok: false, off: true }), async (b) => { up.push(b); return { ok: true }; });
+  assert.deepEqual(r, { ok: true, sent: 'Cold Section' });
+  assert.equal(up[0].action, 'slip'); assert.equal(up[0].entry_id, 9);
+  assert.ok(Buffer.from(up[0].b64, 'base64').equals(A.slipEscPos(lines)));      // the same slip as before
+  const bad = await A.printJob(job, { printer_ip: '192.168.1.179' }, sender, async () => ({ ok: false, off: true }), async () => ({ ok: false, error: 'x' }));
+  assert.equal(bad.ok, false); assert.equal(lan.length, 0);
+});

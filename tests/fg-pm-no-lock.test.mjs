@@ -25,6 +25,9 @@ test("FG: PM not issued does not lock a batch whose WIP is done", () => {
 
 test("FG: WIP not done and Not issued still lock", () => {
   assert.equal(open("fg", { ...issued, punched_wip: 0, wip_entered: 0, pm_issued: "yes" }), false);
+  // owner 2026-12-25: a WIP challan that is only entered (pending / failed in PACT) does not unlock FG
+  assert.equal(open("fg", { ...issued, wip_entered: 2, wip_posted: 0 }), false);
+  assert.equal(open("fg", { ...issued, wip_entered: 2, wip_posted: 2 }), true);
   assert.equal(open("fg", { ...issued, pm_issued: "no" }), false);
   assert.equal(open("fg", { issue_to_production: "No", punched_wip: 5, pm_issued: "yes" }), false);
 });

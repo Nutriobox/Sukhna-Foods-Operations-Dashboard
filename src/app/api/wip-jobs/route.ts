@@ -85,6 +85,7 @@ type JobOut = {
   punched_fg_docs?: number | null;
   fg_challans?: RfpEntry[] | null;
   wip_entered?: number | null; // total WIP challans entered on the dashboard for this batch
+  wip_posted?: number; // of those, posted in PACT by the robot (queue row done); absent = not known
 };
 type RfpEntry = { doc: string; date: string; qty: number };
 
@@ -169,23 +170,35 @@ async function bomIdealByProduct(): Promise<Map<string, BomIdeal>> {
 
 // WIP challans entered on the dashboard (wip_challan_entries, kind wip), summed per
 // "date|jobKey|batch". The FG page uses it to open a batch once its WIP is done.
-async function wipEnteredByDateJobBatch(dates: string[]): Promise<Map<string, number>> {
+// Owner 2026-12-25 ("Failed or pending transactions must not unlock the next stage"): `posted` counts only the
+// challans the WIP robot really posted (its queue row is "done"), plus old challans that never had a queue row.
+// posted = null when the queue cannot be read; the page then uses the old rule (entered).
+async function wipEnteredByDateJobBatch(dates: string[]): Promise<{ entered: Map<string, number>; posted: Map<string, number> | null }> {
   const out = new Map<string, number>();
-  if (!dates.length) return out;
+  let posted: Map<string, number> | null = null;
+  if (!dates.length) return { entered: out, posted: new Map() };
   try {
-    const r = await sb(
-      `wip_challan_entries?select=production_date,job_key,batch,qty&kind=eq.wip&production_date=in.(${dates.join(",")})`,
-    );
+    const [r, rq] = await Promise.all([
+      sb(`wip_challan_entries?select=id,production_date,job_key,batch,qty&kind=eq.wip&production_date=in.(${dates.join(",")})&limit=5000`),
+      sb(`wip_pact_queue?select=entry_id,status&production_date=in.(${dates.join(",")})&limit=5000`).catch(() => null),
+    ]);
     if (r.ok) {
-      for (const e of (await r.json()) as { production_date: string; job_key: string; batch: number; qty: number }[]) {
+      const rows = (await r.json()) as { id: number; production_date: string; job_key: string; batch: number; qty: number }[];
+      const state = new Map<number, string>();
+      const queueOk = !!(rq && rq.ok);
+      if (queueOk) for (const q of (await rq!.json()) as { entry_id: number; status: string }[]) state.set(Number(q.entry_id), String(q.status || ""));
+      if (queueOk) posted = new Map();
+      for (const e of rows) {
         const k = `${e.production_date}|${e.job_key}|${e.batch}`;
         out.set(k, (out.get(k) || 0) + (Number(e.qty) || 0));
+        const st = state.get(Number(e.id));
+        if (posted && (st === undefined || st === "done")) posted.set(k, (posted.get(k) || 0) + (Number(e.qty) || 0));
       }
     }
   } catch {
     /* optional */
   }
-  return out;
+  return { entered: out, posted };
 }
 
 // Preferred source: the Process Flow Report cache (one row per Job + Batch +
@@ -237,7 +250,8 @@ async function fromProcessFlow() {
     const pun = punched.get(jk);
     const fg = punchedFg.get(jk);
     const code = codeByName.get(r.job_name.trim().toUpperCase()) || "";
-    const ent = entered.get(`${r.production_date}|${code || r.job_name}|${batchNo(r.batch)}`);
+    const entKey = `${r.production_date}|${code || r.job_name}|${batchNo(r.batch)}`;
+    const ent = entered.entered.get(entKey);
     byDate.get(r.production_date)!.jobs.push({
       code,
       name: r.job_name,
@@ -258,6 +272,7 @@ async function fromProcessFlow() {
       punched_fg_docs: fg ? fg.docs : null,
       fg_challans: fg && fg.entries.length ? fg.entries : null,
       wip_entered: ent || null,
+      ...(entered.posted ? { wip_posted: entered.posted.get(entKey) || 0 } : {}),
     });
   }
   const jobs = [...byDate.values()].sort((a, b) => (a.date < b.date ? 1 : -1));

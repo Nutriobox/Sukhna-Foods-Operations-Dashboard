@@ -42,6 +42,21 @@ function storage(path: string, init: RequestInit = {}) {
   return fetch(`${SUPABASE_URL}/storage/v1/${path}`, { ...init, headers: { ...auth(), ...(init.headers || {}) }, cache: "no-store" });
 }
 
+/** Every row of a table: PostgREST gives at most 1000 rows a call, so a bigger table is read in pages.
+ *  (2026-12-25: pact_fg_receipts had 1157 rows and the rows after the first 1000 were silently missing, so some
+ *  carton jobs showed "FG not passed" although PACT had their FG receipt.) null = not readable. */
+export async function restAll<T>(path: string, order: string, page = 1000, maxPages = 20): Promise<T[] | null> {
+  const out: T[] = [];
+  for (let i = 0; i < maxPages; i++) {
+    const r = await rest(`${path}&order=${order}&limit=${page}&offset=${i * page}`);
+    if (!r.ok) return null;
+    const rows = (await r.json()) as T[];
+    out.push(...rows);
+    if (rows.length < page) return out;
+  }
+  return out;
+}
+
 /** Production dates that have a saved report, newest first. */
 export async function reportDates(limit = DAYS): Promise<string[]> {
   const r = await storage(`object/list/${BUCKET}`, {
@@ -203,14 +218,14 @@ export async function serve(): Promise<{ snaps: SpSnapshot[]; codes: Record<stri
  */
 export async function fgLotInputs(): Promise<{ fg: import("./sp-fg-lot").FgReceiptRow[]; stock: unknown; stock_synced_at: string | null; bom: unknown; bom_synced_at: string | null } | null> {
   try {
-    const [rf, rs, rb] = await Promise.all([
-      rest("pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries"),
+    const [fgAll, rs, rb] = await Promise.all([
+      restAll<import("./sp-fg-lot").FgReceiptRow>("pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries", "job_name.asc,batch_no.asc,product_code.asc"),
       rest("costing_snapshots?report=eq.bs&row_count=gt.0&select=synced_at,data&order=synced_at.desc&limit=1"),
       // the BOM master the PMR page uses (owner 2026-12-19); not readable -> the page only misses the carton numbers
       rest("costing_snapshots?report=eq.bom&row_count=gt.0&select=synced_at,data&order=synced_at.desc&limit=1").catch(() => null),
     ]);
-    if (!rf.ok || !rs.ok) return null;
-    const fg = (await rf.json()) as import("./sp-fg-lot").FgReceiptRow[];
+    if (!fgAll || !rs.ok) return null;
+    const fg = fgAll;
     const snap = ((await rs.json()) as { synced_at: string; data: unknown }[])[0];
     const bom = rb && rb.ok ? ((await rb.json().catch(() => [])) as { synced_at: string; data: unknown }[])[0] : undefined;
     return { fg, stock: snap ? snap.data : [], stock_synced_at: snap ? snap.synced_at : null, bom: bom ? bom.data : [], bom_synced_at: bom ? bom.synced_at : null };
