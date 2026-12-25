@@ -8,13 +8,16 @@ import { existsSync } from "node:fs";
 import { SERVICE_KEY, SUPABASE_URL, sb } from "./wip-entries";
 import { askDeepseek, deepseekKey, reviewLines } from "./autoReview";
 import { matchSupplier } from "./suppliers";
+import { nearInvoice } from "./purchaseInvoice";
 import { productByCode } from "./pact";
-import { aliasOf, keyOf, knownVendor, matchLines, sameBillNo, tokens, type Alias, type BillLine, type HistoryRow, type LineMatch } from "./historyMatch";
+import { shelfLife, type PastLine, type ShelfLife } from "./shelfLife";
+import { BILL_NAMES, aliasOf, keyOf, knownVendor, matchLines, sameBillNo, tokens, type Alias, type BillLine, type HistoryRow, type LineMatch } from "./historyMatch";
 
 // Wording confirmed against PACT voucher STI-26-27/1440 (delivery order 212932). These papers carry no vendor
 // name, and print PCS / KG for what PACT buys in packets.
 const QUARIA = "Quaria's Home Baker's Pvt. Ltd";
 const ALIASES: Alias[] = [
+  ...BILL_NAMES,
   { vendor: QUARIA, words: "multigrain bun slicer", code: "RM0094", unit: "Pkt" },      // Slider Buns (9 Pcs)
   { vendor: QUARIA, words: "multigrain burger", code: "RM0097", unit: "Pkt" },          // Brown Burger (4 Pcs)
   { vendor: QUARIA, words: "multigrain charcoal burger", code: "RM0096", unit: "Pkt" }, // Black Burger (4 Pcs)
@@ -34,7 +37,8 @@ const NEVER_BOUGHT: (Alias & { or?: string })[] = [
 
 type Voucher = { doc_no: string; doc_date: string | null };
 type VoucherLine = Voucher & { bill_no: string | null; product_code: string; qty: number };
-type Source = { products: () => Promise<HistoryRow[]>; vouchers: (vendorKey: string, billKey: string) => Promise<Voucher[]>; linesBetween: (vendorKey: string, from: string, to: string) => Promise<VoucherLine[]> };
+type FullLine = Voucher & { vendor: string | null; bill_no: string | null; product_code: string; product_name: string | null; unit: string | null; qty: number; base_qty: number | null; value: number | null };
+type Source = { products: () => Promise<HistoryRow[]>; vouchers: (vendorKey: string, billKey: string) => Promise<Voucher[]>; linesBetween: (vendorKey: string, from: string, to: string) => Promise<VoucherLine[]>; dates: (code: string) => Promise<PastLine[]>; full: (docNos: string[]) => Promise<FullLine[]> };
 
 async function get<T>(path: string): Promise<T[]> {
   const r = await sb(path);
@@ -52,6 +56,8 @@ const supabaseSource: Source = {
   },
   vouchers: (v, b) => get<Voucher>(`stock_inward_history?select=doc_no,doc_date&vendor_key=eq.${v}&bill_key=eq.${b}`),
   linesBetween: (v, from, to) => get<VoucherLine>(`stock_inward_history?select=doc_no,doc_date,bill_no,product_code,qty&vendor_key=eq.${v}&doc_date=gte.${from}&doc_date=lte.${to}`),
+  dates: (code) => get<PastLine>(`stock_inward_history?select=doc_date,mfg_date,exp_date&product_code=eq.${code}&exp_date=not.is.null&order=doc_date.desc,doc_no.desc&limit=60`),
+  full: (nos) => get<FullLine>(`stock_inward_history?select=doc_no,doc_date,vendor,bill_no,product_code,product_name,unit,qty,base_qty,value&doc_no=in.(${encodeURIComponent(nos.map((n) => `"${n}"`).join(","))})&order=doc_no,line_no`),
 };
 
 const FILE = join(process.cwd(), "data", "stock-history.db");
@@ -65,6 +71,8 @@ const localSource: Source = {
   products: async () => query<HistoryRow>("select * from stock_inward_products"),
   vouchers: async (v, b) => query<Voucher>("select doc_no, doc_date from stock_inward_history where vendor_key = ? and bill_key = ?", v, b),
   linesBetween: async (v, from, to) => query<VoucherLine>("select doc_no, doc_date, bill_no, product_code, qty from stock_inward_history where vendor_key = ? and doc_date between ? and ?", v, from, to),
+  dates: async (code) => query<PastLine>("select doc_date, mfg_date, exp_date from stock_inward_history where product_code = ? and exp_date is not null order by doc_date desc, doc_no desc limit 60", code),
+  full: async (nos) => query<FullLine>(`select doc_no, doc_date, vendor, bill_no, product_code, product_name, unit, qty, base_qty, value from stock_inward_history where doc_no in (${nos.map(() => "?").join(",")}) order by doc_no, line_no`, ...nos),
 };
 
 const dayFrom = (date: string, n: number) => new Date(Date.parse(date + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
@@ -86,7 +94,32 @@ async function sameLines(source: Source, vendorKey: string, date: string, items:
   return Array.from(byDoc.values()).filter((ls) => sign(ls.map((l) => ({ code: l.product_code, qty: l.qty }))) === want).map((ls) => ls[0]);
 }
 
+/** Shelf life of products, from their last purchases. Empty without a purchase history. */
+export async function shelfLives(codes: string[]): Promise<Record<string, ShelfLife>> {
+  const source = SUPABASE_URL && SERVICE_KEY ? supabaseSource : existsSync(FILE) ? localSource : null;
+  if (!source) return {};
+  return Object.fromEntries(await Promise.all(codes.map(async (c) => [c, shelfLife(await source.dates(c))] as const)));
+}
+
 let cache: { at: number; rows: HistoryRow[] } | null = null;
+
+/** Vouchers of this supplier with this bill number, however old; null without a purchase history. A short number ("495") is used again and again: only near the bill date. */
+export async function postedBefore(bill: { vendor: string; vendorGst: string; invoice: string; date: string }) {
+  const source = SUPABASE_URL && SERVICE_KEY ? supabaseSource : existsSync(FILE) ? localSource : null;
+  if (!source) return null;
+  if (!cache || Date.now() - cache.at > 5 * 60 * 1000) cache = { at: Date.now(), rows: await source.products() };
+  const vendorKey = knownVendor(cache.rows, keyOf(matchSupplier(bill.vendorGst, bill.vendor).supplier?.name || bill.vendor)), billKey = keyOf(bill.invoice);
+  if (!vendorKey || !billKey) return [];
+  const [exact, near] = await Promise.all([source.vouchers(vendorKey, billKey), sameNumber(source, vendorKey, bill.date, bill.invoice)]);
+  const nos = Array.from(new Set([...exact.filter((v) => billKey.length >= 8 || !bill.date || nearInvoice(bill.date, v.doc_date || "")), ...near].map((v) => v.doc_no))).slice(0, 10);
+  if (!nos.length) return [];
+  const byDoc = new Map<string, FullLine[]>();
+  for (const l of await source.full(nos)) byDoc.set(l.doc_no, [...(byDoc.get(l.doc_no) || []), l]);
+  return Array.from(byDoc, ([docNo, ls]) => ({
+    docNo, date: String(ls[0].doc_date || "").slice(0, 10), supplier: ls[0].vendor || "", billNo: ls[0].bill_no || "", value: ls.reduce((a, l) => a + (Number(l.value) || 0), 0),
+    lines: ls.map((l) => ({ code: l.product_code, name: l.product_name || l.product_code, uom: l.unit || "", qty: Number(l.qty) || 0, baseQty: Number(l.base_qty) || 0, rate: 0, value: Number(l.value) || 0 })),
+  }));
+}
 
 export type BillHistory = { items: LineMatch[]; vendorKnown: boolean; vendor?: string; sameLines?: boolean; posted: { docNo: string; date: string }[] };
 

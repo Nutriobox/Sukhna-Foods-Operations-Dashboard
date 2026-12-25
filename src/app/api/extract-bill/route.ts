@@ -3,6 +3,7 @@ import { BUYER_GST, BUYER_NAME } from "@/lib/validate";
 import { gstinsClose, isDaySwap, isMisreadOf, isOurName } from "@/lib/buyer";
 import { matchSupplier } from "@/lib/suppliers";
 import { billHistory } from "@/lib/stockHistory";
+import { readDates } from "@/lib/billDates";
 import { scanSections, pdfPageImage, gstinValid, SECTIONS_NOTE, TOP_PROMPT, turnOf, type ScanImage, type Turn } from "@/lib/scanSections";
 
 /**
@@ -391,11 +392,9 @@ function normalizeBill(raw: any) {
       if (hasDiscount && net != null && qty > 0 && !/lump/i.test(uom)) {
         price = Math.round((net / qty) * 10000) / 10000;
       }
-      const mfg = toIsoDate(it.mfg ?? it.mfgDate ?? "");
-      const exp = toIsoDate(it.exp ?? it.expDate ?? "");
       const batch = String(it.batch ?? it.batchNo ?? "").trim();
       const subNote = String(it.note ?? it.cartons ?? "").trim();
-      return { name, hsn, qty, uom, price, net, rate, mfg, exp, ...(batch ? { batch } : {}), ...(subNote ? { note: subNote } : {}) };
+      return { name, hsn, qty, uom, price, net, rate, ...readDates(it), ...(batch ? { batch } : {}), ...(subNote ? { note: subNote } : {}) };
     });
 
   // If a single-item bill still has null rate but printed totals exist, derive it.
@@ -538,14 +537,17 @@ export async function POST(req: Request) {
     '  "grandTotal": number|null,   // printed Grand Total / Invoice Total\n' +
     '  "hsnSummary": [ { "hsn": string, "rate": number } ], // GST % per HSN from any bottom HSN/SAC tax summary table (sum CGST%+SGST%)\n' +
     '  "items": [\n' +
-    '    { "name": string, "hsn": string, "qty": number, "uom": string, "price": number|null, "net": number, "discount": number|null, "rate": number|null, "mfg": string, "exp": string, "batch": string }\n' +
+    '    { "name": string, "hsn": string, "qty": number, "uom": string, "price": number|null, "net": number, "discount": number|null, "rate": number|null, "mfg": string, "exp": string, "batch": string, "batches": [ { "mfg": string, "exp": string, "qty": number|null } ] }\n' +
     "    // ONLY real goods/service lines. NEVER include OUTPUT IGST, CGST, SGST, CESS, Round Off, Sub Total, or Total rows here.\n" +
     "    // net = line taxable Amount BEFORE GST and AFTER any line discount.\n" +
     "    // price = effective UNIT price before GST (if there is a line discount, net / qty; null ONLY for lump-sum charges with no unit rate).\n" +
     "    // rate = TOTAL GST % as a plain number (0 for NIL/exempt, 5, 12, 18, 28, etc.). Check the item table, per-line tax columns, AND the bottom HSN/SAC summary table.\n" +
     "    //        If CGST % and SGST % (or UTGST %) are listed separately, SUM them (e.g. 2.5 + 2.5 -> 5, 9 + 9 -> 18).\n" +
-    "    // mfg = printed or handwritten manufacturing date (MFG) in yyyy-mm-dd, else \"\".\n" +
-    "    // exp = printed or handwritten expiry date (EXP) in yyyy-mm-dd, else \"\".\n" +
+    "    // mfg = manufacturing / packing date of THIS item (MFG, MFD, Mfg Dt, PKD), printed or handwritten, in yyyy-mm-dd; yyyy-mm when only month and year are given; else \"\".\n" +
+    "    // exp = expiry date of THIS item (EXP, Use By, Best Before when it is a date), printed or handwritten, same format, else \"\".\n" +
+    "    //       Two dates written together for an item (e.g. 14/10/26-13/10/28) are mfg and exp. Numbered dates (1., 2., 3.) belong to the lines with those numbers.\n" +
+    "    //       NEVER use the invoice, order, delivery, e-way bill, due, acknowledgement, gate or store stamp date as mfg or exp. NEVER guess or calculate a date: no date for the item -> \"\".\n" +
+    "    // batches = [] normally. ONLY when ONE line has two or more manufacturing batches with different dates: one entry per batch, with its own mfg, exp and qty (in the unit of the line; null if not given). mfg and exp of the line are then those of the first batch.\n" +
     "    // batch = batch/lot number if printed or handwritten, else \"\".\n" +
     "  ],\n" +
     '  "otherCharges": [ { "label": string, "amount": number } ]  // only freight/packing/handling/EPR; NEVER IGST/CGST/SGST/Round Off; [] if none\n' +

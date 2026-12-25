@@ -19,7 +19,12 @@ export type Supplier = {
   email: string;
 };
 
-const SUP = SUPPLIERS as Supplier[];
+// In PACT's Stock Inward vouchers but not in the supplier list exported from PACT (seen 2026-12-24). The PACT code is not
+// known, so PACT is given the name only. Sedna's GSTIN is the one printed on its bills.
+const NOT_IN_EXPORT: Supplier[] = ([["Sedna Horeca Pvt Ltd", "07ABICS8984K1ZE"], ["BHAVNEET ELITE", ""], ["Prosangueo Global", ""], ["SMC FOODS LIMITED", ""], ["Malik Seasoning & Spices", ""]] as const)
+  .map(([name, gstin]) => ({ code: "", name, gstin, gstState: "", gstReg: "", city: "", addr: "", zip: "", phone: "", email: "" }));
+const EXPORTED = SUPPLIERS as Supplier[];
+const SUP: Supplier[] = [...EXPORTED, ...NOT_IN_EXPORT.filter((x) => !EXPORTED.some((s) => s.name.trim().toLowerCase() === x.name.toLowerCase()))];
 export const ALL_SUPPLIERS = SUP;
 
 // PACT and the bill reader mix up look-alikes (PACT has Om Solution as 09AAEF0..., the bill says 09AAEFO...). A GSTIN

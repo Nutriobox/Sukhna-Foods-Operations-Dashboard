@@ -49,7 +49,8 @@
       '<div data-k="step" style="min-height:38px;color:#4b5563;line-height:1.4"></div>' +
       '<div data-k="note" style="font-size:12px;color:#9ca3af;margin:6px 0 16px">Please wait. The screen is paused until this finishes.</div>' +
       '<div style="display:flex;gap:10px;justify-content:center">' +
-      '<button data-k="cancel" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Cancel</button></div>';
+      '<button data-k="cancel" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Cancel</button>' +
+      '<button data-k="save" style="display:none;border:0;background:#059669;color:#fff;border-radius:9px;padding:9px 22px;font:600 14px ' + FONT + ';cursor:pointer">Save</button></div>';
     wrap.appendChild(box); wrap.appendChild(card);
     document.body.appendChild(wrap);
     var p = { wrap: wrap, box: box, f: f, card: card, barText: barText, barTime: barTime, run: null,
@@ -77,12 +78,13 @@
     function clock(s) { return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
     p.q("time").textContent = clock(limit || 0); p.q("time").style.display = ""; p.barTime.textContent = "";
     p.q("note").textContent = "Please wait. The screen is paused until this finishes.";
+    var asking = false; p.q("save").style.display = "none"; p.q("save").onclick = null;
     hide(); p.wrap.style.visibility = "visible"; p.wrap.style.pointerEvents = "auto";
     var tick = setInterval(function () {
       var s = Math.floor((Date.now() - t0) / 1000), t = clock(limit ? Math.max(0, limit - s) : s);
       if (limit && s >= limit) {
         t = ""; p.q("time").style.display = "none";
-        p.q("note").textContent = "PACT is still working and needs a little longer. Please keep this page open.";
+        if (!asking) p.q("note").textContent = "PACT is still working and needs a little longer. Please keep this page open.";
       }
       p.q("time").textContent = t; p.barTime.textContent = t;
     }, 1000);
@@ -95,6 +97,14 @@
       __isPanel: true, __panelShow: show, __panelHide: hide,
       __panelStep: function (t) { if (t && !gone) p.q("step").textContent = String(t); },
       __panelTitle: function (t) { if (t) p.q("title").textContent = String(t); },
+      /* Cancel / Save on the card (owner 2026-12-24, instead of Ctrl+S): cb runs once, when Save is pressed. */
+      __panelSave: function (cb) {
+        if (gone) return;
+        var b = p.q("save"); asking = true; b.style.display = "";
+        p.q("note").textContent = "Nothing is saved in PACT until you press Save.";
+        b.onclick = function () { b.onclick = null; b.style.display = "none"; asking = false; p.q("note").textContent = "Saving. Please keep this page open."; cb(); };
+        try { b.focus(); } catch (e) { /* ignore */ }
+      },
       __keep: function (ok) { keep = !!ok; },
     };
     return new Proxy({}, {

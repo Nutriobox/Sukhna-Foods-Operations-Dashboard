@@ -52,7 +52,7 @@ async function connect(user: string, pass: string): Promise<ImapFlow> {
   } catch (e) {
     c.close();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    if ((e as any)?.authenticationFailed) throw new Error("Gmail refused the sign-in. Check GMAIL_USER and GMAIL_APP_PASSWORD (the app password has 16 letters).");
+    if ((e as any)?.authenticationFailed) throw new Error(pass.length === 16 ? `Gmail refused the app password of ${user}. Make a new one in that account at myaccount.google.com/apppasswords and put it after GMAIL_APP_PASSWORD=` : `The app password for ${user} should have 16 letters, but GMAIL_APP_PASSWORD has ${pass.length}. Copy it again.`);
     throw e;
   }
 }

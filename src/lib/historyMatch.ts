@@ -26,6 +26,11 @@ export type LineMatch = {
 export type Alias = { vendor: string; words: string; code: string; unit?: string };
 
 // The alias with the most words, all of them in the bill line.
+/** Wordings used on the form too, so bills already in the inbox are settled when they are opened. */
+export const BILL_NAMES: Alias[] = [
+  // STI-26-27/2809: Sedna's box of Diet Coke cans is PACT's Carton.
+  { vendor: "Sedna Horeca Pvt Ltd", words: "diet coke can", code: "RM0131", unit: "Carton" },
+];
 export const aliasOf = (name: string, aliases: Alias[]): Alias | undefined => {
   const q = tokens(name);
   return aliases.filter((a) => tokens(a.words).every((w) => q.some((x) => sameWord(x, w))))

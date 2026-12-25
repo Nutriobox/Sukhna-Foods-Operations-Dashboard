@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { billCore, keyOf, knownVendor, matchLines, sameBillNo, tokens } from "../src/lib/historyMatch.ts";
+import { BILL_NAMES, aliasOf, billCore, keyOf, knownVendor, matchLines, sameBillNo, tokens } from "../src/lib/historyMatch.ts";
 import { chargeGstRate } from "../src/lib/charges.ts";
 import { reviewLines } from "../src/lib/autoReview.ts";
 const { toDate } = createRequire(import.meta.url)("../scripts/import-stock-history.js");
@@ -20,6 +20,10 @@ test("export dates: text is dd/mm/yyyy, numbers have day and month swapped", () 
   assert.equal(toDate("29/04/2026"), "2026-04-29");
   assert.equal(toDate(46270), "2026-05-09"); // Excel shows 5 Sep 2026
   assert.equal(toDate(null), null);
+});
+test("Sedna's box of Diet Coke is known, a bottle or plain Coke is not", () => {
+  assert.equal(aliasOf("Diet Coke - Cola Carbonated Soft Drink - box [24 can/box] [330 ml/can]", BILL_NAMES)?.code, "RM0131");
+  for (const n of ["Diet Coke 1.25 L bottle", "Coke - box [24 can/box]"]) assert.equal(aliasOf(n, BILL_NAMES), undefined, n);
 });
 test("sizes become one token", () => {
   assert.deepEqual(tokens("Milk 1 Ltr."), tokens("MILK 1000 ML"));

@@ -93,6 +93,7 @@ async function login(w: Window, onStep: (s: string) => void) {
 export async function runInPact(w: Window, job: object, step0: (s: string) => void): Promise<LocalResult> {
   const onStep = (t: string) => { try { if ((w as any).__isPanel) (w as any).__panelStep(t); } catch { /* closed */ } step0(t); };
   let onMsg: ((e: MessageEvent) => void) | null = null;
+  let pressedSave = false;   // before that nothing can be in PACT
   let L: any = null;   // /pact-labels.js: speed record + test mode
   try {
     try { L = await labelsLib(); L.speedStart(((job as { mode?: string }).mode === "labels" ? "SI labels " : "SI post ") + String((job as { docNo?: string }).docNo || "")); } catch { L = null; }
@@ -101,14 +102,16 @@ export async function runInPact(w: Window, job: object, step0: (s: string) => vo
     L?.speedMark("PACT ready");
     const code = await (await fetch("/extension/pact-filler.js", { cache: "no-store" })).text();
     const s = w.document.createElement("script"); s.textContent = code; w.document.head.appendChild(s);
-    onMsg = (e: MessageEvent) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) onStep(e.data.sukhnaPactStep.text); };
+    onMsg = (e: MessageEvent) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) { if (/^Saving/.test(e.data.sukhnaPactStep.text)) pressedSave = true; onStep(e.data.sukhnaPactStep.text); if (e.data.sukhnaPactStep.needSave) (w as any).__panelSave(() => { try { (w as any).__sukhnaSave = true; } catch { /* closed */ } }); } };
     w.addEventListener("message", onMsg);
     const fill = (w as any).sukhnaFillStockInward;
     if (typeof fill !== "function") throw new Error("could not start the PACT filler in that window");
+    // Cancel / Save on the card: posting a bill only, and only where the card is there to ask on.
+    const canAsk = (job as { mode?: string }).mode !== "labels" && !!(w as any).__isPanel && typeof (w as any).__panelSave === "function";
     const res: LocalResult = await Promise.race([
-      fill({ ...(job as object), labelLayout: (job as { labelLayout?: string }).labelLayout || getLabelLayout() }) as Promise<LocalResult>,
-      sleep(4 * 60000).then(() => ({ ok: false, error: "PACT took more than 4 minutes; check PACT for this bill before trying again" })),
-      (async () => { while (!w.closed) await sleep(1000); return { ok: false, error: "the PACT window was closed before it finished: check PACT for this bill before trying again" }; })(),
+      fill({ ...(job as object), waitSave: canAsk, labelLayout: (job as { labelLayout?: string }).labelLayout || getLabelLayout() }) as Promise<LocalResult>,
+      sleep((canAsk ? 9 : 4) * 60000).then(() => ({ ok: false, unsure: pressedSave, error: `PACT took more than ${canAsk ? 9 : 4} minutes; check PACT for this bill before trying again` })),
+      (async () => { while (!w.closed) await sleep(1000); return pressedSave ? { ok: false, unsure: true, error: "the PACT window was closed while it was saving" } : { ok: false, error: "it was cancelled before saving (nothing posted)" }; })(),
     ]);
     L?.speedMark("PACT label file");
     if (res && res.labelUrl) {

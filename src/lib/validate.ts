@@ -1,6 +1,6 @@
 import type { Bill, Validation, CheckResult } from "./types";
 import { inr } from "./format";
-import { isOurName } from "./buyer";
+import { isNearOurName, isOurName } from "./buyer";
 
 // The buyer this dashboard reconciles every bill against.
 export const BUYER_GST =
@@ -55,14 +55,14 @@ export function validate(b: Bill): Validation {
   // ---- Check 2: buyer ----
   const buyerOk =
     b.buyerGst.trim().toUpperCase() === BUYER_GST.toUpperCase() &&
-    isOurName(b.buyer);
+    isNearOurName(b.buyer);   // the GSTIN is exact, so a misread letter in the name is not another buyer
   checks.push(
     buyerOk
       ? {
           key: "buyer",
           status: "pass",
           label: "Buyer = " + BUYER_NAME.split(" ")[0],
-          detail: `Billed to ${BUYER_NAME} · GSTIN ${BUYER_GST}`,
+          detail: `Billed to ${BUYER_NAME} · GSTIN ${BUYER_GST}` + (isOurName(b.buyer) ? "" : ` (name read as “${b.buyer}”, GSTIN matches exactly)`),
         }
       : {
           key: "buyer",
@@ -105,4 +105,7 @@ export function validate(b: Bill): Validation {
 }
 
 export const allUploaded = (b: Bill) => b.items.every((i) => i.uploaded);
-export const canUpload = (b: Bill) => validate(b).status === "OK" && !b.voided;
+/** Validation switched Off by a person: the bill may go to PACT although a check does not match (owner 2026-12-24). */
+export const checksOff = (b: Bill) => b.items.some((i) => i.checksOff);
+export const cleared = (b: Bill) => checksOff(b) || validate(b).status === "OK";
+export const canUpload = (b: Bill) => cleared(b) && !b.voided;
