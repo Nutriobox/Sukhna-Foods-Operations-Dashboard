@@ -14,14 +14,60 @@ export type PactProduct = {
   printLevel: string | null;       // default packaging level
   idealWarehouse?: string;         // PACT product-master warehouse (col M)
   scanBatches?: boolean;           // PACT "Scan Batches" flag
+  group?: string | null;           // PACT inventory category
 };
 
-// "ShouldDelete" is a leftover test item in the PACT master, never a product to buy.
-export const CATALOG = (catalog as PactProduct[]).filter((p) => p.code !== "ShouldDelete");
-const BY_NAME = new Map(CATALOG.map((p) => [p.name, p]));
+// The product master everything here works from. It starts as the copy bundled with the code and is replaced, in place,
+// by PACT's current master when the page has read it (setCatalog). Until 2026-12-25 only the bundled copy of
+// 2 Nov 2026 was used, so "Sync product master from PACT" changed nothing on this page: products added in PACT since
+// were missing and renamed ones no longer matched PACT's name when a bill was posted.
+export const CATALOG: PactProduct[] = [];
+const BY_NAME = new Map<string, PactProduct>();
+const BY_CODE = new Map<string, PactProduct>();
+export const ALL_UNITS: string[] = [];   // every distinct purchase unit in the master (for the unit picker)
+let CAT_TOKENS: string[][] = [];
+let version = 0;
+/** Goes up each time the master is replaced: lists worked out from CATALOG are worked out again. */
+export const catalogVersion = () => version;
+
+const tokenize = (s: string) =>
+  s.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter((t) => t.length > 1);
+
+/** Replaces the master in place. A list that cannot be the whole master is refused (false) and the old one stays. */
+export function setCatalog(list: PactProduct[]): boolean {
+  // "ShouldDelete" is a leftover test item in the PACT master, never a product to buy.
+  const next = list.filter((p) => p && p.name && p.code !== "ShouldDelete");
+  if (!next.length || next.length < CATALOG.length / 2) return false;
+  // A name PACT has since changed still finds its product (by its code): bills saved earlier carry the old name.
+  const was: [string, string][] = [];
+  BY_NAME.forEach((p, name) => { if (p.code) was.push([name, String(p.code).toUpperCase()]); });
+  CATALOG.splice(0, CATALOG.length, ...next);
+  BY_NAME.clear(); BY_CODE.clear();
+  for (const p of CATALOG) { if (p.code) BY_CODE.set(String(p.code).toUpperCase(), p); }
+  for (const [name, code] of was) { const p = BY_CODE.get(code); if (p) BY_NAME.set(name, p); }
+  for (const p of CATALOG) BY_NAME.set(p.name, p);
+  ALL_UNITS.splice(0, ALL_UNITS.length, ...Array.from(new Set(CATALOG.flatMap((p) => p.units))).sort((a, b) => a.localeCompare(b)));
+  CAT_TOKENS = CATALOG.map((p) => tokenize(p.name));
+  version++;
+  return true;
+}
+setCatalog(catalog as PactProduct[]);
+
+/** PACT's current master as /api/product-master gives it, in the shape used here. Rows without a code are left out. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function fromLiveMaster(products: any[]): PactProduct[] {
+  const out: PactProduct[] = [];
+  for (const x of Array.isArray(products) ? products : []) {
+    const name = String(x?.name ?? "").trim(), code = String(x?.code ?? "").trim();
+    if (!name || !code || x?.isGhost) continue;
+    const levels: Record<string, Level> = {};
+    for (const k of ["L1", "L2", "L3"]) { const l = x?.levels?.[k]; if (l && String(l.u ?? "").trim()) levels[k] = { u: String(l.u).trim(), s: typeof l.s === "number" && Number.isFinite(l.s) ? l.s : null }; }
+    out.push({ name, code, units: Array.from(new Set(Object.values(levels).map((l) => l.u))), levels, printLevel: x?.printLevel ?? null, idealWarehouse: String(x?.idealWarehouse ?? ""), scanBatches: !!x?.scanBatches, ...(x?.group ? { group: String(x.group) } : {}) } as PactProduct);
+  }
+  return out;
+}
 export const productByName = (name: string) => BY_NAME.get(name);
 export const productCode = (name: string): string => (BY_NAME.get(name)?.code || "");
-const BY_CODE = new Map(CATALOG.filter((p) => p.code).map((p) => [String(p.code).toUpperCase(), p]));
 // Names are NOT unique in the PACT master (e.g. three "Quinoa"): pick by code whenever you have it.
 export const productByCode = (code?: string | null) => (code ? BY_CODE.get(String(code).toUpperCase()) : undefined);
 // The product-master ideal warehouse for a product (by code, else by name). "" when none.
@@ -30,15 +76,6 @@ export const idealWarehouse = (code?: string | null, name?: string | null): stri
   if (!p && name) p = BY_NAME.get(name);
   return (p?.idealWarehouse || "").trim();
 };
-
-// Every distinct purchase unit that appears in the master (for the unit picker).
-export const ALL_UNITS: string[] = Array.from(
-  new Set(CATALOG.flatMap((p) => p.units))
-).sort((a, b) => a.localeCompare(b));
-
-const tokenize = (s: string) =>
-  s.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ").filter((t) => t.length > 1);
-const CAT_TOKENS: string[][] = CATALOG.map((p) => tokenize(p.name));
 
 function score(qTokens: string[], t: string[]): number {
   // Each word counts once: "Diet Coke - box [24 can/box]" says "box" twice, and that made it "RE232 box" (2026-12-24).
