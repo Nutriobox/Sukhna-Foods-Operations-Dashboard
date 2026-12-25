@@ -1,3 +1,4 @@
+import { lostDecimal } from "@/lib/threeDecimals";
 import { NextResponse } from "next/server";
 import { BUYER_GST, BUYER_NAME } from "@/lib/validate";
 import { gstinsClose, isDaySwap, isMisreadOf, isOurName } from "@/lib/buyer";
@@ -359,10 +360,14 @@ function normalizeBill(raw: any) {
     .map((it: any) => {
       const name = String(it.name ?? it.description ?? "").trim();
       const hsn = String(it.hsn ?? it.hsnSac ?? "").trim();
-      const qty = toNum(it.qty ?? it.quantity) ?? 0;
+      let qty = toNum(it.qty ?? it.quantity) ?? 0;
       const uom = String(it.uom ?? it.unit ?? it.per ?? "Nos").trim() || "Nos";
       let price = toNum(it.price ?? it.unitPrice);
       let net = toNum(it.net ?? it.amount ?? it.taxableValue);
+      if (lostDecimal(qty, uom, price, net)) {
+        qty /= 1000;
+        if (Array.isArray(it.batches)) it.batches = it.batches.map((b: any) => { const n = toNum(b?.qty); return n != null && n > qty ? { ...b, qty: n / 1000 } : b; });
+      }
       if (price == null && net != null && qty > 0 && !/lump/i.test(uom)) {
         price = Math.round((net / qty) * 10000) / 10000;
       }

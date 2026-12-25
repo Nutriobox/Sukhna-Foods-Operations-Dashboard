@@ -37,7 +37,7 @@ const NEVER_BOUGHT: (Alias & { or?: string })[] = [
 
 type Voucher = { doc_no: string; doc_date: string | null };
 type VoucherLine = Voucher & { bill_no: string | null; product_code: string; qty: number };
-type FullLine = Voucher & { vendor: string | null; bill_no: string | null; product_code: string; product_name: string | null; unit: string | null; qty: number; base_qty: number | null; value: number | null };
+type FullLine = Voucher & { vendor: string | null; bill_no: string | null; product_code: string; product_name: string | null; unit: string | null; qty: number; base_qty: number | null; value: number | null; mfg_date: string | null; exp_date: string | null };
 type Source = { products: () => Promise<HistoryRow[]>; vouchers: (vendorKey: string, billKey: string) => Promise<Voucher[]>; linesBetween: (vendorKey: string, from: string, to: string) => Promise<VoucherLine[]>; dates: (code: string) => Promise<PastLine[]>; full: (docNos: string[]) => Promise<FullLine[]> };
 
 async function get<T>(path: string): Promise<T[]> {
@@ -57,7 +57,7 @@ const supabaseSource: Source = {
   vouchers: (v, b) => get<Voucher>(`stock_inward_history?select=doc_no,doc_date&vendor_key=eq.${v}&bill_key=eq.${b}`),
   linesBetween: (v, from, to) => get<VoucherLine>(`stock_inward_history?select=doc_no,doc_date,bill_no,product_code,qty&vendor_key=eq.${v}&doc_date=gte.${from}&doc_date=lte.${to}`),
   dates: (code) => get<PastLine>(`stock_inward_history?select=doc_date,mfg_date,exp_date&product_code=eq.${code}&exp_date=not.is.null&order=doc_date.desc,doc_no.desc&limit=60`),
-  full: (nos) => get<FullLine>(`stock_inward_history?select=doc_no,doc_date,vendor,bill_no,product_code,product_name,unit,qty,base_qty,value&doc_no=in.(${encodeURIComponent(nos.map((n) => `"${n}"`).join(","))})&order=doc_no,line_no`),
+  full: (nos) => get<FullLine>(`stock_inward_history?select=doc_no,doc_date,vendor,bill_no,product_code,product_name,unit,qty,base_qty,value,mfg_date,exp_date&doc_no=in.(${encodeURIComponent(nos.map((n) => `"${n}"`).join(","))})&order=doc_no,line_no`),
 };
 
 const FILE = join(process.cwd(), "data", "stock-history.db");
@@ -72,7 +72,7 @@ const localSource: Source = {
   vouchers: async (v, b) => query<Voucher>("select doc_no, doc_date from stock_inward_history where vendor_key = ? and bill_key = ?", v, b),
   linesBetween: async (v, from, to) => query<VoucherLine>("select doc_no, doc_date, bill_no, product_code, qty from stock_inward_history where vendor_key = ? and doc_date between ? and ?", v, from, to),
   dates: async (code) => query<PastLine>("select doc_date, mfg_date, exp_date from stock_inward_history where product_code = ? and exp_date is not null order by doc_date desc, doc_no desc limit 60", code),
-  full: async (nos) => query<FullLine>(`select doc_no, doc_date, vendor, bill_no, product_code, product_name, unit, qty, base_qty, value from stock_inward_history where doc_no in (${nos.map(() => "?").join(",")}) order by doc_no, line_no`, ...nos),
+  full: async (nos) => query<FullLine>(`select doc_no, doc_date, vendor, bill_no, product_code, product_name, unit, qty, base_qty, value, mfg_date, exp_date from stock_inward_history where doc_no in (${nos.map(() => "?").join(",")}) order by doc_no, line_no`, ...nos),
 };
 
 const dayFrom = (date: string, n: number) => new Date(Date.parse(date + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
@@ -117,7 +117,7 @@ export async function postedBefore(bill: { vendor: string; vendorGst: string; in
   for (const l of await source.full(nos)) byDoc.set(l.doc_no, [...(byDoc.get(l.doc_no) || []), l]);
   return Array.from(byDoc, ([docNo, ls]) => ({
     docNo, date: String(ls[0].doc_date || "").slice(0, 10), supplier: ls[0].vendor || "", billNo: ls[0].bill_no || "", value: ls.reduce((a, l) => a + (Number(l.value) || 0), 0),
-    lines: ls.map((l) => ({ code: l.product_code, name: l.product_name || l.product_code, uom: l.unit || "", qty: Number(l.qty) || 0, baseQty: Number(l.base_qty) || 0, rate: 0, value: Number(l.value) || 0 })),
+    lines: ls.map((l) => ({ code: l.product_code, name: l.product_name || l.product_code, uom: l.unit || "", qty: Number(l.qty) || 0, baseQty: Number(l.base_qty) || 0, rate: 0, value: Number(l.value) || 0, mfg: String(l.mfg_date || "").slice(0, 10), exp: String(l.exp_date || "").slice(0, 10) })),
   }));
 }
 

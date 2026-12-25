@@ -4,7 +4,7 @@
  * Now one PACT frame is kept per page, hidden and logged in, and reused for every print; it is started early
  * (SukhnaPactPanel.warm(), called when the bills page opens) so the first print does not wait either.
  * While a print runs, the page is paused behind a card with the step, a timer and Cancel (owner 2026-12-24: only Cancel).
- * begin(title): the timer counts up from 0:01 until the run is complete (owner 2026-12-25: "timer start from 1 till
+ * begin(title): the timer counts up from 0:00 until the run is complete (owner 2026-12-25: "timer start from 0 till
  * complete"). begin(title, limit) counts down from that many seconds and then goes away. Either way the run itself is
  * never cut off, because stopping PACT in the middle of a save can leave a voucher nobody knows about.
  * PACT itself is shown only when somebody has to log in.
@@ -77,12 +77,12 @@
     p.q("title").textContent = title || "Working in PACT";
     p.q("step").textContent = "Opening PACT\u2026";
     function clock(s) { return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
-    p.q("time").textContent = clock(limit || 1); p.q("time").style.display = ""; p.barTime.textContent = "";
+    p.q("time").textContent = clock(limit || 0); p.q("time").style.display = ""; p.barTime.textContent = "";
     p.q("note").textContent = "Please wait. The screen is paused until this finishes.";
     var asking = false; p.q("save").style.display = "none"; p.q("save").onclick = null;
     hide(); p.wrap.style.visibility = "visible"; p.wrap.style.pointerEvents = "auto";
     var tick = setInterval(function () {
-      var s = Math.floor((Date.now() - t0) / 1000), t = clock(limit ? Math.max(0, limit - s) : s + 1);
+      var s = Math.floor((Date.now() - t0) / 1000), t = clock(limit ? Math.max(0, limit - s) : s);
       if (limit && s >= limit) {
         t = ""; p.q("time").style.display = "none";
         if (!asking) p.q("note").textContent = "PACT is still working and needs a little longer. Please keep this page open.";

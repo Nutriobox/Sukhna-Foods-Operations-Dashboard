@@ -19,8 +19,11 @@ export type Item = {
   review?: boolean;     // read from a scan and not found in the purchase history: pick the product before posting
   mfg?: string;         // manufactured date (YYYY-MM-DD) entered with "Add bill"
   exp?: string;         // expiry date (YYYY-MM-DD) read from the bill
-  mfgMonth?: boolean;   // the bill gives only the month of manufacture (day 1 was filled in)
-  batches?: { mfg: string; exp: string; qty?: number }[];   // several manufactured dates read for this line (qty in the bill's unit); mfg/exp are the first
+  mfgMonth?: boolean;   // the bill gives only the month of manufacture (mfg holds its first day; a person picks the day). false: a person gave the day
+  expMonth?: boolean;   // the same for the expiry date (exp holds the last day of the month)
+  datesRead?: boolean;  // the dates were looked for on the photo (bills saved before 25/12/2026 are read once more)
+  datesFrom?: string;   // PACT voucher or bill copy the dates were taken from
+  batches?: { mfg: string; exp: string; qty?: number; mfgMonth?: boolean; expMonth?: boolean }[];   // several manufactured dates read for this line (qty in the bill's unit); mfg/exp are the first
   pactDocNo?: string;
   pactBatch?: string;   // PACT batch number made at posting (for the 50 x 50 stickers)
   pactBatches?: { batch: string; mfg: string; exp: string; qty?: number }[];   // all of them when the line was split into batches (pactBatch is the first)
