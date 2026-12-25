@@ -2840,12 +2840,12 @@
     if (!document.hidden && wipAutoAt && Date.now() - wipAutoAt.getTime() >= WIP_AUTO_MS) wipAutoRefresh();
   });
   /* Automatic sync (owner 2026-12-25: "WIP done -> FG, FG posted -> Secondary within 15 seconds, no manual refresh").
-     Every 8 s the page asks /api/wip-changes one small question: "when did WIP / FG / Secondary / the PACT read last
+     Every 5 s the page asks /api/wip-changes one small question: "when did WIP / FG / Secondary / the PACT read last
      change?". Only when something THIS page shows has changed are its lists read again, by the same steps as the
      Refresh button. Nothing is sent or submitted, and a round waits exactly like the 5-minute WIP refresh does
      (a typed challan, a box being edited, a submit or a window): typing is never lost. The 5-minute WIP refresh,
      the 10-second status refresh and every button stay as they are. */
-  var SYNC_MS = 8000, syncBusy = false, syncPrev = null, syncDone = {}, syncWant = {};
+  var SYNC_MS = 5000, syncBusy = false, syncPrev = null, syncDone = {}, syncWant = {};
   var SYNC_WATCH = { wip: ['wip', 'pact'], fg: ['wip', 'fg', 'pact'], sp: ['fg', 'sp', 'pact'] };
   function syncKey(kind, v){ return SYNC_WATCH[kind].map(function(k){ return (v && v[k]) || ''; }).join('|'); }
   function syncReload(){

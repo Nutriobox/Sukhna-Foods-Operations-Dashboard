@@ -5,8 +5,8 @@
  *   GET -> { ok, v: { wip, fg, sp, pact }, at }
  *
  * v.* = when that part last changed (newest challan entered, newest queue status change, newest PACT read).
- * The page asks every 8 seconds and reloads its lists only when a stamp it shows has changed. The answer is
- * shared for 4 seconds (one database read however many screens are open). Read-only for the page data: the only
+ * The page asks every 5 seconds and reloads its lists only when a stamp it shows has changed. The answer is
+ * shared for 2 seconds (one database read however many screens are open). Read-only for the page data: the only
  * thing it may write is ONE request for a PACT report read right after the FG robot posted a challan (the same
  * request the "Sync from PACT" button makes, with its 2-minute limit), so Secondary Packing gets the FG receipt
  * and its lot soon. Nothing here touches PACT, a challan, a queue row or a print job.
@@ -16,12 +16,12 @@ import { ENTRIES, FG_QUEUE, QUEUE, SERVICE_KEY, SP_QUEUE, SUPABASE_URL, sb } fro
 
 export const dynamic = "force-dynamic";
 
-const SHARE_MS = 4000;
+const SHARE_MS = 2000;
 let cache: { at: number; body: string } | null = null;
 let running: Promise<string> | null = null;
 
 const out = (body: string, status = 200) => new Response(body, { status, headers: {
-  "content-type": "application/json", "cache-control": "public, max-age=0, s-maxage=4" } });
+  "content-type": "application/json", "cache-control": "public, max-age=0, s-maxage=2" } });
 
 async function one<T>(path: string): Promise<T | null> {
   const r = await sb(path, { cache: "no-store" });

@@ -79,10 +79,10 @@ test("one PACT read after a robot post: not twice, not while one is open, not mo
   assert.equal(needPactRead(ago(10), null, NOW), true);
 });
 
-// ---- the page's 8-second check, run with a fake page ----
+// ---- the page's 5-second check, run with a fake page ----
 function page(kind = "fg") {
   const src = readFileSync(new URL("../public/wip/index.html", import.meta.url), "utf8");
-  const a = src.indexOf("var SYNC_MS = 8000"), b = src.indexOf("document.addEventListener('visibilitychange', function(){ if (!document.hidden) syncTick(); });");
+  const a = src.indexOf("var SYNC_MS = 5000"), b = src.indexOf("document.addEventListener('visibilitychange', function(){ if (!document.hidden) syncTick(); });");
   assert.ok(a > 0 && b > a);
   const calls = [], w = {
     WK: kind, wipIsSample: false, wipJobMode: false, wipCurrentDate: null, wipGroups: [1], wipServer: {}, blocked: "", answers: [], asked: 0,
