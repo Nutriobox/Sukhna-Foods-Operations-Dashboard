@@ -169,15 +169,31 @@ async function main() {
     const out = Object.entries(st.ledger()).filter(([d, e]) => e.status === 'held' && fs.existsSync(st.p('outbox', `${d}.txt`))).map(([d]) => ({ date: d, file: st.p('outbox', `${d}.txt`) }));
     console.log(JSON.stringify(out)); return;
   }
+  // a clearly marked TEST report: today from the window start until now, put in the outbox under its own key
+  if (cmd === 'test-build') {
+    const st = stateLib.open(cfg.stateDir);
+    const nowMs = Date.now(), off = cfg.timezoneOffsetMinutes;
+    const date = core.localDate(nowMs, off), hhmm = core.localClock(nowMs, off);
+    const tcfg = { ...cfg, windowEnd: hhmm, sendAt: hhmm };
+    const rep = await build.buildReport({ reader: src.makeReader(tcfg), date, cfg: tcfg, snapshot: st.readJson(st.p('snapshots', date + '.json'), null), pactPrint: readPactPrint(st, tcfg), nowMs });
+    const key = date + '-test-' + hhmm.replace(':', '');
+    const lines = rep.text.split('\n');
+    lines.splice(1, 0, '*TEST RUN ' + hhmm + '* (test of the daily sending, not the daily report)');
+    st.writeAtomic(st.p('outbox', key + '.txt'), lines.join('\n'));
+    st.setLedger(key, { status: 'held', test: true, builtAt: new Date(nowMs).toISOString() });
+    st.log('test report ' + key + ': built and put in the outbox');
+    console.log('test report ' + key + ' is in the outbox'); return;
+  }
   // called only after the message was SEEN as sent: records it (so it is never sent twice) and cleans up
   if (cmd === 'mark-sent') {
     const st = stateLib.open(cfg.stateDir);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(arg || '')) throw new Error('use: node run.js mark-sent YYYY-MM-DD [note]');
+    if (!/^\d{4}-\d{2}-\d{2}(-test-\d{4})?$/.test(arg || '')) throw new Error('use: node run.js mark-sent YYYY-MM-DD [note]');
     const e = st.ledger()[arg];
     if (!e) throw new Error(`no report was built for ${arg}`);
     if (e.status === 'sent') { console.log(`${arg} is already marked sent`); return; }
     const entry = st.setLedger(arg, { status: 'sent', sentAt: new Date().toISOString(), sentTo: { 'whatsapp-web': process.argv[4] || 'sent' }, lastError: null });
     st.log(`report ${arg}: marked SENT (${process.argv[4] || 'whatsapp web'})`);
+    if (e.test) { st.rm(st.p('outbox', arg + '.txt')); st.setLedger(arg, { cleaned: true }); console.log(arg + ' (test) marked sent, its outbox file removed'); return; }
     cleanup(st, cfg, arg, entry); console.log(`${arg} marked sent, temporary files removed`); return;
   }
   if (cmd === 'status') { console.log(JSON.stringify(stateLib.open(cfg.stateDir).ledger(), null, 1)); return; }
