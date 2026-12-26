@@ -295,3 +295,81 @@ test("screens recognised by themselves: which requests can be given a pass, and 
   assert.equal(G.autoOn(undefined), true); assert.equal(G.autoOn(""), true); assert.equal(G.autoOn("on"), true);
   assert.equal(G.autoOn("off"), false); assert.equal(G.autoOn(" OFF "), false);
 });
+
+const allowed = (over = {}) => ({ k: "d", u: "5b2d7c1e-0000-4000-8000-00000000000a", r: "operator", n: "Ravi, stores laptop", iat: NOW, chk: NOW, exp: NOW + 3600, ...over });
+
+test("a device MIS allowed with a code: its pass, what it may do, how long it lasts", async () => {
+  const t = await G.signSession(allowed(), SECRET);
+  const back = await G.readSession(t, SECRET, NOW + 10);
+  assert.equal(back.k, "d"); assert.equal(back.n, "Ravi, stores laptop");
+  assert.equal(await G.readSession(t, SECRET, NOW + 3601), null, "past its time: no pass");
+  assert.equal(await G.readSession(t, "another-secret-another-secret-another-0123", NOW), null, "signed with another secret: no pass");
+  assert.equal(await G.readSession(await G.signSession({ ...allowed(), k: "x" }, SECRET), SECRET, NOW), null, "an unknown kind of pass is not accepted");
+
+  assert.equal(G.levelOf(allowed()), 2, "a new device is an operator");
+  assert.equal(G.levelOf(allowed({ r: "viewer" })), 1);
+  assert.equal(G.levelOf(allowed({ r: "admin" })), 4);
+  assert.equal(G.whoOf(allowed()), "device Ravi, stores laptop");
+  assert.equal(G.whoOf(screen), "screen Cold Section");
+  assert.equal(G.whoOf(person("viewer")), "a@b.co");
+
+  // page and reads: yes. Submit: yes. Robot controls, Devices, settings: no (those stay with an admin or a role MIS gives)
+  let v = G.decide({ path: "/wip/index.html", method: "GET", query: q(), action: null, session: allowed(), agentKeyOk: false, deviceToken: false });
+  assert.equal(v.allow, true); assert.equal(v.reason, "device_pass");
+  assert.equal(ask({ session: allowed() }).allow, true);
+  assert.equal(ask({ path: "/api/wip-inbox", method: "POST", session: allowed() }).allow, true);
+  v = ask({ path: "/api/fg-robot", method: "POST", action: "restart", session: allowed() });
+  assert.equal(v.allow, false); assert.equal(v.status, 403);
+  assert.equal(ask({ path: "/api/print-devices", method: "POST", action: "remove", session: allowed() }).allow, false);
+  assert.equal(ask({ path: "/api/wip-inbox", method: "POST", session: allowed({ r: "viewer" }) }).allow, false, "MIS made it read-only");
+  assert.equal(ask({ path: "/api/fg-robot", method: "POST", action: "restart", session: allowed({ r: "admin" }) }).allow, true, "MIS gave it the admin role");
+  assert.equal(G.autoCandidate({ hasSession: true, agentKeyOk: false, deviceToken: false, device: screen.u, ip: "203.0.113.7", agent: "Android" }), false);
+
+  assert.equal(G.rememberSeconds(undefined), 30 * 86400); assert.equal(G.rememberSeconds("7"), 7 * 86400);
+  assert.equal(G.rememberSeconds("0"), 30 * 86400); assert.equal(G.rememberSeconds("9999"), 30 * 86400); assert.equal(G.rememberSeconds("x"), 30 * 86400);
+  assert.equal(G.accessSeconds(undefined), 12 * 3600); assert.equal(G.accessSeconds("2"), 7200); assert.equal(G.accessSeconds("500"), 12 * 3600);
+  assert.ok(G.accessSeconds(undefined) < G.rememberSeconds(undefined), "not remembered is the shorter one");
+
+  const now = Date.parse("2026-12-26T10:00:00Z");
+  const row = { authorized_at: "2026-12-26T09:00:00Z", revoked_at: null, expires_at: "2026-12-26T21:00:00Z" };
+  assert.equal(G.deviceLive(row, now), true);
+  assert.equal(G.deviceLive({ ...row, revoked_at: "2026-12-26T09:30:00Z" }, now), false, "revoked by MIS");
+  assert.equal(G.deviceLive({ ...row, expires_at: "2026-12-26T09:59:59Z" }, now), false, "past its time");
+  assert.equal(G.deviceLive({ ...row, authorized_at: null }, now), false, "the code was never typed");
+  assert.equal(G.deviceLive({ ...row, expires_at: null }, now), false);
+  assert.equal(G.deviceLive({ ...row, expires_at: "soon" }, now), false);
+  assert.equal(G.deviceLive(null, now), false); assert.equal(G.deviceLive(undefined, now), false);
+});
+
+test("the code for MIS: tied to one request, never stored as it is, and the mailbox cannot be flooded", () => {
+  const id = "5b2d7c1e-0000-4000-8000-00000000000a", other = "5b2d7c1e-0000-4000-8000-00000000000b";
+  const h = A.accessCodeHash(SECRET, id, "123456");
+  assert.match(h, /^[0-9a-f]{64}$/); assert.ok(!h.includes("123456"));
+  assert.equal(A.sameHash(h, A.accessCodeHash(SECRET, id, "123456")), true);
+  assert.equal(A.sameHash(h, A.accessCodeHash(SECRET, id, "123457")), false, "another code");
+  assert.equal(A.sameHash(h, A.accessCodeHash(SECRET, other, "123456")), false, "the same digits for another request open nothing");
+  assert.equal(A.sameHash(h, A.accessCodeHash("x".repeat(40), id, "123456")), false, "another secret");
+  assert.notEqual(h, A.emailCodeHash(SECRET, id, "123456")); assert.notEqual(h, A.screenCodeHash(SECRET, "123456"));
+
+  const now = Date.parse("2026-12-26T10:00:00Z"), ago = (s) => new Date(now - s * 1000).toISOString();
+  const many = (n, ip, s = 600) => Array.from({ length: n }, () => ({ ip, created_at: ago(s) }));
+  assert.equal(A.askAllowed([], "1.2.3.4", now), "ok");
+  assert.equal(A.askAllowed([{ ip: "1.2.3.4", created_at: ago(10) }], "1.2.3.4", now), "wait", "a code was asked 10 seconds ago from here");
+  assert.equal(A.askAllowed([{ ip: "1.2.3.4", created_at: ago(A.ASK_GAP_S + 1) }], "1.2.3.4", now), "ok");
+  assert.equal(A.askAllowed([{ ip: "9.9.9.9", created_at: ago(5) }], "1.2.3.4", now), "ok", "somebody else's request does not make this one wait");
+  assert.equal(A.askAllowed(many(A.ASK_PER_IP_HOUR, "1.2.3.4"), "1.2.3.4", now), "too_many");
+  assert.equal(A.askAllowed(many(A.ASK_PER_IP_HOUR - 1, "1.2.3.4"), "1.2.3.4", now), "ok");
+  assert.equal(A.askAllowed(many(A.ASK_PER_IP_HOUR, "1.2.3.4", 3700), "1.2.3.4", now), "ok", "older than an hour does not count");
+  assert.equal(A.askAllowed(many(A.ASK_ALL_HOUR, "9.9.9.9"), "1.2.3.4", now), "busy", "everybody together");
+  assert.equal(A.askAllowed([{ ip: null, created_at: ago(5) }], "", now), "wait", "no address known counts as one address");
+  assert.equal(A.askAllowed([{ ip: "1.2.3.4", created_at: "nonsense" }], "1.2.3.4", now), "ok");
+
+  assert.equal(A.htmlText('<b>"R&D"</b> o\'k'), "&lt;b&gt;&quot;R&amp;D&quot;&lt;/b&gt; o&#39;k");
+  assert.equal(A.cleanName("  Ravi <script>  "), "Ravi  script");
+  const keep = { a: process.env.PRODUCTION_OTP_TO, b: process.env.STICKER_REPRINT_OTP_TO };
+  delete process.env.PRODUCTION_OTP_TO; delete process.env.STICKER_REPRINT_OTP_TO;
+  assert.equal(A.otpTo(), "", "no address set: nothing is sent anywhere");
+  process.env.STICKER_REPRINT_OTP_TO = " MIS@Example.test "; assert.equal(A.otpTo(), "mis@example.test");
+  process.env.PRODUCTION_OTP_TO = "other@example.test"; assert.equal(A.otpTo(), "other@example.test", "its own setting wins");
+  for (const [k, v] of [["PRODUCTION_OTP_TO", keep.a], ["STICKER_REPRINT_OTP_TO", keep.b]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+});
