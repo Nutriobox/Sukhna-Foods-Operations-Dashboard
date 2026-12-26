@@ -30,7 +30,9 @@
 <script src="/pact-panel.js"></script>
 <script src="/pact-labels.js"></script>
 <script>
-// One extra PACT window of the PMR page (Submitted > Post in Chrome with several windows). Opened by /pmr/index.html.
+// One extra PACT screen of the PMR page (Submitted > Post in Chrome with several screens). Since 26-12-2026 the PMR
+// page holds it as a frame (not a pop-up window): PACT's saved sign-in is only given to a page that had a real click,
+// and a frame shares the click of the PMR page.
 // It carries no plan and no list: the PMR page sends it its products over a BroadcastChannel, it makes their job and
 // PMRs in its own PACT (PACT's own sign-in applies) and reports every number back. Without that page it does nothing.
 // No dashboard password here (owner 24-12-2026): a password box in every window stopped them from starting.
@@ -44,10 +46,11 @@ const PACT_W = 1560, PACT_H = 820;
 window.__sukhnaWorkerTimers = true;
 const LANE = (() => { const m = /[#&]lane=(\d+)&id=(\d+)&run=([\w-]+)/.exec(location.hash || ''); return m ? { k: +m[1], id: +m[2], run: m[3] } : null; })();
 const PING = (/[#&]ping=([\w]+)\.(\d)/.exec(location.hash || '') || null);
+const EMB = window.top !== window;   // a frame inside the PMR page
 // ---------- one PACT window (this page opened by runLanes) ----------
 async function laneBoot() {
   const name = 'PACT window ' + (LANE.k + 1), t0 = Date.now(); document.title = name;
-  $('wait').style.display = 'none';
+  $('wait').textContent = name + ' · starting…';
   const bar = document.createElement('div'); bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483646;background:#1E4221;color:#fff;font:600 13px system-ui,Segoe UI,Arial;padding:7px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'; document.body.appendChild(bar);
   const ch = new BroadcastChannel('sukhna-pmr-run-' + LANE.id), acks = {}; let work = null, stop = false, w = null, ended = false, last = 'waiting for work…';
   const send = (m) => { try { ch.postMessage(Object.assign({ k: LANE.k, run: LANE.run }, m)); } catch (e) { /* closed */ } };
@@ -61,8 +64,8 @@ async function laneBoot() {
   try { if (navigator.locks && navigator.locks.request) navigator.locks.request('sukhna-lane-' + LANE.id + '-' + LANE.k + '-' + LANE.run, () => new Promise(() => {})); } catch (e) { /* older browser */ }
   const awakeOn = () => { try { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return; if (!ac) { ac = new AC(); const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 30; g.gain.value = 0.002; o.connect(g); g.connect(ac.destination); o.start(); } if (ac.state !== 'running') ac.resume().catch(() => {}); } catch (e) { /* no sound: as before */ } };
   awakeOn(); bar.style.cursor = 'pointer'; bar.addEventListener('click', () => { awakeOn(); setTimeout(() => { send({ t: document.hidden && !fast() ? 'hidden' : 'shown' }); paint(); }, 400); });
-  const paint = () => { const s = Math.round((Date.now() - t0) / 1000); bar.textContent = '🔒 ' + name + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' · ' + last + (!w || fast() ? '' : '  ·  CLICK THIS BAR ONCE so this window keeps working when it is covered'); };
-  const say = (t) => { last = t; paint(); try { if (w && w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } };   // the bar below, and the status card of this window
+  const paint = () => { const s = Math.round((Date.now() - t0) / 1000); bar.textContent = '🔒 ' + name + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' · ' + last + (!w || fast() || EMB ? '' : '  ·  CLICK THIS BAR ONCE so this window keeps working when it is covered'); };
+  const say = (t) => { last = t; paint(); try { $('wait').textContent = name + ' · ' + t; } catch (e) { /* gone */ } try { if (w && w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } };   // the bar below, and the status card of this window
   let tick = 0; const beat = () => { paint(); fit(); send({ t: 'beat', txt: last }); tick = setTimeout(beat, 1000); }; tick = setTimeout(beat, 1000);   // a chain, not an interval: every wait is timed where the window is then (in front or covered)   // txt: shown on the main PMR page, one line a window
   const fit = () => { try { const box = (document.querySelector('[data-pact-panel]') || {}).firstChild; if (!box) return; const sc = Math.min(innerWidth / PACT_W, (innerHeight - 34) / PACT_H); box.style.inset = 'auto'; box.style.left = '0'; box.style.top = '0'; box.style.width = PACT_W + 'px'; box.style.height = PACT_H + 'px'; box.style.borderRadius = '0'; box.style.transformOrigin = '0 0'; box.style.transform = 'scale(' + sc + ')'; } catch (e) { /* stand-in panel */ } };
   const end = () => { if (ended) return; ended = true; clearTimeout(tick); send({ t: 'end' }); setTimeout(() => { try { window.close(); } catch (e) { /* stays */ } }, 1200); };
