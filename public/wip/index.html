@@ -2024,7 +2024,9 @@
   }
   // Owner 2026-12-22: the slip alone, on the screen this browser prints on (Devices > Print here), else the
   // screen the challan came from. Never posts.
-  /* Slip quantity (owner 2026-12-26: "Add an Edit Quantity option for the reprinted slip"; no extra field at
+  /* Owner 2026-12-26, later the same day: "not show the Quantity on the slip", then "Remove there too": no Reprint
+     slip box asks a quantity any more (FG and WIP); every slip prints the voucher's own. The helpers below stay unused.
+     Slip quantity (owner 2026-12-26: "Add an Edit Quantity option for the reprinted slip"; no extra field at
      Submit). The box of every Reprint slip shows the voucher's quantity, and it can be edited: the slip then prints
      the edited quantity (any quantity; only the slip changes, never the challan, PACT or the stickers). */
   function slipQtyOf(v){   // undefined = nothing typed, null = not usable, else the number
@@ -2062,7 +2064,7 @@
   }
   function fgReprintSlip(id){
     if (wipLockBusy || fgRpBusy()) return;
-    slipQtyAsk('Reprint slip', fgRpName(id) + '. PACT is not touched, nothing is posted again.', slipQtyOfEntry(id), function(q){ fgReprintSlipGo(id, q); });
+    fgReprintSlipGo(id, null);   // owner 2026-12-26: no quantity box; the slip prints the voucher's own quantity
   }
   function fgReprintSlipGo(id, slipQty){
     if (wipLockBusy || fgRpBusy()) return;
@@ -2556,8 +2558,6 @@
         el.innerHTML = '<div class="box" style="width:min(420px,94vw)"><h3 style="margin:0 0 4px">Reprint slip</h3>'
           + '<div class="hint">' + esc(wipRfpShort(x.doc)) + ' &middot; ' + esc(x.qty) + ' ' + esc(x.unit) + ' &middot; ' + esc(x.job) + ' &middot; Batch ' + esc(x.batch)
           + '<br>This receipt was entered in PACT. The slip is made from PACT\'s report; nothing is posted or changed.</div>'
-          + '<label for="wr-qty">Quantity on the slip</label><input id="wr-qty" type="number" inputmode="decimal" min="0" step="any" value="' + esc(slipQtyCur(x.qty)) + '">'
-          + '<div class="hint">' + SLIP_QTY_HINT + '</div>'
           + '<label for="wr-dev">Print on</label><select id="wr-dev" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
           + (list.length ? list.map(function(v){ return '<option value="' + esc(v.id) + '"' + (pick && pick.id === v.id ? ' selected' : '') + '>' + esc(v.name) + (v.online ? '' : ' (offline)') + '</option>'; }).join('')
               : '<option value="">No screen is paired</option>') + '</select>'
@@ -2572,10 +2572,7 @@
     var err = document.getElementById('wr-err'), go = document.getElementById('wr-go'), dev = (document.getElementById('wr-dev') || {}).value || '';
     if (!err || !go || wipLockBusy || fgRpBusy()) return;
     if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
-    var sq = slipQtyOf((document.getElementById('wr-qty') || {}).value);
-    if (sq === null){ err.textContent = SLIP_QTY_BAD; return; }
     var body = { action: 'reprint_receipt', doc: x.doc, job_name: x.job, batch: Number(x.batch), unit: x.unit, device_id: dev };
-    if (sq && Math.abs(sq - Number(x.qty)) > 1e-6) body.slip_qty = sq;   // not edited = the receipt's own quantity
     go.disabled = true; err.textContent = '';
     var name = wipRfpShort(x.doc), rid = null, where = 'the screen';
     fgRpStart({ title: 'Reprinting slip: ' + name, name: name + ' slip', first: 'Sending the request', maxMs: 3 * 60 * 1000, every: 4000, noClose: true,
@@ -2611,7 +2608,7 @@
   }
   function wipReprint(id){
     if (wipLockBusy) return;
-    slipQtyAsk('Reprint slip', 'PACT is not touched, nothing is posted again.', slipQtyOfEntry(id), function(q){ wipReprintGo(id, q); });
+    wipReprintGo(id, null);   // owner 2026-12-26: no quantity box; the slip prints the voucher's own quantity
   }
   function wipReprintGo(id, slipQty){
     if (wipLockBusy) return;
