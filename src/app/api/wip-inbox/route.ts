@@ -22,6 +22,8 @@ import {
 } from "@/lib/wip-entries";
 import { deviceIdOf } from "@/lib/print-devices";
 import { noteSlipScreen } from "@/lib/wip-slip-screen";
+import { slipQty } from "@/lib/slip-qty";
+import { noteSlipQty } from "@/lib/slip-qty-server";
 
 export const dynamic = "force-dynamic";
 
@@ -59,12 +61,17 @@ export async function POST(req: Request) {
   const date = typeof body?.date === "string" ? body.date : "";
   const kind = kindOf(body?.kind);
   if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
-  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { device_id?: unknown })[]) : [];
+  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { device_id?: unknown; slip_qty?: unknown })[]) : [];
   const rows = toRows(date, kind, raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
 
+  const slipQtys = kind === "wip" ? raw.map((e) => slipQty(e.slip_qty)) : [];   // owner 2026-12-26: the quantity typed for the slip
+  if (slipQtys.includes(null)) return json({ ok: false, error: "bad_entry" }, 400);
+
   const saved = await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
+  // noted before the challan is queued. Only the slip's Quantity line: it never stops the save.
+  await Promise.all(saved.map((r, i) => (typeof slipQtys[i] === "number" ? noteSlipQty("wip", r.id, slipQtys[i] as number) : null)));
   // owner 2026-12-25: the screen it was entered on prints the slip. Only a note for printing: it never stops the save.
   if (kind === "wip") await Promise.all(saved.map((r, i) => { const id = deviceIdOf(raw[i]?.device_id); return id && id !== "bad" ? noteSlipScreen(r.id, id) : null; }));
   const queued = pactQueueOn() && kind === "wip" ? await queueEntries(saved) : false;

@@ -25,6 +25,8 @@ import { DATE_RE, QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-e
 import { leaseDecision, type Lease } from "@/lib/fg-print";
 import { DEVICES, REQUESTS, deviceIdOf } from "@/lib/print-devices";
 import { noteSlipScreen, readSlipScreen } from "@/lib/wip-slip-screen";
+import { slipQty, withSlipQty } from "@/lib/slip-qty";
+import { noteSlipQty, readSlipQty } from "@/lib/slip-qty-server";
 import { autoPrintable, buildWipPrintData, cleanWipSettings, sentId, sentNote, sentScreen, slipFromResult, slipOutcome, slipRef, slipScreenProblem, wipSlipLines, type SlipRequest, type SlipScreen, type WipPrintSettings, type WipQueueRow, type WipRobotSlip } from "@/lib/wip-print";
 
 export const dynamic = "force-dynamic";
@@ -165,7 +167,12 @@ export async function GET(req: Request) {
           if (s1.why) { await patchJob(j.entry_id, j.note, { status: "failed", note: s1.why, attempts: j.attempts + 1 }); continue; }
           screen = s1.d!.name;
         }
-        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values: d.values, slip: d.slip, ...(screen ? { screen } : {}) });
+        // owner 2026-12-26: a quantity typed for the slip (Submit & Print or Reprint) goes on its Quantity line. The
+        // check against PACT above is on the voucher's own quantity and is not changed by it.
+        const typed = d.ready ? await readSlipQty("wip", j.entry_id) : null;
+        if (typed === undefined) continue;                                   // not readable now: asked again in 3 s
+        const values = withSlipQty(d.values, typed);
+        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values, slip: typed ? wipSlipLines(values) : d.slip, ...(screen ? { screen } : {}) });
       }
       return json({ ok: true, settings: s, jobs: out });
     }
@@ -205,7 +212,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
-  let body: { action?: unknown; entry_id?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown; b64?: unknown };
+  let body: { action?: unknown; entry_id?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown; b64?: unknown; slip_qty?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -265,6 +272,11 @@ export async function POST(req: Request) {
       if (q.status !== "done" || !q.pact_doc) return json({ ok: false, error: "not_posted" }, 409);
       const [job] = (await rows<Job>(`${JOBS}?select=*&entry_id=eq.${entryId}`)) || [];
       if (job && job.status === "pending") return json({ ok: true, status: "pending", unchanged: true });
+      // owner 2026-12-26: a quantity typed in the Reprint box is the slip's quantity from now on; nothing typed
+      // leaves it as the last slip had it. Kept before the print is asked, so the slip is never drawn without it.
+      const typed = slipQty(body.slip_qty);
+      if (typed === null) return json({ ok: false, error: "bad_qty" }, 400);
+      if (typeof typed === "number" && !(await noteSlipQty("wip", entryId, typed))) return json({ ok: false, error: "unavailable" });
       // owner 2026-12-25: the screen where Reprint is pressed prints it; pressed elsewhere -> the challan's own screen
       const dev = deviceIdOf(body.device_id);
       if (dev && dev !== "bad" && !(await noteSlipScreen(entryId, dev))) return json({ ok: false, error: "unavailable" });

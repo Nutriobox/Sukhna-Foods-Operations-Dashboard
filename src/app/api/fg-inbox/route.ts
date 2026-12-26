@@ -28,6 +28,9 @@ import {
   addFgPrintJobs, insertEntries, json, queueFgEntries, sb, stickersOf, toRows, type InEntry,
 } from "@/lib/wip-entries";
 
+import { slipQty } from "@/lib/slip-qty";
+import { noteSlipQty } from "@/lib/slip-qty-server";
+
 export const dynamic = "force-dynamic";
 
 type QRow = { entry_id: number; status: string; pact_doc: string | null; note: string | null; qty: number; attempts: number };
@@ -63,7 +66,7 @@ export async function POST(req: Request) {
 
   const date = typeof body?.date === "string" ? body.date : "";
   if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
-  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { stickers?: unknown; small_stickers?: unknown; device_id?: unknown; sticker_layout?: unknown; printer?: unknown })[]) : [];
+  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { stickers?: unknown; small_stickers?: unknown; device_id?: unknown; sticker_layout?: unknown; printer?: unknown; slip_qty?: unknown })[]) : [];
   const rows = toRows(date, "fg", raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
   const stickers = raw.map((e) => stickersOf(e.stickers));
@@ -76,8 +79,13 @@ export async function POST(req: Request) {
   const layouts = raw.map((e) => layoutOf(e.sticker_layout));   // owner 2026-12-19: PACT sticker type
   if (layouts.includes("bad")) return json({ ok: false, error: "bad_entry" }, 400);
 
+  const slipQtys = raw.map((e) => slipQty(e.slip_qty));   // owner 2026-12-26: the quantity typed for the slip
+  if (slipQtys.includes(null)) return json({ ok: false, error: "bad_entry" }, 400);
+
   const saved = await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
+  // noted before the challan is queued, so the slip cannot be made first. Only the slip's Quantity line; never stops the save.
+  await Promise.all(saved.map((r, i) => (typeof slipQtys[i] === "number" ? noteSlipQty("fg", r.id, slipQtys[i] as number) : null)));
   // owner 2026-12-24: the printer chosen in the popup, noted before the challan is queued so the robot cannot be first
   await Promise.all(saved.map((r, i) => { const pick = cleanPick(raw[i]?.printer); return pick ? noteChoice(fgRefFor(r.id), pick) : null; }));
   // owner 2026-12-23 (stage 1, record only): the robot box of the submitting screen goes on the queue row
