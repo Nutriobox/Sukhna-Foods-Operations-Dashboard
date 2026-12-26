@@ -15,7 +15,7 @@ type FlowNode = { stage: string; detail?: string; branches?: string[]; edge?: st
 type Mode = "Automated" | "Semi-automated" | "Manual";
 export type TileKey =
   | "stock" | "sales" | "dispatch" | "salesorder" | "costing"
-  | "consumption" | "salary" | "closing" | "dispatchReport" | "pmr" | "wip";
+  | "consumption" | "salary" | "closing" | "dispatchReport" | "pmr" | "wip" | "pactToTally";
 
 type Info = {
   title: string;
@@ -462,6 +462,28 @@ const INFO: Record<TileKey, Info> = {
       troubleshoot: [
         "B2B or NB rows missing for today: check the last-synced time and trigger that sync.",
       ],
+    },
+  },
+  pactToTally: {
+    title: "PACT to Tally",
+    mode: "Manual",
+    schedule: "In development · not connected yet",
+    users: "Accounts",
+    tasks: ["Fetch sales", "Review and validate", "Approve", "Transfer to TallyPrime"],
+    about:
+      "This module will bring sales invoices from PACT ERP into TallyPrime after they are checked and approved. Only the page exists today: it does not read PACT and does not post anything to Tally.",
+    overview: [
+      { stage: "Fetch from PACT", detail: "Sales invoices for the chosen dates. (planned)" },
+      { stage: "Review and validate", detail: "Party, items, GST and totals are checked. (planned)" },
+      { stage: "Approve", detail: "Only approved invoices can move on. (planned)" },
+      { stage: "Transfer to TallyPrime", detail: "One voucher per invoice, never posted twice. (planned)" },
+    ],
+    notes: ["Not live yet: opening this module changes nothing in PACT or Tally."],
+    tech: {
+      stack: "Next.js page (src/app/pact-to-tally)",
+      nodes: [{ stage: "/pact-to-tally", detail: "Page with the module heading only. No API, table or job is used yet." }],
+      data: [{ name: "none", what: "No data is read or saved yet" }],
+      troubleshoot: ["The page shows only a heading: that is expected until the next phase."],
     },
   },
 };

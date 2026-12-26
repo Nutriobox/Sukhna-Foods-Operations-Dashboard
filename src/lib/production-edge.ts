@@ -14,9 +14,9 @@
  */
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import {
-  COOKIE, LOGIN_PAGE, MAX_BODY, RECHECK_S, SCREEN_S, SEEN_TABLE, SEEN_WRITE_S, autoCandidate, autoOn, clearCookie, cookieIn,
-  decide, deviceHint, enforced, ipKey, modeOf, needsBody, normPath, proofLive, readSession, roleOf, scopeOf, secretOk,
-  setCookie, signSession, type Mode, type Session, type Verdict,
+  COOKIE, DEVICES_TABLE, LOGIN_PAGE, MAX_BODY, RECHECK_S, SCREEN_S, SEEN_TABLE, SEEN_WRITE_S, autoCandidate, autoOn, clearCookie, cookieIn,
+  decide, deviceHint, deviceLive, enforced, ipKey, modeOf, needsBody, normPath, proofLive, readSession, roleOf, scopeOf, secretOk,
+  setCookie, signSession, whoOf, type Mode, type Session, type Verdict,
 } from "./production-gate";
 
 const env = () => ({
@@ -53,6 +53,19 @@ async function recheck(s: Session, e: ReturnType<typeof env>, nowS: number, even
     if (!role) return { session: null, cookie: clearCookie() };
     const next: Session = { ...s, r: role, chk: nowS };
     return { session: next, cookie: setCookie(await signSession(next, e.secret), next.exp - nowS) };
+  }
+  if (s.k === "d") {
+    // a device MIS allowed with a code: still on the list, not revoked, not past its time; its role may have changed
+    const r = await rest(e, `${DEVICES_TABLE}?select=role,authorized_at,revoked_at,expires_at&id=eq.${encodeURIComponent(s.u)}`);
+    if (!r || !r.ok) return { session: s };
+    const [d] = (await r.json()) as { role: string; authorized_at: string | null; revoked_at: string | null; expires_at: string | null }[];
+    const role = deviceLive(d, nowS * 1000) ? roleOf(d.role) : null;
+    if (!role) return { session: null, cookie: clearCookie() };
+    const next: Session = { ...s, r: role, chk: nowS, exp: Math.min(s.exp, Math.floor(Date.parse(d.expires_at as string) / 1000)) };
+    event.waitUntil(rest(e, `${DEVICES_TABLE}?id=eq.${encodeURIComponent(s.u)}`, {
+      method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ last_seen: new Date(nowS * 1000).toISOString() }),
+    }).then(() => undefined));
+    return { session: next, cookie: setCookie(await signSession(next, e.secret), Math.max(1, next.exp - nowS)) };
   }
   const [a, b] = await Promise.all([
     rest(e, `production_screen_passes?select=revoked_at&id=eq.${encodeURIComponent(s.p || "")}`),
@@ -225,7 +238,7 @@ export async function productionGate(req: NextRequest, event: NextFetchEvent): P
     const s = checked.session;
     logOnce(e, event, {
       mode, event: block ? "blocked" : "would_block", reason: v.reason, path: normPath(path), method,
-      action: action || "", who: s ? (s.k === "s" ? `screen ${s.n || s.u}` : s.u) : "",
+      action: action || "", who: s ? whoOf(s) : "",
       ip: ipOf(req), agent: agentOf(req), device: hintOf(req),
     });
     if (!block) return null;

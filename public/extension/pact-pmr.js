@@ -27,10 +27,10 @@
       var v = f(); if (v) return v;
       // The clock of a wait. Until 26-12-2026 it stood still while the tab was not in front, so a wait that is MEANT to
       // run out ("is this job already in PACT?" = 6 s without a row) never ended there: run #73 sat on job 4 for 9
-      // minutes until the owner brought the tab back. Now it also runs in the background, at half speed (PACT is about
-      // that much slower there) and each poll counts for at most 40 ms: where Chrome lets the tab poll only once a
-      // second the clock almost stands still, so PACT working slowly there is still not cut off.
-      var now = Date.now(); spent += document.hidden ? Math.min(now - last, 80) / 2 : Math.min(now - last, 500); last = now;
+      // minutes until the owner brought the tab back. Now it also runs in the background, at a quarter of the speed
+      // (PACT is a good deal slower there; at half speed a grid read was cut short, 26-12 evening) and each poll counts
+      // for at most 20 ms: where Chrome lets the tab poll only once a second the clock almost stands still.
+      var now = Date.now(); spent += document.hidden ? Math.min(now - last, 80) / 4 : Math.min(now - last, 500); last = now;
       if (spent > ms) fail('PACT: timed out waiting for ' + what);
       await sleep(40);   // 80 until 23-12: a PMR has some 150 waits, half of each poll is lost time
     }
@@ -175,8 +175,13 @@
   // Scroll a PACT grid and wait until it has drawn the rows of that place. The grid draws a moment after the scroll,
   // later on a slower computer: reading at once saw the old rows, so lines were missed (23-12: a PMR of 17 lines read as
   // 9 / 14 / 17 on the same page).
+  // Chrome sends a page its scroll events only while it is drawing, and a tab that is not in front is not drawn. So
+  // PACT's grid never learnt that it had been scrolled, kept the rows of the old place, and the robot read only those
+  // (26-12-2026: Saunth Chutney refused with "RM0103 is missing in PACT" - the first lines were never read).
+  // The robot now tells the grid itself. In front this is one scroll event more, which changes nothing.
+  var scrollSet = function (vp, y) { vp.scrollTop = y; try { vp.dispatchEvent(new Event('scroll')); } catch (e) { /* old browser */ } };
   var scrollGrid = async function (vp, y) {
-    vp.scrollTop = y;
+    scrollSet(vp, y);
     await sleep(60);
     var top = vp.scrollTop, bot = Math.min(top + vp.clientHeight, vp.scrollHeight);
     await until(function () {
@@ -281,7 +286,7 @@
     await until(function () { return rootRow() && gridRows().length > 3; }, 60000, 'the Jobs folders');   // the first list after login can take over 20 s
     var vp = qa('.slick-viewport').filter(function (e) { return !e.closest('modal-container') && e.scrollHeight > e.clientHeight; })[0], w = norm(folder);
     var find = function () { return gridRows().find(function (r) { return norm(cellText(r, 1)) === w && !/^[A-Z]\d{5,}$/.test(cellText(r, 0)); }); };
-    if (vp) vp.scrollTop = 0;
+    if (vp) scrollSet(vp, 0);
     for (var y = 0; ; y += 300) {
       if (vp) await scrollGrid(vp, y);
       var r = find(); if (r) return r;
@@ -424,7 +429,7 @@
   var makeFolder = async function (folder, prodDate, dry) {
     step('Folder: making ' + folder);
     var vp = qa('.slick-viewport').filter(function (e) { return !e.closest('modal-container') && e.scrollHeight > e.clientHeight; })[0];
-    if (vp) { vp.scrollTop = 0; await sleep(200); }
+    if (vp) { scrollSet(vp, 0); await sleep(200); }
     var root = await until(function () { return gridRows().find(function (r) { return cellText(r, 0) === 'Production Order'; }); }, 1500, 'root').catch(function () { return null; });
     if (!root) {
       realClick(headerBtn(/^Reset$/));
@@ -491,7 +496,7 @@
   var rowNo = async function (n) {
     var find = function () { return gridRows().find(function (r) { return cellText(r, 0) === String(n); }); };
     var r = find(), vp = pmrView();
-    if (!r && vp) { var h = (gridRows()[0] || {}).offsetHeight || 26; vp.scrollTop = Math.max(0, (n - 3) * h); r = await until(find, 3000, 'line ' + n); }
+    if (!r && vp) { var h = (gridRows()[0] || {}).offsetHeight || 26; scrollSet(vp, Math.max(0, (n - 3) * h)); r = await until(find, 3000, 'line ' + n); }
     return r;
   };
   var readLines = async function () {
@@ -667,7 +672,7 @@
         if (document.activeElement) keyEv(document.activeElement, 'keydown', 'Escape');
         await sleep(200);
       }
-      var vp0 = qa('.slick-viewport').find(function (e) { return !e.closest('modal-container'); }); if (vp0) vp0.scrollTop = 0;
+      var vp0 = qa('.slick-viewport').find(function (e) { return !e.closest('modal-container'); }); if (vp0) scrollSet(vp0, 0);
       var probe = {}; mark('strayDone');
       probe.afterLink = (await tailRows()).filter(function (r) { return !r.code; }).map(function (r) { return r.n; }).join(',');
       // header after the lines (typing it before made a stray line; 19-12 test)
@@ -700,7 +705,7 @@
       mark('scaled'); await checkPlan(p.lines, scaled.read); mark('checked'); delete scaled.read;
       // no half lines (a line without a product stops Post)
       var strays = (await tailRows()).filter(function (r) { return !r.code; });
-      if (vp0) vp0.scrollTop = 0;
+      if (vp0) scrollSet(vp0, 0);
       if (strays.length) fail('a line without a product is in the PMR (row ' + strays[0].n + ') ' + JSON.stringify(probe));
       var pmrNo = vno.value, pre = ((q('select', vno.parentElement.parentElement) || {}).value || '26-27/');
       mark('ready');
@@ -979,7 +984,7 @@
           });
           if (!vp || vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2 || y > 40000) break;
         }
-        if (vp) vp.scrollTop = 0;
+        if (vp) scrollSet(vp, 0);
       }
       await search('');   // a search left in the box keeps the list empty for the next job (23-12)
       return { ok: true, jobs: Object.keys(seen).sort().map(function (k) { return seen[k]; }), ms: Date.now() - t0 };
@@ -993,6 +998,10 @@
   // Until then the page took this list from the Costing dashboard's copy (/api/costing/bom, AWS robot, e-mail sign-in).
   // Same columns and the same sums as that copy (scripts/sync-costing-bom.js): Wastage % is PACT's Remarks column,
   // Raw Qty is IPQty (the issue quantity), Usage Qty = Raw Qty less the wastage.
+  // 26-12-2026: a few BOM lines carry the wastage in PACT's OWN column (IPWastage) with nothing in Remarks (Malai Methi
+  // Matar: onion 17, green chilli 13, ginger and garlic 5). For those PACT's PMR issues IPQty + that % (12650 -> 14800.5),
+  // while this list said 12650, so the plan was short and the robot refused the PMR (owner: "this is not a PACT error").
+  // For such a line: Usage Qty = IPQty, Wastage = IPWastage, Raw Qty = IPQty x (1 + IPWastage / 100), as PACT does.
   //   window.sukhnaBom() -> { ok, data:[[header],[rows]], rows, boms, ms }
   var BOM_RPT = 'Stage Wise BOM With Wastage Summary';
   var BOM_HEAD = ['Section', 'Stage', 'BOMCode', 'BOM', 'Product Code', 'Product Name', 'Unit', 'Usage Qty', 'Wastage', 'Raw Qty', 'OPQty', 'BOMStatus'];
@@ -1012,8 +1021,13 @@
       var out = [BOM_HEAD], codes = {};
       rp.rows.forEach(function (r) {
         if (!r || !r.BOMCode) return;
-        var raw = num(r.IPQty), w = waste(r);
+        var raw = num(r.IPQty), w = waste(r), pw = w > 0 ? 0 : num(r.IPWastage);
         codes[r.BOMCode] = 1;
+        if (pw > 0 && raw > 0) {   // wastage in PACT's own column: PACT adds it on top at the PMR
+          out.push([val(r, ['Section']), val(r, ['Stage']), r.BOMCode, val(r, ['BOMName']), val(r, ['ProductCode']), val(r, ['ProductName']), val(r, ['Unit']),
+            raw, pw, Math.round(raw * (1 + pw / 100) * 10000) / 10000, val(r, ['OPQty']), val(r, ['BOMStatus', 'BomStatus', 'Status'])]);
+          return;
+        }
         out.push([val(r, ['Section']), val(r, ['Stage']), r.BOMCode, val(r, ['BOMName']), val(r, ['ProductCode']), val(r, ['ProductName']), val(r, ['Unit']),
           w > 0 ? Math.round((raw - raw * w / 100) * 10000) / 10000 : raw, w, val(r, ['IPQty']), val(r, ['OPQty']), val(r, ['BOMStatus', 'BomStatus', 'Status'])]);
       });
@@ -1174,7 +1188,7 @@
     var findRow = async function (name) {
       var hit = function () { return gridRows(box).find(function (r) { return norm(cellText(r, 0)) === norm(name); }); };
       var r = hit();
-      for (var y = 0; !r && vp && y <= vp.scrollHeight; y += 60) { vp.scrollTop = y; await sleep(220); r = hit(); }
+      for (var y = 0; !r && vp && y <= vp.scrollHeight; y += 60) { scrollSet(vp, y); await sleep(220); r = hit(); }
       return r;
     };
     for (var name in F.map) {
@@ -1187,7 +1201,7 @@
       sel.selectedIndex = k; sel.dispatchEvent(new Event('change', { bubbles: true }));
       await sleep(180);
     }
-    if (vp) { vp.scrollTop = 0; await sleep(250); }
+    if (vp) { scrollSet(vp, 0); await sleep(250); }
     var first = gridRows(box)[0]; if (first) { realClick(first.querySelector('.slick-cell.l0')); await sleep(350); }
     for (var nm in F.map) {   // every choice must be on the list before Ok
       var rr = await findRow(nm), c1 = rr && rr.querySelector('.slick-cell.l1'), s1 = c1 && c1.querySelector('select');
