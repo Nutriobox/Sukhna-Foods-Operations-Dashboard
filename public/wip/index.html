@@ -2130,8 +2130,7 @@
               + FG_TYPES.map(function(t){ return '<option' + (t === 'FG Label' ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') + '</select></div>'
               + '<div><label for="rc-size">Size</label><select id="rc-size" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
               + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div></div>'
-            : '<label for="rc-slipqty">Quantity on the slip</label><input id="rc-slipqty" type="number" inputmode="decimal" min="0" step="any" value="' + esc(slipQtyCur(x.qty)) + '">'
-              + '<div class="hint">' + SLIP_QTY_HINT + '</div>')
+            : '')   // owner 2026-12-26: no "Quantity on the slip" section here; the slip prints the receipt's own quantity
           + '<label for="rc-dev">Print on</label><select id="rc-dev" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
           + (list.length ? list.map(function(v){ return '<option value="' + esc(v.id) + '"' + (pick && pick.id === v.id ? ' selected' : '') + '>' + esc(v.name) + (v.online ? '' : ' (offline)') + '</option>'; }).join('')
               : '<option value="">No screen is paired</option>') + '</select>'
@@ -2151,12 +2150,7 @@
       if (!Number.isInteger(n) || n < 1 || n > 500){ err.textContent = 'Enter how many stickers, 1 to 500.'; return; }
       body.count = n; body.layout = document.getElementById('rc-type').value; body.small = document.getElementById('rc-size').value === 'small';
     }
-    if (what !== 'stickers'){
-      var sq = slipQtyOf((document.getElementById('rc-slipqty') || {}).value);
-      if (sq === null){ err.textContent = SLIP_QTY_BAD; return; }
-      if (sq && Math.abs(sq - Number(x.qty)) > 1e-6) body.slip_qty = sq;   // not edited = the receipt's own, as before
-      fgRcptSendGo(x, what, body, dev); return;
-    }
+    if (what !== 'stickers'){ fgRcptSendGo(x, what, body, dev); return; }
     fgPickPrinter({ device: dev, what: 'The stickers', go: 'Print' }, function(printer){ if (printer) body.printer = printer; fgRcptSendGo(x, what, body, dev); });
   }
   function fgRcptSendGo(x, what, body, dev){
