@@ -29,7 +29,7 @@ test("scope: only the Production Tracking page and its own APIs", () => {
     assert.equal(G.scopeOf(p, "GET"), "page", p);
   }
   for (const p of G.PROTECTED_API) { assert.equal(G.scopeOf(p, "GET"), "api", p); assert.equal(G.scopeOf(p + "/", "POST"), "api", p); }
-  assert.equal(G.PROTECTED_API.length, 22);
+  assert.equal(G.PROTECTED_API.length, 21);
   assert.equal(G.scopeOf("/api/FG-Robot", "POST"), "api");
   assert.equal(G.scopeOf("/api/%66g-robot", "POST"), "api");
   // every other module is not looked at
@@ -61,7 +61,7 @@ test("a registered screen keeps everything it can do today", () => {
     ["/api/fg-print", "reprint"], ["/api/fg-print", "settings"], ["/api/wip-print", "reprint"], ["/api/wip-print", "settings"],
     ["/api/fg-robot", "restart"], ["/api/fg-robot", "update"], ["/api/fg-robot", "pause"], ["/api/fg-robot", "clear_queue"], ["/api/wip-robot", null],
     ["/api/print-devices", "code"], ["/api/print-devices", "remove"], ["/api/printer-calibrate", "calibrate"], ["/api/printer-calibrate", "use"],
-    ["/api/sticker-verify", "approve"], ["/api/sticker-verify", "switch"], ["/api/screen-printers", null], ["/api/pact-sync", null], ["/api/sp-sync", null]];
+    ["/api/screen-printers", null], ["/api/pact-sync", null], ["/api/sp-sync", null]];
   for (const [p, a] of posts) {
     const v = ask({ path: p, method: "POST", action: a, session: screen });
     assert.equal(v.allow, true, `${p} ${a}`); assert.equal(v.reason, "screen_pass");
@@ -81,22 +81,22 @@ test("roles of a signed-in person", () => {
   // operator: entry, submit, reprint; not supervisor or admin actions
   for (const [p, a] of [["/api/wip-inbox", ""], ["/api/wip-inbox", "retry"], ["/api/fg-inbox", "update"], ["/api/sp-inbox", ""], ["/api/wip-entries", ""],
     ["/api/sp-reprint", ""], ["/api/fg-print", "reprint"], ["/api/fg-print", "reprint_slip"], ["/api/fg-print", "reprint_receipt"], ["/api/fg-print", "stickers"],
-    ["/api/wip-print", "reprint"], ["/api/wip-print", "reprint_receipt"], ["/api/sticker-verify", "resample"], ["/api/pact-sync", null], ["/api/sp-sync", null]]) {
+    ["/api/wip-print", "reprint"], ["/api/wip-print", "reprint_receipt"], ["/api/pact-sync", null], ["/api/sp-sync", null]]) {
     assert.equal(can("operator", p, a).allow, true, `${p} ${a}`);
   }
-  for (const [p, a] of [["/api/sticker-verify", "approve"], ["/api/sticker-verify", "reject"], ["/api/sticker-verify", "printall"], ["/api/printer-calibrate", "calibrate"],
+  for (const [p, a] of [["/api/printer-calibrate", "calibrate"],
     ["/api/fg-robot", "clear_queue"], ["/api/fg-robot", "restart"], ["/api/fg-print", "settings"], ["/api/print-devices", "code"]]) {
     assert.equal(can("operator", p, a).allow, false, `${p} ${a}`);
   }
-  // supervisor: also sticker check, calibrate, clear queue
-  for (const [p, a] of [["/api/sticker-verify", "approve"], ["/api/sticker-verify", "reject"], ["/api/sticker-verify", "printall"], ["/api/printer-calibrate", "calibrate"], ["/api/fg-robot", "clear_queue"]]) {
+  // supervisor: also calibrate, clear queue
+  for (const [p, a] of [["/api/printer-calibrate", "calibrate"], ["/api/fg-robot", "clear_queue"]]) {
     assert.equal(can("supervisor", p, a).allow, true, `${p} ${a}`);
   }
   // admin only
   const adminOnly = [["/api/fg-robot", "restart"], ["/api/fg-robot", "update"], ["/api/fg-robot", "rollback"], ["/api/fg-robot", "pause"], ["/api/fg-robot", "resume"],
     ["/api/fg-robot", "handover"], ["/api/fg-robot", "explore"], ["/api/fg-robot", "dry"], ["/api/fg-robot", ""], ["/api/fg-robot", undefined], ["/api/wip-robot", null],
     ["/api/print-devices", "code"], ["/api/print-devices", "remove"], ["/api/print-devices", undefined], ["/api/fg-print", "settings"], ["/api/fg-print", undefined],
-    ["/api/wip-print", "settings"], ["/api/sticker-verify", "switch"], ["/api/printer-calibrate", "name"], ["/api/printer-calibrate", "use"], ["/api/screen-printers", "name"]];
+    ["/api/wip-print", "settings"], ["/api/printer-calibrate", "name"], ["/api/printer-calibrate", "use"], ["/api/screen-printers", "name"]];
   for (const [p, a] of adminOnly) {
     assert.equal(can("supervisor", p, a).allow, false, `supervisor ${p} ${a}`);
     assert.equal(can("supervisor", p, a).need, 4);

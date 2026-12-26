@@ -109,12 +109,12 @@ export const PROTECTED_API = [
   "/api/wip-inbox", "/api/wip-entries", "/api/wip-sheet", "/api/wip-changes", "/api/wip-robot", "/api/wip-print",
   "/api/fg-inbox", "/api/fg-pm", "/api/fg-print", "/api/fg-robot", "/api/fg-robot-report",
   "/api/sp-inbox", "/api/sp-jobs", "/api/sp-punched", "/api/sp-reprint", "/api/sp-sync",
-  "/api/print-devices", "/api/printer-calibrate", "/api/sticker-verify",
+  "/api/print-devices", "/api/printer-calibrate",
   "/api/pact-sync", "/api/pact-reports", "/api/pact-dry-store",
 ];
 const API_SET = new Set(PROTECTED_API);
 /** Routes where the body says what is asked (action / cmd), so the gate reads it. */
-const BODY_ROUTES = new Set(["/api/fg-robot", "/api/printer-calibrate", "/api/print-devices", "/api/fg-print", "/api/wip-print", "/api/sticker-verify"]);
+const BODY_ROUTES = new Set(["/api/fg-robot", "/api/printer-calibrate", "/api/print-devices", "/api/fg-print", "/api/wip-print"]);
 
 /** One spelling of a path: decoded, single slashes, small letters, no slash at the end. */
 export function normPath(raw: string): string {
@@ -147,7 +147,6 @@ export function needFor(path: string, method: string, action: string | null | un
     case "/api/printer-calibrate": return a === "calibrate" ? 3 : 4;
     case "/api/print-devices": return a === undefined || a === "code" || a === "remove" ? 4 : 2;
     case "/api/fg-print": case "/api/wip-print": return a === undefined || a === "settings" ? 4 : 2;
-    case "/api/sticker-verify": return a === undefined || a === "switch" ? 4 : a === "approve" || a === "reject" || a === "printall" ? 3 : 2;
     default: return 2;
   }
 }
