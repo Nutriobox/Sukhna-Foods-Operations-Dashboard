@@ -232,6 +232,15 @@
   #rpOtp .hint{color:#6b7280;font-size:11.5px}
   #rpOtp input{width:100%;box-sizing:border-box;font:inherit;font-size:26px;font-weight:700;letter-spacing:8px;text-align:center;padding:8px;margin-top:10px;border:1px solid #cfd8d1;border-radius:8px}
   #rpOtp .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}#rpOtp .btn:disabled{opacity:.5;cursor:default}
+  /* owner 2026-12-26: pause / resume / 5-minute limit (the status word and timer in the wait box, the timeout bar, the MIS check box) */
+  #wipLock .txword{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#0b7a3b;margin-bottom:4px}#wipLock .txword.paused{color:#b45309}
+  #txNote{position:fixed;top:0;left:0;right:0;z-index:9998;background:#b91c1c;color:#fff;padding:12px 52px 12px 16px;font-size:15px;line-height:1.45;box-shadow:0 6px 18px -6px rgba(0,0,0,.5)}
+  #txNote.ask{background:#92400e}#txNote b{font-weight:700}#txNote .x{position:absolute;right:10px;top:8px;background:transparent;border:0;color:#fff;font-size:24px;line-height:1;cursor:pointer;padding:4px 8px}
+  #txNote .btn{margin:8px 8px 0 0}
+  #txRes{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:10000;display:flex;align-items:center;justify-content:center}
+  #txRes .box{background:#fff;border-radius:14px;padding:18px 20px;width:min(520px,94vw);font-size:13px;box-shadow:0 20px 50px -12px rgba(0,0,0,.45)}
+  #txRes h3{margin:0 0 4px}#txRes .hint{color:#6b7280;font-size:11.5px}#txRes .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}#txRes .btn:disabled{opacity:.5;cursor:default}
+  #txRes input{width:100%;box-sizing:border-box;font:inherit;padding:8px;margin-top:8px;border:1px solid #cfd8d1;border-radius:8px}#txRes input.code{font-size:26px;font-weight:700;letter-spacing:8px;text-align:center}
   .qbtn{font:inherit;font-size:10.5px;font-weight:800;color:var(--brand-d);background:#fff;border:1px solid #cfd8d1;border-radius:6px;padding:0 6px;margin-left:3px;cursor:pointer}
   @media print{ .qbtn{display:none!important} }
   /* PACT robot window switch (owner 2026-12-04) */
@@ -1599,7 +1608,8 @@
     var day = all[date] || {};
     list.forEach(function(x){
       (day[x.k] || []).forEach(function(e){ if (e.synced !== true && e.at === x.at && Number(e.qty) === Number(x.qty)) e.synced = true; });
-      if (srv[date] && srv[date] !== 'loading') (srv[date][x.k] = srv[date][x.k] || []).push({ id: idOf(x), qty: x.qty, at: x.at, pact: (x.pact === undefined ? null : x.pact) });
+      var sid = idOf(x);
+      if (srv[date] && srv[date] !== 'loading' && !(sid && (srv[date][x.k] || []).some(function(e){ return e.id === sid; }))) (srv[date][x.k] = srv[date][x.k] || []).push({ id: sid, qty: x.qty, at: x.at, pact: (x.pact === undefined ? null : x.pact) });
     });
     all[date] = day; try { localStorage.setItem(lsKey, JSON.stringify(all)); } catch(e){}
   }
@@ -1615,10 +1625,10 @@
   }
   // POST entries [{k, name, qty, at}] to the server; cb(true) when saved, cb(false, refused) where
   // refused = entries for a locked batch (removed from this computer).
-  function wipPostEntries(date, list, cb){
+  function wipPostEntries(date, list, cb, kindArg){
     if (!list.length){ cb(true, []); return; }
     var chunks = []; for (var i = 0; i < list.length; i += 50) chunks.push(list.slice(i, i + 50));
-    var ok = true, kind = WK, refused = [];
+    var ok = true, kind = kindArg || WK, refused = [];
     (function next(n){
       if (n >= chunks.length){ cb(ok, refused); return; }
       var c = chunks[n];
@@ -1629,6 +1639,8 @@
         body: JSON.stringify({ date: date, kind: kind, entries: c.map(function(x){
           var p = x.k.lastIndexOf('|');
           return { item_code: x.k.slice(0, p), item_name: x.name || null, batch: Number(x.k.slice(p + 1)), challan_wip: Number(x.qty), at: x.at,
+                   // owner 2026-12-26: one key per challan line; the same key sent again gets the same saved challan back
+                   client_key: x.ck || undefined,
                    pact_qty: (x.pact === null || x.pact === undefined) ? null : Number(x.pact),
                    stickers: (x.stickers === null || x.stickers === undefined) ? null : Number(x.stickers),
                    // FG only (owner 2026-12-17): how many get the small sticker; WIP / SP send nothing new
@@ -1651,6 +1663,13 @@
             wipDropLocal(date, bad, kind); refused = refused.concat(bad); ok = false;
             var rest = c.filter(function(x){ return d.locked.indexOf(x.k) < 0; });
             if (rest.length){ chunks.splice(n + 1, 0, rest); }   // save the other batches of this chunk
+          } else if (d && d.error === 'duplicate_open' && Array.isArray(d.dup)){
+            // owner 2026-12-26: the same job, batch and quantity is still on its way to PACT: this copy is not saved
+            var twin = c.filter(function(x){ return d.dup.indexOf(x.k) >= 0; });
+            twin.forEach(function(x){ x.dup = true; });
+            wipDropLocal(date, twin, kind); refused = refused.concat(twin); ok = false;
+            var rest2 = c.filter(function(x){ return d.dup.indexOf(x.k) < 0; });
+            if (rest2.length){ chunks.splice(n + 1, 0, rest2); }
           } else ok = false;
           next(n + 1);
         });
@@ -1670,15 +1689,20 @@
         srvK[date] = d.entries || {};
         wipLocksAll[kind][date] = d.locks || {};
         if (kind !== WK){ if (cb) cb(false); return; }   // user switched WIP/FG meanwhile
-        var all = wipJobDraftsAll(), local = all[date] || {}, pend = [], stamp = new Date().toISOString();
+        var all = wipJobDraftsAll(), local = all[date] || {}, pend = [], stamp = new Date().toISOString(), held = [], keyed = false;
         Object.keys(local).forEach(function(k){
           (local[k] || []).forEach(function(e){
             if (!e || e.synced === true || !(isFinite(Number(e.qty)) && Number(e.qty) > 0)) return;
             if (!e.at) e.at = stamp;                 // old entries without a time: stamp once so they match after upload
-            pend.push({ k: k, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null, small: e.small || null, layout: e.layout || null, printer: e.printer || null });
+            if (!e.ck){ e.ck = txKey(); keyed = true; }   // owner 2026-12-26: its key, made once and kept
+            var one = { k: k, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null, small: e.small || null, layout: e.layout || null, printer: e.printer || null, ck: e.ck, name: txOn(kind) ? (e.nm || null) : null };
+            // owner 2026-12-26: not sent for more than 5 minutes = a person must say Send (never by itself)
+            if (txOn(kind) && txOld(e) && !e.okSend){ held.push(one); return; }
+            pend.push(one);
           });
         });
-        if (pend.length){ all[date] = local; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){} }
+        if (pend.length || keyed){ all[date] = local; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){} }
+        txHeldShow(kind, date, held);
         wipPostEntries(date, pend, function(){ wipQueueLoad(date, function(){ if (cb) cb(true); }); });
       });
   }
@@ -1737,10 +1761,17 @@
       .catch(function(){ return null; })
       .then(function(d){
         if (d && d.ok) wipQueueAll[kind + '|' + date] = { enabled: !!d.enabled, items: d.items || {} };
-        if (kind === 'fg') fgPrintLoad(date, cb); else if (kind === 'wip') wipPrintLoad(date, cb); else if (cb) cb();
+        txLoad(kind, date, function(){
+          if (kind === 'fg') fgPrintLoad(date, cb); else if (kind === 'wip') wipPrintLoad(date, cb); else if (cb) cb();
+        });
       });
   }
   function wipQBadge(e, onRfp){
+    var t = txBadge(e);              // owner 2026-12-26: not sent yet / result not known / confirmed by MIS
+    if (t !== null) return t;
+    return wipQBadge0(e, onRfp) + txTag(e);
+  }
+  function wipQBadge0(e, onRfp){
     if (!wipQueueOn() || !e || !e.id) return '';
     var q = wipQ(e), esc = function(t){ return String(t || '').replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
     var edit = ' <button type="button" class="qbtn" onclick="wipEditChallan(' + e.id + ')" title="Change this challan qty (PACT is updated too)">Edit</button>';
@@ -2933,6 +2964,7 @@
     wipLockBusy = true;
     wipLockShow('busy', 'Submitting&hellip;', 'Saving the challan&hellip;');
     var date = wipCurrentDate;
+    if (txOn() && wipQueueOn()){ txSubmitGo(jIdx, printer); return; }   // owner 2026-12-26: status words, timer, 5-minute limit
     wipJobSubmit(jIdx, function(res){
       if (res.invalid){ wipLockShow('err', 'Not submitted', res.invalid, true); return; }
       if (!res.ok){ wipLockShow('err', 'Submission failed', res.msg + ' Nothing was sent to PACT or printed.', true); return; }
@@ -2962,6 +2994,11 @@
     if (found.length === ids.length && qs.every(function(q){ return q && q.status === 'done'; })){
       wipLockPrint(found.map(function(f){ return wipSlipLine(f.r, f.e); })); return;
     }
+    if (txOn() && Date.now() - t0 > TX.limit){
+      wipLockHide();
+      txNote('<b>Timed out.</b> PACT has not finished this challan ' + Math.round(TX.limit / 60000) + ' minutes after it was sent again. It is saved and stays with the robot; nothing was stopped and nothing was printed. Do not enter it again: its status shows on the challan in Punched ' + wkL() + '.');
+      return;
+    }
     if (Date.now() - t0 > WIP_PACT_WAIT_MS){
       wipLockShow('err', 'PACT has not finished yet', 'The challan is saved and queued, but PACT has not confirmed it after ' + Math.round(WIP_PACT_WAIT_MS / 60000) + ' minutes (is the PACT PC on?). Nothing was printed. Its status shows in Punched ' + wkL() + '.', true);
       return;
@@ -2974,14 +3011,14 @@
   function wipLockPrint(lines){
     if (WK === 'wip' && wipPrintIsOn()){
       // WIP print is on (owner 2026-12-12): the office print program prints the slip, not this browser
-      wipLockShow('ok', 'Done', 'Submitted to PACT. The slip prints on the office printer; its status (Print pending / Printed / Print failed) shows on the challan in Punched WIP.', true);
+      wipLockShow('ok', wipDoneWord(), 'Submitted to PACT. The slip prints on the office printer; its status (Print pending / Printed / Print failed) shows on the challan in Punched WIP.', true);
       wipPrintLoad(wipCurrentDate, wipJobRefreshLists);
       return;
     }
     if (WK === 'fg' && (fgPrintAll[wipCurrentDate] || {}).enabled){
       // FG (owner 2026-12-12): the office print program prints the stickers and the slip through the
       // USB print bridge; this browser no longer opens its own print box.
-      wipLockShow('ok', 'Done', 'Posted in PACT. The stickers and the slip print on the office printer; the status (Print pending / Printed / Print failed) shows on the challan in Punched FG.', true);
+      wipLockShow('ok', wipDoneWord(), 'Posted in PACT. The stickers and the slip print on the office printer; the status (Print pending / Printed / Print failed) shows on the challan in Punched FG.', true);
       fgPrintLoad(wipCurrentDate, wipJobRefreshLists);
       return;
     }
@@ -2989,7 +3026,7 @@
     setTimeout(function(){
       wipPrintSlipLines(lines, function(){
         wipAskPrinted(function(){
-          wipLockShow('ok', 'Done', 'Submitted to PACT and printed.', true);
+          wipLockShow('ok', wipDoneWord(), 'Submitted to PACT and printed.', true);
           setTimeout(function(){ var el = document.getElementById('wipLock'); if (el && el.querySelector('.lk.ok')) wipLockHide(); }, 2500);
         });
       });
@@ -3016,6 +3053,7 @@
     fetch(wkInbox(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'retry', entry_id: id, printer: printer || undefined }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
+        if (d && d.error === 'blocked'){ wipQMsg(f && f.r, 'Blocked: MIS must check PACT first.'); wipLockShow('err', 'Blocked', fgRpEsc(d.why || 'PACT result not known') + '.<br>Nothing was sent. Press <b>MIS check</b> on the challan.', true); wipQueueLoad(date, wipJobRefreshLists); return; }
         if (!(d && d.ok)){ wipQMsg(f && f.r, 'Could not retry; try again.'); wipLockShow('err', 'Retry failed', 'The server did not take the retry. Nothing was sent or printed; try again.', true); return; }
         wipQMsg(f && f.r, 'Sent to PACT again.');
         wipQueueLoad(date, function(){ wipJobRefreshLists(); wipWaitPact([id], date, Date.now()); });
@@ -3060,7 +3098,7 @@
     if (wipJobMode && wipJobRows.some(function(r){ return r.dirty; })) return 'a typed challan is not submitted yet';
     var a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.id !== 'wipSearch') return 'a box is being edited';
-    if (document.getElementById('fgPrSet') || document.getElementById('wipLock')) return 'a window is open';
+    if (document.getElementById('fgPrSet') || document.getElementById('wipLock') || document.getElementById('txRes')) return 'a window is open';
     return '';
   }
   function wipAutoRefresh(){
@@ -3367,6 +3405,7 @@
     if (!touched.length){ saved.textContent = 'Enter a new Challan ' + wkL() + ' value first.'; if (done) done({ invalid: saved.textContent }); return; }
     touched.forEach(function(t){
       var ent = { qty: t.v, at: now, pact: t.r.pact }; if (t.sm) ent.small = t.sm; if (t.lay) ent.layout = t.lay; if (printer) ent.printer = printer;
+      t.ck = ent.ck = txKey(); ent.nm = t.r.name;   // owner 2026-12-26: this challan line's key, made once and kept with it
       t.r.entries.push(ent); t.r.dirty = false;
       entries.push({ item_code: t.r.key, item_name: t.r.name, batch: t.r.batch, challan_wip: t.v, punched_wip: wipJobSum(t.r) });
     });
@@ -3374,6 +3413,9 @@
     var all = wipJobDraftsAll(); var day = all[wipCurrentDate] || {};
     touched.forEach(function(t){ day[t.r.key + '|' + t.r.batch] = t.r.entries; });
     all[wipCurrentDate] = day; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){}
+    // owner 2026-12-26: what this screen is now waiting for, kept so a power cut or a closed app can pick it up again
+    if (done && txOn() && wipQueueOn()) txWaitSave({ kind: WK, date: wipCurrentDate, at: now, t0: Date.now(), keys: touched.map(function(t){ return t.ck; }),
+      lines: touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, unit: t.r.unit || '', batch: t.r.batch, ck: t.ck }; }) });
     // Empty the box again and add the new challan to the list under it (owner, 2026-12-03).
     wipJobRows.forEach(function(r, i){
       if (touched.some(function(t){ return t.r === r; })){
@@ -3386,7 +3428,7 @@
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
     var date = wipCurrentDate;
-    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay, printer: printer || null }; }), function(ok, refused){
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay, printer: printer || null, ck: t.ck }; }), function(ok, refused){
       refused = refused || [];
       touched.forEach(function(t){
         var k = t.r.key + '|' + t.r.batch;
@@ -3395,6 +3437,8 @@
       });
       var msg = ok ? 'Saved ' + n + ' at ' + new Date().toLocaleTimeString() + '.'
         : 'Saved ' + n + ' on this computer at ' + new Date().toLocaleTimeString() + ' (server not reachable; it will upload next time the page opens).';
+      var dupN = refused.filter(function(x){ return x.dup; }).length;
+      if (dupN) msg = 'Not saved: the same challan (same batch and quantity) is still on its way to PACT. Wait for it to finish; do not enter it again.';
       if (btn) btn.disabled = false;
       // Redraw with the saved entries.
       if (wipCurrentDate === date && wipJobMode){
@@ -3404,9 +3448,9 @@
           wipRenderJobBatches(date);
           var s2 = document.getElementById('jsaved-' + jIdx);
           if (s2) s2.textContent = msg + (ok && wipQueueOn() ? ' Sending to PACT…' : '');
-          if (done) done({ ok: ok, msg: msg, at: now });
+          if (done) done({ ok: ok, msg: msg, at: now, dup: dupN > 0, refusedCk: refused.map(function(x){ return x.ck; }) });
         });
-      } else { saved.textContent = msg; if (done) done({ ok: ok, msg: msg, at: now, away: true }); }
+      } else { saved.textContent = msg; if (done) done({ ok: ok, msg: msg, at: now, away: true, dup: dupN > 0, refusedCk: refused.map(function(x){ return x.ck; }) }); }
     });
   }
   // "Sync from PACT" (owner, 2026-12-04): ask the worker to read PACT now (read-only), wait for it,
@@ -3904,6 +3948,482 @@
       .finally(function(){ if (btn) btn.disabled = false; wipUpdateSubmit(); });
   }
 
+  /* ======== Pause / resume / screen lock / 5-minute limit (owner 2026-12-26; rules: src/lib/production-tx.ts) ========
+     WIP, FG and Secondary. Works only where the server says "on" for THIS screen (/api/production-tx); a screen that
+     is not listed, a plain browser, the switch off or "watch" = this block does nothing and the page is as before.
+       - every challan line gets ONE key at Submit, kept with it on this screen; sending it again (internet back, page
+         opened again) gets the same saved challan back, never a second one;
+       - the wait box says Processing / Paused / Resuming and counts down from 5 minutes (the server's clock once the
+         server knows the challan); it ends in Completed, a failure with its reason, or Timed Out;
+       - what the screen waits for is kept on the screen, so after a power cut, a closed app or a crash the same
+         screen opens the wait box again and shows the real status from the server;
+       - Timed Out: a red bar says so, the box closes and the screen is free by itself. Nothing is stopped, retried
+         or sent again: the challan stays where it is (same robot line, same server) and finishes in the background;
+       - a challan that was never sent and is older than 5 minutes is sent only when a person presses Send;
+       - a challan whose PACT result is not known has no Retry: MIS decides with an email code ("MIS check"). */
+  var TX_WAIT_LS = 'sukhna_tx_wait_v1', TX_MODE_LS = 'sukhna_tx_mode_v1';
+  var TX = { mode: {}, asked: {}, limit: 300000, skew: 0, items: {}, held: null, missing: {}, mem: null };
+  (function(){
+    try {
+      var m = JSON.parse(localStorage.getItem(TX_MODE_LS) || 'null') || {};
+      ['wip', 'fg', 'sp'].forEach(function(k){ if (m[k] === 'on' || m[k] === 'watch' || m[k] === 'off') TX.mode[k] = m[k]; });
+    } catch(e){}
+  })();
+  function txOn(k){ return !!TX && !wipIsSample && TX.mode[k || WK] === 'on' && !TX.missing[k || WK] && !!fgDevice(); }
+  function wipDoneWord(){ return txOn() ? 'Completed' : 'Done'; }
+  function txOld(e){ var t = Date.parse(e && e.at); return isFinite(t) && Date.now() - t > TX.limit; }
+  function txKey(){
+    try { if (window.crypto && crypto.randomUUID) return crypto.randomUUID(); } catch(e){}
+    var b = [], i;
+    try { var a = new Uint8Array(16); crypto.getRandomValues(a); for (i = 0; i < 16; i++) b.push(a[i]); }
+    catch(e){ b = []; for (i = 0; i < 16; i++) b.push(Math.floor(Math.random() * 256)); }
+    b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+    var h = b.map(function(x){ return (x < 16 ? '0' : '') + x.toString(16); }).join('');
+    return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+  }
+  // One question to the server; never hangs (8 s), never throws. cb(answer) or cb(null).
+  function txAsk(kind, extra, cb){
+    var dev = fgDevice();
+    if (!dev || wipIsSample){ cb(null); return; }
+    var ctl = null, timer = null, opt = { cache: 'no-store' }, over = false;
+    try { if (typeof AbortController !== 'undefined'){ ctl = new AbortController(); opt.signal = ctl.signal; } } catch(e){}
+    var end = function(d){
+      if (over) return; over = true; if (timer) clearTimeout(timer);
+      if (d && (d.mode === 'on' || d.mode === 'watch' || d.mode === 'off')){
+        TX.mode[kind] = d.mode; TX.asked[kind] = Date.now(); TX.missing[kind] = !!d.missing;   // missing: the SQL is not run, Submit works the old way
+        if (d.now && isFinite(Date.parse(d.now))) TX.skew = Date.parse(d.now) - Date.now();
+        if (Number(d.limit_s) > 0) TX.limit = Number(d.limit_s) * 1000;
+        try { localStorage.setItem(TX_MODE_LS, JSON.stringify(TX.mode)); } catch(e){}
+      }
+      cb(d && d.ok ? d : null);
+    };
+    timer = setTimeout(function(){ try { if (ctl) ctl.abort(); } catch(e){} end(null); }, 8000);
+    fetch('/api/production-tx?kind=' + kind + '&device=' + encodeURIComponent(dev.id) + (extra || ''), opt)
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; }).then(end);
+  }
+  // The records of one day, for the tags on the challans. Off / watch: asked again only every 5 minutes.
+  function txLoad(kind, date, cb){
+    if (!TX || !fgDevice() || wipIsSample){ cb(); return; }
+    if (TX.mode[kind] !== 'on'){
+      if (Date.now() - (TX.asked[kind] || 0) < 5 * 60000){ cb(); return; }
+      TX.asked[kind] = Date.now();
+    }
+    txAsk(kind, '&date=' + encodeURIComponent(date), function(d){
+      if (d && d.items) TX.items[kind + '|' + date] = d.items; else if (TX.mode[kind] !== 'on') delete TX.items[kind + '|' + date];
+      cb();
+    });
+  }
+  function txItemOf(e){ var d = TX.items[WK + '|' + wipCurrentDate]; return txOn() && d && e && e.id ? (d[e.id] || null) : null; }
+  function txEsc(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  // The tag of a challan when it is in one of the new states; null = the usual tag.
+  function txBadge(e){
+    if (!txOn() || !e || !wipQueueOn()) return null;
+    if (!e.id){
+      if (e.synced === true || !e.ck) return null;
+      return ' <span class="qs qn" title="This challan is kept on this screen. It has not reached the server yet.">Not sent yet</span>'
+        + (txOld(e) ? ' <button type="button" class="qbtn" onclick="txSendOne(\'' + txEsc(e.ck) + '\')" title="Send this challan now. It is sent as the same challan, not a new one.">Send</button>' : '');
+    }
+    var t = txItemOf(e); if (!t) return null;
+    if (t.view === 'uncertain') return ' <span class="qs qf" title="' + txEsc(t.note) + '">PACT: Result not known &middot; blocked</span>'
+      + ' <button type="button" class="qbtn" onclick="txResolveOpen(' + e.id + ')" title="MIS checks PACT and decides, with a code sent to the MIS email">MIS check</button>'
+      + ' <button type="button" class="qbtn" onclick="fgRobotReport(' + e.id + ', \'' + WK + '\')" title="The robot\'s log and screenshots of its last run for this challan">What the robot saw</button>'
+      + '<div style="color:#b42318;font-size:12px;margin-top:3px;white-space:normal">' + txEsc(t.note || 'no reason given')
+      + '<br><b>Do not enter this challan again.</b> There is no Retry until MIS has checked PACT.</div>';
+    if (t.view === 'confirmed_posted') return ' <span class="qs qd" title="MIS checked PACT and confirmed it with an email code">PACT: Posted' + (t.pact_doc ? ' &middot; ' + txEsc(t.pact_doc) : '') + ' (confirmed by MIS)</span>';
+    return null;
+  }
+  // Added after the usual tag: not finished 5 minutes after Submit.
+  function txTag(e){
+    var t = txItemOf(e); if (!t || t.view !== 'timed_out') return '';
+    var why = t.sub === 'working' ? (t.stuck ? 'the robot has not answered for a long time' : 'the robot is still entering it') : t.sub === 'in_line' ? 'still in the robot line' : 'not in the robot line';
+    return ' <span class="qs qn" title="Not finished 5 minutes after Submit. Nothing was stopped. Do not enter it again.">Timed out &middot; ' + why + '</span>'
+      + (t.can_resolve ? ' <button type="button" class="qbtn" onclick="txResolveOpen(' + e.id + ')" title="MIS checks PACT and decides, with a code sent to the MIS email">MIS check</button>' : '');
+  }
+
+  /* ---- the red bar (Timed Out, not sent ...): it never locks the screen ---- */
+  var txNoteTimer = null;
+  function txNote(html, cls, stay){
+    var el = document.getElementById('txNote');
+    if (!el){ el = document.createElement('div'); el.id = 'txNote'; el.setAttribute('role', 'alert'); document.body.appendChild(el); }
+    el.className = cls || '';
+    el.innerHTML = '<button type="button" class="x" onclick="txNoteHide()" aria-label="Close">&times;</button>' + html;
+    if (txNoteTimer) clearTimeout(txNoteTimer);
+    txNoteTimer = stay ? null : setTimeout(txNoteHide, 3 * 60000);
+  }
+  function txNoteHide(){ var el = document.getElementById('txNote'); if (el) el.remove(); if (txNoteTimer){ clearTimeout(txNoteTimer); txNoteTimer = null; } }
+  window.txNoteHide = txNoteHide;
+
+  /* ---- what this screen is waiting for, kept on the screen ---- */
+  function txWaitSave(rec){ TX.mem = rec; try { localStorage.setItem(TX_WAIT_LS, JSON.stringify(rec)); } catch(e){} }
+  function txWaitRead(){
+    try {
+      var r = JSON.parse(localStorage.getItem(TX_WAIT_LS) || 'null');
+      return r && (r.kind === 'wip' || r.kind === 'fg' || r.kind === 'sp') && Array.isArray(r.keys) && r.keys.length && Array.isArray(r.lines) && r.date && r.at && isFinite(Number(r.t0)) ? r : null;
+    } catch(e){ return null; }
+  }
+  function txWaitDrop(){ TX.mem = null; try { localStorage.removeItem(TX_WAIT_LS); } catch(e){} }
+  // The server has these challans: the copies kept on this screen are marked as sent, so they are never held or sent again.
+  function txMarkSent(rec, keys){
+    if (!keys.length) return;
+    var all = {}, hit = false; try { all = JSON.parse(localStorage.getItem(wkLs(rec.kind)) || '{}') || {}; } catch(e){ all = {}; }
+    var day = all[rec.date] || {};
+    Object.keys(day).forEach(function(k){ (day[k] || []).forEach(function(e){ if (e && e.ck && e.synced !== true && keys.indexOf(e.ck) >= 0){ e.synced = true; hit = true; } }); });
+    if (!hit) return;
+    all[rec.date] = day; try { localStorage.setItem(wkLs(rec.kind), JSON.stringify(all)); } catch(e){}
+    if (WK === rec.kind && wipCurrentDate === rec.date) wipJobRows.forEach(function(r){ r.entries.forEach(function(e){ if (e && e.ck && keys.indexOf(e.ck) >= 0) e.synced = true; }); });
+  }
+  // The challans of this wait that are still only on this screen (same keys, same time, same quantity).
+  function txLocalUnsent(rec){
+    var all = {}, out = [];
+    try { all = JSON.parse(localStorage.getItem(wkLs(rec.kind)) || '{}') || {}; } catch(e){ all = {}; }
+    var day = all[rec.date] || {};
+    Object.keys(day).forEach(function(k){
+      (day[k] || []).forEach(function(e){
+        if (!e || e.synced === true || !e.ck || rec.keys.indexOf(e.ck) < 0) return;
+        out.push({ k: k, name: e.nm || null, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null, stickers: null, small: e.small || null, layout: e.layout || null, printer: e.printer || null, ck: e.ck });
+      });
+    });
+    return out;
+  }
+  function txRedraw(kind, date){
+    if (WK !== kind || wipCurrentDate !== date || !wipJobMode) return;
+    wipQueueLoad(date, function(){
+      if (WK !== kind || wipCurrentDate !== date || !wipJobMode) return;
+      if (wipJobRows.some(function(r){ return r.dirty; })){ wipJobRefreshLists(); return; }
+      delete wipServer[date]; wipRenderJobBatches(date);
+    });
+  }
+
+  /* ---- the wait: one loop for a fresh Submit and for a screen that came back ---- */
+  var txW = null;
+  function txSubmitGo(jIdx, printer){
+    var before = TX.mem;
+    wipJobSubmit(jIdx, function(res){
+      // the wait below does not hang on this answer: it only hears "not valid" and "refused"
+      if (res.invalid){ wipLockShow('err', 'Not submitted', res.invalid, true); return; }
+      var w = txW, gone = res.refusedCk || [];
+      if (w && gone.length){
+        // the server refused these lines (a locked batch, or the same challan is still open): they are not waited for
+        w.rec.keys = w.rec.keys.filter(function(k){ return gone.indexOf(k) < 0; });
+        w.rec.lines = w.rec.lines.filter(function(x){ return !x.ck || gone.indexOf(x.ck) < 0; });   // the slip lists only what was taken
+        if (!w.rec.keys.length){
+          txWaitStop(); txWaitDrop();
+          wipLockShow('err', 'Not submitted', res.dup ? res.msg : 'The server did not take this challan (its batch is locked). Nothing was saved, sent to PACT or printed.', true);
+          return;
+        }
+        txWaitSave(w.rec);
+      }
+      if (w) w.answered = true;
+    }, printer);
+    var rec = TX.mem;
+    if (rec && rec !== before) txWaitRun(rec, false);                          // wipJobSubmit kept the new wait: the challans were valid
+  }
+  function txWaitRun(rec, resumed){
+    if (txW) return;
+    wipLockBusy = true;
+    txW = { rec: rec, resumed: !!resumed, word: resumed ? 'Resuming' : 'Processing', stage: resumed ? 'This screen was in the middle of a Submit. Asking the server what happened to it&hellip;' : 'Saving the challan&hellip;',
+      sub: null, items: null, posting: false, answered: !!resumed, t: null, tick: null, why: '', odd: 0, polled: false };
+    var w = txW;
+    w.tick = setInterval(txWaitPaint, 1000);
+    txWaitPaint();
+    if (txW === w) w.t = setTimeout(txWaitPoll, resumed ? 0 : 1500);
+  }
+  function txWaitStop(){ var w = txW; if (!w) return; if (w.tick) clearInterval(w.tick); if (w.t) clearTimeout(w.t); txW = null; }
+  // Milliseconds since Submit: by the server's clock once the server knows the challan, else by this screen's.
+  function txAge(w){ return w.sub ? Date.now() + TX.skew - w.sub : Date.now() - Number(w.rec.t0); }
+  function txClock(ms){ var s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + (s % 60 < 10 ? '0' : '') + (s % 60); }
+  function txWaitPaint(){
+    var w = txW; if (!w) return;
+    if (w.polled && txAge(w) >= TX.limit + 9000){ txWaitEnd('timed_out'); return; }   // whatever is still on the wire: the limit is the limit
+    var el = document.getElementById('wipLock');
+    if (!el || !document.getElementById('tx-left')){
+      if (!el){ el = document.createElement('div'); el.id = 'wipLock'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); document.body.appendChild(el); }
+      el.innerHTML = '<div class="lk busy"><div class="spin"></div><div class="txword" id="tx-word"></div><h4 id="tx-title"></h4><div class="sub" id="tx-stage"></div>'
+        + '<div class="rptime" id="tx-left"></div><div class="sub">Do not switch off the screen or type this challan again.<br>If the screen goes off, it picks this up by itself when it opens again.</div></div>';
+    }
+    var word = document.getElementById('tx-word');
+    word.textContent = w.word; word.className = 'txword' + (w.word === 'Paused' ? ' paused' : '');
+    document.getElementById('tx-title').innerHTML = w.word === 'Paused' ? 'Paused: waiting for the connection&hellip;' : w.word === 'Resuming' ? 'Resuming&hellip;' : 'Processing&hellip;';
+    document.getElementById('tx-stage').innerHTML = w.stage + (w.why ? '<br>' + w.why : '');
+    document.getElementById('tx-left').textContent = txClock(TX.limit - txAge(w));
+  }
+  function txWaitNext(){
+    var w = txW; if (!w) return;
+    if (txAge(w) >= TX.limit){ txWaitEnd('timed_out'); return; }
+    w.t = setTimeout(txWaitPoll, 3000);
+  }
+  function txWaitPoll(){
+    var w = txW; if (!w) return;
+    txAsk(w.rec.kind, '&keys=' + w.rec.keys.join(','), function(d){
+      if (txW !== w) return;
+      w.polled = true;
+      if (TX.mode[w.rec.kind] !== 'on' && d){ txWaitEnd('off'); return; }       // switched off meanwhile: no box of ours
+      if (d && d.missing){                                                       // no record on the server (SQL not run): the usual wait
+        if (w.answered && !txLocalUnsent(w.rec).length){ txWaitEnd('plain'); return; }
+        if (txAge(w) >= TX.limit){ txWaitEnd('plain'); return; }
+        w.stage = 'Saving the challan&hellip;'; txWaitPaint(); w.t = setTimeout(txWaitPoll, 1500); return;
+      }
+      if (!d || !d.items){
+        w.word = 'Paused';
+        w.stage = navigator.onLine === false ? 'This screen has no internet.' : 'No answer from the server.';
+        w.why = 'Nothing is lost: the challan is kept. Trying again by itself&hellip;';
+        txWaitPaint(); txWaitNext(); return;
+      }
+      w.why = '';
+      // a key taken on the server but with no challan saved under it is not "saved": it is sent again (same key)
+      var its = w.rec.keys.map(function(k){ var i = d.items[k] || null; return i && i.sub !== 'not_saved' ? i : null; }), known = its.filter(Boolean);
+      w.items = its;
+      txMarkSent(w.rec, known.map(function(i){ return i.key; }));
+      if (known.length){ var t = Math.min.apply(null, known.map(function(i){ return Date.parse(i.submitted_at); })); if (isFinite(t)) w.sub = t; }
+      var was = w.word; w.word = (was === 'Paused' || (was === 'Resuming' && !w.seen)) ? 'Resuming' : 'Processing'; w.seen = true;
+      if (known.length < its.length){
+        // the server does not have it (yet): send the kept challans again, with the same keys
+        w.stage = 'Sending the challan to the server&hellip;';
+        if (txAge(w) >= TX.limit){ txWaitEnd('timed_out'); return; }            // older than 5 minutes: only a person sends it (Send)
+        if (w.answered || Date.now() - Number(w.rec.t0) > 20000){
+          if (w.answered && !w.posting && !txLocalUnsent(w.rec).length && ++w.odd >= 2){ txWaitEnd('plain'); return; }   // saved the old way (no record): the usual wait
+          txWaitSend(w);
+        }
+        txWaitPaint(); txWaitNext(); return;
+      }
+      var bad = known.filter(function(i){ return i.view === 'failed' || i.view === 'uncertain'; })[0];
+      if (bad){ txWaitEnd(bad.view, bad); return; }
+      if (known.every(function(i){ return i.view === 'completed' || i.view === 'confirmed_posted'; })){ txWaitEnd('completed'); return; }
+      if (known.some(function(i){ return i.view === 'timed_out'; })){ txWaitEnd('timed_out'); return; }
+      w.stage = 'Saved. ' + (known.some(function(i){ return i.sub === 'working'; }) ? 'The PACT robot is entering it now&hellip;' : 'Waiting for the PACT robot to pick it up&hellip;');
+      txWaitPaint(); txWaitNext();
+    });
+  }
+  function txWaitSend(w){
+    if (w.posting) return;
+    var list = txLocalUnsent(w.rec);
+    if (!list.length) return;
+    w.posting = true;
+    wipPostEntries(w.rec.date, list, function(ok, refused){
+      w.posting = false;
+      if (txW !== w) return;
+      if ((refused || []).some(function(x){ return x.dup; })){
+        txWaitStop(); txWaitDrop();
+        wipLockShow('err', 'Not submitted', 'The same challan (same batch and quantity) is still on its way to PACT. This copy was not saved. Wait for the first one to finish; do not enter it again.', true);
+        txRedraw(w.rec.kind, w.rec.date);
+      }
+    }, w.rec.kind);
+  }
+  function txDocs(items){
+    var d = (items || []).filter(function(i){ return i && i.pact_doc; }).map(function(i){ return wipRfpShort(i.pact_doc); });
+    return d.length ? ' as <b>' + txEsc(d.join(', ')) + '</b>' : '';
+  }
+  // How the wait ends. Whatever it is, the wait record is dropped and nothing is sent, retried or stopped here.
+  function txWaitEnd(how, item){
+    var w = txW; if (!w) return;
+    var rec = w.rec, items = w.items || [], age = txAge(w), resumed = w.resumed, paused = w.word === 'Paused', polled = w.polled;
+    txWaitStop(); txWaitDrop();
+    var L = wkL(), kindL = rec.kind === 'fg' ? 'FG' : rec.kind === 'sp' ? 'Packing' : 'WIP';
+    if (how === 'off'){ wipLockHide(); txRedraw(rec.kind, rec.date); return; }
+    if (how === 'plain'){
+      // the server saved it without a record (it fell back to the old path): wait the way the page always did
+      var ids = [];
+      if (WK === rec.kind && wipCurrentDate === rec.date && wipJobMode) wipJobRows.forEach(function(r){ r.entries.forEach(function(e){ if (e.at === rec.at && e.id) ids.push(e.id); }); });
+      if (ids.length){ wipLockBusy = true; wipWaitPact(ids, rec.date, Number(rec.t0)); } else { wipLockHide(); txRedraw(rec.kind, rec.date); }
+      return;
+    }
+    if (how === 'completed'){
+      var same = WK === rec.kind && wipCurrentDate === rec.date && wipJobMode;
+      if (!resumed && same){
+        // the usual end of Submit & Print: the slip / stickers exactly as before
+        wipQueueLoad(rec.date, function(){
+          wipJobRefreshLists();
+          var at = new Date(rec.at).toISOString();
+          wipLockPrint(rec.lines.map(function(x){ return { product: wipProductName(x.name), qty: Number(x.qty), unit: x.unit || '', at: at, batch: 'Batch ' + x.batch }; }));
+        });
+        return;
+      }
+      wipLockShow('ok', 'Completed', 'Posted in PACT' + txDocs(items) + (resumed ? ' while this screen was away' : '') + '. It was not sent again.<br>The slip / stickers print as usual; their status shows on the challan in Punched ' + kindL + '.', true);
+      txRedraw(rec.kind, rec.date); return;
+    }
+    if (how === 'failed'){
+      wipLockShow('err', 'PACT submission failed', 'PACT: ' + txEsc((item && item.note) || 'failed') + '<br>Nothing was printed. Fix it in PACT (or change the qty with Edit), then press <b>Retry</b> on the challan in Punched ' + kindL + '.', true);
+      txRedraw(rec.kind, rec.date); return;
+    }
+    if (how === 'uncertain'){
+      wipLockShow('err', 'PACT result not known', 'PACT: ' + txEsc((item && item.note) || 'result not known') + '<br><b>Do not enter this challan again.</b> It is blocked until MIS checks PACT: press <b>MIS check</b> on the challan in Punched ' + kindL + '.', true);
+      txRedraw(rec.kind, rec.date); return;
+    }
+    // Timed Out: say it, close the box, free the screen. The challan itself is left exactly where it is.
+    var mins = Math.round(TX.limit / 60000), known = items.filter(Boolean), reason, text;
+    if (!polled || (paused && !known.length)){
+      reason = 'no answer from the server for ' + mins + ' min (screen offline?)';
+      text = 'No answer from the server for ' + mins + ' minutes, so this screen can not tell where the challan is. <b>Do not type it again.</b> When the internet is back its status shows on the challan in Punched ' + kindL + ' (if it shows <b>Not sent yet</b>, press <b>Send</b> on it).';
+    } else if (known.length < rec.keys.length){
+      reason = paused ? 'no answer from the server for ' + mins + ' min (screen offline?)' : 'the challan did not reach the server in ' + mins + ' min';
+      text = 'The challan did not reach the server in ' + mins + ' minutes (no internet?). It is <b>kept on this screen</b> and was not sent. When the internet is back, open the job and press <b>Send</b> on it. Do not type it again.';
+    } else if (known.some(function(i){ return i.sub === 'not_queued'; })){
+      reason = 'saved but not in the robot queue at ' + mins + ' min';
+      text = 'The challan is saved, but it is <b>not in the robot\'s line</b>. It does not post by itself: press <b>Send</b> on it in Punched ' + kindL + '. Do not type it again.';
+    } else if (paused){
+      reason = 'no answer from the server at the ' + mins + ' min limit (screen offline?)';
+      text = 'No answer from the server after ' + mins + ' minutes. The challan is saved and is not lost. Do not enter it again: when the internet is back its real status shows on the challan in Punched ' + kindL + '.';
+    } else if (known.some(function(i){ return i.sub === 'working'; })){
+      reason = 'screen wait ended at ' + mins + ' min while the robot was entering it';
+      text = 'PACT has not finished this challan after ' + mins + ' minutes: the robot is still entering it. <b>It is left to finish; nothing was stopped.</b> Do not enter it again: its status shows on the challan in Punched ' + kindL + '.';
+    } else {
+      reason = 'screen wait ended at ' + mins + ' min while it was in the robot line';
+      text = 'PACT has not posted this challan after ' + mins + ' minutes. It is saved and <b>stays in the robot\'s line</b>; it will post by itself. Do not enter it again: its status shows on the challan in Punched ' + kindL + '.';
+    }
+    wipLockHide();
+    txNote('<b>Timed out.</b> ' + text + (age > TX.limit + 60000 ? ' (Submitted ' + Math.round(age / 60000) + ' minutes ago.)' : ''));
+    var dev = fgDevice();
+    try {
+      fetch('/api/production-tx', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'timeout', kind: rec.kind, device: dev ? dev.id : null, keys: rec.keys, reason: reason }) }).catch(function(){});
+    } catch(e){}
+    txRedraw(rec.kind, rec.date);
+  }
+  // Page opened: was this screen in the middle of a Submit when it went off?
+  function txRecover(){
+    var rec = txWaitRead(); if (!rec || wipIsSample) return;
+    if (!fgDevice() || Date.now() - Number(rec.t0) > 12 * 3600000 || Date.now() < Number(rec.t0) - 60000){ txWaitDrop(); return; }
+    txWaitRun(rec, true);
+  }
+
+  /* ---- a challan that was never sent and is older than 5 minutes: a person says Send ---- */
+  function txHeldShow(kind, date, held){
+    if (!held || !held.length){ if (TX.held && TX.held.kind === kind && TX.held.date === date) TX.held = null; return; }
+    TX.held = { kind: kind, date: date, list: held };
+    var sig = kind + '|' + date + '|' + held.map(function(x){ return x.ck; }).join(',');
+    if (TX.heldSeen === sig) return;                                            // asked once; the Send button stays on each challan
+    TX.heldSeen = sig;
+    var rows = held.map(function(x){
+      var p = x.k.lastIndexOf('|'), t = new Date(x.at);
+      return txEsc(wipProductName(x.name || x.k.slice(0, p))) + ' &middot; Batch ' + txEsc(x.k.slice(p + 1)) + ' &middot; <b>' + Number(x.qty) + '</b>' + (isNaN(t) ? '' : ' &middot; typed ' + t.toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }));
+    }).join('<br>');
+    txNote('<b>' + held.length + ' challan' + (held.length === 1 ? '' : 's') + ' typed on this screen ' + (held.length === 1 ? 'was' : 'were') + ' never sent</b> (no internet, or the screen went off, more than ' + Math.round(TX.limit / 60000) + ' minutes ago):<br>' + rows
+      + '<br>Send only if still right. It is sent as the same challan, not a new one.<br><button type="button" class="btn" onclick="txSendHeld()">Send now</button><button type="button" class="btn" onclick="txNoteHide()">Not now</button>', 'ask', true);
+  }
+  window.txSendHeld = function(ck){
+    var h = TX.held; if (!h || wipLockBusy) return;
+    var list = h.list.filter(function(x){ return !ck || x.ck === ck; });
+    if (!list.length) return;
+    // the person's yes is written on the kept challans first, so the page may send them
+    var all = {}; try { all = JSON.parse(localStorage.getItem(wkLs(h.kind)) || '{}') || {}; } catch(e){ all = {}; }
+    var day = all[h.date] || {};
+    Object.keys(day).forEach(function(k){ (day[k] || []).forEach(function(e){ if (e && list.some(function(x){ return x.ck === e.ck; })) e.okSend = true; }); });
+    all[h.date] = day; try { localStorage.setItem(wkLs(h.kind), JSON.stringify(all)); } catch(e){}
+    h.list = h.list.filter(function(x){ return list.indexOf(x) < 0; });
+    txNoteHide();
+    wipLockBusy = true; wipLockShow('busy', 'Sending&hellip;', 'Sending the kept challan' + (list.length === 1 ? '' : 's') + ' to the server&hellip;');
+    var over = false, end = function(ok, refused){
+      if (over) return; over = true;
+      wipLockHide();
+      if ((refused || []).some(function(x){ return x.dup; })) txNote('<b>Not sent.</b> The same challan (same batch and quantity) is still on its way to PACT, so this copy was dropped. Check its status on the challan.');
+      else if (!ok) txNote('<b>Still not sent.</b> The server did not answer. The challan is kept on this screen; press Send again when the internet is back.');
+      else txNote('Sent. The challan is in the robot\'s line now; its status shows on the challan.', 'ask');
+      txRedraw(h.kind, h.date);
+    };
+    setTimeout(function(){ end(false, []); }, 30000);                           // never an endless box
+    wipPostEntries(h.date, list, end, h.kind);
+  };
+  window.txSendOne = function(ck){
+    var h = TX.held;
+    if (!(h && h.kind === WK && h.date === wipCurrentDate && h.list.some(function(x){ return x.ck === ck; }))){
+      var one = txLocalUnsent({ kind: WK, date: wipCurrentDate, keys: [ck] });
+      if (!one.length) return;
+      TX.held = { kind: WK, date: wipCurrentDate, list: one };
+    }
+    window.txSendHeld(ck);
+  };
+
+  /* ---- MIS check: the PACT result of a challan is not known; MIS looks in PACT and decides, with an email code ---- */
+  var txRes = null;
+  function txResEnd(){ var el = document.getElementById('txRes'); if (el) el.remove(); if (txRes && txRes.timer) clearInterval(txRes.timer); txRes = null; }
+  window.txResEnd = txResEnd;
+  function txResText(d){
+    var e = d && d.error;
+    return !d ? 'No answer from the server. Try again.'
+      : e === 'otp_setup' ? 'The email code is not set up on the server. Tell the office.'
+      : e === 'otp_mail' ? 'The code could not be mailed. Try again.'
+      : e === 'otp_wait' ? 'A code was asked a moment ago. Wait ' + (d.wait_s || 30) + ' seconds.'
+      : e === 'otp_busy' ? 'Too many codes were asked. Wait a few minutes.'
+      : e === 'otp_wrong' ? 'Wrong code. ' + (d.left || 0) + ' tr' + (d.left === 1 ? 'y' : 'ies') + ' left.'
+      : e === 'otp_blocked' ? 'Too many wrong codes. Ask for a new code.'
+      : e === 'otp_expired' ? 'The code is too old. Ask for a new code.'
+      : e === 'otp_used' ? 'This code was already used.'
+      : e === 'otp_mismatch' || e === 'otp_needed' ? 'This code is not for this decision. Ask for a new code.'
+      : e === 'not_needed' ? 'This challan no longer needs a decision (its status changed). Close this box.'
+      : e === 'busy' ? 'The robot row changed just now. Close this box and look at the challan again.'
+      : e === 'doc_needed' ? 'Type the PACT number first.'
+      : e === 'disabled' ? 'This step is switched off.'
+      : 'Not done (' + (e || 'server') + '). Try again.';
+  }
+  window.txResolveOpen = function(id){
+    if (txRes || wipLockBusy) return;
+    var f = wipRowOfEntry(id), t = f ? txItemOf(f.e) : null;
+    if (!f || !t) return;
+    txRes = { id: id, kind: WK, date: wipCurrentDate, verdict: null, doc: '', otp: null, end: 0, timer: null, busy: false };
+    var el = document.createElement('div'); el.id = 'txRes'; document.body.appendChild(el);
+    el.innerHTML = '<div class="box"><h3>MIS check: is this challan in PACT?</h3>'
+      + '<div class="hint">' + txEsc(t.ref || '') + ' &middot; ' + txEsc(wipProductName(f.r.name)) + ' &middot; Batch ' + txEsc(f.r.batch) + ' &middot; ' + Number(f.e.qty) + ' ' + txEsc(f.r.unit || '') + (t.server ? ' &middot; ' + txEsc(t.server) : '') + '</div>'
+      + '<div style="margin-top:8px;color:#b42318">' + txEsc(t.note || (t.stuck ? 'The robot started this challan and never reported the result.' : '')) + '</div>'
+      + '<div style="margin-top:8px"><b>Open PACT and look for this receipt before choosing.</b> A report that does not show it is not proof: look in PACT itself. A wrong &ldquo;not in PACT&rdquo; makes a second voucher.</div>'
+      + '<input id="tr-doc" type="text" maxlength="40" placeholder="PACT number, if it is in PACT (for example FGRN-26-27/9302)" aria-label="PACT number">'
+      + '<div id="tr-err" style="color:#b91c1c;margin-top:6px;min-height:1.3em"></div>'
+      + '<div class="acts"><button type="button" class="btn prim" onclick="txResAsk(\'posted\')">It IS in PACT</button>'
+      + '<button type="button" class="btn" onclick="txResAsk(\'not_posted\')">It is NOT in PACT</button>'
+      + '<button type="button" class="btn" onclick="txResEnd()">Cancel</button></div></div>';
+  };
+  function txResPost(extra){
+    var st = txRes, dev = fgDevice();
+    var b = { action: 'resolve', kind: st.kind, entry_id: st.id, verdict: st.verdict, pact_doc: st.doc, origin: dev ? dev.id : null, operator: wipOperator() }, k;
+    for (k in extra) b[k] = extra[k];
+    return fetch('/api/production-tx', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; });
+  }
+  window.txResAsk = function(verdict){
+    var st = txRes; if (!st || st.busy) return;
+    var docEl = document.getElementById('tr-doc'), err = document.getElementById('tr-err');
+    if (docEl) st.doc = String(docEl.value || '').trim();
+    if (verdict === 'posted' && !st.doc){ if (err) err.textContent = 'Type the PACT number of the receipt first.'; return; }
+    if (verdict === 'not_posted') st.doc = '';
+    st.verdict = verdict; st.busy = true; if (err) err.textContent = 'Sending a code to the MIS email\u2026';
+    txResPost({ otp: 'send' }).then(function(d){
+      if (txRes !== st) return;
+      st.busy = false;
+      if (!(d && d.ok && d.otp_id)){ var e2 = document.getElementById('tr-err') || document.getElementById('tc-err'); if (e2) e2.textContent = txResText(d); return; }
+      st.otp = d.otp_id; st.end = Date.now() + (Number(d.valid_s) || 300) * 1000;
+      var el = document.getElementById('txRes');
+      el.innerHTML = '<div class="box"><h3>Code needed</h3>'
+        + '<div class="hint">Decision: <b>' + (verdict === 'posted' ? 'it IS in PACT as ' + txEsc(st.doc) + ' (never sent again)' : 'it is NOT in PACT (Retry is allowed again)') + '</b></div>'
+        + '<div style="margin-top:8px">A 6-digit code was sent to the MIS email' + (d.to ? ' (' + txEsc(d.to) + ')' : '') + '. MIS checks PACT, then gives the code. Type it here.</div>'
+        + '<input id="tc-code" class="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="------" aria-label="6-digit code">'
+        + '<div class="hint" id="tc-left" style="margin-top:6px"></div><div id="tc-err" style="color:#b91c1c;margin-top:6px;min-height:1.3em"></div>'
+        + '<div class="acts"><button type="button" class="btn prim" onclick="txResCheck()">Confirm</button>'
+        + '<button type="button" class="btn" onclick="txResAsk(\'' + verdict + '\')">Send a new code</button>'
+        + '<button type="button" class="btn" onclick="txResEnd()">Cancel</button></div></div>';
+      var inp = document.getElementById('tc-code');
+      inp.oninput = function(){ inp.value = inp.value.replace(/\D/g, '').slice(0, 6); };
+      inp.onkeydown = function(ev){ if (ev.key === 'Enter') window.txResCheck(); };
+      try { inp.focus(); } catch(e){}
+      if (d.same) document.getElementById('tc-err').textContent = 'A code for this decision was sent a moment ago: type that one.';
+      if (st.timer) clearInterval(st.timer);
+      st.timer = setInterval(function(){ var l = document.getElementById('tc-left'); if (l) l.textContent = st.end > Date.now() ? 'The code is good for ' + txClock(st.end - Date.now()) : 'The code is too old: send a new one.'; }, 500);
+    });
+  };
+  window.txResCheck = function(){
+    var st = txRes; if (!st || st.busy || !st.otp) return;
+    var inp = document.getElementById('tc-code'), err = document.getElementById('tc-err'), code = inp ? inp.value : '';
+    if (!/^\d{6}$/.test(code)){ if (err) err.textContent = 'Type the 6 digits.'; return; }
+    st.busy = true; if (err) err.textContent = 'Checking\u2026';
+    txResPost({ otp_id: st.otp, otp_code: code }).then(function(d){
+      if (txRes !== st) return;
+      st.busy = false;
+      if (!(d && d.ok)){ var e2 = document.getElementById('tc-err'); if (e2) e2.textContent = txResText(d); return; }
+      var kind = st.kind, date = st.date, said = st.verdict;
+      txResEnd();
+      txNote(said === 'posted' ? 'Recorded: MIS confirmed this challan is in PACT. It will not be sent again.' : 'Recorded: MIS confirmed this challan is NOT in PACT. Press <b>Retry</b> on the challan to send it again.', 'ask');
+      txRedraw(kind, date);
+    });
+  };
+
   /* init */
   (function(){
     wipRenderFormulaControls();
@@ -3911,6 +4431,7 @@
     if (wipSampleAllowed()){ wipGroups = SAMPLE_JOBS; wipIsSample = true; wipSetMode('sample', null, null); }
     else { wipSetMode('unavailable', null, 'loading'); }   // real mode: wipLoadJobs() refines this
     if (/^#mr(&|$)/.test(location.hash)) mrRoute(); else wipRoute();
+    txRecover();   // owner 2026-12-26: a wait this screen was in when it went off
   })();
 </script>
 <script src="/wip/fg-robot.js"></script>

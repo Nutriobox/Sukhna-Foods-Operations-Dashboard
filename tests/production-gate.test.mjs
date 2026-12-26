@@ -29,7 +29,7 @@ test("scope: only the Production Tracking page and its own APIs", () => {
     assert.equal(G.scopeOf(p, "GET"), "page", p);
   }
   for (const p of G.PROTECTED_API) { assert.equal(G.scopeOf(p, "GET"), "api", p); assert.equal(G.scopeOf(p + "/", "POST"), "api", p); }
-  assert.equal(G.PROTECTED_API.length, 21);
+  assert.equal(G.PROTECTED_API.length, 22);   // + /api/production-tx (owner 2026-12-26)
   assert.equal(G.scopeOf("/api/FG-Robot", "POST"), "api");
   assert.equal(G.scopeOf("/api/%66g-robot", "POST"), "api");
   // every other module is not looked at

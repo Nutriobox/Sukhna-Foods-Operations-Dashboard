@@ -21,6 +21,7 @@ import {
   pactQueueOn, queueEntries, refFor, sb, toRows, type InEntry,
 } from "@/lib/wip-entries";
 import { deviceIdOf } from "@/lib/print-devices";
+import { txApplies, txEditGate, txRetryGate, txSave, txStopped } from "@/lib/production-tx-server";
 import { noteSlipScreen } from "@/lib/wip-slip-screen";
 
 export const dynamic = "force-dynamic";
@@ -63,10 +64,14 @@ export async function POST(req: Request) {
   const rows = toRows(date, kind, raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
 
-  const saved = await insertEntries(rows);
+  // owner 2026-12-26 (production-tx.ts): one key per challan line. The same Submit sent again (answer lost, page
+  // opened again) gets the challan it already made, not a second one. Off / not listed / no key = as before.
+  const tx = pactQueueOn() && kind === "wip" ? await txSave("wip", rows, raw) : null;
+  if (txStopped(tx)) return tx.stop;
+  const saved = tx ? tx.saved : await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
   // owner 2026-12-25: the screen it was entered on prints the slip. Only a note for printing: it never stops the save.
-  if (kind === "wip") await Promise.all(saved.map((r, i) => { const id = deviceIdOf(raw[i]?.device_id); return id && id !== "bad" ? noteSlipScreen(r.id, id) : null; }));
+  if (kind === "wip") await Promise.all(saved.map((r, i) => { const id = !tx || tx.fresh[i] ? deviceIdOf(raw[i]?.device_id) : null; return id && id !== "bad" ? noteSlipScreen(r.id, id) : null; }));
   const queued = pactQueueOn() && kind === "wip" ? await queueEntries(saved) : false;
   return json({
     ok: true, saved: true, count: saved.length, queued,
@@ -86,9 +91,9 @@ async function entryById(id: number) {
   return ((await r.json()) as { id: number; production_date: string; kind: string; job_key: string; job_name: string | null; batch: number; qty: number; client_at: string | null; pact_qty: number | null }[])[0] || null;
 }
 async function queueRow(entryId: number) {
-  const r = await sb(`${QUEUE}?select=id,status,qty,pact_doc&entry_id=eq.${entryId}`);
+  const r = await sb(`${QUEUE}?select=id,status,qty,pact_doc,note,started_at,updated_at&entry_id=eq.${entryId}`);
   if (!r.ok) throw new Error("queue " + r.status);
-  return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null }[])[0] || null;
+  return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null; note: string | null; started_at: string | null; updated_at: string | null }[])[0] || null;
 }
 
 // Retry: a failed row goes back to pending (the robot checks PACT for the ref first, so a
@@ -99,6 +104,9 @@ async function retry(entryId: number) {
   if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
   try {
     const q = await queueRow(entryId);
+    // owner 2026-12-26: no Retry while the PACT result of this challan is not known (production-tx.ts)
+    const gate = !q || q.status === "failed" ? await txRetryGate("wip", entryId, q) : { server: undefined };
+    if (txStopped(gate)) return gate.stop;
     if (!q) {
       const e = await entryById(entryId);
       if (!e || e.kind !== "wip") return json({ ok: false, error: "not_found" }, 404);
@@ -110,6 +118,7 @@ async function retry(entryId: number) {
       method: "PATCH", headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ status: "pending", note: "retry requested", updated_at: new Date().toISOString() }),
     });
+    if (r.ok && "used" in gate && gate.used) await gate.used();   // an MIS "not posted" decision is used up only now
     return json({ ok: r.ok, status: "pending" });
   } catch {
     return json({ ok: false, error: "unavailable" });
@@ -127,6 +136,9 @@ async function update(entryId: number, qty: number) {
     if (!dateAllowed(e.production_date)) return json({ ok: false, error: "bad_date" }, 400);
     const q = pactQueueOn() ? await queueRow(entryId) : null;
     if (q && q.status === "processing") return json({ ok: false, error: "busy" }, 409);
+    // owner 2026-12-26: a challan whose PACT result is not known is not edited either (production-tx.ts)
+    const stop = e.kind === "wip" ? await txEditGate("wip", entryId, q) : null;
+    if (stop) return stop;
     const now = new Date().toISOString();
     const r1 = await sb(`${ENTRIES}?id=eq.${entryId}`, {
       method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ qty, updated_at: now }),

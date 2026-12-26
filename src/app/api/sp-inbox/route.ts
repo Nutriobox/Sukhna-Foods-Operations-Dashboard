@@ -15,6 +15,7 @@
  */
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
+import { txApplies, txEditGate, txRetryGate, txSave, txStopped } from "@/lib/production-tx-server";
 import { loadServers, screenIdOf } from "@/lib/screen-servers";
 import {
   ENTRIES, SP_QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, spQueueOn, spRefFor,
@@ -60,13 +61,19 @@ export async function POST(req: Request) {
   const rows = toRows(date, "sp", raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
 
-  const saved = await insertEntries(rows);
+  // owner 2026-12-26 (production-tx.ts): one key per challan line. The same Submit sent again (answer lost, page
+  // opened again) gets the challan it already made, not a second one. Off / not listed / no key = as before.
+  // (the screen's server is read first only when the record is in use for this screen: otherwise as before, at queueing)
+  const servers = spQueueOn() && txApplies("sp", raw) ? await loadServers(raw.map((e) => screenIdOf(e?.device_id)), sb) : null;
+  const tx = spQueueOn() ? await txSave("sp", rows, raw, servers || []) : null;
+  if (txStopped(tx)) return tx.stop;
+  const saved = tx ? tx.saved : await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
   // owner 2026-12-24: the printer chosen in the popup, noted before the challan is queued so the robot cannot be first
-  await Promise.all(saved.map((r, i) => { const pick = cleanPick(raw[i]?.printer); return pick ? noteChoice(spRefFor(r.id), pick) : null; }));
+  await Promise.all(saved.map((r, i) => { const pick = !tx || tx.fresh[i] ? cleanPick(raw[i]?.printer) : null; return pick ? noteChoice(spRefFor(r.id), pick) : null; }));
   // owner 2026-12-23 (stage 1, record only): the robot box of the submitting screen goes on the queue row.
   // A missing or odd device id records nothing; the challan is saved and queued exactly as before.
-  const queued = spQueueOn() ? await queueSpEntries(saved, await loadServers(raw.map((e) => screenIdOf(e?.device_id)), sb)) : false;
+  const queued = spQueueOn() ? await queueSpEntries(saved, tx && !tx.loose ? tx.servers : servers || await loadServers(raw.map((e) => screenIdOf(e?.device_id)), sb)) : false;
   return json({
     ok: true, saved: true, count: saved.length, queued,
     items: saved.map((r) => ({ id: r.id, ref: spRefFor(r.id), at: isoAt(r.client_at), qty: Number(r.qty), k: `${r.job_key}|${r.batch}` })),
@@ -84,9 +91,9 @@ async function entryById(id: number) {
   return ((await r.json()) as { id: number; production_date: string; kind: string; job_key: string; job_name: string | null; batch: number; qty: number; client_at: string | null; pact_qty: number | null }[])[0] || null;
 }
 async function queueRow(entryId: number) {
-  const r = await sb(`${SP_QUEUE}?select=id,status,qty,pact_doc&entry_id=eq.${entryId}`);
+  const r = await sb(`${SP_QUEUE}?select=id,status,qty,pact_doc,note,started_at,updated_at&entry_id=eq.${entryId}`);
   if (!r.ok) throw new Error("queue " + r.status);
-  return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null }[])[0] || null;
+  return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null; note: string | null; started_at: string | null; updated_at: string | null }[])[0] || null;
 }
 
 async function retry(entryId: number, printer?: unknown) {
@@ -96,10 +103,13 @@ async function retry(entryId: number, printer?: unknown) {
     const pick = cleanPick(printer);
     if (pick) await noteChoice(spRefFor(entryId), pick);
     const q = await queueRow(entryId);
+    // owner 2026-12-26: no Retry while the PACT result of this challan is not known (production-tx.ts)
+    const gate = !q || q.status === "failed" ? await txRetryGate("sp", entryId, q) : { server: undefined };
+    if (txStopped(gate)) return gate.stop;
     if (!q) {
       const e = await entryById(entryId);
       if (!e || e.kind !== "sp") return json({ ok: false, error: "not_found" }, 404);
-      const ok = await queueSpEntries([{ ...e, qty: Number(e.qty) }]);
+      const ok = await queueSpEntries([{ ...e, qty: Number(e.qty) }], gate.server ? [gate.server] : []);   // its own server, as at Submit
       return json({ ok, status: "pending" });
     }
     if (q.status !== "failed") return json({ ok: true, status: q.status, unchanged: true });
@@ -107,6 +117,7 @@ async function retry(entryId: number, printer?: unknown) {
       method: "PATCH", headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ status: "pending", note: "retry requested", updated_at: new Date().toISOString() }),
     });
+    if (r.ok && "used" in gate && gate.used) await gate.used();   // an MIS "not posted" decision is used up only now
     return json({ ok: r.ok, status: "pending" });
   } catch {
     return json({ ok: false, error: "unavailable" });
@@ -124,6 +135,9 @@ async function update(entryId: number, qty: number) {
     const q = spQueueOn() ? await queueRow(entryId) : null;
     if (q && q.status === "processing") return json({ ok: false, error: "busy" }, 409);
     if (q && q.status === "done") return json({ ok: false, error: "posted", pact_doc: q.pact_doc }, 409);
+    // owner 2026-12-26: a challan whose PACT result is not known is not edited either (production-tx.ts)
+    const stop = await txEditGate("sp", entryId, q);
+    if (stop) return stop;
     const now = new Date().toISOString();
     const r1 = await sb(`${ENTRIES}?id=eq.${entryId}`, {
       method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ qty, updated_at: now }),
