@@ -512,9 +512,61 @@ function classifyUsage({ docs, queues, date, skip, w }) {
   }
   return out;
 }
-function renderUsage({ date, period, usage, notes }) {
+// ---------- slips and stickers printed through the Dashboard (the screens' own print queue) ----------
+const PRINT_MODULES = [{ key: 'wip', label: 'WIP' }, { key: 'fg', label: 'Primary FG' }, { key: 'sp', label: 'Secondary' }];
+const PRINT_TAG = { WIP: 'wip', RFP: 'wip', FG: 'fg', FGRN: 'fg', SP: 'sp', SSP: 'sp' };
+/**
+ * What one screen print job is, from its ref:
+ *   DASH-WIP-12-SLIP / DASH-FG-12-SLIP   slip of a Dashboard entry        RFP-26-27/5-SLIP / FGRN-26-27/5-SLIP   slip of a voucher (Reprint slip)
+ *   DASH-FG-12 / DASH-SP-12              stickers of a Dashboard entry    FGRN-5 / SSP-5                          stickers of a voucher (Reprint stickers)
+ */
+function printKind(ref, cfg) {
+  const r = String(ref || '').trim();
+  for (const p of (cfg && cfg.excludeRefPatterns) || []) if (new RegExp(p, 'i').test(r)) return { type: 'test' };
+  let m;
+  if ((m = /^(?:DASH-(WIP|FG|SP)-\d+|(RFP|FGRN|SSP)-.+)-SLIP$/i.exec(r))) return { type: 'slip', module: PRINT_TAG[(m[1] || m[2]).toUpperCase()], by: m[1] ? 'entry' : 'voucher' };
+  if ((m = /^DASH-(FG|SP)-\d+$/i.exec(r))) return { type: 'sticker', module: PRINT_TAG[m[1].toUpperCase()], by: 'entry' };
+  if ((m = /^(FGRN|SSP)-\d+$/i.exec(r))) return { type: 'sticker', module: PRINT_TAG[m[1].toUpperCase()], by: 'voucher' };
+  return { type: 'other' };
+}
+/** A job that was printed as "sample" then "rest" (sticker check, 25-26 Dec) is ONE print: both files share this name. */
+const printBase = (r) => `${r.ref}|${String(r.file_path || r.id).replace(/-(sample|rest)(\.[a-z0-9]+)?$/i, '$2')}`;
+/**
+ * Slips and stickers that came out of a printer inside the window, per module, as "first" and "reprint".
+ *   rows   print_requests rows with history before the window; `labels` = label rows read from the file (stickers only)
+ *   first   = the first time a Dashboard entry's slip / stickers printed
+ *   reprint = it had already printed before, or it was printed by voucher number (only the Reprint buttons do that)
+ * Stickers = label rows in the print file; a "small" job has 2 stickers in each row (cfg.smallStickersPerRow).
+ * A sticker file that could not be read is `unread` (shown as not countable), never 0. Failed / cancelled jobs are not prints.
+ */
+function classifyPrintUsage({ rows, w, cfg }) {
+  if (!rows) return null;
+  const zero = () => Object.fromEntries(PRINT_MODULES.map((m) => [m.key, { first: 0, reprint: 0, unread: 0 }]));
+  const out = { slips: zero(), stickers: zero(), other: 0 };
+  const perRow = (cfg && cfg.smallStickersPerRow) || 2;
+  const printed = rows.filter((r) => r.status === 'printed' && Number.isFinite(Date.parse(r.printed_at || '')))
+    .sort((a, b) => Date.parse(a.printed_at) - Date.parse(b.printed_at) || a.id - b.id);
+  const firstOf = {};                                            // ref -> the print (base name) that printed first, ever
+  const seen = new Set();
+  for (const r of printed) {
+    if (seen.has(r.id)) continue; seen.add(r.id);
+    const k = printKind(r.ref, cfg);
+    if (k.type === 'test') continue;
+    const base = printBase(r);
+    if (!(r.ref in firstOf)) firstOf[r.ref] = base;
+    if (!inWin(r.printed_at, w)) continue;
+    if (k.type === 'other') { out.other++; continue; }
+    const kind = k.by === 'entry' && firstOf[r.ref] === base ? 'first' : 'reprint';
+    if (k.type === 'slip') { out.slips[k.module][kind]++; continue; }
+    if (r.labels == null) { out.stickers[k.module].unread++; continue; }
+    out.stickers[k.module][kind] += r.labels * (r.size === 'small' ? perRow : 1);
+  }
+  return out;
+}
+
+function renderUsage({ date, period, usage, notes, prints }) {
   const L = ['*SUKHNA DASHBOARD USAGE REPORT*', `Date: ${prettyDate(date)}`, `Reporting Period: ${period}`];
-  let d = 0, p = 0, u = 0, missing = false;
+  let d = 0, p = 0, missing = false;
   for (const m of USAGE_MODULES) {
     const x = usage[m.key];
     L.push('', `*${m.label}*`);
@@ -522,17 +574,30 @@ function renderUsage({ date, period, usage, notes }) {
     L.push(`Dashboard: ${x.dashboard}`, `Direct PACT: ${x.direct}`);
     L.push(`Dashboard Usage: ${x.dashboard + x.direct ? pct(x.dashboard, x.dashboard + x.direct) : 'no entries'}`);
     if (x.unknown) L.push(`Unknown: ${x.unknown}`);
-    d += x.dashboard; p += x.direct; u += x.unknown;
+    d += x.dashboard; p += x.direct;
   }
   L.push('', '*Overall Summary*');
   L.push(`Total Dashboard Entries: ${missing ? 'Unavailable' : d}`, `Total Direct PACT Entries: ${missing ? 'Unavailable' : p}`);
   L.push(`Overall Dashboard Usage: ${!missing && d + p ? pct(d, d + p) : 'Unavailable'}`, `Direct PACT Usage: ${!missing && d + p ? pct(p, d + p) : 'Unavailable'}`);
-  L.push(`Unknown Entries: ${u}`);
+  // slips and stickers printed through the Dashboard (owner 26 Dec). `prints` undefined = an old caller: section left out.
+  if (prints !== undefined) {
+    const block = (title, part, mods) => {
+      L.push('', `*${title}*`);
+      if (!prints) { L.push('Unavailable'); return; }
+      for (const m of mods) {
+        const x = prints[part][m.key];
+        L.push(`${m.label}: ${x.first}`, `${m.label} Reprint: ${x.reprint}`);
+        if (x.unread) L.push(`${m.label} not countable: ${x.unread} print jobs`);
+      }
+    };
+    block('Slips Printed (Dashboard)', 'slips', PRINT_MODULES.filter((m) => m.key !== 'sp' || (prints && (prints.slips.sp.first || prints.slips.sp.reprint))));
+    block('Stickers Printed (Dashboard)', 'stickers', PRINT_MODULES.filter((m) => m.key !== 'wip'));
+  }
   for (const n of notes || []) L.push(`- ${n}`);
   return L.join('\n');
 }
 
 module.exports = {
   MODULES, hm, localDate, localClock, atLocal, windowOf, inWin, addDays, prettyDate, clock12, parseCsv, docKey, normJob, batchNo,
-  docsFromProcessFlow, mergeDocs, parseVoucherExport, vouchersFromFetch, classifyUsage, renderUsage, USAGE_MODULES, printTxn, screenTable, renderShort, classifyModule, countLabels, refKind, classifyPrints, classifyPactPrints, renderReport, pct,
+  docsFromProcessFlow, mergeDocs, parseVoucherExport, vouchersFromFetch, classifyUsage, renderUsage, USAGE_MODULES, PRINT_MODULES, printKind, classifyPrintUsage, printTxn, screenTable, renderShort, classifyModule, countLabels, refKind, classifyPrints, classifyPactPrints, renderReport, pct,
 };

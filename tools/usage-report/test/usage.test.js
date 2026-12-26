@@ -416,7 +416,8 @@ test('Dashboard vs Direct PACT from the PACT voucher report: marker + queue agre
   const t = core.renderUsage({ date: DATE, period: '6:00 AM - 12:00 PM', usage: u, notes: [] });
   assert.match(t, /\*WIP\*\nDashboard: 1\nDirect PACT: 1\nDashboard Usage: 50\.0%/);
   assert.doesNotMatch(t, /Material Issue/);                                              // owner 26 Dec: not in the daily message
-  assert.match(t, /Total Dashboard Entries: 2\nTotal Direct PACT Entries: 3\nOverall Dashboard Usage: 40\.0%\nDirect PACT Usage: 60\.0%\nUnknown Entries: 1/);
+  assert.match(t, /Total Dashboard Entries: 2\nTotal Direct PACT Entries: 3\nOverall Dashboard Usage: 40\.0%\nDirect PACT Usage: 60\.0%$/);
+  assert.doesNotMatch(t, /Unknown Entries|do not agree/);                          // owner 26 Dec: no Unknown lines at the end
   // a 6:00 export as baseline: only what was created after it counts
   const u2 = core.classifyUsage({ docs: p.docs, queues, date: DATE, skip: new Set(['RFP-26-27/102']) });
   assert.strictEqual(u2.wip.direct, 0);
@@ -447,7 +448,7 @@ test('daily usage message: exact creation times decide the 6-12 window; PACT rea
   assert.match(t, /\*WIP\*\nDashboard: 1\nDirect PACT: 2\nDashboard Usage: 33\.3%/);      // 102 and 103; 90 (05:59:59) and 104 (12:00:00) are outside
   assert.match(t, /\*Primary FG\*\nDashboard: 1\nDirect PACT: 1\n/);
   assert.match(t, /\*Secondary\*\nDashboard: 0\nDirect PACT: 1\n/);
-  assert.match(t, /Total Dashboard Entries: 2\nTotal Direct PACT Entries: 4\nOverall Dashboard Usage: 33\.3%\nDirect PACT Usage: 66\.7%\nUnknown Entries: 0/);
+  assert.match(t, /Total Dashboard Entries: 2\nTotal Direct PACT Entries: 4\nOverall Dashboard Usage: 33\.3%\nDirect PACT Usage: 66\.7%\n\n\*Slips Printed \(Dashboard\)\*/);
   assert.ok(!fs.existsSync(a.st.p('pact-vouchers', `${DATE}.json`)));                      // temporary file removed after delivery
   assert.strictEqual(calls.n, 1);
 
@@ -517,4 +518,53 @@ test('4:00 AM report for the last 24 hours: sent the next morning for the day be
   assert.deepStrictEqual(await go('04:06', NEXT), []);                              // once only
   assert.deepStrictEqual(await go('12:10', NEXT), []);                              // and nothing at the old noon time
   assert.strictEqual(wa.sent.length, 1);
+});
+
+test('slips and stickers printed through the Dashboard: first print and reprint apart, stickers read from the file', async () => {
+  const cfg = { ...DEFAULTS, windowStart: '04:00', windowEnd: '04:00' };
+  const w = core.windowOf(DATE, cfg);
+  let id = 0;
+  const job = (ref, size, when, over = {}) => ({ id: ++id, ref, size, file_path: `j/${ref}-${id}.prn`, copies: 1, status: 'printed', created_at: ist(when), printed_at: ist(when), labels: null, ...over });
+  const rows = [
+    job('DASH-WIP-1-SLIP', 'slip', '07:00'), job('DASH-WIP-1-SLIP', 'slip', '07:30'),                   // first, then a reprint
+    job('DASH-WIP-2-SLIP', 'slip', '03:00'), job('DASH-WIP-2-SLIP', 'slip', '08:00'),                   // first print was before the window: only the reprint counts
+    job('DASH-WIP-3-SLIP', 'slip', '09:00', { status: 'failed', printed_at: null }), job('DASH-WIP-3-SLIP', 'slip', '09:05'),   // a failed try is not a print
+    job('RFP-26-27/11831-SLIP', 'slip', '10:00'),                                                        // voucher slip = Reprint slip button
+    job('DASH-FG-5-SLIP', 'slip', '10:10'), job('FGRN-26-27/9302-SLIP', 'slip', '10:20'),
+    job('DASH-FG-5', 'big', '10:11', { labels: 20 }),                                                    // big: 1 sticker a row
+    job('DASH-FG-6', 'small', '11:00', { labels: 50, status: 'cancelled', printed_at: null, file_path: 'j/DASH-FG-6-small-1.prn' }),
+    job('DASH-FG-6', 'small', '11:01', { labels: 1, file_path: 'j/DASH-FG-6-small-1-sample.prn' }),      // sample + rest = one first print
+    job('DASH-FG-6', 'small', '11:02', { labels: 49, file_path: 'j/DASH-FG-6-small-1-rest.prn' }),       // small: 2 stickers a row
+    job('DASH-FG-6', 'small', '13:00', { labels: 3 }),                                                   // printed again = reprint
+    job('FGRN-9299', 'small', '12:00', { labels: 25 }), job('SSP-4631', 'big', '12:30', { labels: 18 }), // by voucher = Reprint stickers button
+    job('DASH-SP-862', 'big', '12:40', { labels: 2 }),
+    job('FGRN-9303', 'big', '12:50'),                                                                    // file not readable: not countable, never 0
+    job('CALIBRATE-1@TEAT1', 'big', '12:55', { labels: 1 }), job('SI STI-26-27/2985', 'small', '12:56', { labels: 2 }),
+    job('DASH-FG-7', 'big', '04:10', { labels: 9, printed_at: ist('04:10', '2026-12-26') }),             // printed after the window closed
+  ];
+  const p = core.classifyPrintUsage({ rows, w, cfg });
+  assert.deepStrictEqual(p.slips, { wip: { first: 2, reprint: 3, unread: 0 }, fg: { first: 1, reprint: 1, unread: 0 }, sp: { first: 0, reprint: 0, unread: 0 } });
+  assert.deepStrictEqual(p.stickers, { wip: { first: 0, reprint: 0, unread: 0 }, fg: { first: 20 + 100, reprint: 6 + 50, unread: 1 }, sp: { first: 2, reprint: 18, unread: 0 } });
+  assert.strictEqual(p.other, 1);                                                                        // the Stock Inward label job: not in these counts
+  const usage = Object.fromEntries(core.USAGE_MODULES.map((m) => [m.key, { dashboard: 1, direct: 1, unknown: m.key === 'fg' ? 1 : 0, unknownDocs: [] }]));
+  const t = core.renderUsage({ date: DATE, period: 'x', usage, notes: [], prints: p });
+  assert.match(t, /Direct PACT Usage: 50\.0%\n\n\*Slips Printed \(Dashboard\)\*\nWIP: 2\nWIP Reprint: 3\nPrimary FG: 1\nPrimary FG Reprint: 1\n\n\*Stickers Printed \(Dashboard\)\*\nPrimary FG: 120\nPrimary FG Reprint: 56\nPrimary FG not countable: 1 print jobs\nSecondary: 2\nSecondary Reprint: 18$/);
+  assert.match(t, /\*Primary FG\*\nDashboard: 1\nDirect PACT: 1\nDashboard Usage: 50\.0%\nUnknown: 1\n/);   // the per-module Unknown line stays
+  assert.doesNotMatch(t, /Unknown Entries/);
+  // print jobs not readable: the section says Unavailable, the report is not complete (so the run waits and tries again)
+  const db = world().at('noon'); db.fail = ['print_requests'];
+  const b = await build.buildUsage({ reader: fakeReader(db), date: DATE, cfg, fetched: null, nowMs: Date.parse(ist('12:10')) });
+  assert.match(b.text, /\*Slips Printed \(Dashboard\)\*\nUnavailable\n\n\*Stickers Printed \(Dashboard\)\*\nUnavailable/);
+  assert.strictEqual(b.complete, false);
+  // and through the reader: the label rows come from each sticker file that printed in the window
+  const db2 = world().at('noon');
+  db2.tables.print_requests = [
+    { id: 1, ref: 'DASH-FG-5', size: 'big', file_path: 'a.prn', copies: 1, status: 'printed', created_at: ist('10:11'), printed_at: ist('10:11') },
+    { id: 2, ref: 'FGRN-9299', size: 'small', file_path: 'b.prn', copies: 1, status: 'printed', created_at: ist('12:00'), printed_at: ist('12:00') },
+    { id: 3, ref: 'DASH-WIP-1-SLIP', size: 'slip', file_path: 'c.prn', copies: 1, status: 'printed', created_at: ist('07:00'), printed_at: ist('07:00') },
+  ];
+  db2.files['fg-robot/a.prn'] = { body: 'SIZE 100 mm,100 mm\r\nPRINT 1,1\r\nPRINT 1,1\r\nPRINT 3\r\n' };
+  db2.files['fg-robot/b.prn'] = { body: 'SIZE 103 mm,50 mm\r\nPRINT 1,1\r\nPRINT 1,1\r\n' };
+  const c = await build.buildUsage({ reader: fakeReader(db2), date: DATE, cfg, fetched: null, nowMs: Date.parse(ist('12:10')) });
+  assert.deepStrictEqual([c.prints.stickers.fg, c.prints.slips.wip.first], [{ first: 5, reprint: 4, unread: 0 }, 1]);
 });

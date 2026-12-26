@@ -131,13 +131,13 @@ async function buildUsage({ reader, date, cfg, fetched, nowMs }) {
   const docs = fresh ? core.vouchersFromFetch(fetched, cfg.timezoneOffsetMinutes) : null;
   const usage = core.classifyUsage({ docs, queues, date, w });
   if (!fresh) notes.push(fetched ? 'PACT was last read before the reporting period ended: counts Unavailable.' : 'PACT voucher data could not be read: counts Unavailable.');
+  // slips and stickers printed through the Dashboard's screens (owner 26 Dec); unreadable = Unavailable, never 0
+  const prints = core.classifyPrintUsage({ rows: await src.readPrintUsage(reader, w, cfg, errors), w, cfg });
   for (const [k, v] of Object.entries(errors)) notes.push(`Could not read ${k}: ${v}`);
-  const unknown = core.USAGE_MODULES.flatMap((m) => (usage[m.key].unknownDocs || []));
-  if (unknown.length) notes.push(`Unknown: ${unknown.slice(0, 5).join(', ')}${unknown.length > 5 ? ' ...' : ''} (PACT narration and Dashboard records do not agree).`);
   const dm = (iso) => core.prettyDate(iso).slice(0, 6);
   const period = lastDay === date ? `${core.clock12(core.hm(cfg.windowStart))} - ${core.clock12(core.hm(cfg.windowEnd))}`
     : `${dm(date)} ${core.clock12(core.hm(cfg.windowStart))} - ${dm(core.localDate(w.end, cfg.timezoneOffsetMinutes))} ${core.clock12(core.hm(cfg.windowEnd))}`;
-  return { usage, text: core.renderUsage({ date, period, usage, notes }), complete: fresh && !Object.keys(errors).length, builtAt: new Date(nowMs).toISOString() };
+  return { usage, prints, text: core.renderUsage({ date, period, usage, notes, prints }), complete: fresh && !Object.keys(errors).length, builtAt: new Date(nowMs).toISOString() };
 }
 
 module.exports = { takeSnapshot, buildReport, buildUsage };

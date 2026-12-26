@@ -21,8 +21,8 @@ function makeReader(cfg, fetchImpl) {
   const { base, key } = loadEnv(cfg.envFile);
   const f = fetchImpl || fetch;
   /** The only door to the network. GET only. */
-  async function get(url, headers) {
-    const opt = { method: 'GET', headers: { apikey: key, Authorization: `Bearer ${key}`, ...(headers || {}) }, signal: AbortSignal.timeout(cfg.readTimeoutMs || 30000) };
+  async function get(url, headers, ms) {
+    const opt = { method: 'GET', headers: { apikey: key, Authorization: `Bearer ${key}`, ...(headers || {}) }, signal: AbortSignal.timeout(ms || cfg.readTimeoutMs || 30000) };
     if (opt.method !== 'GET') throw new Error('read-only: only GET is allowed');
     return f(url, opt);
   }
@@ -36,9 +36,9 @@ function makeReader(cfg, fetchImpl) {
       if (j.length < 1000) return out;
     }
   }
-  /** A stored file, or null when it does not exist. */
-  async function file(bucket, path) {
-    const r = await get(`${base}/storage/v1/object/${bucket}/${path.split('/').map(encodeURIComponent).join('/')}`);
+  /** A stored file, or null when it does not exist. `ms` = a longer wait for a big file. */
+  async function file(bucket, path, ms) {
+    const r = await get(`${base}/storage/v1/object/${bucket}/${path.split('/').map(encodeURIComponent).join('/')}`, null, ms);
     if (r.status === 404 || r.status === 400) return null;
     if (!r.ok) throw new Error(`${bucket}/${path}: HTTP ${r.status}`);
     return { body: Buffer.from(await r.arrayBuffer()), modified: r.headers.get('last-modified') };
@@ -133,8 +133,26 @@ async function readPrintState(reader, date, errors) {
   };
 }
 
+/**
+ * For the daily usage message: every print job of the screens since `historyDays` before the window (to know
+ * if a slip or sticker had already printed once), and the number of label rows inside each sticker file that
+ * printed in the window. A file that cannot be read leaves `labels` null: shown as not countable, never as 0.
+ */
+async function readPrintUsage(reader, w, cfg, errors) {
+  const since = new Date(w.start - (cfg.printHistoryDays || 30) * 86400000).toISOString();
+  const rows = await part(errors, 'print jobs', () => reader.rest(`print_requests?select=id,device_id,ref,size,file_path,copies,status,created_at,printed_at&created_at=gte.${since}`));
+  if (!rows) return null;
+  for (const r of rows) {
+    r.labels = null;
+    if (r.status !== 'printed' || !core.inWin(r.printed_at, w) || core.printKind(r.ref, cfg).type !== 'sticker') continue;
+    const f = await part({}, 'file', () => reader.file('fg-robot', r.file_path, cfg.fileTimeoutMs || 120000));
+    if (f) { const c = core.countLabels(f.body); if (c.tspl) r.labels = c.labels * Math.max(1, +r.copies || 1); }
+  }
+  return rows;
+}
+
 async function readDevices(reader, errors) {
   return part(errors, 'screens', () => reader.rest('print_devices?select=id,name,kind,app_version,last_seen,active'));
 }
 
-module.exports = { loadEnv, makeReader, readPact, readQueues, readSeen, readPrints, readPrintState, readDevices };
+module.exports = { loadEnv, makeReader, readPact, readQueues, readSeen, readPrints, readPrintState, readPrintUsage, readDevices };
