@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
-import type { NextRequest } from 'next/server';
+import type { NextFetchEvent, NextRequest } from 'next/server';
 import { INVOICE_PAGE, invoiceRoute, isInvoiceHost, isInvoicePath } from '@/lib/invoice-host';
 import { isToolsProtectedPath, readToolsCookie, verifyToolsSession } from '@/lib/tools-session';
+import { productionGate } from '@/lib/production-edge';
 
 // Marketing-only product viewer host. On this subdomain we serve ONLY the
 // self-contained product viewer page and block every dashboard route / API,
@@ -27,7 +28,7 @@ function labOnly(req: NextRequest) {
   return new NextResponse('Not found', { status: 404 });
 }
 
-export async function middleware(req: NextRequest) {
+export async function middleware(req: NextRequest, event: NextFetchEvent) {
   const host = (req.headers.get('host') || '').toLowerCase().split(':')[0];
 
   if (host === LAB_HOST) return labOnly(req);
@@ -46,6 +47,12 @@ export async function middleware(req: NextRequest) {
   if (host !== VIEWER_HOST) {
     const path = req.nextUrl.pathname;
     if (isInvoicePath(path)) return new NextResponse('Not found', { status: 404 });
+
+    // Sukhna Production Tracking only (/wip and its own APIs): screen pass or email sign-in. With
+    // PRODUCTION_AUTH_MODE unset this answers null at once and everything below runs exactly as before.
+    const gate = await productionGate(req, event);
+    if (gate) return gate;
+
     if (!isToolsProtectedPath(path)) return NextResponse.next();
 
     // Factory Costing and Salary Structure need a signed-in session.

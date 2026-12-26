@@ -88,3 +88,6 @@ No label after 10 minutes: open the project > **Executions** to see the reason. 
 keeps trying, and sends the bills when it is back.
 
 To stop it: the project > **Triggers** > delete the trigger.
+
+Bills are filed as `FY 2026-27 / Vendor / December / date_invoice`. Bills saved before 26/12/2026 are in the old order
+(vendor first): paste the new `bill-folder.gs`, choose **arrange** at the top and press **Run** once. No new deployment is needed for that.

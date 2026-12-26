@@ -655,7 +655,7 @@ const pactView = { w: null, on: false, old: null,
       e.bar.insertBefore(mk('hide', 'Hide PACT', 'border:0;border-radius:7px;padding:6px 12px;font-size:13px', () => this.hide()), e.bar.lastChild);
     } catch (er) { /* the wait card stays as it is */ }
   },
-  show() { try { const e = this.els(); if (!this.w || !e) return; this.w.__panelShow('🔒 View only · ' + String(state.runStep || 'PACT is working').split('\n')[0]); e.f.style.pointerEvents = 'none'; this.on = true; } catch (er) { /* closed */ } },
+  show() { try { if (laneHost.el) { laneHost.show(true); return; } const e = this.els(); if (!this.w || !e) return; this.w.__panelShow('🔒 View only · ' + String(state.runStep || 'PACT is working').split('\n')[0]); e.f.style.pointerEvents = 'none'; this.on = true; } catch (er) { /* closed */ } },
   hide() { try { const e = this.els(); if (e && e.f) e.f.style.pointerEvents = ''; this.on = false; if (this.w) this.w.__panelHide(); } catch (er) { /* closed */ } },
   // the step: on PACT's bar when PACT is on show; a status of several lines (the PACT windows) makes the card wider
   text(t) {
@@ -754,7 +754,7 @@ async function postInChrome(id, w0, resume) {
     const folder = jobFolder(row.production_date || p.group.productionDate);
     const pendNow = pmrs.filter((x) => !done.has(x.jobBomCode + '#' + x.batchNo));
     const lanes = lanesOk ? splitLanes(jobs, pendNow, laneCount(pendNow.length), jobNo) : [];
-    if (lanes.length <= 1) pactView.show();   // one window: PACT itself is on show; several: the card shows every window
+    if (lanes.length <= 1) pactView.show();   // one window: PACT itself is on show; several: the card has a line for every screen
     if (lanes.length > 1) {
       try {
         if (jobs.some((j) => !jobNo[j.bomCode])) {
@@ -772,7 +772,9 @@ async function postInChrome(id, w0, resume) {
             loadSubmitted();
           } }));
         lanesUsed = laneStats.windows;
-      } catch (e) { if (!e.popups) throw e; lanesFell = true; $('laneTxt').style.color = '#c0392b'; $('laneTxt').textContent = POPUP_HELP + ' This run goes on in the one window.'; pactView.show(); }
+        if (laneStats.windows < laneStats.asked) { $('laneTxt').style.color = '#c0392b'; $('laneTxt').textContent = 'PACT had a login session free for only ' + laneStats.windows + ' of the ' + laneStats.asked + ' screens (PACT: "Login sessions not available"), so ' + (laneStats.windows ? 'those posted everything.' : 'everything was posted in this one window.') + ' PACT gives out a fixed number of logins at a time: close PACT where it is not needed.'; }
+        if (!laneStats.windows) pactView.show();
+      } catch (e) { if (!e.popups) throw e; lanesFell = true; $('laneTxt').style.color = '#c0392b'; $('laneTxt').textContent = POPUP_HELP + ' This run goes on in the one window.'; laneHost.close(); pactView.show(); }
     }
     for (const j of jobs) {
       if (jobNo[j.bomCode]) continue;
@@ -810,7 +812,7 @@ async function postInChrome(id, w0, resume) {
         prodTx = er ? ' · Production tab not updated: ' + String(er).slice(0, 90) : ' · Production tab updated';
       }
     } catch (e) { prodTx = ' · Production tab not updated'; }
-    await progress(id, { op: 'done', note: 'Posted in Chrome by ' + (state.operator || 'web') + ' in ' + Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s' + (lanesUsed ? ' · ' + lanesUsed + ' PACT windows' : '') + chk.text + prodTx });
+    await progress(id, { op: 'done', note: 'Posted in Chrome by ' + (state.operator || 'web') + ' in ' + Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s' + (lanesUsed ? ' · ' + lanesUsed + ' PACT windows' + (laneStats && laneStats.asked > lanesUsed ? ' (PACT had no login session for ' + (laneStats.asked - lanesUsed) + ' more)' : '') : '') + chk.text + prodTx });
     ok = true;
     runLog({ id, secs, windows: lanesUsed || 1, jobs: jobs.length, pmrs: pmrs.length, lines: pmrs.reduce((t, b) => t + (b.lines || []).length, 0), fell: lanesFell, lanes: laneStats && laneStats.per, check: chk.text, bad: chk.bad.slice(0, 20) });
     if (chk.bad.length) alert('Posting is finished, but look at these PMRs in PACT:\n\n' + chk.bad.slice(0, 12).join('\n') + (chk.bad.length > 12 ? '\n… and ' + (chk.bad.length - 12) + ' more' : ''));
@@ -867,7 +869,7 @@ async function verifyRun(id, w, guard, iso, jobs, pmrs) {
 // when this page sends it work); they talk over a BroadcastChannel.
 const LANE = (() => { const m = /[#&]lane=(\d+)&id=(\d+)&run=([\w-]+)/.exec(location.hash || ''); return m ? { k: +m[1], id: +m[2], run: m[3] } : null; })();
 const LANES_KEY = 'pmr:lanes', PACT_W = 1560, PACT_H = 820;
-const POPUP_HELP = 'Chrome did not open the extra PACT windows. Press the "Pop-up blocked" icon at the right end of the address bar, choose "Always allow pop-ups from opsdashboard.sukhnafoods.com", then post again.';
+const POPUP_HELP = 'The extra PACT screens did not start in this page. Press Ctrl+F5 and post again.';
 const nap = (ms) => new Promise((r) => setTimeout(r, ms));
 // Chrome slows a tab that is not in front to one timer a second, and PACT inside it with it (measured on the owner's PC,
 // 24-12-2026: 20 timers a second in front, 1 behind; with this tone 20 behind too). A tab that plays sound is not slowed,
@@ -877,18 +879,10 @@ const awake = { ac: null, n: 0,
   off() { try { this.n = Math.max(0, this.n - 1); if (!this.n && this.ac && this.ac.state === 'running') this.ac.suspend().catch(() => {}); } catch (e) { /* nothing */ } },
   ok() { return !!(this.ac && this.ac.state === 'running'); } };
 window.sukhnaAwake = awake;
-const POPUP_ASK = 'Chrome is blocking the extra PACT windows, so this plan would be posted in ONE window (slow).\n\nTo allow them, once: press the "Pop-up blocked" icon at the right end of the address bar and choose "Always allow pop-ups and redirects from opsdashboard.sukhnafoods.com". Or: Chrome Settings > Privacy and security > Site settings > Pop-ups and redirects > Allowed > Add this site.\n\nOK = post in one window now\nCancel = stop here; allow pop-ups, then press Post in Chrome again';
+const POPUP_ASK = 'This browser cannot run several PACT screens, so this plan would be posted in ONE screen (slow).\n\nOK = post in one screen now\nCancel = stop here';
 // Two tiny windows that answer and close: both answer only when Chrome lets this site open windows by itself.
-function popupCheck() {
-  return new Promise((res) => {
-    if (typeof BroadcastChannel !== 'function') { res(false); return; }
-    const tok = Date.now().toString(36) + Math.random().toString(36).slice(2, 7), ch = new BroadcastChannel('sukhna-pmr-ping'), got = new Set(); let over = false;
-    const fin = (ok) => { if (over) return; over = true; try { ch.close(); } catch (e) { /* closed */ } res(ok); };
-    ch.onmessage = (e) => { const m = e.data || {}; if (m.tok === tok) { got.add(m.n); if (got.size >= 2) fin(true); } };
-    for (let n = 0; n < 2; n++) try { window.open('/pmr/lane.html#ping=' + tok + '.' + n, '_blank', 'popup=1,noopener=1,width=280,height=120,top=30,left=' + (30 + n * 300)); } catch (e) { /* blocked */ }
-    setTimeout(() => fin(false), window.__pingWait || 4000);
-  });
-}
+// The extra PACT screens are frames inside this page (26-12-2026), so there is no pop-up for Chrome to block.
+function popupCheck() { return Promise.resolve(typeof BroadcastChannel === 'function'); }
 function pendingOf(it) { const rs = (it && it.result) || {}, dn = new Set((rs.pmrs || []).filter((x) => x.pmrNo && !String(x.pmrNo).startsWith('unconfirmed')).map((x) => x.jobBomCode + '#' + x.batchNo)); return (((it && it.payload) || {}).pmrs || []).filter((x) => !dn.has(x.jobBomCode + '#' + x.batchNo)); }
 function runLog(e) { try { const a = JSON.parse(lsGet('sukhna_pmr_runlog') || '[]'); a.push(Object.assign({ at: new Date().toISOString() }, e)); lsSet('sukhna_pmr_runlog', JSON.stringify(a.slice(-12))); } catch (e2) { /* full */ } }
 // Windows: a number the operator chose, or Auto (owner 24-12-2026: "why multiple chrome tabs still not open" - the
@@ -904,7 +898,7 @@ function paintLanes() {
   if (!sel.options.length) sel.innerHTML = '<option value="auto">Auto (' + autoLanes() + ')</option>' + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => '<option value="' + n + '">' + n + '</option>').join('');
   sel.value = laneSet() ? String(laneSet()) : 'auto';
   const cores = navigator.hardwareConcurrency || 0;
-  $('laneTxt').style.color = ''; $('laneTxt').textContent = (laneSet() !== 1) ? (laneSet() ? '' : 'Auto: ' + autoLanes() + ' windows for a plan of 6 PMRs or more. ') + 'Each product (its job and all its PMRs) goes to one window, biggest first into the window with the least work; they cover the screen until posting ends. Allow pop-ups for this site.' + (cores && laneCount() > cores ? ' This computer has ' + cores + ' processor threads: more windows than that will not be faster.' : '') : '1 = one PMR after another, as before.';
+  $('laneTxt').style.color = ''; $('laneTxt').textContent = (laneSet() !== 1) ? (laneSet() ? '' : 'Auto: ' + autoLanes() + ' windows for a plan of 6 PMRs or more. ') + 'Each product (its job and all its PMRs) goes to one window, biggest first into the window with the least work. The PACT screens work inside this page: no extra windows, no pop-ups, no clicks.' + (cores && laneCount() > cores ? ' This computer has ' + cores + ' processor threads: more windows than that will not be faster.' : '') : '1 = one PMR after another, as before.';
 }
 // whole jobs per window: the biggest first, each into the window with the least work so far
 // Work of a product in seconds, as measured on one PACT window: 30 for its job if still to be made, and for every PMR
@@ -926,12 +920,36 @@ function laneGrid(n) {
   const ww = Math.floor(A.w / best.cols), hh = Math.floor(A.h / best.rows);
   return (k) => 'left=' + (A.l + (k % best.cols) * ww) + ',top=' + (A.t + Math.floor(k / best.cols) * hh) + ',width=' + ww + ',height=' + hh;
 }
+// The PACT screens of a several-window run: frames inside this page, laid out as a grid over the whole page. They stay
+// invisible behind the wait card (the card has one status line for each); "Show N screens" on the card brings the grid
+// up, each screen with its own status card, and "Hide screens" puts the wait card back. A screen that needs a person to
+// log in to PACT brings the grid up by itself.
+const laneHost = { el: null, on: false,
+  open(n, src) {
+    this.close();
+    const cols = n <= 1 ? 1 : n <= 4 ? 2 : 3, rows = Math.ceil(n / cols), d = document.createElement('div');
+    d.setAttribute('data-lane-host', '1');
+    d.style.cssText = 'position:fixed;inset:0;z-index:2147483600;display:grid;grid-template-columns:repeat(' + cols + ',1fr);grid-template-rows:34px repeat(' + rows + ',1fr);gap:2px;background:#1E4221;opacity:0;pointer-events:none';
+    const top = document.createElement('div'), hb = document.createElement('button');
+    top.style.cssText = 'grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;color:#fff;font:600 13px system-ui,Segoe UI,Arial;padding:0 10px';
+    top.appendChild(document.createElement('span')).textContent = n + ' PACT screens of this page · only the robot works in them';
+    hb.textContent = 'Hide screens'; hb.setAttribute('data-lane-hide', '1'); hb.style.cssText = 'border:0;border-radius:7px;padding:6px 12px;font:600 13px system-ui,Segoe UI,Arial;cursor:pointer'; hb.onclick = () => this.show(false);
+    top.appendChild(hb); d.appendChild(top);
+    for (let k = 0; k < n; k++) { const f = document.createElement('iframe'); f.title = 'PACT screen ' + (k + 1); f.style.cssText = 'border:0;width:100%;height:100%;background:#f4f6f5;min-width:0;min-height:0'; f.src = src(k); d.appendChild(f); }
+    document.body.appendChild(d); this.el = d;
+    const b = document.querySelector('[data-pmr="show"]'); if (b) b.textContent = 'Show ' + n + ' screens';
+  },
+  show(on) { if (!this.el) return; this.on = !!on; this.el.style.opacity = on ? '1' : '0'; this.el.style.pointerEvents = on ? 'auto' : 'none'; },
+  close() { try { if (this.el) this.el.remove(); } catch (e) { /* gone */ } this.el = null; this.on = false; const b = document.querySelector('[data-pmr="show"]'); if (b) b.textContent = 'Show PACT'; } };
 // Coordinator. o: { jobNo:{bomCode:jobNo}, docDate, dry, step(text), isClosed(), onPosted(item, pmrNo) }
 async function runLanes(id, lanes, o) {
   if (typeof BroadcastChannel !== 'function') { const e0 = new Error('no channel'); e0.popups = true; throw e0; }
   const run = Date.now().toString(36) + Math.random().toString(36).slice(2, 8), ch = new BroadcastChannel('sukhna-pmr-run-' + id), t0 = Date.now();
   const st = lanes.map((l, k) => ({ k, items: l.items, n: 0, ready: false, end: false, last: Date.now(), ms: 0 })), total = st.reduce((t, s) => t + s.items.length, 0);
-  let failed = '', q = Promise.resolve(), wake = () => {};
+  let failed = '', q = Promise.resolve(), wake = () => {}, hostEl = null;
+  // PACT has a fixed number of login sessions. A screen that gets none (PACT: "Login sessions not available") ends at
+  // once; its products wait here and go, a whole product at a time, to a screen that has finished its own list.
+  const spare = [];
   const one = (fn) => { const p = q.then(fn, fn); q = p.catch(() => {}); return p; };   // one save at a time
   const send = (m) => { try { ch.postMessage(Object.assign({ run }, m)); } catch (e) { /* closed */ } };
   const fail = (t) => { if (!failed) failed = t; send({ t: 'stop' }); };
@@ -941,14 +959,22 @@ async function runLanes(id, lanes, o) {
     const s = Math.round((Date.now() - t0) / 1000);
     o.step((st.some((x) => x.hid && !x.end) ? '⚠ A PACT window is covered or minimised and has almost stopped: keep all PACT windows in front\n' : '') +
       st.length + ' PACT windows · ' + st.reduce((t, x) => t + x.n, 0) + ' of ' + total + ' PMRs' + (o.dry ? ' prepared' : ' posted') + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + '\n' +
-      st.map((x) => 'Window ' + (x.k + 1) + ' · ' + x.n + ' of ' + x.items.length + (x.lastNo ? ' (last ' + x.lastNo + ')' : '') + (x.end ? ' · ✓ finished' : (x.hid ? ' · ⚠ COVERED' : '') + (x.txt ? ' · ' + x.txt : x.ready ? ' · starting' : ' · opening…'))).join('\n'));
+      st.map((x) => 'Window ' + (x.k + 1) + ' · ' + x.n + ' of ' + x.items.length + (x.lastNo ? ' (last ' + x.lastNo + ')' : '') + (x.nologin ? ' · no login session free in PACT: its products go to the other screens' : x.end ? ' · ✓ finished' : (x.hid ? ' · ⚠ COVERED' : '') + (x.txt ? ' · ' + x.txt : x.ready ? ' · starting' : ' · opening…'))).join('\n'));
   };
   ch.onmessage = (e) => {
     const m = e.data || {}, s = st[m.k]; if (!s || m.run !== run) return;
-    s.last = Date.now(); if (typeof m.txt === 'string') s.txt = m.txt.slice(0, 190);
+    s.last = Date.now(); if (typeof m.txt === 'string') { s.txt = m.txt.slice(0, 190); if (/^Log in to PACT/.test(s.txt) && !laneHost.on) laneHost.show(true); }
     const b = s.items[m.i] || {}, ack = (what, ok, error) => send({ t: 'ack', k: s.k, i: m.i, what, ok, error });
     if (m.t === 'hidden') s.hid = true; else if (m.t === 'shown') s.hid = false;
     if (m.t === 'ready') s.ready = true;
+    else if (m.t === 'in') s.in = true;
+    else if (m.t === 'nologin') { s.nologin = true; spare.push(...s.items.splice(0)); }
+    else if (m.t === 'idle') {   // this screen has finished its list: the next waiting product, if any
+      const items = [];
+      if (spare.length && !failed) { const code = spare[0].bomCode; for (let i = 0; i < spare.length;) { if (spare[i].bomCode === code) items.push(spare.splice(i, 1)[0]); else i++; } s.items.push(...items); }
+      const wait = !items.length && !failed && st.some((x) => x !== s && !x.in && !x.nologin && !x.end);   // a screen is still signing in: it may yet hand over its products
+      send({ t: 'ack', k: s.k, i: m.i, what: 'idle', ok: true, items, wait, jobNo: o.jobNo });
+    }
     else if (m.t === 'job') { s.lastJob = m.jobNo; s.jobs = (s.jobs || 0) + 1; s.jobMs = (s.jobMs || 0) + (m.ms || 0); one(() => o.onJob(b.bomCode, m.jobNo, b.bomName)).then(() => ack('job', true), (er) => { ack('job', false); fail('saving job ' + m.jobNo + ' here: ' + String((er && er.message) || er)); }); }
     else if (m.t === 'before') one(() => (o.dry ? null : progressSure(id, { op: 'pmr', bomCode: b.bomCode, batchNo: b.batchNo, pmrNo: 'unconfirmed ' + m.no }))).then(() => ack('before', true), (er) => ack('before', false, String((er && er.message) || er)));
     else if (m.t === 'posted') { s.lastNo = m.pmrNo; s.n++; s.ms += m.ms || 0; one(() => o.onPosted(b, m.pmrNo)).then(() => ack('posted', true), (er) => { ack('posted', false); fail('saving ' + m.pmrNo + ' here: ' + String((er && er.message) || er)); }); }
@@ -958,9 +984,8 @@ async function runLanes(id, lanes, o) {
     paint(); wake();
   };
   try {
-    const place = laneGrid(st.length);
-    st.forEach((s) => { try { window.open('/pmr/lane.html#lane=' + s.k + '&id=' + id + '&run=' + run, '_blank', 'popup=1,noopener=1,' + place(s.k)); } catch (e) { /* counted below */ } });
-    o.step('Opening ' + st.length + ' PACT windows…');
+    laneHost.open(st.length, (k) => '/pmr/lane.html#lane=' + k + '&id=' + id + '&run=' + run); hostEl = laneHost.el;   // frames in this page, not pop-ups: they share this page's click, which PACT's sign-in needs
+    o.step('Opening ' + st.length + ' PACT screens…');
     for (const tEnd = Date.now() + (window.__laneWait || 25000); Date.now() < tEnd && !st.every((s) => s.ready);) await nap(300);
     if (!st.every((s) => s.ready)) { send({ t: 'stop' }); const e1 = new Error('the extra windows did not open'); e1.popups = true; throw e1; }
     st.forEach((s) => send({ t: 'work', k: s.k, items: s.items, jobNo: o.jobNo, docDate: o.docDate, dry: !!o.dry, defs: o.defs || {}, folder: o.folder || '', prodDate: o.prodDate || '', reuse: !!o.reuse }));
@@ -971,9 +996,9 @@ async function runLanes(id, lanes, o) {
     }, 1000);
     try { while (!st.every((s) => s.end)) await new Promise((r) => { wake = r; }); } finally { clearInterval(watch); }
     await q;
-  } finally { setTimeout(() => { try { ch.close(); } catch (e) { /* closed */ } }, 500); }
+  } finally { setTimeout(() => { try { ch.close(); } catch (e) { /* closed */ } }, 500); setTimeout(() => { if (laneHost.el === hostEl) laneHost.close(); }, 1500); }
   if (failed) throw new Error(failed);
-  return { windows: st.length, n: st.reduce((t, s) => t + s.n, 0), secs: Math.round((Date.now() - t0) / 1000), inside: st.reduce((t, s) => t + s.ms, 0) / 1000,
+  return { windows: st.filter((s) => s.in).length, asked: st.length, n: st.reduce((t, s) => t + s.n, 0), secs: Math.round((Date.now() - t0) / 1000), inside: st.reduce((t, s) => t + s.ms, 0) / 1000,
     per: st.map((s) => ({ k: s.k, items: s.items.length, done: s.n, ms: s.ms, jobMs: s.jobMs || 0, jobs: s.jobs || 0, endAt: s.endAt ? Math.round((s.endAt - t0) / 1000) : null })) };
 }
 // Speed test on a posted plan: a few PMRs per window are prepared up to Post and left. Nothing is posted or saved.

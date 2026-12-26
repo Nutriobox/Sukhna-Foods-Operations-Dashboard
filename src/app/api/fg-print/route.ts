@@ -31,11 +31,12 @@
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
-import { checksFor, heldSince } from "@/lib/sticker-verify-server";
-import { heldIdOf, readNote } from "@/lib/sticker-verify";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip, type Values } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
+
+import { slipQty, withSlipQty } from "@/lib/slip-qty";
+import { otpDone, otpStep } from "@/lib/reprint-otp-server";
 
 export const dynamic = "force-dynamic";
 
@@ -80,7 +81,7 @@ const RECEIPT_LAYOUTS = ["AllSure Label", "FG Label", "Manufacture For", "Small 
 type ReceiptReq = {
   id: string; status: string; what: string; doc: string; code: string; product_name: string; qty: number; job_name: string; batch: number;
   batch_alloc: string; date: string; device_id: string; device_name: string; count?: number; layout?: string; small?: boolean; at: string;
-  note?: string; slip_sent?: boolean;
+  note?: string; slip_sent?: boolean; slip_qty?: number;
   values?: { doc?: string; product?: string; uom?: string; batch_no?: string; qty?: string; batch_alloc?: string; date?: string };
 };
 async function putJson(path: string, doc: unknown): Promise<boolean> {
@@ -154,8 +155,6 @@ export async function GET(req: Request) {
         const [pr] = (await rows<{ status: string; note: string | null }>(
           `print_requests?select=status,note&ref=eq.${encodeURIComponent(ref)}&device_id=eq.${d.device_id}&created_at=gte.${encodeURIComponent(d.at)}&order=id.desc&limit=1`)) || [];
         screen = pr ? { status: pr.status, note: pr.note } : null;
-        // owner 2026-12-25 (sticker check): these stickers print 2 samples first and wait for the supervisor
-        if (d.what !== "slip" && (await heldSince(ref, d.at))) return json({ ok: true, id: d.id, status: d.status, note: d.note || null, what: d.what, doc: d.doc, device: d.device_name, screen, verify: true });
       }
       return json({ ok: true, id: d.id, status: d.status, note: d.note || null, what: d.what, doc: d.doc, device: d.device_name, screen });
     }
@@ -271,11 +270,6 @@ export async function GET(req: Request) {
         const it = items[q.entry_id] as Record<string, unknown> | undefined;
         if (r && it) it.screen = { device: devs.get(r.device_id) || "screen", status: r.status, note: r.note, at: r.printed_at || r.updated_at };
       }
-      // Owner 2026-12-25 (sticker verification): a challan whose stickers wait for the supervisor's sample check
-      for (const c of await checksFor(refs)) {
-        const q = qs.find((x) => x.ref === c.ref), it = q ? (items[q.entry_id] as Record<string, unknown> | undefined) : undefined;
-        if (it) it.verify = { ...c, device: devs.get(c.device_id) || "screen" };
-      }
     }
     return json({ ok: true, enabled: true, items });
   } catch {
@@ -288,7 +282,8 @@ type ScreenReq = { id: number; ref: string; device_id: string; status: string; n
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
   let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown;
-    what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown; printer?: unknown };
+    what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown; printer?: unknown; slip_qty?: unknown;
+    otp?: unknown; otp_id?: unknown; otp_code?: unknown; origin?: unknown; operator?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -327,16 +322,28 @@ export async function POST(req: Request) {
         id: crypto.randomUUID(), status: "pending", what, doc: hit.doc, code: hit.code, product_name: hit.name, qty: hit.qty,
         job_name: jobName, batch, batch_alloc: `Batch ${batch}`, date: hit.date, device_id: device, device_name: dev.name, at: now,
       };
+      if (what === "slip") {
+        const typed = slipQty(body.slip_qty);   // owner 2026-12-26 (edited quantity); the robot hands the request file back as it got it
+        if (typed === null) return json({ ok: false, error: "bad_qty" }, 400);
+        if (typeof typed === "number") reqDoc.slip_qty = typed;
+      }
+      let otpPass: string | null = null;
       if (what === "stickers") {
         const count = Number(body.count);
         const layout = typeof body.layout === "string" && RECEIPT_LAYOUTS.includes(body.layout) ? body.layout : "FG Label";
         if (!Number.isInteger(count) || count < 1 || count > 500) return json({ ok: false, error: "bad_count" }, 400);
         Object.assign(reqDoc, { count, layout, small: body.small === true });
+        // owner 2026-12-26: a sticker reprint needs the code mailed to MIS (reprint-otp.ts). Stickers only, never the
+        // slip; nothing happens here while the STICKER_REPRINT_OTP setting is not "on".
+        const step = await otpStep({ kind: "fg_receipt", ref: hit.doc, product: hit.name, batch: `Batch ${batch}`, qty: count, device_id: device }, body);
+        if ("stop" in step) return step.stop;
+        otpPass = step.pass;
         // owner 2026-12-24: the printer chosen in the popup (none chosen clears an earlier choice for this receipt)
         const pick = cleanPick(body.printer), no = Number(/(\d+)\s*$/.exec(hit.doc)?.[1]);
         if (no) await noteChoice(`FGRN-${no}`, pick && pick.device_id === device ? pick : null);
       }
       const ok = await putJson(`${RECEIPT_DIR}/${reqDoc.id}.json`, reqDoc);
+      await otpDone(otpPass, ok, `sent to the FG robot (${reqDoc.id})`);
       return json({ ok, id: reqDoc.id, device: dev.name, qty: hit.qty });
     }
 
@@ -357,7 +364,8 @@ export async function POST(req: Request) {
         date_time: dm ? `${dm[3]}/${dm[2]}/${dm[1]}` : "", mfg: "", exp: "", mfg_iso: "", exp_iso: "", net_weight: "", qr: "",
       };
       if (!(await putJson(path, { ...d, slip_sent: true }))) return json({ ok: false, error: "unavailable" });
-      const ok = await queueSlip(d.device_id, values.fgrn, values, "slip of a receipt entered in PACT, asked on the FG page", now);
+      const typed = slipQty(d.slip_qty);
+      const ok = await queueSlip(d.device_id, values.fgrn, withSlipQty(values, typed), "slip of a receipt entered in PACT, asked on the FG page" + (typeof typed === "number" ? `, quantity edited to ${typed}` : ""), now);
       return json({ ok, device: d.device_name });
     }
 
@@ -404,18 +412,21 @@ export async function POST(req: Request) {
       if (!dev) return json({ ok: false, error: "no_screen" }, 409);
       const d = await dataFor(entryId, await loadSettings());
       if (!d || !d.data.posted) return json({ ok: false, error: "not_posted", problems: d ? d.data.problems : [] }, 409);
+      // owner 2026-12-26: the quantity edited in the Reprint slip box; not given = the voucher's own, as before
+      const typed = slipQty(body.slip_qty);
+      if (typed === null) return json({ ok: false, error: "bad_qty" }, 400);
       const slipRef = `${q.ref}-SLIP`;
       const waiting = (await rows<{ id: number }>(`print_requests?select=id&ref=eq.${encodeURIComponent(slipRef)}&device_id=eq.${device}&status=in.(queued,sending)&limit=1`)) || [];
       if (waiting.length) return json({ ok: true, unchanged: true, device: dev.name, device_id: device });
-      const bytes = slipEscPos(slipLines(d.data.values));
+      const bytes = slipEscPos(slipLines(withSlipQty(d.data.values, typed)));
       const path = `_print/jobs/${device}/${q.ref}-slip-${now.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
       const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, {
         method: "POST", headers: sh({ "content-type": "application/octet-stream", "x-upsert": "true" }), body: Buffer.from(bytes),
       });
       if (!up.ok) return json({ ok: false, error: "unavailable" });
       const r = await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ device_id: device, kind: "fg", ref: slipRef, entry_id: null, size: "slip", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note: "slip reprint requested on the FG page" }) });
-      return json({ ok: r.ok, device: dev.name, device_id: device });
+        body: JSON.stringify({ device_id: device, kind: "fg", ref: slipRef, entry_id: null, size: "slip", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note: "slip reprint requested on the FG page" + (typeof typed === "number" ? `, quantity edited to ${typed}` : "") }) });
+      return json({ ok: r.ok, device: dev.name, device_id: device, slip_qty: typeof typed === "number" ? typed : null });
     }
 
     if (body?.action === "reprint") {
@@ -425,20 +436,12 @@ export async function POST(req: Request) {
       const stuck = !!job && job.status === "pending" && !/^reprint/i.test(job.note || "")
         && !!q.finished_at && Date.now() - Date.parse(q.finished_at) > 3 * 60 * 1000;
       if (job && job.status === "pending" && !stuck) return json({ ok: true, status: "pending", unchanged: true, at: now });
-      // owner 2026-12-25 (sticker verification): the whole job, never only its 2-sticker sample or the rest
-      type SR = { device_id: string; kind: string; ref: string; entry_id: number; size: string; file_path: string; bytes: number; status?: string; note?: string | null };
-      const srs = (await rows<SR>(
-        `print_requests?select=device_id,kind,ref,entry_id,size,file_path,bytes,status,note&ref=eq.${encodeURIComponent(q.ref)}&order=id.desc&limit=20`)) || [];
-      // (a sample / rest is known by its file: the screen's answer clears a job's note)
-      const parts = new Set<string>();
-      for (const x of srs) { const h = x.status === "cancelled" ? readNote(x.note) : null; if (h) { if (h.sample) parts.add(h.sample); if (h.rest) parts.add(h.rest); } }
-      const pickSr = srs.find((x) => (x.status === "cancelled" ? !!readNote(x.note) : !heldIdOf(x.note) && !parts.has(x.file_path)));
-      const sr = pickSr ? (({ status: _s, note: _n, ...rest }) => rest)(pickSr) : undefined;
-      // stickers still waiting for the supervisor's sample check are not printed around it
-      const hv = pickSr && pickSr.status === "cancelled" ? readNote(pickSr.note) : null;
-      if (hv && hv.state !== "approved") return json({ ok: false, error: "awaiting_check", state: hv.state });
       // owner 2026-12-24: the printer chosen in the popup; the reprint then goes to that screen and printer
       const pick = cleanPick(body.printer);
+      // owner 2026-12-26: a sticker reprint needs the code mailed to MIS (reprint-otp.ts); before anything is written.
+      // The quantity is the challan's own sticker count. Nothing happens here while STICKER_REPRINT_OTP is not "on".
+      const step = await otpStep({ kind: "fg_challan", ref: q.ref, doc: q.pact_doc || "", product: q.job_name || "", batch: `Batch ${q.batch}`, qty: Number(q.qty), device_id: pick?.device_id || "" }, body);
+      if ("stop" in step) return step.stop;
       if (pick) await noteChoice(q.ref, pick);
       const r = job
         ? await sb(`${JOBS}?entry_id=eq.${entryId}&status=eq.${job.status}`, {
@@ -448,10 +451,22 @@ export async function POST(req: Request) {
         : await sb(JOBS, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ entry_id: entryId, ref: q.ref, status: "pending", note: "reprint requested" }) });
       // Owner 2026-12-18: Reprint also prints the stickers again on the screen they went to (same file, same
       // screen; its app prints it). Nothing in PACT is touched.
+      type SR = { device_id: string; kind: string; ref: string; entry_id: number; size: string; file_path: string; bytes: number };
+      const srs = (await rows<SR & { status: string; note: string | null }>(
+        `print_requests?select=device_id,kind,ref,entry_id,size,file_path,bytes,status,note&ref=eq.${encodeURIComponent(q.ref)}&order=id.desc&limit=20`)) || [];
+      const lastSr = srs.find((x) => x.status !== "cancelled");
+      // Challans printed on 25-26 Dec while the sticker check was on (removed on the owner's word, 26 Dec) were split
+      // into a 2-sticker sample and the rest: their newest print row holds only a part. The whole job is on the held
+      // row (status "cancelled", note "VERIFY ...|sample=<file>|rest=<file>|..."), so that one is printed again.
+      const whole = lastSr && srs.find((x) => x.status === "cancelled" && String(x.note || "").startsWith("VERIFY ")
+        && String(x.note).split("|").some((p) => p === `sample=${lastSr.file_path}` || p === `rest=${lastSr.file_path}`));
+      const pickSr = whole || lastSr;
+      const sr: SR | undefined = pickSr ? (({ status: _s, note: _n, ...rest }) => rest)(pickSr) : undefined;
       if (sr) {
         await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
           body: JSON.stringify({ ...sr, ...(pick ? { device_id: pick.device_id } : {}), status: "queued", note: "reprint requested on the FG page" }) });
       }
+      await otpDone(step.pass, r.ok, sr ? "sent to the screen again" : "sent to the FG robot");
       return json({ ok: r.ok, status: "pending", screen: !!sr, at: now });   // at: the page's reprint lock counts screen prints from here
     }
     return json({ ok: false, error: "bad_input" }, 400);

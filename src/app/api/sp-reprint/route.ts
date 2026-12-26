@@ -17,6 +17,7 @@ import { SERVICE_KEY, SUPABASE_URL, configured, goodSnapshots, json, rest, since
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
 import { loadServers, robotScope, screenIdOf } from "@/lib/screen-servers";
+import { otpDone, otpStep } from "@/lib/reprint-otp-server";
 import { MAX_COUNT, SP_LAYOUTS, SSP_RE, UUID_RE, findVoucher, finYear, reprintRef, reprintStage, robotBusy } from "@/lib/sp-reprint";
 
 export const dynamic = "force-dynamic";
@@ -74,9 +75,7 @@ export async function GET(req: Request) {
       const r = await rest(`print_requests?select=status,note&file_path=eq.${encodeURIComponent(String(d.file))}&limit=1`);
       screen = r.ok ? ((await r.json()) as { status?: string; note?: string }[])[0] || null : null;
     }
-    // owner 2026-12-25 (sticker check): held for its 2-sticker sample; the supervisor approves in the Sticker check box
-    const verify = String(screen?.note || "").startsWith("VERIFY ");
-    return json({ ok: true, status, stage: reprintStage(status, d.step, screen?.status), note, device: d.device_name, screen, ...(verify ? { verify: true } : {}) });
+    return json({ ok: true, status, stage: reprintStage(status, d.step, screen?.status), note, device: d.device_name, screen });
   } catch {
     return json({ ok: false, error: "unavailable" });
   }
@@ -114,6 +113,10 @@ export async function POST(req: Request) {
     const last = (status?.last_command || null) as Parameters<typeof robotBusy>[1];
     if (robotBusy(command as Parameters<typeof robotBusy>[0], last, now.getTime()) || status?.busy_ref) return json({ ok: false, error: "robot_busy" }, 409);
     if (!Number.isFinite(seen) || now.getTime() - seen > 120000 || status?.pact_open === false) return json({ ok: false, error: "robot_offline" }, 409);
+    // owner 2026-12-26: a sticker reprint needs the code mailed to MIS (reprint-otp.ts); after every other check and
+    // before anything is written. Nothing happens here while the STICKER_REPRINT_OTP setting is not "on".
+    const step = await otpStep({ kind: "sp_voucher", ref: hit.doc, product: hit.job, batch: hit.batch, qty: count, device_id: device }, b);
+    if ("stop" in step) return step.stop;
     const id = crypto.randomUUID(), command_id = crypto.randomUUID(), ref = reprintRef(m[2], count);
     // owner 2026-12-24: the printer chosen in the popup (none chosen clears an earlier choice for this voucher)
     const pick = cleanPick(b?.printer);
@@ -122,6 +125,7 @@ export async function POST(req: Request) {
       id, command_id, status: "pending", doc: hit.doc, qty: hit.qty, job: hit.job, batch: hit.batch, count, layout,
       device, device_name: dev.name, at: now.toISOString(), at_s: Math.floor(now.getTime() / 1000), robot_dir: dir,
     })) && (await putJson(`_robot/${dir}/command.json`, { id: command_id, cmd: "dry", at: now.toISOString(), by: "sp page (reprint)", ref }));
+    await otpDone(step.pass, ok, `sent to the Secondary robot (${ref})`);
     return ok ? json({ ok: true, id, ref, device: dev.name, qty: hit.qty }) : json({ ok: false, error: "unavailable" });
   } catch {
     return json({ ok: false, error: "unavailable" });

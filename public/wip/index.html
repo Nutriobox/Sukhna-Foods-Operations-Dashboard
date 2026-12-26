@@ -224,6 +224,14 @@
   #fgPrSet .row2{display:flex;gap:10px}#fgPrSet .row2>div{flex:1}
   #fgPrSet .hint{color:#6b7280;font-size:11.5px}
   #fgPrSet .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+  /* owner 2026-12-26: the code box of a sticker reprint (rpOtp...) */
+  #rpOtp{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:10000;display:flex;align-items:center;justify-content:center}
+  #rpOtp.wait{background:transparent}
+  #rpOtp .box{background:#fff;border-radius:14px;padding:18px 20px;width:min(480px,94vw);font-size:13px;box-shadow:0 20px 50px -12px rgba(0,0,0,.45)}
+  #rpOtp h3{margin:0 0 4px}
+  #rpOtp .hint{color:#6b7280;font-size:11.5px}
+  #rpOtp input{width:100%;box-sizing:border-box;font:inherit;font-size:26px;font-weight:700;letter-spacing:8px;text-align:center;padding:8px;margin-top:10px;border:1px solid #cfd8d1;border-radius:8px}
+  #rpOtp .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}#rpOtp .btn:disabled{opacity:.5;cursor:default}
   .qbtn{font:inherit;font-size:10.5px;font-weight:800;color:var(--brand-d);background:#fff;border:1px solid #cfd8d1;border-radius:6px;padding:0 6px;margin-left:3px;cursor:pointer}
   @media print{ .qbtn{display:none!important} }
   /* PACT robot window switch (owner 2026-12-04) */
@@ -1247,8 +1255,7 @@
     document.getElementById('wipSetCtl').innerHTML = (WK === 'wip' && live ? '<span class="rsw" id="wipRobotSw"></span>' : '')
       + (WK === 'wip' && live ? '<button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '')
       + (WK === 'fg' ? '<button type="button" class="qbtn" onclick="fgPrintSettings()" title="Printer names / IPs, sticker position, net weights, QR text">Print settings</button>' : '')
-      + (WK === 'fg' && live ? '<button type="button" class="qbtn" onclick="fgDevices()" title="Screens / laptops running our Sukhna Print app: pair a new one, see their printers">Devices</button>' : '')
-      + ((WK === 'fg' || WK === 'sp') && live ? '<button type="button" class="qbtn" onclick="svSwitchOpen()" title="Print 2 sample stickers first; the rest prints after the supervisor approves them">Sticker check</button>' : '');
+      + (WK === 'fg' && live ? '<button type="button" class="qbtn" onclick="fgDevices()" title="Screens / laptops running our Sukhna Print app: pair a new one, see their printers">Devices</button>' : '');
     fgPrintsOn(); wipRobotPaint();
   }
   // FG inside our app: which device prints (stays on the page, not in Settings)
@@ -1898,13 +1905,6 @@
      One line says where the stickers went and why they wait, and what the slip did. */
   function fgScreenBadge(p, n, prev, reprint, esc){
     var s = p.screen, at = s.at ? new Date(s.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-    var v = p.verify;   // owner 2026-12-25: sticker verification (sample of 2 first)
-    if (v && !(v.state === 'approved' && v.rest && v.rest.status === 'printed') && !(v.state === 'approved' && !v.rest)){
-      var vt = v.state === 'rejected' ? 'Sample rejected' + (v.by ? ' by ' + esc(v.by) : '') : v.state === 'nosplit' ? 'Sample could not be made: check below'
-        : v.state === 'approved' ? 'Approved: printing the rest on ' + esc(v.device) : v.sample && v.sample.status === 'printed' ? 'Sample printed on ' + esc(v.device) + ': waiting for the supervisor'
-        : 'Printing 2 sample stickers on ' + esc(v.device);
-      return '<span class="pst"><span class="qs ' + (v.state === 'rejected' || v.state === 'nosplit' ? 'qf' : 'qp') + '">' + vt + n + '</span>' + prev + reprint + '</span>';
-    }
     var slip = p.status === 'printed' ? 'slip printed' : p.status === 'failed' ? 'slip NOT printed' : 'slip pending';
     var back = /no printer for|not connected|did not take the job|Bridge|no TSC|no TVS/.test(String(s.note || ''));
     var cls, txt, why = '';
@@ -1950,8 +1950,10 @@
       + '<div id="fgRpStep" aria-live="polite" style="font-size:14px;font-weight:700;color:#161a17;margin:2px 0 8px"></div>'
       + '<div id="fgRpTime" style="font-size:30px;font-weight:800;color:#075c2c;font-variant-numeric:tabular-nums;line-height:1.1"></div>'
       + '<div style="margin-top:8px">Longest wait: ' + Math.round(r.o.maxMs / 60000) + ' minutes. Nothing is posted in PACT.</div>'
-      + '<div style="margin-top:4px">Close only hides this box: the reprint goes on and its result is shown here.</div></div>'
-      + '<button type="button" class="btn" onclick="fgRpClose()">Close</button></div>';
+      // owner 2026-12-26: no Close button on a slip reprint (noClose); the box ends by itself, with the result or at the longest wait
+      + (r.o.noClose ? '<div style="margin-top:4px">This box closes by itself when the slip has printed, or at the longest wait.</div></div></div>'
+        : '<div style="margin-top:4px">Close only hides this box: the reprint goes on and its result is shown here.</div></div>'
+          + '<button type="button" class="btn" onclick="fgRpClose()">Close</button></div>');
     fgRpTick();
   }
   function fgRpTick(){
@@ -1985,7 +1987,7 @@
       r.poll = setTimeout(fgRpPoll, r.o.every);
     });
   }
-  // o: { title, name, first, maxMs, every, late, check(cb), after? }; check answers { step } or { done:'ok'|'err', title, msg }
+  // o: { title, name, first, maxMs, every, late, check(cb), after?, noClose? }; check answers { step } or { done:'ok'|'err', title, msg }
   function fgRpStart(o){
     fgRp = { o: o, t0: Date.now(), step: o.first, locked: true, tick: null, poll: null };
     wipLockBusy = true; fgRpPaint();
@@ -1994,12 +1996,114 @@
   }
   function fgRpName(id){ var q = wipQ({ id: id }); return q && q.pact_doc ? 'FGRN ' + String(q.pact_doc).replace(/^.*\//, '') : 'DASH-FG-' + id; }
   var FG_RP_ROBOT_MS = 20 * 60 * 1000;   // the robot's own limit for one reprint is 18 min
+  /* Owner 2026-12-26 ("Email OTP Verification for Sticker Reprinting"): a STICKER reprint (FG challan, FG receipt
+     entered in PACT, Secondary voucher) needs a 6-digit code that the server mails to the MIS email. The server is the
+     guard: it refuses a sticker reprint without the right code (5 minutes, one use, only for that voucher, product,
+     batch, quantity and screen). This box only asks for the code. While the server's switch is off it answers "off"
+     and the reprint goes on exactly as before, with no box. Never for a slip, never for Submit & Print.
+       rpOtpGate(url, body, go): go(null) = no code needed (or the server decides); go({ otp_id, otp_code }) = typed
+       and found right: the caller adds both to the same request and sends it. */
+  var rpOtpOn = null;
+  function rpOtpEnd(){ if (rpOtpOn && rpOtpOn.timer) clearInterval(rpOtpOn.timer); rpOtpOn = null; var el = document.getElementById('rpOtp'); if (el) el.remove(); }
+  function rpOtpAdd(body, otp){ if (otp){ body.otp_id = otp.otp_id; body.otp_code = otp.otp_code; } return body; }
+  function rpOtpClock(ms){ var t = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(t / 60) + ':' + ('0' + t % 60).slice(-2); }
+  function rpOtpText(d){
+    var e = d && d.error;
+    return e === 'otp_wrong' ? 'Wrong code. ' + (d.left === 1 ? '1 try is left.' : (d.left || 0) + ' tries are left.')
+      : e === 'otp_blocked' ? 'Too many wrong codes: this code is closed. Send a new code.'
+      : e === 'otp_expired' ? 'This code is older than 5 minutes. Send a new code.'
+      : e === 'otp_used' ? 'This code was already used. Send a new code.'
+      : e === 'otp_mismatch' ? 'This code is for another reprint (the voucher, quantity or screen is different). Send a new code.'
+      : e === 'otp_needed' ? 'A sticker reprint needs the code from the MIS email, and no code came with this request. Try again.'
+      : e === 'otp_wait' ? 'A code was asked a moment ago. Wait ' + (d.wait_s || 30) + ' seconds and try again.'
+      : e === 'otp_busy' ? 'Too many codes were asked in the last 10 minutes. Wait a few minutes and try again.'
+      : e === 'otp_mail' ? 'The code email could not be sent. Try again; nothing was printed.'
+      : e === 'otp_setup' ? 'The code check is not set up on the server, so stickers cannot be reprinted now. Tell the office.'
+      : 'The server did not answer. Try again; nothing was printed.';
+  }
+  function rpOtpPost(st, extra){
+    var b = {}, k; for (k in st.body) b[k] = st.body[k]; for (k in extra) b[k] = extra[k];
+    return fetch(st.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; });
+  }
+  function rpOtpGate(url, body, go){
+    if (rpOtpOn) return;
+    var el = document.createElement('div'); el.id = 'rpOtp'; el.className = 'wait'; document.body.appendChild(el);   // stops a second press at once; shows nothing yet
+    var st = rpOtpOn = { url: url, body: body, go: go, el: el, id: null, end: 0, againAt: 0, timer: null, busy: false, first: true, what: '', to: '' };
+    setTimeout(function(){ if (rpOtpOn === st && st.first && st.busy){ el.className = ''; el.innerHTML = '<div class="box"><div class="hint">One moment: asking the server…</div></div>'; } }, 700);
+    rpOtpSend();
+  }
+  function rpOtpSend(){
+    var st = rpOtpOn; if (!st || st.busy) return;
+    st.busy = true; var first = st.first, err = document.getElementById('ro-err'); if (err) err.textContent = 'Sending a new code…';
+    rpOtpPost(st, { otp: 'send', origin: st.body.origin || (fgDevice() || {}).id, operator: wipOperator() }).then(function(d){
+      if (rpOtpOn !== st) return;
+      st.busy = false; st.first = false;
+      if (d && d.ok && d.otp_id){
+        st.id = d.otp_id; st.end = Date.now() + (Number(d.valid_s) || 300) * 1000; st.againAt = Date.now() + (Number(d.again_in) || 30) * 1000;
+        st.what = String(d.what || ''); st.to = String(d.to || '');
+        rpOtpPaint(d.same ? 'A code for this reprint was sent a moment ago: type that one.' : ''); return;
+      }
+      // first ask, and the answer is not about a code (switch off, or the reprint's own refusal): go on as before, the server decides
+      if (first && !(d && /^otp_/.test(d.error || ''))){ rpOtpEnd(); st.go(null); return; }
+      if (st.id){ var e2 = document.getElementById('ro-err'); if (e2) e2.textContent = rpOtpText(d); rpOtpTick(); return; }
+      st.el.className = '';
+      st.el.innerHTML = '<div class="box"><h3>Code not sent</h3><div style="color:#b91c1c;margin-top:6px">' + fgRpEsc(rpOtpText(d)) + '</div>'
+        + '<div class="acts"><button type="button" class="btn prim" onclick="rpOtpSend()">Try again</button><button type="button" class="btn" onclick="rpOtpEnd()">Cancel</button></div></div>';
+    });
+  }
+  function rpOtpPaint(msg){
+    var st = rpOtpOn; if (!st) return;
+    st.el.className = '';
+    st.el.innerHTML = '<div class="box"><h3>Code needed to reprint stickers</h3>'
+      + '<div class="hint" id="ro-what"></div>'
+      + '<div style="margin-top:8px">A 6-digit code was sent to the MIS email<span id="ro-to"></span>. Ask MIS for the code and type it here.</div>'
+      + '<input id="ro-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="------" aria-label="6-digit code">'
+      + '<div class="hint" id="ro-left" style="margin-top:6px"></div>'
+      + '<div id="ro-err" style="color:#b91c1c;margin-top:6px;min-height:1.3em"></div>'
+      + '<div class="acts"><button type="button" class="btn prim" id="ro-go" onclick="rpOtpCheck()">Verify and print</button>'
+      + '<button type="button" class="btn" id="ro-again" onclick="rpOtpSend()" disabled>Send a new code</button>'
+      + '<button type="button" class="btn" onclick="rpOtpEnd()">Cancel</button></div></div>';
+    document.getElementById('ro-what').textContent = st.what;
+    document.getElementById('ro-to').textContent = st.to ? ' (' + st.to + ')' : '';
+    document.getElementById('ro-err').textContent = msg || '';
+    var inp = document.getElementById('ro-code');
+    inp.oninput = function(){ inp.value = inp.value.replace(/\D/g, '').slice(0, 6); };
+    inp.onkeydown = function(ev){ if (ev.key === 'Enter') rpOtpCheck(); };
+    try { inp.focus(); } catch(e){}
+    if (st.timer) clearInterval(st.timer);
+    st.timer = setInterval(rpOtpTick, 500); rpOtpTick();
+  }
+  function rpOtpTick(){
+    var st = rpOtpOn, left = document.getElementById('ro-left'), again = document.getElementById('ro-again'), go = document.getElementById('ro-go'), inp = document.getElementById('ro-code');
+    if (!st || !left || !again || !go || !inp) return;
+    var ms = st.end - Date.now(), wait = st.againAt - Date.now(), over = ms <= 0;
+    left.textContent = over ? 'This code has run out (5 minutes). Send a new code.' : 'The code works once, for ' + rpOtpClock(ms) + ' more.';
+    go.disabled = over || st.busy; inp.disabled = over;
+    again.disabled = wait > 0 || st.busy;
+    again.textContent = wait > 0 ? 'Send a new code (' + rpOtpClock(wait) + ')' : 'Send a new code';
+  }
+  function rpOtpCheck(){
+    var st = rpOtpOn, inp = document.getElementById('ro-code'), err = document.getElementById('ro-err');
+    if (!st || !inp || !err || st.busy || !st.id) return;
+    var code = inp.value.replace(/\D/g, '');
+    if (code.length !== 6){ err.textContent = 'Type the 6 digits of the code.'; return; }
+    st.busy = true; err.textContent = 'Checking the code…'; rpOtpTick();
+    var otp = { otp_id: st.id, otp_code: code };
+    rpOtpPost(st, { otp: 'check', otp_id: st.id, otp_code: code }).then(function(d){
+      if (rpOtpOn !== st) return;
+      st.busy = false;
+      if (!d || /^otp_/.test(d.error || '')){ err.textContent = rpOtpText(d); if (d){ inp.value = ''; try { inp.focus(); } catch(e){} } rpOtpTick(); return; }
+      rpOtpEnd(); st.go(otp);   // right code (or the reprint's own refusal, which the reprint request then shows as before)
+    });
+  }
   function fgReprint(id){
     if (wipLockBusy || fgRpBusy()) return;
     fgPickPrinter({ device: (fgDevice() || {}).id, ref: 'DASH-FG-' + id, what: 'The stickers', go: 'Reprint' }, function(printer){ fgReprintGo(id, printer); });
   }
-  function fgReprintGo(id, printer){
+  function fgReprintGo(id, printer, otp){
     if (wipLockBusy || fgRpBusy()) return;
+    if (otp === undefined){ rpOtpGate('/api/fg-print', { action: 'reprint', entry_id: id, printer: printer || undefined }, function(o){ fgReprintGo(id, printer, o || null); }); return; }   // owner 2026-12-26: the MIS email code first
     var date = wipCurrentDate, name = fgRpName(id), info = null, sentSeen = 0;
     fgRpStart({ title: 'Reprinting stickers: ' + name, name: name + ' stickers', first: 'Sending the request', maxMs: FG_RP_ROBOT_MS, every: 8000,
       late: 'After 20 minutes there is still no result: the robot or PACT on the robot box is very slow right now. Check the screen: if nothing printed, press Reprint stickers again later. PACT was not touched.',
@@ -2020,20 +2124,62 @@
             : 'Waiting for the robot: it opens the receipt in PACT and makes the stickers' });
         });
       } });
-    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id, printer: printer || undefined }) })
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rpOtpAdd({ action: 'reprint', entry_id: id, printer: printer || undefined }, otp)) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
-        if (!(d && d.ok)){ fgRpEnd('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : d && d.error === 'awaiting_check' ? 'These stickers are waiting for the supervisor\'s sample check (box at the bottom of the page). Approve or reject the 2 sample stickers there; nothing more is printed until then.' : 'The server did not take the reprint; try again. PACT is not touched.'); return; }
+        if (!(d && d.ok)){ fgRpEnd('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : d && /^otp_/.test(d.error || '') ? rpOtpText(d) : 'The server did not take the reprint; try again. PACT is not touched.'); return; }
         info = { at: d.at || new Date().toISOString() };
         if (fgRp){ fgRp.step = d.unchanged ? 'A sticker print for this challan was already waiting' : d.screen ? 'Sent to the screen: waiting for it to print' : 'Waiting for the robot'; fgRpTick(); }
       });
   }
   // Owner 2026-12-22: the slip alone, on the screen this browser prints on (Devices > Print here), else the
   // screen the challan came from. Never posts.
+  /* Owner 2026-12-26, later the same day: "not show the Quantity on the slip", then "Remove there too": no Reprint
+     slip box asks a quantity any more (FG and WIP); every slip prints the voucher's own. The helpers below stay unused.
+     Slip quantity (owner 2026-12-26: "Add an Edit Quantity option for the reprinted slip"; no extra field at
+     Submit). The box of every Reprint slip shows the voucher's quantity, and it can be edited: the slip then prints
+     the edited quantity (any quantity; only the slip changes, never the challan, PACT or the stickers). */
+  function slipQtyOf(v){   // undefined = nothing typed, null = not usable, else the number
+    var t = String(v == null ? '' : v).trim(); if (t === '') return undefined;
+    if (!/^\d{1,8}(\.\d{1,3})?$/.test(t)) return null;
+    var n = Number(t); return n > 0 ? n : null;
+  }
+  var SLIP_QTY_BAD = 'The quantity must be a number more than 0 (3 decimals at most).';
+  function slipQtyCur(v){ var n = Number(v); return isFinite(n) && n > 0 ? String(Math.round(n * 1000) / 1000) : ''; }
+  var SLIP_QTY_HINT = 'This is the quantity of the voucher. Edit it if this slip is for another quantity, for example 100. Only the slip changes: PACT and the entry stay as they are.';
+  // the posted quantity of a challan of this page (follows Edit), for the box
+  function slipQtyOfEntry(id){ var f = wipRowOfEntry(id); if (!f) return ''; var q = wipQ(f.e), n = q ? Number(q.qty) : NaN; return slipQtyCur(isFinite(n) && n > 0 ? n : f.e.qty); }
+  function slipQtyAsk(title, hint, cur, cb){
+    var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    var el = document.getElementById('fgPrSet'); if (el) el.remove();
+    el = document.createElement('div'); el.id = 'fgPrSet';
+    el.innerHTML = '<div class="box" style="width:min(380px,94vw)"><h3 style="margin:0 0 4px">' + esc(title) + '</h3>'
+      + '<div class="hint">' + esc(hint) + '</div>'
+      + '<label for="sq-qty">Quantity on the slip</label><input id="sq-qty" type="number" inputmode="decimal" min="0" step="any" value="' + esc(cur) + '">'
+      + '<div class="hint">' + SLIP_QTY_HINT + '</div>'
+      + '<div id="sq-err" style="color:#b91c1c;margin-top:8px"></div>'
+      + '<div class="acts" style="justify-content:flex-start"><button type="button" class="btn prim" id="sq-go">Print</button> '
+      + '<button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Cancel</button></div></div>';
+    document.body.appendChild(el);
+    var inp = document.getElementById('sq-qty');
+    var go = function(){
+      var q = slipQtyOf(inp.value);
+      if (q === null){ document.getElementById('sq-err').textContent = SLIP_QTY_BAD; return; }
+      // empty or left as it was = not edited: the slip prints the voucher's own quantity, as before
+      el.remove(); cb(q === undefined || (cur !== '' && Math.abs(q - Number(cur)) < 1e-6) ? null : q);
+    };
+    document.getElementById('sq-go').onclick = go;
+    inp.onkeydown = function(ev){ if (ev.key === 'Enter') go(); };
+    inp.focus(); inp.select();
+  }
   function fgReprintSlip(id){
     if (wipLockBusy || fgRpBusy()) return;
+    fgReprintSlipGo(id, null);   // owner 2026-12-26: no quantity box; the slip prints the voucher's own quantity
+  }
+  function fgReprintSlipGo(id, slipQty){
+    if (wipLockBusy || fgRpBusy()) return;
     var dev = fgDevice(), name = fgRpName(id), info = null;
-    fgRpStart({ title: 'Reprinting slip: ' + name, name: name + ' slip', first: 'Sending the request', maxMs: 3 * 60 * 1000, every: 4000,
+    fgRpStart({ title: 'Reprinting slip: ' + name, name: name + ' slip', first: 'Sending the request', maxMs: 3 * 60 * 1000, every: 4000, noClose: true,
       late: 'The screen has not printed the slip after 3 minutes. The slip stays in its queue and prints by itself when the screen and its slip printer are back. PACT was not touched.',
       check: function(cb){
         if (!info){ cb({}); return; }
@@ -2046,19 +2192,21 @@
             cb({ step: d && d.ok && d.status === 'sending' ? where + ' is printing the slip' : 'Sent to ' + where + ': waiting for it to print' });
           });
       } });
-    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint_slip', entry_id: id, device_id: dev ? dev.id : null }) })
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint_slip', entry_id: id, device_id: dev ? dev.id : null, slip_qty: slipQty || undefined }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok)){
           fgRpEnd('err', 'Slip reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so there is no slip.'
             : d && d.error === 'no_screen' ? 'No screen is known for this slip. Open Settings > Devices, press Print here on the screen with the slip printer, then press Reprint slip again.'
+            : d && d.error === 'bad_qty' ? SLIP_QTY_BAD + ' Nothing was printed.'
             : 'The server did not take the slip reprint; try again. PACT is not touched.');
           return;
         }
         var where = fgRpEsc(d.device || 'the screen');
         if (!d.device_id){ fgRpEnd('ok', 'Slip reprint queued', 'The slip prints on ' + where + ' in a few seconds. PACT is not touched.'); return; }   // older server answer
         info = { device_id: d.device_id, where: where };
-        if (fgRp){ fgRp.step = (d.unchanged ? 'A slip for this challan was already waiting at ' : 'Sent to ') + where + ': waiting for it to print'; fgRpTick(); }
+        if (fgRp){ fgRp.step = (d.unchanged ? 'A slip for this challan was already waiting at ' + where + (slipQty ? ' (no new one was sent, so an edited quantity is not on it)' : '')
+          : 'Sent to ' + where + (d.slip_qty ? ' with quantity ' + d.slip_qty : '')) + ': waiting for it to print'; fgRpTick(); }
       });
   }
   /* ---- Reprint for a receipt entered in PACT by hand (owner 2026-12-22 "Give Reprint option in all item") ----
@@ -2094,7 +2242,7 @@
               + FG_TYPES.map(function(t){ return '<option' + (t === 'FG Label' ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') + '</select></div>'
               + '<div><label for="rc-size">Size</label><select id="rc-size" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
               + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div></div>'
-            : '')
+            : '')   // owner 2026-12-26: no "Quantity on the slip" section here; the slip prints the receipt's own quantity
           + '<label for="rc-dev">Print on</label><select id="rc-dev" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
           + (list.length ? list.map(function(v){ return '<option value="' + esc(v.id) + '"' + (pick && pick.id === v.id ? ' selected' : '') + '>' + esc(v.name) + (v.online ? '' : ' (offline)') + '</option>'; }).join('')
               : '<option value="">No screen is paired</option>') + '</select>'
@@ -2115,14 +2263,16 @@
       body.count = n; body.layout = document.getElementById('rc-type').value; body.small = document.getElementById('rc-size').value === 'small';
     }
     if (what !== 'stickers'){ fgRcptSendGo(x, what, body, dev); return; }
-    fgPickPrinter({ device: dev, what: 'The stickers', go: 'Print' }, function(printer){ if (printer) body.printer = printer; fgRcptSendGo(x, what, body, dev); });
+    fgPickPrinter({ device: dev, what: 'The stickers', go: 'Print' }, function(printer){ if (printer) body.printer = printer;
+      rpOtpGate('/api/fg-print', body, function(o){ fgRcptSendGo(x, what, rpOtpAdd(body, o), dev); });   // owner 2026-12-26: the MIS email code first (stickers only)
+    });
   }
   function fgRcptSendGo(x, what, body, dev){
     var err = document.getElementById('rc-err'), go = document.getElementById('rc-go');
     if (!err || !go || wipLockBusy || fgRpBusy()) return;
     go.disabled = true; err.textContent = '';
     var name = wipRfpShort(x.doc), kind = what === 'slip' ? 'slip' : 'stickers', rid = null, where = 'the screen';
-    fgRpStart({ title: 'Reprinting ' + kind + ': ' + name, name: name + ' ' + kind, first: 'Sending the request', maxMs: FG_RP_ROBOT_MS, every: 8000,
+    fgRpStart({ title: 'Reprinting ' + kind + ': ' + name, name: name + ' ' + kind, first: 'Sending the request', maxMs: FG_RP_ROBOT_MS, every: 8000, noClose: what === 'slip',
       late: 'After 20 minutes the robot has not finished: PACT on the robot box is very slow right now. Check ' + where + ': if nothing printed, press Reprint again later. Nothing was posted.',
       check: function(cb){
         if (!rid){ cb({}); return; }
@@ -2132,7 +2282,6 @@
             if (!(d && d.ok)){ cb({}); return; }
             var sc = d.screen;
             if (d.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: fgRpDot(d.note || 'no reason given') + ' Nothing was posted or changed in PACT.' }); return; }
-            if (d.verify){ cb({ done: 'ok', title: name + ': 2 sample stickers first', msg: where + ' prints 2 sample stickers. Check them, then press Approve in the Sticker check box at the bottom of the page: the rest prints after that. Nothing was posted.' }); return; }
             if (d.status === 'done' && sc && sc.status === 'printed'){ cb({ done: 'ok', title: name + ': printed', msg: 'Printed on ' + where + '. Nothing was posted.' }); return; }
             if (d.status === 'done' && sc && sc.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: where + ' did not print it: ' + fgRpEsc(sc.note || 'no reason given') + '. Check the printer there, then press Reprint again. Nothing was posted.' }); return; }
             // the robot writes what it is doing into the request's note while it runs
@@ -2149,6 +2298,8 @@
           var why = d && d.error === 'no_screen' ? 'That screen is not paired any more. Choose another.'
             : d && d.error === 'not_found' ? 'PACT\'s report does not show this receipt any more. Press Sync from PACT and try again.'
             : d && d.error === 'has_challan' ? 'This receipt belongs to a challan here: use the Reprint buttons on that challan.'
+            : d && d.error === 'bad_qty' ? SLIP_QTY_BAD
+            : d && /^otp_/.test(d.error || '') ? rpOtpText(d)
             : 'The server did not take the request; try again. PACT is not touched.';
           err.textContent = why;
           fgRpEnd('err', 'Reprint not started', why);
@@ -2205,13 +2356,16 @@
     if (!Number.isInteger(n) || n < 1 || n > max){ err.textContent = 'Enter how many stickers, 1 to ' + max + '.'; return; }
     if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
     var layout = document.getElementById('sr-type').value;
-    fgPickPrinter({ device: dev, what: 'The carton stickers', go: 'Print' }, function(printer){ spRpSendGo(x, n, dev, layout, printer); });
+    fgPickPrinter({ device: dev, what: 'The carton stickers', go: 'Print' }, function(printer){
+      rpOtpGate('/api/sp-reprint', { doc: x.doc, count: n, device_id: dev, layout: layout, origin: (fgDevice() || {}).id, printer: printer || undefined },
+        function(o){ spRpSendGo(x, n, dev, layout, printer, o); });   // owner 2026-12-26: the MIS email code first
+    });
   }
-  function spRpSendGo(x, n, dev, layout, printer){
+  function spRpSendGo(x, n, dev, layout, printer, otp){
     var err = document.getElementById('sr-err'), go = document.getElementById('sr-go');
     if (!err || !go || go.disabled) return;
     go.disabled = true; err.textContent = '';
-    fetch('/api/sp-reprint', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ doc: x.doc, count: n, device_id: dev, layout: layout, origin: (fgDevice() || {}).id, printer: printer || undefined }) })
+    fetch('/api/sp-reprint', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rpOtpAdd({ doc: x.doc, count: n, device_id: dev, layout: layout, origin: (fgDevice() || {}).id, printer: printer || undefined }, otp)) })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok && d.id)){
@@ -2222,6 +2376,7 @@
             old_year: 'This voucher is from another financial year: print it from PACT.',
             robot_busy: 'The robot is busy with another job. Try again in 2 minutes.',
             robot_offline: 'The Secondary robot is not online, so nothing was sent. Check PACT on its computer.' })[d && d.error]
+            || (d && /^otp_/.test(d.error || '') ? rpOtpText(d) : '')
             || 'The server did not take the request; try again. PACT is not touched.';
           return;
         }
@@ -2283,7 +2438,6 @@
           if (!(d && d.ok && d.stage)) run.misses++;
           else {
             run.misses = 0; run.end = now;
-            if (d.verify){ spRpSay(run, 'ok', '2 sample stickers first', run.where + ' prints 2 sample stickers. Check them, then press Approve in the Sticker check box at the bottom of the page: the rest prints after that.'); return; }
             if (d.stage === 'printed'){ spRpSay(run, 'ok', 'printed', 'Printed on ' + run.where + '.'); return; }
             if (d.stage === 'failed'){
               if (d.status === 'failed') spRpSay(run, 'err', 'not printed', cl(d.note) + '.');
@@ -2497,14 +2651,93 @@
     if (p.status === 'failed') return '<span class="pst"><span class="qs qf" title="' + esc(p.note) + '">Print failed</span>' + prev + again('Reprint') + '<span class="why">' + esc(p.note) + '</span></span>';
     return '<span class="pst"><span class="qs qp" title="Waiting for the office print program">Print pending</span>' + prev + '</span>';
   }
+  /* ---- WIP: Reprint slip of a receipt entered in PACT (owner 2026-12-26 "WIP: add a Reprint Slip option" and
+     "an Edit Quantity option for the reprinted slip"). No challan of ours = no print record, so a small box asks the
+     quantity (the receipt's own, editable) and which screen prints. The slip is made from PACT's own WIP report and
+     goes to that screen's slip printer. PACT and the WIP robot are not touched; nothing is posted or changed. ---- */
+  var wipRcpt = [], wipRcptIdx = {};
+  function wipRcptButton(r, c){
+    var key = c.doc + '|' + r.name + '|' + r.batch, i = wipRcptIdx[key];   // the page redraws often: one entry per receipt
+    if (i === undefined) i = wipRcptIdx[key] = wipRcpt.length;
+    wipRcpt[i] = { doc: c.doc, qty: Number(c.qty) || 0, job: r.name, batch: parseInt(String(r.batch).replace(/\D+/g, ''), 10) || 1, unit: r.unit || '' };
+    return ' <button type="button" class="qbtn" onclick="wipRcptOpen(' + i + ')" title="Print the slip of this receipt on a screen\'s slip printer (PACT is not touched; nothing is posted)">Reprint slip</button>';
+  }
+  function wipRcptOpen(i){
+    var x = wipRcpt[i]; if (!x || wipLockBusy || fgRpBusy()) return;
+    var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    fetch('/api/print-devices?devices=1', { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        var list = (d && d.devices) || [], cur = fgDevice();
+        var pick = (cur && list.filter(function(v){ return v.id === cur.id; })[0]) || list.filter(function(v){ return v.online; })[0] || list[0] || null;
+        var el = document.getElementById('fgPrSet'); if (el) el.remove();
+        el = document.createElement('div'); el.id = 'fgPrSet';
+        el.innerHTML = '<div class="box" style="width:min(420px,94vw)"><h3 style="margin:0 0 4px">Reprint slip</h3>'
+          + '<div class="hint">' + esc(wipRfpShort(x.doc)) + ' &middot; ' + esc(x.qty) + ' ' + esc(x.unit) + ' &middot; ' + esc(x.job) + ' &middot; Batch ' + esc(x.batch)
+          + '<br>This receipt was entered in PACT. The slip is made from PACT\'s report; nothing is posted or changed.</div>'
+          + '<label for="wr-dev">Print on</label><select id="wr-dev" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
+          + (list.length ? list.map(function(v){ return '<option value="' + esc(v.id) + '"' + (pick && pick.id === v.id ? ' selected' : '') + '>' + esc(v.name) + (v.online ? '' : ' (offline)') + '</option>'; }).join('')
+              : '<option value="">No screen is paired</option>') + '</select>'
+          + '<div id="wr-err" style="color:#b91c1c;margin-top:8px"></div>'
+          + '<div class="acts" style="justify-content:flex-start"><button type="button" class="btn prim" id="wr-go">Print</button> '
+          + '<button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Cancel</button></div></div>';
+        document.body.appendChild(el);
+        document.getElementById('wr-go').onclick = function(){ wipRcptSend(x); };
+      });
+  }
+  function wipRcptSend(x){
+    var err = document.getElementById('wr-err'), go = document.getElementById('wr-go'), dev = (document.getElementById('wr-dev') || {}).value || '';
+    if (!err || !go || wipLockBusy || fgRpBusy()) return;
+    if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
+    var body = { action: 'reprint_receipt', doc: x.doc, job_name: x.job, batch: Number(x.batch), unit: x.unit, device_id: dev };
+    go.disabled = true; err.textContent = '';
+    var name = wipRfpShort(x.doc), rid = null, where = 'the screen';
+    fgRpStart({ title: 'Reprinting slip: ' + name, name: name + ' slip', first: 'Sending the request', maxMs: 3 * 60 * 1000, every: 4000, noClose: true,
+      late: 'The screen has not printed the slip after 3 minutes. The slip stays in its queue and prints by itself when the screen and its slip printer are back. PACT was not touched.',
+      check: function(cb){
+        if (!rid){ cb({}); return; }
+        fetch('/api/wip-print?receipt_print=' + encodeURIComponent(rid), { cache: 'no-store' })
+          .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+          .then(function(d){
+            if (d && d.ok && d.status === 'printed'){ cb({ done: 'ok', title: name + ': slip printed', msg: 'Printed on ' + where + '. PACT was not touched.' }); return; }
+            if (d && d.ok && (d.status === 'failed' || d.status === 'cancelled')){ cb({ done: 'err', title: name + ': slip not printed', msg: where + ' did not print it: ' + fgRpEsc(d.note || 'no reason given') + '. Check the printer there, then press Reprint slip again. PACT was not touched.' }); return; }
+            cb({ step: d && d.ok && d.status === 'sending' ? where + ' is printing the slip' : 'Sent to ' + where + ': waiting for it to print' });
+          });
+      } });
+    fetch('/api/wip-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (!(d && d.ok && d.id)){
+          go.disabled = false;
+          var why = d && d.error === 'no_screen' ? 'That screen is not paired any more. Choose another.'
+            : d && d.error === 'not_found' ? 'PACT\'s report does not show this receipt any more. Press Sync from PACT and try again.'
+            : d && d.error === 'has_challan' ? 'This receipt belongs to a challan here: use the Reprint button on that challan.'
+            : d && d.error === 'bad_qty' ? SLIP_QTY_BAD
+            : 'The server did not take the request; try again. PACT is not touched.';
+          err.textContent = why;
+          fgRpEnd('err', 'Slip reprint not started', why);
+          return;
+        }
+        var box = document.getElementById('fgPrSet'); if (box) box.remove();
+        rid = d.id; where = fgRpEsc(d.device || 'the screen');
+        if (fgRp){ fgRp.step = (d.unchanged ? 'A slip of this receipt was already waiting at ' + where + (body.slip_qty ? ' (no new one was sent, so an edited quantity is not on it)' : '') : 'Sent to ' + where + (body.slip_qty ? ' with quantity ' + body.slip_qty : '')) + ': waiting for it to print'; fgRpTick(); }
+      });
+  }
   function wipReprint(id){
     if (wipLockBusy) return;
+    wipReprintGo(id, null);   // owner 2026-12-26: no quantity box; the slip prints the voucher's own quantity
+  }
+  function wipReprintGo(id, slipQty){
+    if (wipLockBusy) return;
     var date = wipCurrentDate;
-    fetch('/api/wip-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id, device_id: fgDevice() ? fgDevice().id : undefined }) })
+    fetch('/api/wip-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id, device_id: fgDevice() ? fgDevice().id : undefined, slip_qty: slipQty || undefined }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
-        if (!(d && d.ok)){ wipLockShow('err', 'Print not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the print request; try again. PACT is not touched.', true); return; }
-        wipLockShow('ok', 'Print queued', 'The slip will print on the office printer. PACT is not touched.', true);
+        if (!(d && d.ok)){ wipLockShow('err', 'Print not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.'
+          : d && d.error === 'bad_qty' ? SLIP_QTY_BAD + ' Nothing was printed.'
+          : 'The server did not take the print request; try again. PACT is not touched.', true); return; }
+        wipLockShow('ok', 'Print queued', d.unchanged ? 'A slip of this challan is already waiting to print, so no new one was asked' + (slipQty ? ' and an edited quantity is not on it' : '') + '. PACT is not touched.'
+          : 'The slip will print' + (slipQty ? ' with quantity ' + slipQty : '') + '. PACT is not touched.', true);
         wipPrintLoad(date, wipJobRefreshLists);
       });
   }
@@ -3036,7 +3269,9 @@
     var tail = function(doc){ return (byDoc[wipDocKey(doc)] || []).map(function(x){ return ' &middot; ' + wipChallanMeta(x.e, x.n, true); }).join(''); };
     // Owner 2026-12-22 ("Give Reprint option in all item"): a receipt entered in PACT by hand (no challan of ours on
     // its line) gets the same two Reprint buttons; the robot opens it by number and prints, never posts.
-    var hand = function(c){ return (WK === 'fg' && wipQueueOn() && c && c.doc && !(byDoc[wipDocKey(c.doc)] || []).length) ? fgRcptButtons(r, c) : WK === 'sp' && c && c.doc ? spRpButton(r, c) : ''; };
+    // WIP (owner 2026-12-26: "Add a Reprint Slip option"): the same for a WIP receipt entered in PACT, slip only.
+    var hand = function(c){ return (WK === 'fg' && wipQueueOn() && c && c.doc && !(byDoc[wipDocKey(c.doc)] || []).length) ? fgRcptButtons(r, c)
+      : (WK === 'wip' && wipQueueOn() && c && c.doc && !(byDoc[wipDocKey(c.doc)] || []).length) ? wipRcptButton(r, c) : WK === 'sp' && c && c.doc ? spRpButton(r, c) : ''; };
     var lines = (r.rfps || []).map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') + wipRfpTime(c) + tail(c.doc) + hand(c) }; })
       .concat(robo.map(function(x){ return { qty: x.qty, note: wipRfpShort(x.doc) + ' &middot; <span title="Saved in PACT by the robot; PACT report not synced yet">just posted</span>' + tail(x.doc) }; }));
     // Secondary: a challan the robot has posted but PACT's report does not show yet gets the button on its own line
@@ -3681,6 +3916,5 @@
 <script src="/wip/fg-robot.js"></script>
 <script src="/wip/calibrate.js"></script>
 <script src="/wip/printer-pick.js"></script>
-<script src="/wip/sticker-check.js"></script>
 </body>
 </html>
