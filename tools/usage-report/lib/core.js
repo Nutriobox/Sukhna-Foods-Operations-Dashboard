@@ -464,8 +464,8 @@ function parseVoucherExport(text) {
   }
   return { ok: true, docs };
 }
+// Material Issue (SIP) was in this list until 26 Dec: the owner took it out, the Dashboard is not used for material issue.
 const USAGE_MODULES = [
-  { key: 'issue', label: 'Material Issue', prefix: 'SIP' },
   { key: 'wip', label: 'WIP', prefix: 'RFP' },
   { key: 'fg', label: 'Primary FG', prefix: 'FGRN' },
   { key: 'sp', label: 'Secondary', prefix: 'SSP' },

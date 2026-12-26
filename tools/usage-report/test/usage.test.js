@@ -415,7 +415,7 @@ test('Dashboard vs Direct PACT from the PACT voucher report: marker + queue agre
   assert.deepStrictEqual([u.sp.dashboard, u.sp.direct], [0, 1]);
   const t = core.renderUsage({ date: DATE, period: '6:00 AM - 12:00 PM', usage: u, notes: [] });
   assert.match(t, /\*WIP\*\nDashboard: 1\nDirect PACT: 1\nDashboard Usage: 50\.0%/);
-  assert.match(t, /\*Material Issue\*\nDashboard: 0\nDirect PACT: 0\nDashboard Usage: no entries/);
+  assert.doesNotMatch(t, /Material Issue/);                                              // owner 26 Dec: not in the daily message
   assert.match(t, /Total Dashboard Entries: 2\nTotal Direct PACT Entries: 3\nOverall Dashboard Usage: 40\.0%\nDirect PACT Usage: 60\.0%\nUnknown Entries: 1/);
   // a 6:00 export as baseline: only what was created after it counts
   const u2 = core.classifyUsage({ docs: p.docs, queues, date: DATE, skip: new Set(['RFP-26-27/102']) });
@@ -443,11 +443,11 @@ test('daily usage message: exact creation times decide the 6-12 window; PACT rea
   assert.deepStrictEqual(await go(a, '12:10', writer(a, '12:10', calls)), [`sent ${DATE}`, `cleanup ${DATE}`]);
   const t = a.wa.sent[0].body.text.body;
   assert.match(t, /^\*SUKHNA DASHBOARD USAGE REPORT\*\nDate: 25-Dec-2026\nReporting Period: 6:00 AM - 12:00 PM/);
-  assert.match(t, /\*Material Issue\*\nDashboard: 0\nDirect PACT: 1\n/);                 // SIP at 06:00:00 is inside
+  assert.doesNotMatch(t, /Material Issue/);                                              // the SIP at 06:00:00 is not counted any more
   assert.match(t, /\*WIP\*\nDashboard: 1\nDirect PACT: 2\nDashboard Usage: 33\.3%/);      // 102 and 103; 90 (05:59:59) and 104 (12:00:00) are outside
   assert.match(t, /\*Primary FG\*\nDashboard: 1\nDirect PACT: 1\n/);
   assert.match(t, /\*Secondary\*\nDashboard: 0\nDirect PACT: 1\n/);
-  assert.match(t, /Total Dashboard Entries: 2\nTotal Direct PACT Entries: 5\nOverall Dashboard Usage: 28\.6%\nDirect PACT Usage: 71\.4%\nUnknown Entries: 0/);
+  assert.match(t, /Total Dashboard Entries: 2\nTotal Direct PACT Entries: 4\nOverall Dashboard Usage: 33\.3%\nDirect PACT Usage: 66\.7%\nUnknown Entries: 0/);
   assert.ok(!fs.existsSync(a.st.p('pact-vouchers', `${DATE}.json`)));                      // temporary file removed after delivery
   assert.strictEqual(calls.n, 1);
 
