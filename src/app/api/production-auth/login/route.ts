@@ -5,7 +5,7 @@
  * An active email on production_people gets a 6-digit code by email (Resend): 10 minutes, five tries, a new code
  * at most every 30 seconds. Step 2 is POST /api/production-auth/verify. Nothing here touches PACT or printing.
  *
- * Needs: SUPABASE_URL + SUPABASE_SERVICE_KEY, PRODUCTION_AUTH_SECRET (or DASHBOARD_TOOLS_SECRET), RESEND_API_KEY, RESEND_FROM.
+ * Needs: SUPABASE_URL + SUPABASE_SERVICE_KEY, PRODUCTION_AUTH_SECRET, RESEND_API_KEY, RESEND_FROM.
  */
 import { CODE_MINUTES, LOGIN_CODES, RESEND_GAP_S, authSecret, emailCodeHash, emailOk, newCode, normEmail } from "@/lib/production-auth";
 import { notReady, personNow, ready, rows } from "@/lib/production-server";

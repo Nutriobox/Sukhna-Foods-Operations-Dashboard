@@ -12,12 +12,12 @@
 import { NextResponse, type NextFetchEvent, type NextRequest } from "next/server";
 import {
   COOKIE, LOGIN_PAGE, MAX_BODY, RECHECK_S, SCREEN_S, clearCookie, cookieIn, decide, deviceHint, enforced, modeOf,
-  needsBody, normPath, pickSecret, readSession, roleOf, scopeOf, setCookie, signSession, type Mode, type Session, type Verdict,
+  needsBody, normPath, readSession, roleOf, scopeOf, setCookie, signSession, type Mode, type Session, type Verdict,
 } from "./production-gate";
 
 const env = () => ({
   mode: process.env.PRODUCTION_AUTH_MODE,
-  secret: pickSecret(process.env.PRODUCTION_AUTH_SECRET, process.env.DASHBOARD_TOOLS_SECRET),
+  secret: process.env.PRODUCTION_AUTH_SECRET || "",
   url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""),
   key: process.env.SUPABASE_SERVICE_KEY || "",
   agentKey: (process.env.FG_PRINT_AGENT_KEY || "").trim(),
