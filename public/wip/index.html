@@ -299,9 +299,6 @@
   .stk select{padding:3px 6px;font-size:12px;border:1px solid #d1d5db;border-radius:6px;background:#fff}
   .stk select.small{border-color:#0b7a3b;background:#f0fdf4;font-weight:600}
   .stk select.bad{border-color:#dc2626;background:#fef2f2}
-  /* Slip qty (owner 2026-12-26): the quantity printed on the slip, typed under the challan qty */
-  .stk input.jslip{width:74px;padding:3px 6px;font:inherit;font-size:12px;border:1px solid #d1d5db;border-radius:6px;background:#fff;text-align:right}
-  .stk input.jslip.bad{border-color:#dc2626;background:#fef2f2}
   @keyframes wippop{from{transform:scale(.94);opacity:0}to{transform:none;opacity:1}}
   @media print{
     body.slipmode > *:not(#wipSlip){display:none!important}
@@ -1167,10 +1164,7 @@
           + (WK === 'fg' && editable ? '<div class="stk">Type <select class="jlay" id="jlay-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker type in PACT (Barcode > Print Layout)">'
              + FG_TYPES.map(function(t){ return '<option value="' + t + '"' + (t === 'FG Label' ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></div>'
              + '<div class="stk">Size <select class="jsmall" id="jsmall-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker roll size">'
-             + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>' : '')
-          // WIP and FG (owner 2026-12-26): the quantity printed on the slip, when it is not the challan qty. Empty = the challan qty.
-          + ((WK === 'wip' || WK === 'fg') && editable ? '<div class="stk">Slip qty <input class="jslip" id="jslip-' + idx + '" type="number" inputmode="decimal" min="0" step="any" placeholder="same" oninput="slipRowInput(' + idx + ')"'
-             + ' title="Quantity printed on the slip, for example 500 or 1000. Leave empty to print the challan quantity. Only the slip changes: the challan, PACT and the stickers do not."></div>' : '');
+             + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>' : '');
           // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
           : !issued ? ['lock', WK === 'sp' && b.sp_fg_lot ? 'FG not passed' : !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
@@ -1634,8 +1628,6 @@
                    small_stickers: kind === 'fg' && x.small ? Number(x.small) : undefined,
                    // FG only (owner 2026-12-19): PACT sticker type; FG Label sends nothing extra
                    sticker_layout: kind === 'fg' && x.layout ? String(x.layout) : undefined,
-                   // WIP / FG (owner 2026-12-26): the quantity typed for the slip; nothing typed sends nothing
-                   slip_qty: (kind === 'wip' || kind === 'fg') && x.slip ? Number(x.slip) : undefined,
                    // FG (owner 2026-12-18): the device whose app page submitted it gets the print.
                    // Secondary too (owner 2026-12-23): only recorded, so its robot box is known
                    // WIP (owner 2026-12-25): the slip prints on the screen it was entered on
@@ -1676,7 +1668,7 @@
           (local[k] || []).forEach(function(e){
             if (!e || e.synced === true || !(isFinite(Number(e.qty)) && Number(e.qty) > 0)) return;
             if (!e.at) e.at = stamp;                 // old entries without a time: stamp once so they match after upload
-            pend.push({ k: k, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null, small: e.small || null, layout: e.layout || null, printer: e.printer || null, slip: e.slip || null });
+            pend.push({ k: k, qty: Number(e.qty), at: e.at, pact: wipIsExtra(e) ? e.pact : null, small: e.small || null, layout: e.layout || null, printer: e.printer || null });
           });
         });
         if (pend.length){ all[date] = local; try { localStorage.setItem(LS_JOBS, JSON.stringify(all)); } catch(e){} }
@@ -2038,25 +2030,27 @@
   }
   // Owner 2026-12-22: the slip alone, on the screen this browser prints on (Devices > Print here), else the
   // screen the challan came from. Never posts.
-  /* Slip quantity (owner 2026-12-26: "you need to specify the quantity, for example, a slip for 500 items or 1,000
-     items"). The Quantity line of a slip can be typed: under the challan qty at Submit & Print ("Slip qty") and in
-     the box of every Reprint slip. Empty = the quantity as before. Any quantity is allowed; only the slip changes. */
+  /* Slip quantity (owner 2026-12-26: "Add an Edit Quantity option for the reprinted slip"; no extra field at
+     Submit). The box of every Reprint slip shows the voucher's quantity, and it can be edited: the slip then prints
+     the edited quantity (any quantity; only the slip changes, never the challan, PACT or the stickers). */
   function slipQtyOf(v){   // undefined = nothing typed, null = not usable, else the number
     var t = String(v == null ? '' : v).trim(); if (t === '') return undefined;
     if (!/^\d{1,8}(\.\d{1,3})?$/.test(t)) return null;
     var n = Number(t); return n > 0 ? n : null;
   }
-  var SLIP_QTY_BAD = 'Slip qty must be a number more than 0 (3 decimals at most), or empty.';
-  function slipRowVal(i){ var el = document.getElementById('jslip-' + i); return el ? slipQtyOf(el.value) : undefined; }
-  function slipRowInput(i){ var el = document.getElementById('jslip-' + i); if (el) el.classList.toggle('bad', slipQtyOf(el.value) === null); }
-  function slipQtyAsk(title, hint, cb){
+  var SLIP_QTY_BAD = 'The quantity must be a number more than 0 (3 decimals at most).';
+  function slipQtyCur(v){ var n = Number(v); return isFinite(n) && n > 0 ? String(Math.round(n * 1000) / 1000) : ''; }
+  var SLIP_QTY_HINT = 'This is the quantity of the voucher. Edit it if this slip is for another quantity, for example 100. Only the slip changes: PACT and the entry stay as they are.';
+  // the posted quantity of a challan of this page (follows Edit), for the box
+  function slipQtyOfEntry(id){ var f = wipRowOfEntry(id); if (!f) return ''; var q = wipQ(f.e), n = q ? Number(q.qty) : NaN; return slipQtyCur(isFinite(n) && n > 0 ? n : f.e.qty); }
+  function slipQtyAsk(title, hint, cur, cb){
     var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
     var el = document.getElementById('fgPrSet'); if (el) el.remove();
     el = document.createElement('div'); el.id = 'fgPrSet';
     el.innerHTML = '<div class="box" style="width:min(380px,94vw)"><h3 style="margin:0 0 4px">' + esc(title) + '</h3>'
       + '<div class="hint">' + esc(hint) + '</div>'
-      + '<label for="sq-qty">Quantity on the slip</label><input id="sq-qty" type="number" inputmode="decimal" min="0" step="any" placeholder="same as before">'
-      + '<div class="hint">For example 500 or 1000. Leave empty to print the slip as before. Only the slip changes.</div>'
+      + '<label for="sq-qty">Quantity on the slip</label><input id="sq-qty" type="number" inputmode="decimal" min="0" step="any" value="' + esc(cur) + '">'
+      + '<div class="hint">' + SLIP_QTY_HINT + '</div>'
       + '<div id="sq-err" style="color:#b91c1c;margin-top:8px"></div>'
       + '<div class="acts" style="justify-content:flex-start"><button type="button" class="btn prim" id="sq-go">Print</button> '
       + '<button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Cancel</button></div></div>';
@@ -2065,15 +2059,16 @@
     var go = function(){
       var q = slipQtyOf(inp.value);
       if (q === null){ document.getElementById('sq-err').textContent = SLIP_QTY_BAD; return; }
-      el.remove(); cb(q === undefined ? null : q);
+      // empty or left as it was = not edited: the slip prints the voucher's own quantity, as before
+      el.remove(); cb(q === undefined || (cur !== '' && Math.abs(q - Number(cur)) < 1e-6) ? null : q);
     };
     document.getElementById('sq-go').onclick = go;
     inp.onkeydown = function(ev){ if (ev.key === 'Enter') go(); };
-    inp.focus();
+    inp.focus(); inp.select();
   }
   function fgReprintSlip(id){
     if (wipLockBusy || fgRpBusy()) return;
-    slipQtyAsk('Reprint slip', fgRpName(id) + '. PACT is not touched, nothing is posted again.', function(q){ fgReprintSlipGo(id, q); });
+    slipQtyAsk('Reprint slip', fgRpName(id) + '. PACT is not touched, nothing is posted again.', slipQtyOfEntry(id), function(q){ fgReprintSlipGo(id, q); });
   }
   function fgReprintSlipGo(id, slipQty){
     if (wipLockBusy || fgRpBusy()) return;
@@ -2104,7 +2099,7 @@
         var where = fgRpEsc(d.device || 'the screen');
         if (!d.device_id){ fgRpEnd('ok', 'Slip reprint queued', 'The slip prints on ' + where + ' in a few seconds. PACT is not touched.'); return; }   // older server answer
         info = { device_id: d.device_id, where: where };
-        if (fgRp){ fgRp.step = (d.unchanged ? 'A slip for this challan was already waiting at ' + where + (slipQty ? ' (no new one was sent, so the typed quantity is not on it)' : '')
+        if (fgRp){ fgRp.step = (d.unchanged ? 'A slip for this challan was already waiting at ' + where + (slipQty ? ' (no new one was sent, so an edited quantity is not on it)' : '')
           : 'Sent to ' + where + (d.slip_qty ? ' with quantity ' + d.slip_qty : '')) + ': waiting for it to print'; fgRpTick(); }
       });
   }
@@ -2141,8 +2136,8 @@
               + FG_TYPES.map(function(t){ return '<option' + (t === 'FG Label' ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') + '</select></div>'
               + '<div><label for="rc-size">Size</label><select id="rc-size" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
               + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div></div>'
-            : '<label for="rc-slipqty">Quantity on the slip</label><input id="rc-slipqty" type="number" inputmode="decimal" min="0" step="any" placeholder="' + esc(x.qty) + ' (as in PACT)">'
-              + '<div class="hint">For example 500 or 1000. Leave empty to print the receipt\'s own quantity. Only the slip changes.</div>')
+            : '<label for="rc-slipqty">Quantity on the slip</label><input id="rc-slipqty" type="number" inputmode="decimal" min="0" step="any" value="' + esc(slipQtyCur(x.qty)) + '">'
+              + '<div class="hint">' + SLIP_QTY_HINT + '</div>')
           + '<label for="rc-dev">Print on</label><select id="rc-dev" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
           + (list.length ? list.map(function(v){ return '<option value="' + esc(v.id) + '"' + (pick && pick.id === v.id ? ' selected' : '') + '>' + esc(v.name) + (v.online ? '' : ' (offline)') + '</option>'; }).join('')
               : '<option value="">No screen is paired</option>') + '</select>'
@@ -2165,7 +2160,7 @@
     if (what !== 'stickers'){
       var sq = slipQtyOf((document.getElementById('rc-slipqty') || {}).value);
       if (sq === null){ err.textContent = SLIP_QTY_BAD; return; }
-      if (sq) body.slip_qty = sq;
+      if (sq && Math.abs(sq - Number(x.qty)) > 1e-6) body.slip_qty = sq;   // not edited = the receipt's own, as before
       fgRcptSendGo(x, what, body, dev); return;
     }
     fgPickPrinter({ device: dev, what: 'The stickers', go: 'Print' }, function(printer){ if (printer) body.printer = printer; fgRcptSendGo(x, what, body, dev); });
@@ -2551,9 +2546,86 @@
     if (p.status === 'failed') return '<span class="pst"><span class="qs qf" title="' + esc(p.note) + '">Print failed</span>' + prev + again('Reprint') + '<span class="why">' + esc(p.note) + '</span></span>';
     return '<span class="pst"><span class="qs qp" title="Waiting for the office print program">Print pending</span>' + prev + '</span>';
   }
+  /* ---- WIP: Reprint slip of a receipt entered in PACT (owner 2026-12-26 "WIP: add a Reprint Slip option" and
+     "an Edit Quantity option for the reprinted slip"). No challan of ours = no print record, so a small box asks the
+     quantity (the receipt's own, editable) and which screen prints. The slip is made from PACT's own WIP report and
+     goes to that screen's slip printer. PACT and the WIP robot are not touched; nothing is posted or changed. ---- */
+  var wipRcpt = [], wipRcptIdx = {};
+  function wipRcptButton(r, c){
+    var key = c.doc + '|' + r.name + '|' + r.batch, i = wipRcptIdx[key];   // the page redraws often: one entry per receipt
+    if (i === undefined) i = wipRcptIdx[key] = wipRcpt.length;
+    wipRcpt[i] = { doc: c.doc, qty: Number(c.qty) || 0, job: r.name, batch: parseInt(String(r.batch).replace(/\D+/g, ''), 10) || 1, unit: r.unit || '' };
+    return ' <button type="button" class="qbtn" onclick="wipRcptOpen(' + i + ')" title="Print the slip of this receipt on a screen\'s slip printer (PACT is not touched; nothing is posted)">Reprint slip</button>';
+  }
+  function wipRcptOpen(i){
+    var x = wipRcpt[i]; if (!x || wipLockBusy || fgRpBusy()) return;
+    var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+    fetch('/api/print-devices?devices=1', { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        var list = (d && d.devices) || [], cur = fgDevice();
+        var pick = (cur && list.filter(function(v){ return v.id === cur.id; })[0]) || list.filter(function(v){ return v.online; })[0] || list[0] || null;
+        var el = document.getElementById('fgPrSet'); if (el) el.remove();
+        el = document.createElement('div'); el.id = 'fgPrSet';
+        el.innerHTML = '<div class="box" style="width:min(420px,94vw)"><h3 style="margin:0 0 4px">Reprint slip</h3>'
+          + '<div class="hint">' + esc(wipRfpShort(x.doc)) + ' &middot; ' + esc(x.qty) + ' ' + esc(x.unit) + ' &middot; ' + esc(x.job) + ' &middot; Batch ' + esc(x.batch)
+          + '<br>This receipt was entered in PACT. The slip is made from PACT\'s report; nothing is posted or changed.</div>'
+          + '<label for="wr-qty">Quantity on the slip</label><input id="wr-qty" type="number" inputmode="decimal" min="0" step="any" value="' + esc(slipQtyCur(x.qty)) + '">'
+          + '<div class="hint">' + SLIP_QTY_HINT + '</div>'
+          + '<label for="wr-dev">Print on</label><select id="wr-dev" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
+          + (list.length ? list.map(function(v){ return '<option value="' + esc(v.id) + '"' + (pick && pick.id === v.id ? ' selected' : '') + '>' + esc(v.name) + (v.online ? '' : ' (offline)') + '</option>'; }).join('')
+              : '<option value="">No screen is paired</option>') + '</select>'
+          + '<div id="wr-err" style="color:#b91c1c;margin-top:8px"></div>'
+          + '<div class="acts" style="justify-content:flex-start"><button type="button" class="btn prim" id="wr-go">Print</button> '
+          + '<button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Cancel</button></div></div>';
+        document.body.appendChild(el);
+        document.getElementById('wr-go').onclick = function(){ wipRcptSend(x); };
+      });
+  }
+  function wipRcptSend(x){
+    var err = document.getElementById('wr-err'), go = document.getElementById('wr-go'), dev = (document.getElementById('wr-dev') || {}).value || '';
+    if (!err || !go || wipLockBusy || fgRpBusy()) return;
+    if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
+    var sq = slipQtyOf((document.getElementById('wr-qty') || {}).value);
+    if (sq === null){ err.textContent = SLIP_QTY_BAD; return; }
+    var body = { action: 'reprint_receipt', doc: x.doc, job_name: x.job, batch: Number(x.batch), unit: x.unit, device_id: dev };
+    if (sq && Math.abs(sq - Number(x.qty)) > 1e-6) body.slip_qty = sq;   // not edited = the receipt's own quantity
+    go.disabled = true; err.textContent = '';
+    var name = wipRfpShort(x.doc), rid = null, where = 'the screen';
+    fgRpStart({ title: 'Reprinting slip: ' + name, name: name + ' slip', first: 'Sending the request', maxMs: 3 * 60 * 1000, every: 4000,
+      late: 'The screen has not printed the slip after 3 minutes. The slip stays in its queue and prints by itself when the screen and its slip printer are back. PACT was not touched.',
+      check: function(cb){
+        if (!rid){ cb({}); return; }
+        fetch('/api/wip-print?receipt_print=' + encodeURIComponent(rid), { cache: 'no-store' })
+          .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+          .then(function(d){
+            if (d && d.ok && d.status === 'printed'){ cb({ done: 'ok', title: name + ': slip printed', msg: 'Printed on ' + where + '. PACT was not touched.' }); return; }
+            if (d && d.ok && (d.status === 'failed' || d.status === 'cancelled')){ cb({ done: 'err', title: name + ': slip not printed', msg: where + ' did not print it: ' + fgRpEsc(d.note || 'no reason given') + '. Check the printer there, then press Reprint slip again. PACT was not touched.' }); return; }
+            cb({ step: d && d.ok && d.status === 'sending' ? where + ' is printing the slip' : 'Sent to ' + where + ': waiting for it to print' });
+          });
+      } });
+    fetch('/api/wip-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (!(d && d.ok && d.id)){
+          go.disabled = false;
+          var why = d && d.error === 'no_screen' ? 'That screen is not paired any more. Choose another.'
+            : d && d.error === 'not_found' ? 'PACT\'s report does not show this receipt any more. Press Sync from PACT and try again.'
+            : d && d.error === 'has_challan' ? 'This receipt belongs to a challan here: use the Reprint button on that challan.'
+            : d && d.error === 'bad_qty' ? SLIP_QTY_BAD
+            : 'The server did not take the request; try again. PACT is not touched.';
+          err.textContent = why;
+          fgRpEnd('err', 'Slip reprint not started', why);
+          return;
+        }
+        var box = document.getElementById('fgPrSet'); if (box) box.remove();
+        rid = d.id; where = fgRpEsc(d.device || 'the screen');
+        if (fgRp){ fgRp.step = (d.unchanged ? 'A slip of this receipt was already waiting at ' + where + (body.slip_qty ? ' (no new one was sent, so an edited quantity is not on it)' : '') : 'Sent to ' + where + (body.slip_qty ? ' with quantity ' + body.slip_qty : '')) + ': waiting for it to print'; fgRpTick(); }
+      });
+  }
   function wipReprint(id){
     if (wipLockBusy) return;
-    slipQtyAsk('Print slip', 'PACT is not touched, nothing is posted again.', function(q){ wipReprintGo(id, q); });
+    slipQtyAsk('Reprint slip', 'PACT is not touched, nothing is posted again.', slipQtyOfEntry(id), function(q){ wipReprintGo(id, q); });
   }
   function wipReprintGo(id, slipQty){
     if (wipLockBusy) return;
@@ -2564,7 +2636,7 @@
         if (!(d && d.ok)){ wipLockShow('err', 'Print not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.'
           : d && d.error === 'bad_qty' ? SLIP_QTY_BAD + ' Nothing was printed.'
           : 'The server did not take the print request; try again. PACT is not touched.', true); return; }
-        wipLockShow('ok', 'Print queued', d.unchanged ? 'A slip of this challan is already waiting to print, so no new one was asked' + (slipQty ? ' and the typed quantity is not on it' : '') + '. PACT is not touched.'
+        wipLockShow('ok', 'Print queued', d.unchanged ? 'A slip of this challan is already waiting to print, so no new one was asked' + (slipQty ? ' and an edited quantity is not on it' : '') + '. PACT is not touched.'
           : 'The slip will print' + (slipQty ? ' with quantity ' + slipQty : '') + '. PACT is not touched.', true);
         wipPrintLoad(date, wipJobRefreshLists);
       });
@@ -2750,7 +2822,7 @@
   // What Submit & Print would send for this job, to see that it did not change while the printer was being chosen.
   function wipSubmitSig(jIdx){
     return JSON.stringify([WK, wipCurrentDate, wipJobMode, wipJobRows.map(function(r, i){
-      return r.j === jIdx && r.dirty ? [r.key, r.batch, wipJobVal(i), WK === 'fg' ? fgSmallVal(i) : null, WK === 'fg' ? fgLayoutVal(i) : null, slipRowVal(i) || null] : null; }).filter(Boolean)]);
+      return r.j === jIdx && r.dirty ? [r.key, r.batch, wipJobVal(i), WK === 'fg' ? fgSmallVal(i) : null, WK === 'fg' ? fgLayoutVal(i) : null] : null; }).filter(Boolean)]);
   }
   // FG and Secondary only, and only from a screen: the printer popup. WIP and a browser with no screen chosen: no question.
   function fgPickPrinter(o, next){
@@ -3097,7 +3169,9 @@
     var tail = function(doc){ return (byDoc[wipDocKey(doc)] || []).map(function(x){ return ' &middot; ' + wipChallanMeta(x.e, x.n, true); }).join(''); };
     // Owner 2026-12-22 ("Give Reprint option in all item"): a receipt entered in PACT by hand (no challan of ours on
     // its line) gets the same two Reprint buttons; the robot opens it by number and prints, never posts.
-    var hand = function(c){ return (WK === 'fg' && wipQueueOn() && c && c.doc && !(byDoc[wipDocKey(c.doc)] || []).length) ? fgRcptButtons(r, c) : WK === 'sp' && c && c.doc ? spRpButton(r, c) : ''; };
+    // WIP (owner 2026-12-26: "Add a Reprint Slip option"): the same for a WIP receipt entered in PACT, slip only.
+    var hand = function(c){ return (WK === 'fg' && wipQueueOn() && c && c.doc && !(byDoc[wipDocKey(c.doc)] || []).length) ? fgRcptButtons(r, c)
+      : (WK === 'wip' && wipQueueOn() && c && c.doc && !(byDoc[wipDocKey(c.doc)] || []).length) ? wipRcptButton(r, c) : WK === 'sp' && c && c.doc ? spRpButton(r, c) : ''; };
     var lines = (r.rfps || []).map(function(c){ return { qty: c.qty, note: wipRfpShort(c.doc) + (c.date ? ' &middot; ' + fmtDate(c.date) : '') + wipRfpTime(c) + tail(c.doc) + hand(c) }; })
       .concat(robo.map(function(x){ return { qty: x.qty, note: wipRfpShort(x.doc) + ' &middot; <span title="Saved in PACT by the robot; PACT report not synced yet">just posted</span>' + tail(x.doc) }; }));
     // Secondary: a challan the robot has posted but PACT's report does not show yet gets the button on its own line
@@ -3177,7 +3251,7 @@
   }
   function wipJobSubmit(jIdx, done, printer){
     // Only batches with a NEW Challan typed since the last submit are added (no double counting).
-    var entries = [], bad = false, badSlip = false, over = '', now = new Date().toISOString(), touched = [];
+    var entries = [], bad = false, over = '', now = new Date().toISOString(), touched = [];
     wipJobRows.forEach(function(r, i){
       if (r.j !== jIdx || !r.dirty) return;
       var v = wipJobVal(i);
@@ -3185,17 +3259,14 @@
       if (!isFinite(v) || v <= 0){ bad = true; return; }
       if (WK === 'sp' && r.spMax !== null && r.spMax !== undefined && v > r.spMax){ over = over || (r.name + ' \u00b7 Batch ' + r.batch + ': ' + v + ' cartons is more than the FG lot stock allows (max ' + r.spMax + (r.spCalc ? '; ' + r.spCalc : '') + ').'); return; }
       var sm = WK === 'fg' ? fgSmallVal(i) : null;      // owner 2026-12-17: small stickers of this challan
-      var sq = slipRowVal(i);                           // owner 2026-12-26: quantity typed for the slip (WIP / FG)
-      if (sq === null){ badSlip = true; return; }
-      touched.push({ r: r, v: v, sm: sm && sm > 0 ? sm : null, lay: WK === 'fg' ? fgLayoutVal(i) : null, slip: sq || null });
+      touched.push({ r: r, v: v, sm: sm && sm > 0 ? sm : null, lay: WK === 'fg' ? fgLayoutVal(i) : null });
     });
     var saved = document.getElementById('jsaved-' + jIdx) || document.getElementById('wipSaved');
     if (bad){ saved.textContent = 'Challan ' + wkL() + ' must be more than 0.'; if (done) done({ invalid: saved.textContent }); return; }
-    if (badSlip){ saved.textContent = SLIP_QTY_BAD; if (done) done({ invalid: SLIP_QTY_BAD }); return; }
     if (over){ saved.textContent = over; if (done) done({ invalid: over }); return; }
     if (!touched.length){ saved.textContent = 'Enter a new Challan ' + wkL() + ' value first.'; if (done) done({ invalid: saved.textContent }); return; }
     touched.forEach(function(t){
-      var ent = { qty: t.v, at: now, pact: t.r.pact }; if (t.sm) ent.small = t.sm; if (t.lay) ent.layout = t.lay; if (printer) ent.printer = printer; if (t.slip) ent.slip = t.slip;
+      var ent = { qty: t.v, at: now, pact: t.r.pact }; if (t.sm) ent.small = t.sm; if (t.lay) ent.layout = t.lay; if (printer) ent.printer = printer;
       t.r.entries.push(ent); t.r.dirty = false;
       entries.push({ item_code: t.r.key, item_name: t.r.name, batch: t.r.batch, challan_wip: t.v, punched_wip: wipJobSum(t.r) });
     });
@@ -3207,7 +3278,6 @@
     wipJobRows.forEach(function(r, i){
       if (touched.some(function(t){ return t.r === r; })){
         var el = document.getElementById('jchal-' + i); if (el) el.value = '';
-        var sl = document.getElementById('jslip-' + i); if (sl){ sl.value = ''; sl.classList.remove('bad'); }
         var sel = document.getElementById('jsmall-' + i); var ly = document.getElementById('jlay-' + i); if (ly) ly.value = 'FG Label'; if (sel){ sel.value = 'big'; fgSmallInput(i); }
       }
     });
@@ -3216,7 +3286,7 @@
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
     var date = wipCurrentDate;
-    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay, printer: printer || null, slip: t.slip }; }), function(ok, refused){
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay, printer: printer || null }; }), function(ok, refused){
       refused = refused || [];
       touched.forEach(function(t){
         var k = t.r.key + '|' + t.r.batch;
