@@ -53,7 +53,10 @@ test("which jobs get a sample", () => {
   const j = (o) => ({ ref: "DASH-FG-12", size: "big", status: "queued", attempts: 0, note: null, ...o });
   assert.equal(inScope(j({})), true);
   assert.equal(inScope(j({ ref: "DASH-SP-40", size: "small" })), true);
-  for (const o of [{ ref: "DASH-FG-12-SLIP" }, { size: "slip" }, { ref: "FGRN-9256" }, { ref: "SI STI-26-27/2985" }, { ref: "CALIBRATE-1@X" },
+  // owner 2026-12-25: Reprint stickers of a receipt / voucher entered in PACT by hand gets a sample too
+  assert.equal(inScope(j({ ref: "FGRN-9205" })), true);
+  assert.equal(inScope(j({ ref: "SSP-4591" })), true);
+  for (const o of [{ ref: "DASH-FG-12-SLIP" }, { size: "slip" }, { ref: "FGRN-26-27/9256-SLIP" }, { ref: "SI STI-26-27/2985" }, { ref: "SI FGRN-26-27/1" }, { ref: "CALIBRATE-1@X" },
     { ref: "DASH-SP-9926122503" + "0001" }, { status: "sending" }, { attempts: 1 }, { note: "reprint requested on the FG page" },
     { note: sampleNote(5) }, { note: restNote(5) }]) assert.equal(inScope(j(o)), false, JSON.stringify(o));
 });
