@@ -253,3 +253,45 @@ test("codes: shape, hashes, tries, never the last admin away", () => {
   assert.equal(A.leavesNoAdmin([], { email: "c@x.co", role: "viewer", is_active: true }), true);
   assert.equal(A.cleanName("  <b>Ravi</b>\n "), "b Ravi /b");
 });
+
+test("screens recognised by themselves: how two requests of one screen are compared by address", () => {
+  assert.equal(G.ipKey("203.0.113.7"), "203.0.113.7");
+  assert.equal(G.ipKey(" 203.0.113.7 "), "203.0.113.7");
+  assert.equal(G.ipKey("::ffff:203.0.113.7"), "203.0.113.7");
+  assert.equal(G.ipKey("203.0.113.007"), "203.0.113.7");
+  // IPv6: the first four groups; the rest changes by itself on one device
+  assert.equal(G.ipKey("2401:4900:1c2b:5d:aaaa:bbbb:cccc:dddd"), "2401:4900:1c2b:5d::");
+  assert.equal(G.ipKey("2401:4900:1C2B:005D:1111:2222:3333:4444"), "2401:4900:1c2b:5d::");
+  assert.equal(G.ipKey("2401:4900:1c2b:5d::1"), "2401:4900:1c2b:5d::");
+  assert.equal(G.ipKey("2401:4900::1"), "2401:4900:0:0::");
+  assert.equal(G.ipKey("::1"), "0:0:0:0::");
+  assert.notEqual(G.ipKey("2401:4900:1c2b:5d::1"), G.ipKey("2401:4900:1c2b:5e::1"));
+  for (const bad of ["", null, undefined, "abc", "1.2.3", "1.2.3.4.5", "256.1.1.1", "1:2", "1::2::3", "g::1", "1:2:3:4:5:6:7:8:9", "x".repeat(80), "203.0.113.7, 10.0.0.1"]) assert.equal(G.ipKey(bad), "", String(bad));
+});
+
+test("screens recognised by themselves: which requests can be given a pass, and how long a proof counts", () => {
+  const UA = "Mozilla/5.0 (Linux; Android 11; iMin D4 Build/RP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0 Safari/537.36";
+  const base = { hasSession: false, agentKeyOk: false, deviceToken: false, device: "9a5ae964-0000-4000-8000-000000000001", ip: "203.0.113.7", agent: UA };
+  assert.equal(G.autoCandidate(base), true);
+  assert.equal(G.autoCandidate({ ...base, hasSession: true }), false, "a request that already holds a pass is left alone");
+  assert.equal(G.autoCandidate({ ...base, agentKeyOk: true }), false, "a print program is not a screen page");
+  assert.equal(G.autoCandidate({ ...base, deviceToken: true }), false, "the screen app itself is not a screen page");
+  assert.equal(G.autoCandidate({ ...base, device: "" }), false, "no screen id, no pass");
+  assert.equal(G.autoCandidate({ ...base, ip: "" }), false, "no address, no pass");
+  assert.equal(G.autoCandidate({ ...base, agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0" }), false, "a laptop browser is never a screen");
+  assert.equal(G.autoCandidate({ ...base, agent: "" }), false);
+  assert.equal(G.deviceHint("https://x/wip/index.html?device=9A5AE964-0000-4000-8000-000000000001&device_name=Cold"), base.device);
+  assert.equal(G.deviceHint("?device=not-a-screen-id"), "");
+
+  const now = Date.parse("2026-12-26T10:00:00Z");
+  assert.equal(G.proofLive("2026-12-26T09:59:30Z", now), true);
+  assert.equal(G.proofLive("2026-12-26T09:45:00Z", now), true, "15 minutes old still counts");
+  assert.equal(G.proofLive("2026-12-26T09:44:59Z", now), false, "older than 15 minutes does not");
+  assert.equal(G.proofLive("2026-12-26T10:00:30Z", now), true, "small clock difference is fine");
+  assert.equal(G.proofLive("2026-12-26T10:02:00Z", now), false, "a time in the future never counts");
+  for (const bad of [null, undefined, "", "soon", 1798279200000]) assert.equal(G.proofLive(bad, now), false, String(bad));
+  assert.ok(G.SEEN_WRITE_S * 3 < G.SEEN_S, "the gate writes a proof down several times within the time it counts");
+
+  assert.equal(G.autoOn(undefined), true); assert.equal(G.autoOn(""), true); assert.equal(G.autoOn("on"), true);
+  assert.equal(G.autoOn("off"), false); assert.equal(G.autoOn(" OFF "), false);
+});

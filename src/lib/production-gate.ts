@@ -209,3 +209,52 @@ export function deviceHint(referer: string | null | undefined): string {
   const m = /[?&]device=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(referer || "");
   return m ? m[1].toLowerCase() : "";
 }
+
+/* ---- Screens recognised by themselves (owner 2026-12-26: "not change any android Screen") ----
+ * Nothing is typed, installed or set on a screen. Each screen's app already proves itself to the server every few
+ * seconds with its secret device token (x-device-token on /api/print-devices). The gate writes down from which
+ * internet address that proof came. When the page (or one of its API calls) then arrives with that screen's id, from
+ * the same address, from an Android browser, and the proof is fresh, the gate gives it a screen pass by itself.
+ * A laptop outside that address never gets one; inside it, the screen's id must be known. PRODUCTION_SCREEN_AUTO=off
+ * switches this off (screens then need a screen code).
+ */
+export const SEEN_TABLE = "production_screen_seen";
+/** A screen app's proof counts for this long (the app asks every 5 seconds; the gate writes at most every 2 minutes). */
+export const SEEN_S = 15 * 60;
+export const SEEN_WRITE_S = 120;
+/** PRODUCTION_SCREEN_AUTO: anything but "off" = on. */
+export const autoOn = (raw: unknown): boolean => String(raw ?? "").trim().toLowerCase() !== "off";
+/** Only an Android browser can be a factory screen's page. */
+export const androidAgent = (ua: unknown): boolean => /\bAndroid\b/i.test(String(ua ?? ""));
+
+/**
+ * The form in which two requests of one screen are compared by address. IPv4: the whole address. IPv6: its first
+ * four groups (the /64 of the connection; the rest changes by itself on one device). "" = not usable.
+ */
+export function ipKey(ip: unknown): string {
+  let s = String(ip ?? "").trim().toLowerCase();
+  if (!s || s.length > 60) return "";
+  const m4 = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (m4) { const n = m4.slice(1).map(Number); return n.every((x) => x <= 255) ? n.join(".") : ""; }
+  s = s.replace(/%.*$/, "");
+  if (!/^[0-9a-f:]+$/.test(s) || !s.includes(":")) return "";
+  const halves = s.split("::");
+  if (halves.length > 2) return "";
+  const head = halves[0] ? halves[0].split(":") : [], tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const gap = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (halves.length === 2 ? gap < 1 : head.length !== 8) return "";
+  const all = [...head, ...Array<string>(gap).fill("0"), ...tail];
+  if (all.length !== 8 || all.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return "";
+  return all.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::";
+}
+
+/** Is a written-down proof (its time) still good at nowMs? A time in the future (beyond a minute) never counts. */
+export function proofLive(at: unknown, nowMs: number): boolean {
+  const t = typeof at === "string" ? Date.parse(at) : NaN;
+  return Number.isFinite(t) && t <= nowMs + 60_000 && nowMs - t <= SEEN_S * 1000;
+}
+
+/** May this request be given a screen pass by itself? (The database part, the fresh proof, is checked after this.) */
+export function autoCandidate(f: { hasSession: boolean; agentKeyOk: boolean; deviceToken: boolean; device: string; ip: unknown; agent: unknown }): boolean {
+  return !f.hasSession && !f.agentKeyOk && !f.deviceToken && !!f.device && !!ipKey(f.ip) && androidAgent(f.agent);
+}
