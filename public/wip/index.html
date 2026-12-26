@@ -1247,8 +1247,7 @@
     document.getElementById('wipSetCtl').innerHTML = (WK === 'wip' && live ? '<span class="rsw" id="wipRobotSw"></span>' : '')
       + (WK === 'wip' && live ? '<button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '')
       + (WK === 'fg' ? '<button type="button" class="qbtn" onclick="fgPrintSettings()" title="Printer names / IPs, sticker position, net weights, QR text">Print settings</button>' : '')
-      + (WK === 'fg' && live ? '<button type="button" class="qbtn" onclick="fgDevices()" title="Screens / laptops running our Sukhna Print app: pair a new one, see their printers">Devices</button>' : '')
-      + ((WK === 'fg' || WK === 'sp') && live ? '<button type="button" class="qbtn" onclick="svSwitchOpen()" title="Print 2 sample stickers first; the rest prints after the supervisor approves them">Sticker check</button>' : '');
+      + (WK === 'fg' && live ? '<button type="button" class="qbtn" onclick="fgDevices()" title="Screens / laptops running our Sukhna Print app: pair a new one, see their printers">Devices</button>' : '');
     fgPrintsOn(); wipRobotPaint();
   }
   // FG inside our app: which device prints (stays on the page, not in Settings)
@@ -1898,13 +1897,6 @@
      One line says where the stickers went and why they wait, and what the slip did. */
   function fgScreenBadge(p, n, prev, reprint, esc){
     var s = p.screen, at = s.at ? new Date(s.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-    var v = p.verify;   // owner 2026-12-25: sticker verification (sample of 2 first)
-    if (v && !(v.state === 'approved' && v.rest && v.rest.status === 'printed') && !(v.state === 'approved' && !v.rest)){
-      var vt = v.state === 'rejected' ? 'Sample rejected' + (v.by ? ' by ' + esc(v.by) : '') : v.state === 'nosplit' ? 'Sample could not be made: check below'
-        : v.state === 'approved' ? 'Approved: printing the rest on ' + esc(v.device) : v.sample && v.sample.status === 'printed' ? 'Sample printed on ' + esc(v.device) + ': waiting for the supervisor'
-        : 'Printing 2 sample stickers on ' + esc(v.device);
-      return '<span class="pst"><span class="qs ' + (v.state === 'rejected' || v.state === 'nosplit' ? 'qf' : 'qp') + '">' + vt + n + '</span>' + prev + reprint + '</span>';
-    }
     var slip = p.status === 'printed' ? 'slip printed' : p.status === 'failed' ? 'slip NOT printed' : 'slip pending';
     var back = /no printer for|not connected|did not take the job|Bridge|no TSC|no TVS/.test(String(s.note || ''));
     var cls, txt, why = '';
@@ -1950,8 +1942,10 @@
       + '<div id="fgRpStep" aria-live="polite" style="font-size:14px;font-weight:700;color:#161a17;margin:2px 0 8px"></div>'
       + '<div id="fgRpTime" style="font-size:30px;font-weight:800;color:#075c2c;font-variant-numeric:tabular-nums;line-height:1.1"></div>'
       + '<div style="margin-top:8px">Longest wait: ' + Math.round(r.o.maxMs / 60000) + ' minutes. Nothing is posted in PACT.</div>'
-      + '<div style="margin-top:4px">Close only hides this box: the reprint goes on and its result is shown here.</div></div>'
-      + '<button type="button" class="btn" onclick="fgRpClose()">Close</button></div>';
+      // owner 2026-12-26: no Close button on a slip reprint (noClose); the box ends by itself, with the result or at the longest wait
+      + (r.o.noClose ? '<div style="margin-top:4px">This box closes by itself when the slip has printed, or at the longest wait.</div></div></div>'
+        : '<div style="margin-top:4px">Close only hides this box: the reprint goes on and its result is shown here.</div></div>'
+          + '<button type="button" class="btn" onclick="fgRpClose()">Close</button></div>');
     fgRpTick();
   }
   function fgRpTick(){
@@ -1985,7 +1979,7 @@
       r.poll = setTimeout(fgRpPoll, r.o.every);
     });
   }
-  // o: { title, name, first, maxMs, every, late, check(cb), after? }; check answers { step } or { done:'ok'|'err', title, msg }
+  // o: { title, name, first, maxMs, every, late, check(cb), after?, noClose? }; check answers { step } or { done:'ok'|'err', title, msg }
   function fgRpStart(o){
     fgRp = { o: o, t0: Date.now(), step: o.first, locked: true, tick: null, poll: null };
     wipLockBusy = true; fgRpPaint();
@@ -2023,7 +2017,7 @@
     fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id, printer: printer || undefined }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
-        if (!(d && d.ok)){ fgRpEnd('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : d && d.error === 'awaiting_check' ? 'These stickers are waiting for the supervisor\'s sample check (box at the bottom of the page). Approve or reject the 2 sample stickers there; nothing more is printed until then.' : 'The server did not take the reprint; try again. PACT is not touched.'); return; }
+        if (!(d && d.ok)){ fgRpEnd('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the reprint; try again. PACT is not touched.'); return; }
         info = { at: d.at || new Date().toISOString() };
         if (fgRp){ fgRp.step = d.unchanged ? 'A sticker print for this challan was already waiting' : d.screen ? 'Sent to the screen: waiting for it to print' : 'Waiting for the robot'; fgRpTick(); }
       });
@@ -2073,7 +2067,7 @@
   function fgReprintSlipGo(id, slipQty){
     if (wipLockBusy || fgRpBusy()) return;
     var dev = fgDevice(), name = fgRpName(id), info = null;
-    fgRpStart({ title: 'Reprinting slip: ' + name, name: name + ' slip', first: 'Sending the request', maxMs: 3 * 60 * 1000, every: 4000,
+    fgRpStart({ title: 'Reprinting slip: ' + name, name: name + ' slip', first: 'Sending the request', maxMs: 3 * 60 * 1000, every: 4000, noClose: true,
       late: 'The screen has not printed the slip after 3 minutes. The slip stays in its queue and prints by itself when the screen and its slip printer are back. PACT was not touched.',
       check: function(cb){
         if (!info){ cb({}); return; }
@@ -2170,7 +2164,7 @@
     if (!err || !go || wipLockBusy || fgRpBusy()) return;
     go.disabled = true; err.textContent = '';
     var name = wipRfpShort(x.doc), kind = what === 'slip' ? 'slip' : 'stickers', rid = null, where = 'the screen';
-    fgRpStart({ title: 'Reprinting ' + kind + ': ' + name, name: name + ' ' + kind, first: 'Sending the request', maxMs: FG_RP_ROBOT_MS, every: 8000,
+    fgRpStart({ title: 'Reprinting ' + kind + ': ' + name, name: name + ' ' + kind, first: 'Sending the request', maxMs: FG_RP_ROBOT_MS, every: 8000, noClose: what === 'slip',
       late: 'After 20 minutes the robot has not finished: PACT on the robot box is very slow right now. Check ' + where + ': if nothing printed, press Reprint again later. Nothing was posted.',
       check: function(cb){
         if (!rid){ cb({}); return; }
@@ -2180,7 +2174,6 @@
             if (!(d && d.ok)){ cb({}); return; }
             var sc = d.screen;
             if (d.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: fgRpDot(d.note || 'no reason given') + ' Nothing was posted or changed in PACT.' }); return; }
-            if (d.verify){ cb({ done: 'ok', title: name + ': 2 sample stickers first', msg: where + ' prints 2 sample stickers. Check them, then press Approve in the Sticker check box at the bottom of the page: the rest prints after that. Nothing was posted.' }); return; }
             if (d.status === 'done' && sc && sc.status === 'printed'){ cb({ done: 'ok', title: name + ': printed', msg: 'Printed on ' + where + '. Nothing was posted.' }); return; }
             if (d.status === 'done' && sc && sc.status === 'failed'){ cb({ done: 'err', title: name + ': not printed', msg: where + ' did not print it: ' + fgRpEsc(sc.note || 'no reason given') + '. Check the printer there, then press Reprint again. Nothing was posted.' }); return; }
             // the robot writes what it is doing into the request's note while it runs
@@ -2332,7 +2325,6 @@
           if (!(d && d.ok && d.stage)) run.misses++;
           else {
             run.misses = 0; run.end = now;
-            if (d.verify){ spRpSay(run, 'ok', '2 sample stickers first', run.where + ' prints 2 sample stickers. Check them, then press Approve in the Sticker check box at the bottom of the page: the rest prints after that.'); return; }
             if (d.stage === 'printed'){ spRpSay(run, 'ok', 'printed', 'Printed on ' + run.where + '.'); return; }
             if (d.stage === 'failed'){
               if (d.status === 'failed') spRpSay(run, 'err', 'not printed', cl(d.note) + '.');
@@ -2592,7 +2584,7 @@
     if (sq && Math.abs(sq - Number(x.qty)) > 1e-6) body.slip_qty = sq;   // not edited = the receipt's own quantity
     go.disabled = true; err.textContent = '';
     var name = wipRfpShort(x.doc), rid = null, where = 'the screen';
-    fgRpStart({ title: 'Reprinting slip: ' + name, name: name + ' slip', first: 'Sending the request', maxMs: 3 * 60 * 1000, every: 4000,
+    fgRpStart({ title: 'Reprinting slip: ' + name, name: name + ' slip', first: 'Sending the request', maxMs: 3 * 60 * 1000, every: 4000, noClose: true,
       late: 'The screen has not printed the slip after 3 minutes. The slip stays in its queue and prints by itself when the screen and its slip printer are back. PACT was not touched.',
       check: function(cb){
         if (!rid){ cb({}); return; }
@@ -3816,6 +3808,5 @@
 <script src="/wip/fg-robot.js"></script>
 <script src="/wip/calibrate.js"></script>
 <script src="/wip/printer-pick.js"></script>
-<script src="/wip/sticker-check.js"></script>
 </body>
 </html>
