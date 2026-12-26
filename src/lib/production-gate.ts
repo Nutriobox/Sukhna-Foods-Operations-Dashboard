@@ -8,6 +8,8 @@
  * Three ways through:
  *   - a registered screen holds a screen pass (cookie made once with a one-time code from an admin);
  *   - a person signs in with an email code and gets the role written against the email;
+ *   - any other laptop / phone is allowed by MIS: a code goes to the MIS mailbox, and after it the device holds a
+ *     device pass (owner 2026-12-26, "Restricted Access"), which MIS can revoke on the admin page;
  *   - the print programs' key and the screen apps' own token pass exactly as before.
  * The switch PRODUCTION_AUTH_MODE decides what a refusal does: off (default) = this code is not even asked,
  * watch = nothing is refused, it is only written down, admin = only admin-only actions are refused,
@@ -17,11 +19,11 @@
 export type Mode = "off" | "watch" | "admin" | "on";
 export type Role = "viewer" | "operator" | "supervisor" | "admin";
 export type Session = {
-  k: "e" | "s";        // e = a person (email), s = a registered screen
-  u: string;           // the email, or the screen's device id
+  k: "e" | "s" | "d";  // e = a person (email), s = a registered screen, d = a device MIS allowed with a code
+  u: string;           // the email, the screen's device id, or the allowed device's row id
   r: Role;             // a person's role (a screen carries "operator" here; see levelOf)
   p?: string;          // screen pass id
-  n?: string;          // screen name, for the log
+  n?: string;          // screen name, or "who, device" of an allowed device, for the log
   iat: number;         // signed in at (seconds)
   chk: number;         // last checked against the lists (seconds)
   exp: number;         // not valid after (seconds)
@@ -84,7 +86,7 @@ export async function readSession(token: string | null | undefined, secret: unkn
     if (parts.length !== 2) return null;
     if (!(await crypto.subtle.verify("HMAC", await key(secret), unb64u(parts[1]), signed(parts[0])))) return null;
     const p = JSON.parse(new TextDecoder().decode(unb64u(parts[0]))) as Session;
-    if (!p || (p.k !== "e" && p.k !== "s") || typeof p.u !== "string" || !p.u || !roleOf(p.r)) return null;
+    if (!p || (p.k !== "e" && p.k !== "s" && p.k !== "d") || typeof p.u !== "string" || !p.u || !roleOf(p.r)) return null;
     if (![p.iat, p.chk, p.exp].every((n) => typeof n === "number" && Number.isFinite(n))) return null;
     if (p.k === "s" && (typeof p.p !== "string" || !p.p)) return null;
     return p.exp > nowS ? p : null;
@@ -186,7 +188,7 @@ export function decide(f: Facts): Verdict {
 
   const need = scope === "page" ? 1 : needFor(p, f.method, f.action);
   const have = levelOf(f.session);
-  if (have >= need) return ok(f.session!.k === "s" ? "screen_pass" : "signed_in", need);
+  if (have >= need) return ok(f.session!.k === "s" ? "screen_pass" : f.session!.k === "d" ? "device_pass" : "signed_in", need);
   return { scope, allow: false, need, reason: have === 0 ? "no_sign_in" : "role", status: have === 0 ? 401 : 403 };
 }
 
@@ -258,3 +260,28 @@ export function proofLive(at: unknown, nowMs: number): boolean {
 export function autoCandidate(f: { hasSession: boolean; agentKeyOk: boolean; deviceToken: boolean; device: string; ip: unknown; agent: unknown }): boolean {
   return !f.hasSession && !f.agentKeyOk && !f.deviceToken && !!f.device && !!ipKey(f.ip) && androidAgent(f.agent);
 }
+
+/* ---- Devices MIS allowed with a code (owner 2026-12-26, "Restricted Access - Sukhna Production Tracking") ----
+ * A laptop or phone that is not a factory screen asks for access; a 6-digit code goes to the MIS mailbox; with the
+ * right code the device gets a device pass. "Remember this device" decides how long it lasts. MIS sees every allowed
+ * device on the admin page and can revoke it; a revoked device is out within RECHECK_S.
+ */
+export const DEVICES_TABLE = "production_devices";
+/** "Remember this device" ticked: PRODUCTION_REMEMBER_DAYS, 1 to 365, default 30. */
+export function rememberSeconds(raw: unknown): number {
+  const d = Number(raw);
+  return Math.round((Number.isFinite(d) && d >= 1 && d <= 365 ? d : 30) * 86400);
+}
+/** Not ticked: PRODUCTION_ACCESS_HOURS, 1 to 72, default 12. */
+export function accessSeconds(raw: unknown): number {
+  const h = Number(raw);
+  return Math.round((Number.isFinite(h) && h >= 1 && h <= 72 ? h : 12) * 3600);
+}
+/** Is an allowed-device row good at nowMs? Allowed (code was right), not revoked, not past its time. */
+export function deviceLive(d: { authorized_at?: string | null; revoked_at?: string | null; expires_at?: string | null } | null | undefined, nowMs: number): boolean {
+  if (!d || !d.authorized_at || d.revoked_at || !d.expires_at) return false;
+  const t = Date.parse(d.expires_at);
+  return Number.isFinite(t) && t > nowMs;
+}
+/** How a pass holder is written in the log. */
+export const whoOf = (s: Session): string => (s.k === "s" ? `screen ${s.n || s.u}` : s.k === "d" ? `device ${s.n || s.u}` : s.u);

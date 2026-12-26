@@ -6,9 +6,12 @@
  *   POST { action:"person", email, name, role, is_active } -> add or change one person (never the last active admin away)
  *   POST { action:"screen_code", device_id }               -> { ok, code, name, expires_at }  one-time, 15 minutes
  *   POST { action:"cancel_pass", pass_id }                 -> that screen's pass stops within 10 minutes
+ *   POST { action:"revoke_device", id }                    -> a laptop / phone MIS allowed with a code is out within 10 minutes
+ *   POST { action:"device_role", id, role }                -> what that device may do (same four roles as people)
+ * GET also gives devices: the laptops / phones that hold a device pass now (null = their table is not made yet).
  * Nothing here touches PACT, printing or the Devices list itself (print_devices is only read).
  */
-import { LOG, PASSES, PEOPLE, SCREEN_CODES, SCREEN_CODE_MINUTES, authSecret, cleanName, emailOk, leavesNoAdmin, newCode, normEmail, screenCodeHash } from "@/lib/production-auth";
+import { DEVICES, LOG, PASSES, PEOPLE, SCREEN_CODES, SCREEN_CODE_MINUTES, authSecret, cleanName, emailOk, leavesNoAdmin, newCode, normEmail, screenCodeHash } from "@/lib/production-auth";
 import { modeOf, roleOf } from "@/lib/production-gate";
 import { adminOf, logEvent, notReady, ready, rows, type Person } from "@/lib/production-server";
 import { ONLINE_S, deviceIdOf } from "@/lib/print-devices";
@@ -19,16 +22,18 @@ export const dynamic = "force-dynamic";
 
 type Dev = { id: string; name: string; kind: string; last_seen: string | null };
 type Pass = { id: string; device_id: string; made_by: string; created_at: string; last_seen: string | null; revoked_at: string | null };
+type Allowed = { id: string; who: string; label: string; agent: string | null; ip: string | null; role: string; remember: boolean; authorized_at: string; last_seen: string | null; expires_at: string };
 
 export async function GET(req: Request) {
   if (!ready()) return notReady();
   const a = await adminOf(req);
   if (a.ok === false) return a.res;
-  const [people, devs, passes, log] = await Promise.all([
+  const [people, devs, passes, log, allowed] = await Promise.all([
     rows<Person>(`${PEOPLE}?select=*&order=email.asc`),
     rows<Dev>(`print_devices?select=id,name,kind,last_seen&active=eq.true&order=name.asc`),
     rows<Pass>(`${PASSES}?select=*&revoked_at=is.null&order=created_at.desc`),
     rows<Record<string, unknown>>(`${LOG}?select=at,mode,event,reason,path,method,action,who,ip,agent,device&order=id.desc&limit=200`),
+    rows<Allowed>(`${DEVICES}?select=id,who,label,agent,ip,role,remember,authorized_at,last_seen,expires_at&authorized_at=not.is.null&revoked_at=is.null&expires_at=gt.${encodeURIComponent(new Date().toISOString())}&order=authorized_at.desc&limit=300`),
   ]);
   if (!people || !devs || !passes) return json({ ok: false, error: "unavailable", message: "The lists could not be read. Has sql/production_auth.sql been run?" }, 503);
   const now = Date.now();
@@ -36,7 +41,7 @@ export async function GET(req: Request) {
     ok: true, me: a.email, mode: modeOf(process.env.PRODUCTION_AUTH_MODE, authSecret()), people,
     screens: devs.map((d) => ({ id: d.id, name: d.name, kind: d.kind, last_seen: d.last_seen,
       online: !!d.last_seen && now - Date.parse(d.last_seen) < ONLINE_S * 1000, passes: passes.filter((p) => p.device_id === d.id) })),
-    log: log || [],
+    log: log || [], devices: allowed,
   });
 }
 
@@ -76,6 +81,23 @@ export async function POST(req: Request) {
     const r = await sb(`${PASSES}?id=eq.${id}&revoked_at=is.null`, { method: "PATCH", headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ revoked_at: new Date().toISOString(), revoked_by: a.email }) });
     if (r.ok) await logEvent(req, "pass_cancelled", a.email, id);
+    return json({ ok: r.ok });
+  }
+  if (b.action === "revoke_device" || b.action === "device_role") {
+    const id = deviceIdOf(b.id);
+    if (!id || id === "bad") return json({ ok: false, error: "bad_input" }, 400);
+    if (b.action === "revoke_device") {
+      const r = await sb(`${DEVICES}?id=eq.${id}&revoked_at=is.null`, { method: "PATCH", headers: { Prefer: "return=representation" },
+        body: JSON.stringify({ revoked_at: new Date().toISOString(), revoked_by: a.email }) });
+      const hit = r.ok ? ((await r.json().catch(() => [])) as { who: string; label: string }[]) : [];
+      if (!hit.length) return json({ ok: false, error: "not_found", message: "That device is not on the allowed list any more." }, 404);
+      await logEvent(req, "device_revoked", a.email, `${hit[0].who}, ${hit[0].label}`);
+      return json({ ok: true });
+    }
+    const role = roleOf(b.role);
+    if (!role) return json({ ok: false, error: "bad_input", message: "Choose a role." }, 400);
+    const r = await sb(`${DEVICES}?id=eq.${id}&revoked_at=is.null`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ role }) });
+    if (r.ok) await logEvent(req, "device_role", a.email, `${id} ${role}`);
     return json({ ok: r.ok });
   }
   return json({ ok: false, error: "bad_input" }, 400);

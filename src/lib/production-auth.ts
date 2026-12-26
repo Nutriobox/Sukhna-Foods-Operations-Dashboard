@@ -11,6 +11,7 @@ export const LOGIN_CODES = "production_login_codes";
 export const SCREEN_CODES = "production_screen_codes";
 export const PASSES = "production_screen_passes";
 export const LOG = "production_access_log";
+export const DEVICES = "production_devices";
 
 export const CODE_MINUTES = 10;         // email code
 export const SCREEN_CODE_MINUTES = 15;  // screen code
@@ -44,4 +45,25 @@ type Person = { email: string; role: string; is_active: boolean };
 export function leavesNoAdmin(people: Person[], change: Person): boolean {
   const after = people.filter((p) => p.email !== change.email).concat(change);
   return !after.some((p) => p.is_active && p.role === "admin");
+}
+
+/* ---- A device asks MIS for access (owner 2026-12-26, "Restricted Access") ---- */
+export const ASK_GAP_S = 30;          // one internet address: a new code at most this often
+export const ASK_PER_IP_HOUR = 10;    // one internet address: codes per hour
+export const ASK_ALL_HOUR = 30;       // everybody together: codes per hour (the MIS mailbox is never flooded)
+
+/** Where the codes go: PRODUCTION_OTP_TO, else the MIS mailbox the sticker-reprint codes already use. Never in the code. */
+export const otpTo = () => normEmail(process.env.PRODUCTION_OTP_TO || process.env.STICKER_REPRINT_OTP_TO);
+/** Access code: tied to the one request it was made for, so it opens nothing else. */
+export const accessCodeHash = (secret: string, requestId: string, code: string) => mac(secret, `access:${requestId}:${code}`);
+export const htmlText = (v: unknown) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
+
+/** May one more code be sent now? `recent` = the requests of the last hour (any state). */
+export function askAllowed(recent: { ip: string | null; created_at: string }[], ip: string, nowMs: number): "ok" | "wait" | "too_many" | "busy" {
+  const hour = recent.filter((r) => { const t = Date.parse(r.created_at); return Number.isFinite(t) && nowMs - t < 3600_000; });
+  const mine = hour.filter((r) => (r.ip || "") === ip);
+  if (mine.some((r) => nowMs - Date.parse(r.created_at) < ASK_GAP_S * 1000)) return "wait";
+  if (mine.length >= ASK_PER_IP_HOUR) return "too_many";
+  if (hour.length >= ASK_ALL_HOUR) return "busy";
+  return "ok";
 }
