@@ -109,7 +109,7 @@ export const PROTECTED_API = [
   "/api/wip-inbox", "/api/wip-entries", "/api/wip-sheet", "/api/wip-changes", "/api/wip-robot", "/api/wip-print",
   "/api/fg-inbox", "/api/fg-pm", "/api/fg-print", "/api/fg-robot", "/api/fg-robot-report",
   "/api/sp-inbox", "/api/sp-jobs", "/api/sp-punched", "/api/sp-reprint", "/api/sp-sync",
-  "/api/print-devices", "/api/printer-calibrate",
+  "/api/print-devices", "/api/printer-calibrate", "/api/production-tx",
   "/api/pact-sync", "/api/pact-reports", "/api/pact-dry-store",
 ];
 const API_SET = new Set(PROTECTED_API);

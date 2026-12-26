@@ -22,6 +22,7 @@ import { layoutOf, smallOf } from "@/lib/fg-print";
 import { deviceIdOf } from "@/lib/print-devices";
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
+import { txApplies, txEditGate, txRetryGate, txSave, txStopped } from "@/lib/production-tx-server";
 import { loadServers } from "@/lib/screen-servers";
 import {
   ENTRIES, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, fgQueueOn, fgRefFor,
@@ -76,12 +77,18 @@ export async function POST(req: Request) {
   const layouts = raw.map((e) => layoutOf(e.sticker_layout));   // owner 2026-12-19: PACT sticker type
   if (layouts.includes("bad")) return json({ ok: false, error: "bad_entry" }, 400);
 
-  const saved = await insertEntries(rows);
+  // owner 2026-12-26 (production-tx.ts): one key per challan line. The same Submit sent again (answer lost, page
+  // opened again) gets the challan it already made, not a second one. Off / not listed / no key = as before.
+  // (the screen's server is read first only when the record is in use for this screen: otherwise as before, at queueing)
+  const servers = fgQueueOn() && txApplies("fg", raw) ? await loadServers(devices as (string | null)[], sb) : null;
+  const tx = fgQueueOn() ? await txSave("fg", rows, raw, servers || []) : null;
+  if (txStopped(tx)) return tx.stop;
+  const saved = tx ? tx.saved : await insertEntries(rows);
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
   // owner 2026-12-24: the printer chosen in the popup, noted before the challan is queued so the robot cannot be first
-  await Promise.all(saved.map((r, i) => { const pick = cleanPick(raw[i]?.printer); return pick ? noteChoice(fgRefFor(r.id), pick) : null; }));
+  await Promise.all(saved.map((r, i) => { const pick = !tx || tx.fresh[i] ? cleanPick(raw[i]?.printer) : null; return pick ? noteChoice(fgRefFor(r.id), pick) : null; }));
   // owner 2026-12-23 (stage 1, record only): the robot box of the submitting screen goes on the queue row
-  const queued = fgQueueOn() ? await queueFgEntries(saved, await loadServers(devices as (string | null)[], sb)) : false;
+  const queued = fgQueueOn() ? await queueFgEntries(saved, tx && !tx.loose ? tx.servers : servers || await loadServers(devices as (string | null)[], sb)) : false;
   if (queued) await addFgPrintJobs(saved, stickers as (number | null)[], smalls as (number | null)[], devices as (string | null)[], layouts as (string | null)[]);
   return json({
     ok: true, saved: true, count: saved.length, queued,
@@ -100,9 +107,9 @@ async function entryById(id: number) {
   return ((await r.json()) as { id: number; production_date: string; kind: string; job_key: string; job_name: string | null; batch: number; qty: number; client_at: string | null; pact_qty: number | null }[])[0] || null;
 }
 async function queueRow(entryId: number) {
-  const r = await sb(`${FG_QUEUE}?select=id,status,qty,pact_doc&entry_id=eq.${entryId}`);
+  const r = await sb(`${FG_QUEUE}?select=id,status,qty,pact_doc,note,started_at,updated_at&entry_id=eq.${entryId}`);
   if (!r.ok) throw new Error("queue " + r.status);
-  return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null }[])[0] || null;
+  return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null; note: string | null; started_at: string | null; updated_at: string | null }[])[0] || null;
 }
 
 async function retry(entryId: number, printer?: unknown) {
@@ -112,10 +119,13 @@ async function retry(entryId: number, printer?: unknown) {
     const pick = cleanPick(printer);
     if (pick) await noteChoice(fgRefFor(entryId), pick);
     const q = await queueRow(entryId);
+    // owner 2026-12-26: no Retry while the PACT result of this challan is not known (production-tx.ts)
+    const gate = !q || q.status === "failed" ? await txRetryGate("fg", entryId, q) : { server: undefined };
+    if (txStopped(gate)) return gate.stop;
     if (!q) {
       const e = await entryById(entryId);
       if (!e || e.kind !== "fg") return json({ ok: false, error: "not_found" }, 404);
-      const ok = await queueFgEntries([{ ...e, qty: Number(e.qty) }]);
+      const ok = await queueFgEntries([{ ...e, qty: Number(e.qty) }], gate.server ? [gate.server] : []);   // its own server, as at Submit
       return json({ ok, status: "pending" });
     }
     if (q.status !== "failed") return json({ ok: true, status: q.status, unchanged: true });
@@ -123,6 +133,7 @@ async function retry(entryId: number, printer?: unknown) {
       method: "PATCH", headers: { Prefer: "return=minimal" },
       body: JSON.stringify({ status: "pending", note: "retry requested", updated_at: new Date().toISOString() }),
     });
+    if (r.ok && "used" in gate && gate.used) await gate.used();   // an MIS "not posted" decision is used up only now
     return json({ ok: r.ok, status: "pending" });
   } catch {
     return json({ ok: false, error: "unavailable" });
@@ -140,6 +151,9 @@ async function update(entryId: number, qty: number) {
     const q = fgQueueOn() ? await queueRow(entryId) : null;
     if (q && q.status === "processing") return json({ ok: false, error: "busy" }, 409);
     if (q && q.status === "done") return json({ ok: false, error: "posted", pact_doc: q.pact_doc }, 409);
+    // owner 2026-12-26: a challan whose PACT result is not known is not edited either (production-tx.ts)
+    const stop = await txEditGate("fg", entryId, q);
+    if (stop) return stop;
     const now = new Date().toISOString();
     const r1 = await sb(`${ENTRIES}?id=eq.${entryId}`, {
       method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ qty, updated_at: now }),
