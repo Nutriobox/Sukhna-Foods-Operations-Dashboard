@@ -183,10 +183,27 @@ def set_positions(x, want, D, log):
     return False, shown
 
 
+def pop_ups(w, D, before):
+    """PACT's own pop-ups and the top windows opened since `before`. 2026-12-26 14:47 (FGRN 9299, AllSure): PACT was
+    slow, its main window could not be looked up for some seconds just as 'Print Barcode Positions' opened, and that
+    error ended the print step with the window left open. A lookup that fails now only means 'not yet': each of the
+    two lists is read on its own (the Positions window is a top window, it does not need PACT's main window)."""
+    out = []
+    try:
+        out += list(D.dialogs(w))
+    except Exception:
+        pass
+    try:
+        out += [x for h, x in _top_windows().items() if h not in before]
+    except Exception:
+        pass
+    return out
+
+
 def positions_windows(w, D, before):
     """The open 'Print Barcode Positions' windows (PACT's own pop-ups and new top windows)."""
     out = []
-    for x in list(D.dialogs(w)) + [x for h, x in _top_windows().items() if h not in before]:
+    for x in pop_ups(w, D, before):
         try:
             if is_positions_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle()))):
                 out.append(x)
@@ -208,20 +225,91 @@ def answer_positions(w, D, before, chosen, log, res):
                 continue
             want = positions_for(chosen)
             if want:
-                try:
-                    done, shown = set_positions(x, want, D, log)
-                except Exception as e:
-                    done, shown = False, "not typed (%s)" % type(e).__name__
+                done, shown = False, None
+                for _ in range(2):   # a slow PACT can miss the first typing: once more before OK
+                    try:
+                        done, shown = set_positions(x, want, D, log)
+                    except Exception as e:
+                        done, shown = False, "not typed (%s)" % type(e).__name__
+                    if done:
+                        break
+                    time.sleep(1.0)
                 res["positions"] = {"layout": chosen, "want": list(want), "set": bool(done), "shown": shown}
                 log("PACT asks 'Print Barcode Positions' (%s): Row %s / Column %s %s; OK pressed" % (
                     chosen, want[0], want[1], "typed and checked" if done else "NOT taken (boxes show %s)" % (shown,)))
             else:
                 log("PACT asks 'Print Barcode Positions': OK pressed with PACT's own Row / Column")
             _press(xb[k], D)
+            positions_closed(w, D, before, log)
             return True
         except Exception:
             pass
     return False
+
+
+def positions_closed(w, D, before, log):
+    """After OK: the window must be gone, so that PACT goes on to the Windows Print window. Still there after 3 s ->
+    its OK is clicked with the mouse (once more after that); the Row / Column typed stay as they are."""
+    for n in range(3):
+        end = time.time() + 3.0
+        left = positions_windows(w, D, before)
+        while left and time.time() < end:
+            time.sleep(0.5)
+            left = positions_windows(w, D, before)
+        if not left:
+            return True
+        if n == 2:
+            break
+        try:
+            xb, xn = _buttons(left[0])
+            k = ok_choice(xn)
+            r = xb[k].rectangle()
+            log("'Print Barcode Positions' still open after OK: OK clicked again")
+            D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+        except Exception:
+            pass
+    log("'Print Barcode Positions' did not close after OK")
+    return False
+
+
+def pact_popups(w):
+    """Top windows of the PACT program other than its main window (its Popup windows, the Windows Print window)."""
+    try:
+        main = w.wrapper_object() if hasattr(w, "wrapper_object") else w
+        pid, mh = main.process_id(), main.handle
+    except Exception:
+        return []
+    out = []
+    for h, x in _top_windows().items():
+        try:
+            r = x.rectangle()
+            if h != mh and x.process_id() == pid and r.right - r.left > 60 and r.bottom - r.top > 60:
+                out.append(x)
+        except Exception:
+            pass
+    return out
+
+
+def close_print_leftovers(w, D, log):
+    """Before a run types anything: a 'Print Barcode Positions' window or a Windows Print window left open by an
+    earlier print is closed with its Cancel (nothing is printed or saved by Cancel). 2026-12-26: a left-open
+    Positions window took the Enter of the next receipt number as its OK and a print window then stayed open
+    (FGRN 9313). Only these two print windows are ever closed here. -> how many were closed."""
+    n = 0
+    for x in pact_popups(w):
+        try:
+            if is_positions_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle()))):
+                what = "'Print Barcode Positions'"
+            elif any(c.element_info.automation_id == "1139" for c in x.descendants(control_type="ComboBox")):
+                what = "Windows Print"
+            else:
+                continue
+            log("a %s window was left open by an earlier print: closing it with Cancel (nothing printed)" % what)
+            _close_window(x, D, log)
+            n += 1
+        except Exception:
+            pass
+    return n
 
 
 def cancel_positions(w, D, before, log):
@@ -674,7 +762,25 @@ def file_sig(path):
 def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
     """PACT Print window -> OK -> Windows Print window: pick `printer` (checked: the box must then show it, else
     Cancel and nothing printed) -> OK -> wait until the printer's port file `out_file` has been written again.
-    The default printer (Microsoft Print to PDF) is not changed."""
+    The default printer (Microsoft Print to PDF) is not changed. However the step ends without a print (an error
+    in its answer, or an error raised), a 'Print Barcode Positions' window is not left open."""
+    try:
+        before_all = set(_top_windows())
+    except Exception:
+        before_all = set()
+    res = None
+    try:
+        res = _print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout)
+        return res
+    finally:
+        if res is None or (res.get("error") and not res.get("sent")):
+            try:
+                cancel_positions(w, D, before_all, log)
+            except Exception:
+                pass
+
+
+def _print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
     res = {"printer": printer}
     btns, names = _buttons(lay)
     i = ok_choice(names)
@@ -690,7 +796,7 @@ def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
     _press(btns[i], D)
 
     def print_dialog():
-        for x in list(D.dialogs(w)) + [x for h, x in _top_windows().items() if h not in before_win]:
+        for x in pop_ups(w, D, before_win):
             try:
                 if any(c.element_info.automation_id == "1139" for c in x.descendants(control_type="ComboBox")):
                     return x
@@ -707,10 +813,6 @@ def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
     pd = D.wait_until(next_window, 60, 1.0)
     if pd is None:
         res["error"] = "the Windows Print window (printer choice) did not open"
-        try:
-            cancel_positions(w, D, before_win, log)
-        except Exception:
-            pass
         return res
     try:
         combo = next(c for c in pd.descendants(control_type="ComboBox") if c.element_info.automation_id == "1139")
@@ -846,6 +948,10 @@ def open_by_number(w, D, vno, number, log, record=None):
     """Owner 2026-12-21 ("double click [Doc No], enter voucher no, then load document"): double-click Doc No, type the
     number, Enter; PACT asks "Do you want to discard changes?" (only the typed number) and then "Do you want Load
     Document?": both Yes. Any other question is left open and reported. Returns None when done, else the reason."""
+    try:
+        close_print_leftovers(w, D, log)   # 2026-12-26: its Enter must not land on a left-open print window
+    except Exception:
+        pass
     r = vno.rectangle()
     D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2, double=True); time.sleep(0.6)
     D.keys("^a"); time.sleep(0.2)

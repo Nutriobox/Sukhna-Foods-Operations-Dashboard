@@ -358,10 +358,184 @@ class Positions(unittest.TestCase):
         drv = src[src.index("def print_to_driver("):src.index("def queue_watch(")]
         self.assertEqual(pdf.count("answer_positions(w, D, before, chosen, log, res)"), 1)
         self.assertEqual(drv.count("answer_positions(w, D, before_win, chosen, log, res)"), 1)
-        self.assertIn("cancel_positions(w, D, before_win, log)", drv)        # never left open when the step gives up
+        self.assertIn("cancel_positions(w, D, before_all, log)", drv)        # never left open when the step gives up
+        self.assertEqual(drv.count("pop_ups(w, D, before_win)"), 1)          # a failed PACT lookup = "not yet"
         self.assertEqual(src.count("= set_positions(x, want, D, log)"), 1)   # typed in one place only
         fg = open(os.path.join(here, "fg_desktop.py"), encoding="utf-8").read()
         self.assertEqual(fg.count(r"Print\s*Qty|Generate\s+Batch|Barcode\s+Positions"), 2)   # a left-open one is closed at run start
+
+
+
+class _R:
+    def __init__(self, l, t, r, b):
+        self.left, self.top, self.right, self.bottom = l, t, r, b
+
+
+class _Btn:
+    def __init__(self, win, help_, rect, invokes=True):
+        self.win, self.help, self.rect, self.invokes = win, help_, rect, invokes
+        self.element_info = type("EI", (), {"automation_id": "", "element": type("E", (), {"CurrentHelpText": help_})()})()
+
+    def window_text(self):
+        return ""
+
+    def rectangle(self):
+        return self.rect
+
+    def invoke(self):
+        if not self.invokes:
+            raise RuntimeError("no invoke")
+        self.win.press(self.help)
+
+
+class _Pop:
+    """A top window of PACT: 'pos' = Print Barcode Positions, 'print' = the Windows Print window, 'other'."""
+    def __init__(self, kind, handle, left, pid=7, ok_closes=True, invokes=True):
+        self.kind, self.handle, self.pid, self.ok_closes, self.open, self.pressed = kind, handle, pid, ok_closes, True, []
+        self.rect = _R(left, 0, left + 200, 200)
+        self.boxes = [_PBox("txtRowPos", "1", _R(left + 80, 40, left + 160, 55)), _PBox("txtColPos", "1", _R(left + 80, 70, left + 160, 85))] if kind == "pos" else []
+        self.buttons = [_Btn(self, "OK", _R(left + 60, 120, left + 90, 150), invokes), _Btn(self, "Cancel", _R(left + 100, 120, left + 130, 150), invokes)]
+        self.combos = [type("C", (), {"element_info": type("EI", (), {"automation_id": "1139"})()})()] if kind == "print" else []
+
+    def press(self, what):
+        self.pressed.append(what)
+        if what == "Cancel" or self.ok_closes or self.pressed.count("OK") > 1:
+            self.open = False
+
+    def rectangle(self):
+        return self.rect
+
+    def process_id(self):
+        return self.pid
+
+    def descendants(self, control_type=None):
+        return {"Edit": self.boxes, "Button": self.buttons, "ComboBox": self.combos}.get(control_type, [])
+
+
+class _PBox(_Box):
+    def __init__(self, aid, text, rect):
+        _Box.__init__(self, aid, text)
+        self.rect = rect
+
+    def rectangle(self):
+        return self.rect
+
+
+class _PDesk:
+    """PACT's main window cannot be looked up (dialogs raises); clicks and keys land on the open top windows."""
+    def __init__(self, wins):
+        self.wins, self.cur, self.sel, self.typed = wins, None, False, []
+
+    def dialogs(self, w):
+        raise RuntimeError("{'title_re': 'PACT RevenU.*', 'class_name': 'Window'}")
+
+    def ocr_rect(self, r):
+        x = next((v for v in self.wins if v.open and v.rect is r), None)
+        text = {"pos": "Print Barcode Positions | Row | 1 | Column | 1 | 0K Cancel", "print": "Print | Printer | Print to file",
+                "other": "Something else"}.get(x.kind if x else "", "")
+        return [{"text": t, "x": 0, "y": 0, "w": 1, "h": 1} for t in text.split(" | ") if t]
+
+    def find_text(self, lines, rx):
+        return None
+
+    def click(self, x, y, double=False):
+        for v in self.wins:
+            if not v.open or not (v.rect.left <= x <= v.rect.right):
+                continue
+            for b in v.boxes:
+                if b.rect.left <= x <= b.rect.right and b.rect.top <= y <= b.rect.bottom:
+                    self.cur = b
+            for b in v.buttons:
+                if b.rect.left <= x <= b.rect.right and b.rect.top <= y <= b.rect.bottom:
+                    v.press(b.help)
+
+    def keys(self, seq):
+        self.typed.append(seq)
+        if seq == "^a":
+            self.sel = True
+        elif seq.isdigit() and self.cur is not None:
+            self.cur.text = seq if self.sel else self.cur.text + seq
+            self.sel = False
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def time(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+    def strftime(self, *a):
+        return "00:00:00"
+
+
+class PositionsOnASlowPact(unittest.TestCase):
+    """2026-12-26 14:47 IST, FGRN 9299 (AllSure): PACT was slow, the lookup of its main window failed as the Row /
+    Column window opened, the print step ended there and the window stayed open with Row 1. Owner: "i want row 2
+    column 1 then click ok and continue next process"."""
+
+    def run_it(self, wins, fn):
+        import unittest.mock as M
+        d = _PDesk(wins)
+        with M.patch.object(X, "time", _Clock()), M.patch.object(X, "_top_windows", lambda: {v.handle: v for v in wins if v.open}):
+            return d, fn(d)
+
+    def test_failed_lookup_still_types_row_2_and_presses_ok(self):
+        pos, notes, res = _Pop("pos", 11, 0), [], {}
+        d, ok = self.run_it([pos], lambda d: X.answer_positions(object(), d, set(), "AllSure Label", notes.append, res))
+        self.assertTrue(ok)
+        self.assertEqual([b.text for b in pos.boxes], ["2", "1"])
+        self.assertEqual(pos.pressed, ["OK"])
+        self.assertFalse(pos.open)
+        self.assertEqual(res["positions"]["set"], True)
+        self.assertNotIn("{ENTER}", d.typed)
+
+    def test_ok_clicked_again_when_the_window_stays(self):
+        pos, notes = _Pop("pos", 11, 0, ok_closes=False), []
+        d, ok = self.run_it([pos], lambda d: X.answer_positions(object(), d, set(), "AllSure Label", notes.append, {}))
+        self.assertTrue(ok)
+        self.assertEqual(pos.pressed, ["OK", "OK"])
+        self.assertFalse(pos.open)
+        self.assertEqual([b.text for b in pos.boxes], ["2", "1"])
+        self.assertTrue(any("clicked again" in m for m in notes))
+
+    def test_other_layout_gets_ok_with_pacts_own_values(self):
+        pos = _Pop("pos", 11, 0)
+        d, ok = self.run_it([pos], lambda d: X.answer_positions(object(), d, set(), "FG Label", lambda m: None, {}))
+        self.assertTrue(ok)
+        self.assertEqual([b.text for b in pos.boxes], ["1", "1"])
+        self.assertEqual((pos.pressed, pos.open, d.typed), (["OK"], False, []))
+
+    def test_no_window_no_answer(self):
+        other = _Pop("other", 12, 0)
+        d, ok = self.run_it([other], lambda d: X.answer_positions(object(), d, set(), "AllSure Label", lambda m: None, {}))
+        self.assertFalse(ok)
+        self.assertEqual((other.pressed, d.typed), ([], []))
+
+    def test_left_open_print_windows_closed_with_cancel_only(self):
+        main = type("W", (), {"handle": 1, "process_id": lambda self: 7})()
+        pos, prn, other, foreign = _Pop("pos", 11, 0), _Pop("print", 12, 300), _Pop("other", 13, 600), _Pop("pos", 14, 900, pid=99)
+        notes = []
+        d, n = self.run_it([pos, prn, other, foreign], lambda d: X.close_print_leftovers(main, d, notes.append))
+        self.assertEqual(n, 2)
+        self.assertEqual((pos.pressed, prn.pressed), (["Cancel"], ["Cancel"]))   # never OK: nothing printed
+        self.assertEqual((other.pressed, foreign.pressed), ([], []))              # nothing else is touched
+        self.assertEqual(d.typed, [])
+
+    def test_print_step_never_leaves_the_window_open(self):
+        import unittest.mock as M
+        pos, notes = _Pop("pos", 11, 0), []
+        d = _PDesk([pos])
+        with M.patch.object(X, "time", _Clock()), M.patch.object(X, "_top_windows", lambda: {11: pos} if pos.open else {}), \
+                M.patch.object(X, "_print_to_driver", lambda *a: (_ for _ in ()).throw(RuntimeError("PACT RevenU not found"))):
+            with M.patch.object(X, "_top_windows", side_effect=[{}] + [{11: pos}] * 5):
+                with self.assertRaises(RuntimeError):
+                    X.print_to_driver(object(), None, d, "", notes.append, "SF-Landi-Label", None)
+        self.assertEqual(pos.pressed, ["Cancel"])
+        self.assertTrue(any("still open" in m for m in notes))
 
 
 if __name__ == "__main__":

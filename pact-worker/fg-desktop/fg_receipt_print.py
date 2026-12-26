@@ -386,6 +386,10 @@ def sticker_with_retry(F, D, PX, P, w, doc, out_dir, log, want):
                 PX._close_window(x, D, log)
         except Exception:
             pass
+        try:   # 2026-12-26: 'Print Barcode Positions' is a top window, the list above does not hold it
+            PX.close_print_leftovers(w, D, log)
+        except Exception:
+            pass
     return st
 
 

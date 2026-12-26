@@ -3622,6 +3622,11 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
             log("screen %s, waits x%s" % (res["screen"], WAIT_SCALE))
         except Exception:
             pass
+        try:   # 2026-12-26: a print window left open by an earlier sticker print (Cancel, nothing printed / saved)
+            import pact_explore as _PXL
+            _PXL.close_print_leftovers(w, D, log)
+        except Exception:
+            pass
         if D.dialogs(w):
             # left from an earlier test run: only Link Info / Search are closed (Esc = cancel, no save)
             t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
@@ -4173,6 +4178,8 @@ def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):
             if res.get("error"):
                 raise Stop("direct print to %s: %s" % (direct["printer"], res["error"]))
             out.update(ok=True, printed_direct=True, file=None, sent_after=res.get("seconds"))
+            if res.get("positions"):   # what was typed in PACT's Row / Column window, kept in the result
+                out["positions"] = res["positions"]
             log("sticker: PACT %s printed straight to %s; no PDF made (nothing for the office program to print)" % (layout, direct["printer"]))
             return out
         if n:
