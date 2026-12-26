@@ -430,7 +430,8 @@ async function syncFromPact(auto) {
   let ok = false, onMsg = null;
   try {
     step('Opening PACT in this Chrome…');
-    await window.SukhnaPactLabels.login(w, step);
+    const stopWait = sessionWait(w, step);
+    try { await window.SukhnaPactLabels.login(w, step); } finally { stopWait(); }
     if (typeof w.sukhnaBom !== 'function') {
       const code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text();
       w.sukhnaPmrJob = undefined;   // an older robot left in a kept PACT would stop this one loading
@@ -697,6 +698,26 @@ async function progressSure(id, body) {
 }
 // PACT folder for the day's jobs (made if missing)
 function jobFolder(iso) { return ddmmyyyy(iso) + ' Created by AI'; }
+// PACT gives out a fixed number of login sessions. With none free its login page says "Login sessions not available"
+// and stays; PACT's page here presses Log in only twice and then waits 5 minutes. While this page waits to get in, and
+// only after PACT has said exactly that, Log in is pressed again every 15 seconds and the card says what is awaited.
+function sessionWait(w, say) {
+  let ob = null, said = false, last = 0, n = 0;
+  const every = window.__sessRetry || 15000;
+  const iv = setInterval(() => {
+    try {
+      const d = w.document; if (!d || !d.querySelector('#txtUserName')) return;   // loading, or signed in
+      if (!ob && w.MutationObserver) { const look = () => { try { if (/login sessions?( are)? not available/i.test(d.body.innerText || d.body.textContent || '')) said = true; } catch (e) { /* gone */ } }; ob = new w.MutationObserver(look); ob.observe(d.body, { childList: true, subtree: true }); look(); }
+      const A = w.__sukhnaAuto;
+      if (!said || !A || A.tries < 2 || Date.now() - Math.max(A.last || 0, last) < every) return;
+      const b = [...d.querySelectorAll('button')].find((x) => /^log ?in$/i.test((x.innerText || '').trim()) && x.getBoundingClientRect().width > 0);
+      if (!b) return;
+      last = Date.now(); A.last = last; n++; b.click();
+      say('PACT has no login free just now (PACT says "Login sessions not available"). Trying again every ' + Math.round(every / 1000) + ' seconds · try ' + n + '\nClose PACT where it is not needed (PACT desktop, other PACT pages).');
+    } catch (e) { /* PACT is loading */ }
+  }, 250);
+  return () => { clearInterval(iv); try { if (ob) ob.disconnect(); } catch (e) { /* gone */ } };
+}
 async function postInChrome(id, w0, resume) {
   if (state.syncing && !w0) { alert('The BOM list is being read from PACT. Post when it has finished.'); return; }
   if (state.running) { alert('PACT is already posting a submission in this Chrome.'); if (w0) w0.close(); return; }
@@ -734,7 +755,8 @@ async function postInChrome(id, w0, resume) {
     const total = jobs.length + pmrs.length; let n = Object.keys(jobNo).length + done.size;
     const pct = () => Math.max(2, Math.round(n / total * 100));
     step('Opening PACT in this Chrome…');
-    await window.SukhnaPactLabels.login(w, step);
+    const stopWait = sessionWait(w, step);
+    try { await window.SukhnaPactLabels.login(w, step); } finally { stopWait(); }
     const code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text();
     const sc = w.document.createElement('script'); sc.textContent = code; w.document.head.appendChild(sc);
     if (typeof w.sukhnaPmrJob !== 'function') throw new Error('could not start in the PACT window');
