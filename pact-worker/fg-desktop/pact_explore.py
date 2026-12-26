@@ -863,6 +863,196 @@ def explore_look_only():
         return False
 
 
+# ---------------------------------------------------------------- edit look (owner 2026-12-26)
+# Owner 2026-12-26: "i want to edit ... in all fg, secondary and wip edit quantity" = the real entry in PACT
+# (example FGRN 9302, 91 Kg). Before any robot changes a posted receipt, this LOOK shows what PACT does when the
+# Qty of a posted FG receipt is changed: explore-target.json {"doc": "9302", "shortcut": "edit_look", "qty": 90}.
+# It opens the receipt by its number, types the quantity in line 1, records every window PACT opens and the
+# line, closes those windows without saving, and loads the receipt again ("discard changes" = Yes), which
+# throws the typed quantity away. Post / Save / Save & Add / Delete / Revise are never pressed.
+
+def explore_qty():
+    """The quantity an edit look types, explore-target.json {"qty": 90}; None when missing or not above 0."""
+    try:
+        import jobs_sync as js
+        req = urllib.request.Request("%s/storage/v1/object/%s/_robot/fg/explore-target.json" % (js.SB_URL, BUCKET),
+                                     headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
+        return look_qty(json.loads(urllib.request.urlopen(req, timeout=20).read()).get("qty"))
+    except Exception:
+        return None
+
+
+def look_qty(v):
+    """Pure, tested. A quantity to type in a look: a number above 0 and below 100000, at most 3 decimals."""
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        return None
+    if not re.fullmatch(r"\d{1,5}(\.\d{1,3})?", str(v).strip()):
+        return None
+    q = float(v)
+    return q if 0 < q < 100000 else None
+
+
+def qty_num(text):
+    """Pure, tested. A grid cell's text ("110.0000", "1,100.00") -> number, or None."""
+    t = str(text if text is not None else "").replace(",", "").strip()
+    return float(t) if re.fullmatch(r"\d+(\.\d+)?", t) else None
+
+
+def look_close_word(texts):
+    """Pure, tested. OCR lines of a pop-up met during a look -> the one button word that may be pressed to get rid
+    of it without saving, or None (= Esc only, and it is left for a person if it stays).
+    Never Yes / Save / Post / Delete. "discard changes?" is not answered here at all (its No would KEEP the typed
+    change; only open_by_number answers it, with Yes). "No" only on a question; "OK" only on a plain message."""
+    text = " | ".join(str(t) for t in texts or [])
+    if re.search(r"discard", text, re.I):
+        return None
+    for word in ("Cancel", "Close"):
+        if re.search(r"(?<![A-Za-z])%s(?![A-Za-z])" % word, text):
+            return word
+    if "?" in text:
+        return "No" if re.search(r"(?<![A-Za-z])No(?![A-Za-z.])", text) else None
+    if re.search(r"save|post|delete|revise|sure|confirm", text, re.I):
+        return None
+    return "OK" if re.search(r"(?<![A-Za-z])O[Kk](?![A-Za-z])", text) else None
+
+
+def edit_look_verdict(before, typed, reloaded, badge, left_open):
+    """Pure, tested. None when the look left the receipt as it was, else what is wrong (to be read by a person)."""
+    if left_open:
+        return "a PACT window is still open after the look; left for a person (nothing was saved by the robot)"
+    if reloaded is None:
+        return "line 1 Qty could not be read after loading the receipt again; check it in PACT"
+    if before is None or abs(reloaded - before) > 1e-6:
+        return "CHECK PACT: the receipt shows Qty %s after the look, it was %s (typed %s, nothing was posted by the robot)" % (
+            reloaded, before, typed)
+    if badge != "Posted":
+        return "the receipt shows %r instead of Posted after the look; check it in PACT" % (badge,)
+    return None
+
+
+def edit_look(D, out_dir, log, doc, qty):
+    out = {"doc": doc, "qty": qty, "steps": [], "popups": []}
+    if not doc or not qty:
+        out["error"] = "explore-target.json needs the receipt number (doc) and the quantity to type (qty); nothing done"
+        return out
+    import fg_desktop as FD
+    w = D.pact_window(); w.set_focus(); time.sleep(0.5)
+    if D.dialogs(w):
+        out["error"] = "a PACT pop-up is already open; nothing done"
+        return out
+    tabs = D.screen_tabs(w)
+    tab = existing_tab([tt for _, tt, _ in tabs], TARGETS["fg"])
+    if not tab:
+        out["error"] = "the FG Receipt screen is not open on the robot box; nothing done"
+        return out
+    t_item = next(t for t, tt, _ in tabs if tt == tab)
+    try:
+        t_item.select()
+    except Exception:
+        t_item.click_input()
+    time.sleep(2)
+    vno = D.by_id(w, "txtVoucherNo", "Edit")
+    if not vno:
+        out["error"] = "Doc No box not found; nothing done"
+        return out
+    R = w.rectangle()
+
+    def state(tag):
+        time.sleep(2)
+        D.shot(os.path.join(out_dir, "e-%s.jpg" % tag), R)
+        head = " | ".join(l["text"] for l in D.ocr(R.left, R.top + 100, R.left + 1000, R.top + 240))
+        try:
+            line, cells = FD.line_one(w)
+        except Exception as e:
+            line, cells = {"error": repr(e)[:120]}, None
+        buttons = {}
+        for name in ("Post", "Delete", "Revise", "Save & Barcode", "Post & Print"):
+            try:
+                b = D.by_help(w, name, "Button")
+                buttons[name] = None if b is None else bool(b.is_enabled())
+            except Exception:
+                buttons[name] = "not read"
+        st = {"tag": tag, "docno": (vno.window_text() or "").strip(), "badge": badge_of(head), "head": head[:300],
+              "line": line, "buttons_enabled": buttons}
+        out["steps"].append(st)
+        log("%s: Doc No %r [%s], line 1 Qty %r, UnitPrice %r, Gross %r, buttons %s" % (
+            tag, st["docno"], st["badge"], (line or {}).get("Qty"), (line or {}).get("UnitPrice"), (line or {}).get("Gross"), buttons))
+        return st, cells
+
+    def close_popups(tag):
+        """Record and close what is open, innermost first: Cancel / Close, No on a question, OK on a plain message."""
+        for i in range(4):
+            ds = D.dialogs(w)
+            if not ds:
+                return True
+            x = ds[-1]
+            rr = x.rectangle()
+            lines = D.ocr_rect(rr)
+            texts = [l["text"] for l in lines]
+            D.shot(os.path.join(out_dir, "e-%s-popup%d.jpg" % (tag, i + 1)), rr)
+            word = look_close_word(texts)
+            out["popups"].append({"at": tag, "text": texts[:40], "closed_with": word or "Esc"})
+            log("%s: PACT window %r -> %s (look only, nothing saved)" % (tag, " | ".join(texts)[:300], word or "Esc"))
+            n = len(ds)
+            b = D.find_text(lines, r"%s" % word) if word else None
+            if b:
+                for x2, y2 in ((b["x"] + b["w"] / 2, b["y"] - 18), D.center(b)):   # the icon above the word, then the word
+                    D.click(x2, y2)
+                    if D.wait_until(lambda: len(D.dialogs(w)) < n, 4):
+                        break
+            if len(D.dialogs(w)) >= n:
+                D.keys("{ESC}")
+                D.wait_until(lambda: len(D.dialogs(w)) < n, 4)
+            if len(D.dialogs(w)) >= n:
+                return False
+        return not D.dialogs(w)
+
+    why = open_by_number(w, D, vno, doc, log)
+    if why:
+        out["error"] = why + " (nothing typed)"
+        return out
+    st0, cells = state("1-opened")
+    q0 = qty_num((st0["line"] or {}).get("Qty"))
+    if st0["docno"] != str(doc) or st0["badge"] != "Posted":
+        out["error"] = "receipt %s did not open as Posted (Doc No %r, %r); nothing typed" % (doc, st0["docno"], st0["badge"])
+        return out
+    if q0 is None or not cells or "Qty" not in cells:
+        out["error"] = "line 1 Qty of receipt %s was not read; nothing typed" % doc
+        return out
+    if abs(q0 - qty) < 1e-6:
+        out["error"] = "the quantity to type (%s) is the receipt's own quantity; nothing typed" % qty
+        return out
+    out["qty_before"] = q0
+    l, t, r, b = FD._rect(cells["Qty"])
+    D.click((l + r) / 2, (t + b) / 2); time.sleep(0.6)
+    D.keys("{F2}"); time.sleep(0.3)
+    FD.paste("%g" % qty); time.sleep(0.3)
+    D.keys("{TAB}")
+    log("typed Qty %g on line 1 of posted receipt %s (was %s); look only" % (qty, doc, q0))
+    D.wait_until(lambda: D.dialogs(w) or None, 10, 0.5)
+    time.sleep(1.5)
+    D.shot(os.path.join(out_dir, "e-2-after-typing.jpg"))
+    out["opened_after_typing"] = len(D.dialogs(w))
+    closed = close_popups("2")
+    if closed:
+        st1, _ = state("3-after-qty")
+        out["qty_shown_after_typing"] = qty_num((st1["line"] or {}).get("Qty"))
+        # throw the typed quantity away: load the same receipt again ("discard changes" = Yes, "Load Document" = Yes)
+        why = open_by_number(w, D, vno, doc, log)
+        if why:
+            out["reload"] = why
+            log("loading the receipt again: " + why)
+            closed = close_popups("4")
+    st2, _ = state("5-reloaded") if not D.dialogs(w) else ({"line": {}, "badge": ""}, None)
+    out["qty_after_reload"] = qty_num((st2["line"] or {}).get("Qty"))
+    bad = edit_look_verdict(q0, qty, out["qty_after_reload"], st2["badge"], bool(D.dialogs(w)))
+    if bad:
+        out["error"] = bad
+    else:
+        log("receipt %s is as before: Qty %s, Posted; nothing was saved" % (doc, out["qty_after_reload"]))
+    return out
+
+
 def receipt_cells(w, limit=4000):
     """Read only: every element of the receipt form with its text and value (grid headers and cells), to see
     which line columns PACT has (for example Box_LabelQty) and what they hold."""
@@ -937,7 +1127,7 @@ def explore_shortcut():
                                      headers={"apikey": js.SB_KEY, "Authorization": "Bearer " + js.SB_KEY})
         v = json.loads(urllib.request.urlopen(req, timeout=20).read()).get("shortcut")
         # true / "line" = line 1 clicked first; "title" = the form's title clicked first; "none" = no click
-        return "line" if v is True else v if v in ("line", "title", "none", "qty", "qty_close", "recover", "docno") else False
+        return "line" if v is True else v if v in ("line", "title", "none", "qty", "qty_close", "recover", "docno", "edit_look") else False
     except Exception:
         return False
 
@@ -1341,6 +1531,13 @@ def main():
 
     report = {"module": a.module, "stamp": stamp, "ok": False, "log": notes}
     try:
+        if a.module == "fg" and explore_shortcut() == "edit_look":
+            # owner 2026-12-26 (edit quantity of a posted entry): look only, see edit_look(). Nothing is saved.
+            report["edit_look"] = edit_look(D, out_dir, log, explore_target(), explore_qty())
+            report["ok"] = not report["edit_look"].get("error")
+            if report["edit_look"].get("error"):
+                report["error"] = report["edit_look"]["error"]
+            raise _Done()
         if a.module == "fg" and explore_shortcut() == "docno":
             # owner 2026-12-21 "double click [Doc No] and enter voucher no that is posted then load document then it is
             # open": look only. Double-click Doc No, type the number, Enter, record every window PACT shows (with its

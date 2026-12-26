@@ -279,5 +279,59 @@ class DirectPrinters(unittest.TestCase):
         self.assertIsNotNone(X.probe_screen("127.0.0.1", port))
 
 
+
+class EditLook(unittest.TestCase):
+    """Owner 2026-12-26: look at what PACT does when the Qty of a posted FG receipt is changed; nothing saved."""
+
+    def test_quantity_to_type(self):
+        self.assertEqual(X.look_qty(90), 90.0)
+        self.assertEqual(X.look_qty("90.5"), 90.5)
+        self.assertEqual(X.look_qty("0.125"), 0.125)
+        for v in (None, "", 0, "0", -5, "-5", "9e3", "90.1234", "abc", True, [90], 100000, "1,000"):
+            self.assertIsNone(X.look_qty(v), v)
+
+    def test_cell_number(self):
+        self.assertEqual(X.qty_num("110.0000"), 110.0)
+        self.assertEqual(X.qty_num("1,100.50"), 1100.5)
+        self.assertEqual(X.qty_num(" 91 "), 91.0)
+        for v in (None, "", "NaN", "-", "9l"):
+            self.assertIsNone(X.qty_num(v), v)
+
+    def test_popup_is_never_answered_with_a_save(self):
+        f = X.look_close_word
+        self.assertEqual(f(["Generate Batch Numbers", "Batch Number", "Save & Add", "Save", "Close"]), "Close")
+        self.assertEqual(f(["Batch Details", "Ok", "Cancel"]), "Cancel")
+        self.assertEqual(f(["Do you want to save changes?", "Yes", "No"]), "No")
+        self.assertEqual(f(["Info", "Stages not available.", "OK"]), "OK")
+        self.assertEqual(f(["Warning", "Quantity exceeds the balance", "Ok"]), "OK")
+        # discard question: No would KEEP the typed change, so it is not answered here
+        self.assertIsNone(f(["Do you want to discard changes?", "Yes", "No"]))
+        # a question with only Yes / OK, or a message that talks of saving / posting: nothing is pressed
+        self.assertIsNone(f(["Are you sure?", "Yes", "OK"]))
+        self.assertIsNone(f(["Document will be posted", "OK"]))
+        self.assertIsNone(f(["Delete this line", "OK"]))
+        self.assertIsNone(f(["Doc No 9302 is locked"]))
+        self.assertIsNone(f([]))
+        for texts in (["Save", "Yes", "Post"], ["Do you want to post?", "Yes"], ["Revise", "Yes", "OK?"]):
+            self.assertNotIn(f(texts), ("Yes", "Save", "Post", "Delete", "Revise"))
+
+    def test_verdict(self):
+        v = X.edit_look_verdict
+        self.assertIsNone(v(91.0, 90.0, 91.0, "Posted", False))
+        self.assertIn("still open", v(91.0, 90.0, 91.0, "Posted", True))
+        self.assertIn("CHECK PACT", v(91.0, 90.0, 90.0, "Posted", False))
+        self.assertIn("could not be read", v(91.0, 90.0, None, "Posted", False))
+        self.assertIn("instead of Posted", v(91.0, 90.0, 91.0, "Draft", False))
+
+    def test_only_the_look_is_new(self):
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pact_explore.py"), encoding="utf-8").read()
+        body = src[src.index("def edit_look(D, out_dir, log, doc, qty):"):src.index("def receipt_cells(w, limit=4000):")]
+        # no press of Post / Save / Delete / Revise, and no helper that saves a lot or posts
+        for bad in ("save_lot", "set_qty_and_lot", "run_pact", "post(", "click_input()  # post", "Save & Add", "{ENTER}"):
+            self.assertNotIn(bad, body, bad)
+        self.assertEqual(body.count("open_by_number("), 2)   # open it, and load it again to throw the typing away
+        self.assertIn('"edit_look") else False', src)
+
+
 if __name__ == "__main__":
     unittest.main()
