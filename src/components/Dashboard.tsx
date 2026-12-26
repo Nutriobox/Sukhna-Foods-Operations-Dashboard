@@ -7,6 +7,7 @@ import { addDates, expState, localDay, mfgState, readDates, rowQty, rowsToSave, 
 import { isoDate } from "@/lib/purchaseInvoice";
 import { validate, allUploaded, canUpload, billChecksOff, cleared, BUYER_GST, BUYER_NAME } from "@/lib/validate";
 import type { BillHistory } from "@/lib/stockHistory";
+import { confirmedCode, confirmedSupplier, exactProduct } from "@/lib/confirmedPicks";
 import { BILL_NAMES, aliasOf, keyOf, shareWord, type LineMatch } from "@/lib/historyMatch";
 import { billOfVoucher, billsWithoutVoucher, photoName, photoOf, photoPage, vouchersOfBill, PHOTO_DIR, type Found } from "@/lib/voucherBill";
 import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, setCatalog, fromLiveMaster, catalogVersion, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
@@ -24,7 +25,7 @@ import { Icon } from "./icons";
 import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
-import { matchSupplier, otherCompany, ALL_SUPPLIERS, PRINTED_NAME_BY_GST } from "@/lib/suppliers";
+import { addPactSuppliers, matchSupplier, otherCompany, ALL_SUPPLIERS, PRINTED_NAME_BY_GST } from "@/lib/suppliers";
 const normGstKey = (g: string) => String(g || "").replace(/\s+/g, "").toUpperCase();
 import { openPactWindow, runInPact, listInPact, LABEL_LAYOUTS, getLabelLayout, setLabelLayout, labelsLib, warmPact } from "@/lib/pactInPage";
 import { billVoucher, isoToDMY, dateFullToDMY, postStockInward, pactExtensionVersion, EXTENSION_ZIP, type PactSiVoucher, type PactStockInwardJob, type PactStockInwardItem } from "@/lib/pactExtension";
@@ -1226,7 +1227,9 @@ const unitFor = (it: Item, prod: PactProduct, own: string | null): string =>
 // The note has them in the order of the lines, so with several lines there must be one for each.
 const noteExp = (b: Bill, i: number): string => { const all = Array.from((b.note || "").matchAll(/\bEXP: (\d{4}-\d{2}-\d{2})/g), (m) => m[1]); return all.length === b.items.length ? all[i] : ""; };
 
-const asCopy = (x: { vendor: string; vendorGst?: string; invoice: string; dateFull?: string; note?: string }) => ({ supplier: matchSupplier(x.vendorGst || "", x.vendor).supplier?.name || x.vendor, invoice: x.invoice, dateFull: x.dateFull, note: x.note });
+/** The PACT supplier of a bill: the one a person picked on it, else the one its GSTIN or name matches, else the printed name. */
+const pactSupplierOf = (x: { vendor: string; vendorGst?: string; items?: { pactSupplier?: string }[] }) => x.items?.[0]?.pactSupplier || matchSupplier(x.vendorGst || "", x.vendor).supplier?.name || x.vendor;
+const asCopy = (x: { vendor: string; vendorGst?: string; invoice: string; dateFull?: string; note?: string; items?: Item[] }) => ({ supplier: pactSupplierOf(x), invoice: x.invoice, dateFull: x.dateFull, note: x.note });
 const readingDates = new Set<number>();   // bills whose photo is being read again for the dates
 function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patchItems, setBillNo }: { setBillNo: (id: number, invoice: string) => void; b: Bill; bills: Bill[]; onClose: () => void; onConfirm: (labels?: "printed" | "failed") => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
   const [vEdit, setVEdit] = useState<string | null>(null);   // PACT voucher correction (posted bills)
@@ -1235,8 +1238,20 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   const [ackNoSupplier, setAckNoSupplier] = useState(false);
   const duplicate = checkOn("duplicate") && (b.note || "").startsWith(DUPLICATE_NOTE) ? (b.note as string).split(" · ")[0] : "";
   const [ackDuplicate, setAckDuplicate] = useState(false);
-  const [selSupplierName, setSelSupplierName] = useState<string>(sup.supplier ? sup.supplier.name : "");
-  const supplierNames = useMemo(() => ALL_SUPPLIERS.map((sp) => sp.name), []);
+  // Suppliers added in PACT after our list was exported are known from PACT's own vouchers.
+  const [supVer, setSupVer] = useState(0);
+  useEffect(() => { let on = true; siReport().then((l) => { if (l && addPactSuppliers(l.map((v) => v.supplier)) && on) setSupVer((x) => x + 1); }); return () => { on = false; }; }, []);
+  // What a person picked wins, then the match, then what a person picked on an earlier bill with this name.
+  const [pickedSupplier, setPickedSupplier] = useState<string>(b.items[0]?.pactSupplier || "");
+  const selSupplierName = useMemo(() => pickedSupplier || matchSupplier(b.vendorGst, b.vendor).supplier?.name || confirmedSupplier(bills, b) || "", [pickedSupplier, b, bills, supVer]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const pickSupplier = (name: string) => {
+    if (name === selSupplierName && pickedSupplier) return;
+    setPickedSupplier(name);
+    setAckNoSupplier(false);
+    if (name !== selSupplierName) { setInPact([]); setAckInPact(false); setPactAsked(""); }   // looked up again under the new supplier
+    patchItem(b.id, 0, { pactSupplier: name });
+  };
+  const supplierNames = useMemo(() => ALL_SUPPLIERS.map((sp) => sp.name), [supVer]);   // eslint-disable-line react-hooks/exhaustive-deps
   const chosenSup = useMemo(() => ALL_SUPPLIERS.find((sp) => sp.name === selSupplierName) || null, [selSupplierName]);
   const allNames = useMemo(() => CATALOG.map((p) => p.name), [catalogVersion()]);   // eslint-disable-line react-hooks/exhaustive-deps
   const likes = useMemo(() => b.items.map((it) => likeNames(it.name)), [b]);
@@ -1281,13 +1296,13 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     let on = true;
     const late = setTimeout(() => { if (on) setPactAsked((a) => a || "failed"); }, 10000);   // never hold a bill back for long
     const add = (vs: SiVoucher[]) => setInPact((m) => [...m, ...vs.filter((v) => !m.some((x) => x.docNo === v.docNo))]);
-    const recent = siReport().then((l) => { if (on && l) add(l.filter((v) => billOfVoucher(v, [b], (x) => matchSupplier(x.vendorGst, x.vendor).supplier?.name || x.vendor))); return !!l; });
+    const recent = siReport().then((l) => { if (on && l) add(l.filter((v) => billOfVoucher(v, [b], (x) => selSupplierName || x.vendor))); return !!l; });
     // the report covers only the last weeks: older vouchers come from the purchase history
-    const older = fetch("/api/in-pact?" + new URLSearchParams({ vendor: b.vendor, gst: b.vendorGst, invoice: b.invoice, date: isoDate(b.dateFull) }), { cache: "no-store" })
+    const older = fetch("/api/in-pact?" + new URLSearchParams({ vendor: selSupplierName || b.vendor, gst: selSupplierName ? "" : b.vendorGst, invoice: b.invoice, date: isoDate(b.dateFull) }), { cache: "no-store" })
       .then((r) => r.json()).then((d) => { if (on && d?.ok) add(d.vouchers); return !!d?.ok; }).catch(() => false);
     Promise.all([recent, older]).then((ok) => { if (on) setPactAsked(ok.every(Boolean) ? "done" : "failed"); });
     return () => { on = false; clearTimeout(late); };
-  }, [b]);
+  }, [b, selSupplierName]);
   const [nameOk, setNameOk] = useState<Record<number, string>>({});   // odd product a person said is right
   const today = localDay();
 
@@ -1395,7 +1410,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     setSelProduct((s) => ({ ...s, [i]: name }));
     // Keep the code in step with the product, and a pick settles a line flagged for review.
     const it = b.items[i];
-    patchItem(b.id, i, { pactProduct: name, pactCode: name === it.pactProduct && it.pactCode ? it.pactCode : productByName(name)?.code || undefined, review: undefined, autoPick: undefined, pactQty: undefined, skip: undefined });
+    patchItem(b.id, i, { pactProduct: name, pactCode: name === it.pactProduct && it.pactCode ? it.pactCode : productByName(name)?.code || undefined, review: undefined, autoPick: undefined, confirmed: true, pactQty: name === selProduct[i] ? it.pactQty : undefined, skip: undefined });
     // The new product may not come in the old unit: work it out again.
     const np = productByName(name);
     if (np && !np.units.some((u) => canonUnit(u) === canonUnit(selUnit[i]))) {
@@ -1413,9 +1428,18 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     if (allUploaded(b) || b.voided) return;
     const mine = BILL_NAMES.filter((a) => keyOf(a.vendor) === keyOf(sup.supplier?.name || b.vendor));
     b.items.forEach((it, i) => {
-      const a = it.review && !it.pactProduct && !it.uploaded && !it.skip ? aliasOf(it.name, mine) : undefined;
+      if (!it.review || it.pactProduct || it.uploaded || it.skip) return;
+      const a = aliasOf(it.name, mine);
       const p = a && productByCode(a.code);
-      if (!a || !p) return;
+      if (!a || !p) {
+        // Confirmed by a person on an earlier bill of this supplier, or exactly the name of one PACT item.
+        const known = productByCode(confirmedCode(bills, b, it.name, pactSupplierOf) || "") || exactProduct(CATALOG, it.name);
+        if (!known) return;
+        const unit = pactPack(known, it.qty, it.uom, it.name)?.unit || (known.name === selProduct[i] ? selUnit[i] : "") || "";
+        setSelProduct((s) => ({ ...s, [i]: known.name })); setSelUnit((s) => ({ ...s, [i]: unit }));
+        patchItem(b.id, i, { pactProduct: known.name, pactCode: known.code, ...(unit ? { pactUnit: unit } : {}), review: undefined });
+        return;
+      }
       const u = a.unit || pactPack(p, it.qty, it.uom, it.name)?.unit || "";
       setSelProduct((s) => ({ ...s, [i]: p.name })); setSelUnit((s) => ({ ...s, [i]: u }));
       patchItem(b.id, i, { pactProduct: p.name, pactCode: a.code, pactUnit: u, review: undefined, autoPick: true });
@@ -1467,7 +1491,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     noEdit !== null && "save the bill number first",
     postedTwice && `this bill is already in PACT as ${twinDocs.join(" and ")}`,
     unmatched > 0 && `${unmatched} item${unmatched > 1 ? "s have" : " has"} no purchase unit`,
-    toReview > 0 && `pick the PACT product for ${toReview} item${toReview > 1 ? "s" : ""}`,
+    toReview > 0 && `confirm or pick the PACT product for ${toReview} item${toReview > 1 ? "s" : ""}`,
     mfgNone.length > 0 && `enter the manufactured date of ${nos(mfgNone)} (${reading ? "the photo is being read" : "not found on the bill"})`,
     mfgDay.length > 0 && `pick the day in the manufactured date of ${nos(mfgDay)} (the bill gives only the month)`,
     mfgLate.length > 0 && `the manufactured date of ${nos(mfgLate)} is in the future`,
@@ -1611,7 +1635,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
 
         <div className="pmeta">
           <div className="pmi"><span className="pmk">Party name{chosenSup ? <span className="pedit"> · PACT master</span> : <span className="ureview" title="Pick the PACT supplier this bill belongs to."><Icon n="alert" size={11} />select supplier</span>}</span>
-            <Combobox value={selSupplierName} options={supplierNames} disabled={allUp} onChange={(v) => setSelSupplierName(v)} placeholder="Search supplier…" />
+            <Combobox value={selSupplierName} options={supplierNames} disabled={allUp} onChange={pickSupplier} placeholder="Search supplier…" />
             <span className="pfrom">from bill: {b.vendor}</span>
             {chosenSup && !allUp && otherCompany(chosenSup.gstin, b.vendorGst, sup.by === "name" && sup.score === 1 && sup.supplier?.name === chosenSup.name) && <span className="ureview" style={{ marginTop: 4 }} title={`GST on the bill: ${b.vendorGst}. GST of ${chosenSup.name} in PACT: ${chosenSup.gstin}.`}><Icon n="alert" size={11} />Not the supplier on this bill</span>}
           </div>
@@ -1690,7 +1714,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
                           ? <span className="pmatch bad"><Icon n="alert" size={11} />Not in PACT&rsquo;s item list</span>
                         : matched
                           ? b.items[i].review
-                            ? <span className="pmatch bad"><Icon n="alert" size={11} />Best guess, no sure match in past purchases. Pick the product below</span>
+                            ? <span className="pmatch bad"><Icon n="alert" size={11} />Best guess, not bought before. Confirm or pick the product below</span>
                             : other
                             ? oddName(i) ? <span className="pmatch bad"><Icon n="alert" size={11} />Wrong product?</span> : <span className="pmatch warn" title="The PACT name and the name on the bill have no word in common"><Icon n="alert" size={11} />Different name from the bill, please check</span>
                             : <span className="pmatch ok"><Icon n="check" size={11} />{b.items[i].autoPick ? "Picked automatically, please check" : "PACT match"}{!b.items[i].autoPick && l.confidence && selProduct[i] === l.product ? ` · ${l.confidence}%` : ""}</span>
@@ -1783,6 +1807,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
 
                 {/* Per-item action — Edit (centred) */}
                 <div className="pcard-foot center">
+                  {!done && it.review && !none && <button className="pmini" disabled={pushing} title={`The bill says "${l.billName}". Confirm that it is ${selProduct[i]} in PACT. It is remembered for this supplier.`} onClick={() => pickProduct(i, selProduct[i])}><Icon n="check" size={12} />{selProduct[i]} is right</button>}
                   {!done && (none || other || it.review) && <button className="pmini" disabled={pushing} title="Post the bill without this item" onClick={() => patchItem(b.id, i, { skip: true })}>Leave out of PACT</button>}
                   <button className="pmini" disabled={done} onClick={() => setEditing((s) => ({ ...s, [i]: !s[i] }))}><Icon n="edit" size={12} />{editing[i] ? "Done" : "Edit"}</button>
                   {done && <span className="up-done"><Icon n="check" size={12} />Uploaded</span>}
@@ -1810,7 +1835,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
               : unmatched > 0
               ? <><Icon n="alert" size={16} />{unmatched} item{unmatched > 1 ? "s" : ""} not matched — upload blocked</>
               : toReview > 0
-              ? <><Icon n="alert" size={16} />Pick the PACT product for {toReview} item{toReview > 1 ? "s" : ""} — upload blocked</>
+              ? <><Icon n="alert" size={16} />Confirm or pick the PACT product for {toReview} item{toReview > 1 ? "s" : ""} — upload blocked</>
               : allUp
                 ? <><Icon n="check" size={16} />All items uploaded</>
                 : !datesOk
@@ -3369,7 +3394,7 @@ const draftOf = (it: Item): DraftItem => ({ src: it, name: it.name, hsn: it.hsn 
 /** An edited line keeps what was chosen for it (PACT product, pack, dates) as long as that still fits. */
 function keepChoices(now: Item, was: Item): Item {
   const x: Item = { ...was, ...now };
-  const pick = () => { x.review = was.review || !!was.pactCode || !!was.pactProduct || undefined; x.pactCode = x.pactProduct = x.autoPick = x.skip = undefined; };
+  const pick = () => { x.review = was.review || !!was.pactCode || !!was.pactProduct || undefined; x.pactCode = x.pactProduct = x.autoPick = x.confirmed = x.skip = undefined; };
   const other = now.name !== was.name;
   if (other) pick();
   if (other || now.uom !== was.uom) x.pactUnit = undefined;
@@ -5116,7 +5141,7 @@ function ManyPictures({ vouchers, hasPic, onPhoto, onClose, files }: { vouchers:
         const j = await (await fetch("/api/extract-bill", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, page }) })).json();
         const x = j.bill, pages = Number(j.pages) || 1;
         if (!j.ok || !(x?.vendor || x?.invoice)) { put({ ...row, state: "choose", text: "Could not be read" }); return pages; }
-        const name = matchSupplier(x.vendorGst || "", x.vendor || "").supplier?.name || x.vendor || "";
+        const name = pactSupplierOf({ ...x, vendor: x.vendor || "" });
         const m = vouchersOfBill({ vendor: x.vendor || "", invoice: x.invoice || "", date: x.invoiceDate || "", totals: [Number(x.taxable) || 0, Number(x.grandTotal) || 0] }, vouchers, name);
         const says = `${name || "Supplier not read"} · bill ${x.invoice || "not read"}`;
         if (m.sure.length !== 1) { put({ ...row, state: "choose", text: says, first: [...m.sure, ...m.likely].map((v) => v.docNo) }); return pages; }
@@ -5224,7 +5249,7 @@ function SiBills({ bills, onOpen }: { bills: Bill[]; onOpen: (id: number) => voi
   const [look, setLook] = useState<SiVoucher | null>(null);   // voucher shown by Preview
   const closeLook = useCallback(() => setLook(null), []);
   const all = data ? data.vouchers : [];
-  const names = useMemo(() => new Map(bills.map((b) => [b.id, matchSupplier(b.vendorGst, b.vendor).supplier?.name || b.vendor])), [bills]);
+  const names = useMemo(() => new Map(bills.map((b) => [b.id, pactSupplierOf(b)])), [bills]);
   // Only what is in PACT is listed (owner 2026-12-24); bills not posted yet are in the Invoice Inbox. A bill posted from
   // here that the PACT report does not have (posted since the last sync, or older than the report) gets a row of its own.
   const own = useMemo(() => {

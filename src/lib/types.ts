@@ -14,6 +14,8 @@ export type Item = {
   pactCode?: string;    // PACT product code chosen with "Add bill" (names are not unique in PACT)
   pactQty?: number;     // quantity in pactUnit, counted by hand, when the bill gives only a weight
   autoPick?: boolean;   // product picked by the automatic check, not known from past purchases
+  confirmed?: boolean;  // a person picked or confirmed the product (remembered for this supplier, see confirmedPicks.ts)
+  pactSupplier?: string; // PACT supplier a person picked for this bill (kept on the first line)
   skip?: boolean;       // not a PACT item (a tool, a mug): the bill is posted without this line
   checksOff?: boolean;  // validation switched off for this bill by a person (kept on every line, see checksOff in validate.ts)
   billNoWas?: string;   // the bill number first read, when a person corrected it (kept on the first line)
