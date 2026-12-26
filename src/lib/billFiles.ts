@@ -1,6 +1,6 @@
 /**
  * Keeps a copy of every added bill on this computer (server only), in BILL_INVOICE_ROOT_LOCATION:
- *   <root>\<Vendor>\FY 2026-27\December\18-12-2026_PFPJIN27-12340.pdf
+ *   <root>\FY 2026-27\<Vendor>\December\18-12-2026_PFPJIN27-12340.pdf
  * An existing file is never overwritten. Test: node --test tests/bill-files.test.mjs
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -19,7 +19,7 @@ export function billPath(vendor: string, date: string, invoice: string): { folde
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date), v = safeName(vendor), inv = safeName(invoice);
   if (!m || +m[2] < 1 || +m[2] > 12 || !v || !inv) return null;
   const start = +m[2] >= 4 ? +m[1] : +m[1] - 1;
-  return { folders: [v, `FY ${start}-${String((start + 1) % 100).padStart(2, "0")}`, MONTHS[+m[2] - 1]], name: `${m[3]}-${m[2]}-${m[1]}_${inv}` };
+  return { folders: [`FY ${start}-${String((start + 1) % 100).padStart(2, "0")}`, v, MONTHS[+m[2] - 1]], name: `${m[3]}-${m[2]}-${m[1]}_${inv}` };
 }
 
 /** Writes the file. The same file again is left alone; a different one for the same bill gets " (2)" after its name. */

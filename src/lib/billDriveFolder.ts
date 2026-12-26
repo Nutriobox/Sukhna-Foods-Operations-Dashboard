@@ -17,8 +17,9 @@ const TYPE: Record<string, string> = { ".pdf": "application/pdf", ".jpg": "image
 export const QA_FOLDER = "QA_TESTING_DATA";
 export const isQa = (env: Record<string, string | undefined>) => /^(yes|y|true|1)$/i.test((env.IS_INVOICE_QA_TEST_DATA || "").trim().replace(/^["']|["']$/g, ""));
 
+/** posted: the script puts a green mark before the file's name (in PACT), else a red one. */
 /** null = Drive is not set up here, so there is nothing to report. */
-export async function saveInDrive(env: Record<string, string | undefined>, where: { folders: string[]; name: string }, ext: string, bytes: Uint8Array): Promise<DriveResult | null> {
+export async function saveInDrive(env: Record<string, string | undefined>, where: { folders: string[]; name: string }, ext: string, bytes: Uint8Array, posted = false): Promise<DriveResult | null> {
   const link = (env.BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE || "").trim(), url = (env.GOOGLE_DRIVE_SCRIPT_URL || "").trim();
   if (!link) return null;
   const folder = folderId(link);
@@ -27,7 +28,7 @@ export async function saveInDrive(env: Record<string, string | undefined>, where
   const qa = isQa(env), folders = qa ? [QA_FOLDER, ...where.folders] : where.folders;
   try {
     const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, cache: "no-store", signal: AbortSignal.timeout(50000),
-      body: JSON.stringify({ secret: env.INGEST_SECRET, folder, folders, name: where.name + ext, type: TYPE[ext], data: Buffer.from(bytes).toString("base64") }) });
+      body: JSON.stringify({ secret: env.INGEST_SECRET, folder, folders, name: where.name + ext, posted, type: TYPE[ext], data: Buffer.from(bytes).toString("base64") }) });
     const text = await r.text();
     try { return { ...(JSON.parse(text) as DriveResult), qa }; }
     catch { return { ok: false, error: "The Google script did not answer. Check GOOGLE_DRIVE_SCRIPT_URL, and that it is deployed with access for Anyone." }; }

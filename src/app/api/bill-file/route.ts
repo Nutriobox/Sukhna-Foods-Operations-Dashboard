@@ -6,7 +6,7 @@ import { pdfOnePage } from "@/lib/scanSections";
 
 /**
  * Called when a bill is added: copies its scan into BILL_INVOICE_ROOT_LOCATION (see lib/billFiles.ts).
- * POST { scanUrl, vendor, date: "yyyy-mm-dd", invoice } -> { ok, file, added }
+ * POST { scanUrl, vendor, date: "yyyy-mm-dd", invoice, posted } -> { ok, file, added }; posted: the bill is in PACT
  * Also saved in Google Drive when BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE is set: { drive: { ok, url, error } }.
  * The PC folder works where the app runs on a computer with that folder; a cloud server (Vercel) has no such folder.
  */
@@ -31,10 +31,12 @@ export async function POST(req: Request) {
 
   const b = await req.json().catch(() => null);
   const where = billPath(String(b?.vendor || ""), String(b?.date || ""), String(b?.invoice || ""));
-  const scanUrl = String(b?.scanUrl || ""), url = scanUrl.split("#")[0];
+  const scanUrl = String(b?.scanUrl || ""), given = scanUrl.split("#")[0];
+  // The first bills have their photo in the app itself (public/scans/1.jpg).
+  const url = /^\/scans\/\d+\.\w+$/.test(given) ? new URL(given, req.url).href : given;
   const ext = EXT[(/\.(\w+)$/.exec(url)?.[1] || "").toLowerCase()];
   // Only files from the dashboard's own scan storage are ever written to disk.
-  if (!where || !ext || !SUPABASE_URL || !url.startsWith(SUPABASE_URL + "/storage/v1/object/public/scans/")) return json({ ok: false, error: "bad request" }, 400);
+  if (!where || !ext || (url === given && (!SUPABASE_URL || !url.startsWith(SUPABASE_URL + "/storage/v1/object/public/scans/")))) return json({ ok: false, error: "bad request" }, 400);
   try {
     const r = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(30000) });
     if (!r.ok) return json({ ok: false, error: "The scan could not be read back (HTTP " + r.status + ")." }, 502);
@@ -44,7 +46,7 @@ export async function POST(req: Request) {
     // Both at once; a problem with one never stops the other.
     const [pc, drive] = await Promise.all([
       root ? storeBill(path.normalize(root), where, ext, bytes).then((x) => ({ ok: true, ...x }), (e) => ({ ok: false, error: problem(e, root) })) : { ok: true },
-      saveInDrive(process.env, where, ext, bytes),
+      saveInDrive(process.env, where, ext, bytes, b?.posted === true),
     ]);
     return json({ ...pc, ...(drive ? { drive } : {}) }, pc.ok ? 200 : 500);
   } catch (e) {

@@ -1,6 +1,7 @@
 /**
  * Reads the scanner's emails straight from Gmail (IMAP), with GMAIL_USER and GMAIL_APP_PASSWORD. Server only.
- * The mailbox is opened read-only, and only PDFs and images in mails from the scanner are ever returned.
+ * The mailbox is opened read-only, and only PDFs and images in mails from the
+ * scanner, and PDFs mailed by our own staff (same company address as the mailbox), are ever returned.
  */
 import { ImapFlow, type MessageStructureObject } from "imapflow";
 
@@ -83,16 +84,24 @@ async function withInbox<T>(work: (c: ImapFlow) => Promise<T>): Promise<T> {
 }
 
 const QUERY = { envelope: true, bodyStructure: true, internalDate: true, uid: true } as const;
-const fromScanner = (m: { envelope?: { from?: { address?: string }[] } }) => (m.envelope?.from?.[0]?.address || "").toLowerCase().includes(SENDER);
+type Mail = { envelope?: { from?: { address?: string }[] }; bodyStructure?: MessageStructureObject };
+/** "@company.com" of the mailbox; "" for a public address, where anybody could be the sender. */
+export const ownDomain = (user: string) => { const d = /@[^@]+$/.exec(user.toLowerCase())?.[0] || ""; return /^@(gmail|googlemail|yahoo|outlook|hotmail|rediffmail)\./.test(d) ? "" : d; };
+/** May this file of a mail from this sender be shown? Everything from the scanner; from our own staff only PDFs (pictures there are mostly signatures). */
+export const allowedFile = (from: string, type: string, user: string) => {
+  const f = from.toLowerCase(), own = ownDomain(user);
+  return f.includes(SENDER) || (!!own && f.endsWith(own) && type === "application/pdf");
+};
+const allowed = (m: Mail, a: Part) => allowedFile(m.envelope?.from?.[0]?.address || "", a.type, mailbox());
 
 export function listScannerFiles(): Promise<MailFile[]> {
   return withInbox(async (c) => {
     const since = new Date(Date.now() - 30 * 864e5);
-    const uids = (await c.search({ from: SENDER, since }, { uid: true })) || [];
+    const own = ownDomain(mailbox());
+    const uids = (await c.search(own ? { or: [{ from: SENDER }, { from: own }], since } : { from: SENDER, since }, { uid: true })) || [];
     const files: MailFile[] = [];
     if (uids.length) for await (const m of c.fetch(uids.slice(-60), QUERY, { uid: true })) {
-      if (!fromScanner(m)) continue;
-      attachments(m.bodyStructure).forEach((a, file) =>
+      attachments(m.bodyStructure).forEach((a, file) => allowed(m, a) &&
         files.push({ message: String(m.uid), file, name: a.name, type: a.type, size: a.size, date: new Date(m.internalDate as Date).getTime() }));
     }
     return files.sort((a, b) => b.date - a.date).slice(0, 60);
@@ -103,8 +112,8 @@ export function listScannerFiles(): Promise<MailFile[]> {
 export function getScannerFile(message: string, file: number, name: string | null): Promise<{ type: string; bytes: Buffer } | null> {
   return withInbox(async (c) => {
     const m = await c.fetchOne(message, QUERY, { uid: true });
-    const a = m && fromScanner(m) ? attachments(m.bodyStructure)[file] : undefined;
-    if (!a || (name && a.name !== name)) return null;
+    const a = m ? attachments(m.bodyStructure)[file] : undefined;
+    if (!m || !a || !allowed(m, a) || (name && a.name !== name)) return null;
     // In the default 64 KB pieces a 2 MB scan took over 20 seconds.
     const { content } = await c.download(message, a.part, { uid: true, chunkSize: 4 * 1024 * 1024 });
     const parts: Buffer[] = [];
