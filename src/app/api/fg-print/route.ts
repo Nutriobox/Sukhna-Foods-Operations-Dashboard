@@ -37,6 +37,8 @@ import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wi
 import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip, type Values } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
+import { slipQty, withSlipQty } from "@/lib/slip-qty";
+
 export const dynamic = "force-dynamic";
 
 const JOBS = "fg_print_jobs";
@@ -80,7 +82,7 @@ const RECEIPT_LAYOUTS = ["AllSure Label", "FG Label", "Manufacture For", "Small 
 type ReceiptReq = {
   id: string; status: string; what: string; doc: string; code: string; product_name: string; qty: number; job_name: string; batch: number;
   batch_alloc: string; date: string; device_id: string; device_name: string; count?: number; layout?: string; small?: boolean; at: string;
-  note?: string; slip_sent?: boolean;
+  note?: string; slip_sent?: boolean; slip_qty?: number;
   values?: { doc?: string; product?: string; uom?: string; batch_no?: string; qty?: string; batch_alloc?: string; date?: string };
 };
 async function putJson(path: string, doc: unknown): Promise<boolean> {
@@ -288,7 +290,7 @@ type ScreenReq = { id: number; ref: string; device_id: string; status: string; n
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
   let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown;
-    what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown; printer?: unknown };
+    what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown; printer?: unknown; slip_qty?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -327,6 +329,11 @@ export async function POST(req: Request) {
         id: crypto.randomUUID(), status: "pending", what, doc: hit.doc, code: hit.code, product_name: hit.name, qty: hit.qty,
         job_name: jobName, batch, batch_alloc: `Batch ${batch}`, date: hit.date, device_id: device, device_name: dev.name, at: now,
       };
+      if (what === "slip") {
+        const typed = slipQty(body.slip_qty);   // owner 2026-12-26 (edited quantity); the robot hands the request file back as it got it
+        if (typed === null) return json({ ok: false, error: "bad_qty" }, 400);
+        if (typeof typed === "number") reqDoc.slip_qty = typed;
+      }
       if (what === "stickers") {
         const count = Number(body.count);
         const layout = typeof body.layout === "string" && RECEIPT_LAYOUTS.includes(body.layout) ? body.layout : "FG Label";
@@ -357,7 +364,8 @@ export async function POST(req: Request) {
         date_time: dm ? `${dm[3]}/${dm[2]}/${dm[1]}` : "", mfg: "", exp: "", mfg_iso: "", exp_iso: "", net_weight: "", qr: "",
       };
       if (!(await putJson(path, { ...d, slip_sent: true }))) return json({ ok: false, error: "unavailable" });
-      const ok = await queueSlip(d.device_id, values.fgrn, values, "slip of a receipt entered in PACT, asked on the FG page", now);
+      const typed = slipQty(d.slip_qty);
+      const ok = await queueSlip(d.device_id, values.fgrn, withSlipQty(values, typed), "slip of a receipt entered in PACT, asked on the FG page" + (typeof typed === "number" ? `, quantity edited to ${typed}` : ""), now);
       return json({ ok, device: d.device_name });
     }
 
@@ -404,18 +412,21 @@ export async function POST(req: Request) {
       if (!dev) return json({ ok: false, error: "no_screen" }, 409);
       const d = await dataFor(entryId, await loadSettings());
       if (!d || !d.data.posted) return json({ ok: false, error: "not_posted", problems: d ? d.data.problems : [] }, 409);
+      // owner 2026-12-26: the quantity edited in the Reprint slip box; not given = the voucher's own, as before
+      const typed = slipQty(body.slip_qty);
+      if (typed === null) return json({ ok: false, error: "bad_qty" }, 400);
       const slipRef = `${q.ref}-SLIP`;
       const waiting = (await rows<{ id: number }>(`print_requests?select=id&ref=eq.${encodeURIComponent(slipRef)}&device_id=eq.${device}&status=in.(queued,sending)&limit=1`)) || [];
       if (waiting.length) return json({ ok: true, unchanged: true, device: dev.name, device_id: device });
-      const bytes = slipEscPos(slipLines(d.data.values));
+      const bytes = slipEscPos(slipLines(withSlipQty(d.data.values, typed)));
       const path = `_print/jobs/${device}/${q.ref}-slip-${now.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
       const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, {
         method: "POST", headers: sh({ "content-type": "application/octet-stream", "x-upsert": "true" }), body: Buffer.from(bytes),
       });
       if (!up.ok) return json({ ok: false, error: "unavailable" });
       const r = await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ device_id: device, kind: "fg", ref: slipRef, entry_id: null, size: "slip", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note: "slip reprint requested on the FG page" }) });
-      return json({ ok: r.ok, device: dev.name, device_id: device });
+        body: JSON.stringify({ device_id: device, kind: "fg", ref: slipRef, entry_id: null, size: "slip", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note: "slip reprint requested on the FG page" + (typeof typed === "number" ? `, quantity edited to ${typed}` : "") }) });
+      return json({ ok: r.ok, device: dev.name, device_id: device, slip_qty: typeof typed === "number" ? typed : null });
     }
 
     if (body?.action === "reprint") {
