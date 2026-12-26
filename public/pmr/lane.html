@@ -124,6 +124,7 @@ async function laneBoot() {
         const el = [...d.querySelectorAll('span,div,a,button')].filter((e) => /^\s*sign ?out\s*$/i.test(e.innerText || '') && e.children.length < 3), x = el.find((e) => e.tagName === 'SPAN') || el[0]; if (!x) return;
         say('signing out of PACT'); x.click(); for (let i = 0; i < 10; i++) { await nap(150); if (!w.document.querySelectorAll('.PACTTabItemTitle').length) break; } } catch (e) { /* closed */ } };
     const gone = (async () => { while (!w.closed) await nap(1000); return { ok: false, error: 'PACT was closed in ' + name }; })();
+    const skipBom = {}; let skipRun = 0;   // a product the robot did not post: set aside with its later batches, the others go on
     for (let i = 0; !stop; i++) {
       if (i >= work.items.length) {   // own list done: is a product waiting whose screen got no PACT login session?
         const a = await Promise.race([ask({ t: 'idle', i }).catch(() => null), nap(8000).then(() => null)]);   // no answer (an older PMR page): its list is done
@@ -132,6 +133,7 @@ async function laneBoot() {
         else break;
       }
       const b = work.items[i];
+      if (skipBom[b.bomCode]) continue;
       if (!work.jobNo[b.bomCode]) {   // this product's job first, in this same window
         const d = work.defs[b.bomCode] || {}; cur = 'Job ' + b.bomName + ' · '; say(cur + 'starting');
         if (work.dry || !work.folder) { send({ t: 'error', i, msg: 'the job of ' + b.bomName + ' is not in PACT yet' }); break; }
@@ -143,8 +145,11 @@ async function laneBoot() {
       cur = (i + 1) + '/' + work.items.length + ' · Job ' + work.jobNo[b.bomCode] + ' · ' + b.bomName + ' batch ' + b.batchNo + ' · '; say(cur + 'starting');   // Job No and, once PACT gives it, PMR No (owner 25-12-2026)
       const r = await Promise.race([w.sukhnaPmrPost({ jobNo: work.jobNo[b.bomCode], docName: b.docName, batchNo: b.batchNo, batchQty: b.batchQty || 1, docDate: work.docDate, lines: b.lines || [], dryRun: !!work.dry,
         beforePost: async (no) => { if (no) { cur += no + ' · '; say(cur + 'posting'); } const a = await ask({ t: 'before', i, no }); if (!a.ok) throw new Error(a.error || 'the number could not be saved'); } }), gone]);
-      if (r && r.ok) { say(r.pmrNo + ' posted · Job ' + work.jobNo[b.bomCode] + ' · ' + b.bomName + ' batch ' + b.batchNo); const a = await ask({ t: 'posted', i, pmrNo: r.pmrNo, ms: r.ms || 0 }).catch(() => null); if (!a || !a.ok) stop = true; continue; }
-      if (r && r.unsure === false) await ask({ t: 'refused', i }).catch(() => {});
+      if (r && r.ok) { skipRun = 0; say(r.pmrNo + ' posted · Job ' + work.jobNo[b.bomCode] + ' · ' + b.bomName + ' batch ' + b.batchNo); const a = await ask({ t: 'posted', i, pmrNo: r.pmrNo, ms: r.ms || 0 }).catch(() => null); if (!a || !a.ok) stop = true; continue; }
+      if (r && r.unsure === false && !work.dry) {   // not posted (the robot stopped before Post): told to the PMR page, and on with the next product
+        const ra = await ask({ t: 'refused', i, msg: String(r.error || 'PACT refused it') }).catch(() => null);
+        if (ra && ra.ok && ++skipRun < 3) { skipBom[b.bomCode] = 1; say('NOT posted · ' + b.bomName + ' batch ' + b.batchNo + ' · going on with the next product'); continue; }
+      } else if (r && r.unsure === false) await ask({ t: 'refused', i }).catch(() => {});
       send({ t: 'error', i, msg: (r && r.error) || 'PACT stopped' }); break;
     }
     say(stop ? 'stopped' : 'done');
