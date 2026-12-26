@@ -801,11 +801,13 @@ def inside_lot(carton_job, batch, fg_rows):
     lots = sorted({x for x in lots if x and x not in ("-", "None")})
     docs = ", ".join(str(e.get("doc")) for e in hit.get("entries") or ()) or "?"
     if len(lots) != 1:
-        raise Stop("Batch No of the FG receipt of %s (%s, %s, batch %s) %s: no lot typed, stopped, nothing saved"
-                   % (code, hit.get("product_name") or "", docs, batch,
-                      "is not in PACT's BatchWise stock (not synced yet, or none left) and the FG robot's own "
-                      "report of that receipt has no Batch No for it" if not lots
-                      else "is not one: %s" % ", ".join(lots)))
+        miss = Stop("Batch No of the FG receipt of %s (%s, %s, batch %s) %s: no lot typed, stopped, nothing saved"
+                    % (code, hit.get("product_name") or "", docs, batch,
+                       "is not in PACT's BatchWise stock (not synced yet, or none left) and the FG robot's own "
+                       "report of that receipt has no Batch No for it" if not lots
+                       else "is not one: %s" % ", ".join(lots)))
+        miss.no_lot = not lots   # only this stop may be answered by a fresh stock list (see fresh_lot_or_stop)
+        raise miss
     mfgs = {stock_date(x.get("mfg")) for x in hit.get("stock") or () if str(x.get("batch") or "").strip() == lots[0]}
     mfgs.discard(None)
     if len(mfgs) > 1:
@@ -972,6 +974,99 @@ def sync_age_s(synced_at, now_ts):
         return now_ts - _dt.datetime.fromisoformat(str(synced_at).replace("Z", "+00:00")).timestamp()
     except ValueError:
         return None
+
+
+# ---------------------------------------------------------------- a fresh stock list after a miss
+# Owner 2026-12-26 ("Build step 2"): PACT's stock list (inventory_snapshots) is copied from PACT only when someone
+# presses the Inventory sync on the main dashboard, mostly in the morning; cartons entered later stopped with "not in
+# PACT's BatchWise stock" (10 of 35 challans in a week). After such a miss the robot now asks for ONE copy itself:
+# the SAME pact_jobs row that button makes (src/app/api/sync-inventory), run by the always-on AWS worker
+# (scripts/sync-inventory.js, about 30 s). It waits for it WITHOUT touching PACT, looks again, and then
+#   - lot found  -> the challan goes back to pending and the watcher starts it again at once (Later). It is NOT posted
+#                   in the run that waited: a posting run takes 335-407 s of the box's 420 s (DASH-SP-862, -615), so a
+#                   wait in front of it would get the run killed in the middle of PACT;
+#   - not found, no list came, the sync failed -> stops exactly as before, with what was tried added to the reason.
+# Nothing else changes: a challan whose lot is found the first time never reaches this code.
+
+class Later(Stop):
+    """Not a failure: the challan goes back to pending and runs again in a fresh run (nothing was done in PACT)."""
+
+
+STOCK_OFF_FILE = "SP_STOCK_ASK_OFF"   # this file beside the robot = it never asks for a stock sync (as before 26 Dec)
+STOCK_WAIT_S = 100     # s the run waits for the fresh list (17 syncs on 26 Dec: 23-119 s, median 32 s)
+STOCK_POLL_S = 5
+STOCK_FRESH_S = 180    # a list this young is not asked for again (Retry pressed many times = one sync, not many)
+STOCK_NOTE = "PACT stock list refreshed"   # note of a challan sent back to pending; such a challan never asks twice
+STOCK_JOB = "sync:inventory"
+
+
+def _ts(iso):
+    import datetime as _dt
+    try:
+        return _dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def stock_ask_refusal(asked_before, switched_off, age_s):
+    """Pure, tested. Why the robot does NOT ask for a fresh stock list after a miss, or None (= it asks)."""
+    if switched_off:
+        return "asking for a fresh stock list is switched off on the robot box"
+    if asked_before:
+        return "a fresh stock list was already read for this challan"
+    if age_s is not None and 0 <= age_s < STOCK_FRESH_S:
+        return "the stock list was read from PACT only %d s ago" % age_s
+    return None
+
+
+def stock_at(js):
+    """synced_at of the newest ok stock snapshot whose lines carry "doc" (the FGRN voucher), else None."""
+    probe = js.sb("GET", "inventory_snapshots?select=synced_at,probe:data->0&status=eq.ok&order=synced_at.desc&limit=8") or []
+    return next((p.get("synced_at") for p in probe if isinstance(p.get("probe"), dict) and "doc" in p["probe"]), None)
+
+
+def ask_stock_sync(js, log):
+    """One stock sync for the AWS worker, the same row the dashboard's Inventory sync button makes. Never a second
+    one while one is queued or running (the worker's own rule). -> that job's id."""
+    from urllib.parse import quote
+    import uuid
+    pend = js.sb("GET", "pact_jobs?select=id,status&invoice=eq.%s&status=in.(queued,processing)&order=created_at.desc&limit=1"
+                 % quote(STOCK_JOB, safe="")) or []
+    if pend:
+        log("a stock sync is already %s (%s): waiting for that one" % (pend[0].get("status"), pend[0].get("id")))
+        return str(pend[0].get("id"))
+    jid = str(uuid.uuid4())
+    js.sb("POST", "pact_jobs", body={"id": jid, "invoice": STOCK_JOB, "status": "queued", "dry_run": False,
+                                     "payload": {"__sync": "inventory"}}, headers={"Prefer": "return=minimal"})
+    log("asked the AWS worker for a fresh PACT stock list (pact_jobs %s)" % jid)
+    return jid
+
+
+def wait_stock_sync(js, jid, had_at, log, sleep=time.sleep, clock=time.time):
+    """Waits for a stock snapshot newer than had_at; PACT is not touched. -> (its synced_at, None) or (None, why not).
+    A sync that fails at PACT's login (2 of 17 on 26 Dec) is asked for once more while there is time."""
+    from urllib.parse import quote
+    t0, had, asks = clock(), _ts(had_at) or 0, 1
+    while clock() - t0 < STOCK_WAIT_S:
+        sleep(STOCK_POLL_S)
+        at = stock_at(js)
+        if at and (_ts(at) or 0) > had:
+            log("fresh PACT stock list synced at %s (%d s after asking)" % (at, clock() - t0))
+            return at, None
+        job = (js.sb("GET", "pact_jobs?select=status,error&id=eq.%s" % quote(str(jid), safe="")) or [{}])[0]
+        if job.get("status") == "failed":
+            why = "the stock sync from PACT failed (%s)" % str(job.get("error") or "no reason given")[:120]
+            if asks >= 2 or clock() - t0 > STOCK_WAIT_S - 45:
+                return None, why
+            log("%s: asked once more" % why)
+            jid, asks = ask_stock_sync(js, log), asks + 1
+    return None, "no fresh stock list came from PACT in %d s" % STOCK_WAIT_S
+
+
+def release_row(js, row, note):
+    """processing -> pending (only while still processing): the watcher starts the challan again in a fresh run."""
+    js.sb("PATCH", "%s?id=eq.%d&status=eq.processing" % (QUEUE, int(row["id"])),
+          body={"status": "pending", "note": str(note or "")[:900], "updated_at": now_iso()})
 
 
 def _num(s):
@@ -4562,10 +4657,8 @@ def finish_run(res, notes, out_dir):
     return 0 if res.get("ok") else 1
 
 
-def prepare_lot(js, row, res, log):
-    """The lot of a carton challan: the Batch No of the FG receipt of the product inside, from PACT's
-    BatchWise Stock Analysis as synced to inventory_snapshots (owner 2026-12-16). Sets row inside_lot
-    and lot_mfg; anything unclear stops (never a made-up lot)."""
+def read_lots(js, row, log):
+    """-> (the FG receipt rows of the challan's date with their Batch Nos, the stock snapshot they were read from)."""
     from urllib.parse import quote
     dm = DATE_IN_NAME.search(row["job_name"])
     fg = js.sb("GET", "pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries&job_name=ilike.%s"
@@ -4583,9 +4676,57 @@ def prepare_lot(js, row, res, log):
         report_lots(js, row["job_name"], row["batch"], fg, log)
     except Exception as e:
         log("FG robot's run reports not read (%r): only the synced stock list counts" % (e,))
+    return fg, snap
+
+
+def fresh_lot_or_stop(js, row, res, log, snap, miss, ask):
+    """The inside FG receipt has no Batch No in the stock list (miss = that Stop). ALWAYS raises: Later when a fresh
+    list from PACT has the lot (the challan then runs again from the start), else Stop with the same reason plus what
+    was tried. A test run (ask False) never asks; whatever goes wrong here, the run stops as it did before."""
+    why = "a test run does not ask for a fresh stock list (a real run does)" if not ask else stock_ask_refusal(
+        str(row.get("note") or "").startswith(STOCK_NOTE), os.path.exists(os.path.join(HERE, STOCK_OFF_FILE)),
+        sync_age_s(snap[0].get("synced_at"), time.time()))
+    if why:
+        log("no fresh stock list asked for: %s" % why)
+        res["stock_ask"] = {"asked": False, "why": why}
+        raise Stop("%s [%s]" % (miss, why))
+    t0, jid, at = time.time(), None, None
+    try:
+        jid = ask_stock_sync(js, log)
+        at, why = wait_stock_sync(js, jid, snap[0].get("synced_at"), log)
+    except Exception as e:
+        why = "asking PACT for a fresh stock list did not work (%s)" % str(e)[:120]
+    res["stock_ask"] = {"asked": True, "job": jid, "fresh_at": at, "why": why, "waited_s": round(time.time() - t0)}
+    if not at:
+        log("stopped as before: %s" % why)
+        raise Stop("%s [%s: press Retry in a minute]" % (miss, why))
+    fg, snap = read_lots(js, row, log)
+    try:
+        lot = inside_lot(row["job_name"], row["batch"], fg)[0]
+    except Stop as e:
+        if getattr(e, "no_lot", False):
+            raise Stop("%s [a fresh stock list was read from PACT just now and it is still not there]" % e)
+        raise
+    raise Later("%s at %s IST: lot %s is in it now; posting starts again by itself (nothing done in PACT yet)"
+                % (STOCK_NOTE, time.strftime("%H:%M", time.gmtime((_ts(at) or time.time()) + 5.5 * 3600)), lot))
+
+
+def prepare_lot(js, row, res, log, ask=False):
+    """The lot of a carton challan: the Batch No of the FG receipt of the product inside, from PACT's
+    BatchWise Stock Analysis as synced to inventory_snapshots (owner 2026-12-16). Sets row inside_lot
+    and lot_mfg; anything unclear stops (never a made-up lot). ask=True (a real run only): a receipt that is
+    not in the stock list yet gets one fresh list from PACT first (fresh_lot_or_stop, owner 2026-12-26)."""
+    fg, snap = read_lots(js, row, log)
     res["stock_synced_at"] = snap[0].get("synced_at")
     log("PACT BatchWise stock as synced at %s: %d lines" % (snap[0].get("synced_at"), len(snap[0].get("data") or [])))
-    row["inside_lot"], hit, row["lot_mfg"] = inside_lot(row["job_name"], row["batch"], fg)
+    try:
+        got = inside_lot(row["job_name"], row["batch"], fg)
+    except Stop as e:
+        if not getattr(e, "no_lot", False):
+            raise
+        fresh_lot_or_stop(js, row, res, log, snap, e, ask)   # always raises
+        raise
+    row["inside_lot"], hit, row["lot_mfg"] = got
     res["inside_lot"] = {"lot": row["inside_lot"], "mfg": row["lot_mfg"], "fg_job": hit.get("job_name"),
                          "fg_code": hit.get("product_code"), "fg_docs": [e.get("doc") for e in hit.get("entries") or ()],
                          "pact_stock": hit.get("stock"), "lot_from": hit.get("lot_from") or "PACT's BatchWise stock"}
@@ -4718,7 +4859,7 @@ def save_main(ref):
             raise Stop("queue row %s was taken by someone else (nothing done)" % ref)
         log("claimed %s: %s batch %s qty %s" % (ref, held.get("job_name"), held.get("batch"), held.get("qty")))
         held.update(fill=True, really=True, challan_date=str(held["production_date"])[:10])
-        prepare_lot(js, held, res, log)
+        prepare_lot(js, held, res, log, ask=True)
         WRITES_SP.clear()
         res.update(run_pact(held, out_dir, log, line=True))
         doc = (res.get("post") or {}).get("doc")
@@ -4727,6 +4868,14 @@ def save_main(ref):
         res.update(ok=True, saved=True, doc=doc, status="done",
                    note="saved as %s (desktop robot), lot %s" % (doc, held.get("inside_lot")))
         finish_row(js, held, "done", res["note"], doc, float(held["qty"]))
+    except Later as e:   # the fresh stock list has the lot: back to pending, the watcher starts it again at once
+        res.update(error=str(e), again=True)
+        log("back to pending: %s" % e)
+        try:
+            release_row(js, held, str(e))
+            held = None
+        except Exception as x:   # then it ends as failed with this note; Retry posts it (the list is fresh now)
+            log("challan not sent back to pending (%s): marked failed, press Retry" % x)
     except Stop as e:
         res.update(getattr(e, "res", {}) or {})
         res["error"] = str(e)

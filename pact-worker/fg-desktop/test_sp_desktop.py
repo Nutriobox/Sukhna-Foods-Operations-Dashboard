@@ -2132,5 +2132,263 @@ class SpeedHelpersTest(unittest.TestCase):
         self.assertEqual(S.sp_narration(None, FakeFD, "DASH-SP-1", "", print), "old")   # label not read -> old way
 
 
+class FreshStock(unittest.TestCase):
+    """Owner 2026-12-26 "Build step 2": after "not in PACT's BatchWise stock" the robot asks for ONE fresh stock list
+    (the row the dashboard's Inventory sync button makes), waits without touching PACT, and the challan then runs
+    again from the start. Everything else stops exactly as before."""
+    CARTON = "VADA PAO - APNI MANDI (70 GMS/8 PCS/16 PACK) 26-12-2026 15-CARTON SECONDARY"
+    FG_JOB = "Created by AI - VADA PAO - APNI MANDI (70 GMS/8 PCS) 26-12-2026 4BATCH"
+    LINE = {"code": "FGO632", "doc": "FGRN-26-27/9314", "batch": "FGO632/26122601", "mfg": "26/Dec/2026",
+            "warehouse": "Ante cold room warehouse", "qty": "61"}
+    OLD, NEW = "2026-12-26T07:08:00+00:00", "2026-12-26T13:20:00+00:00"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = (S.HERE, S.queue, S.run_pact, S.upload_run, S.ARM_FILE, S.STOCK_POLL_S, S.STOCK_WAIT_S, S.time.sleep)
+        S.HERE = self.tmp.name
+        S.STOCK_POLL_S = 0
+        S.time.sleep = lambda s: None
+        self.calls, self.posts, self.patches = [], [], []
+        self.snaps = {self.OLD: [{"code": "RM0270", "doc": "X", "batch": "L1"}]}   # the list of 12:38: no Vada Pao lot
+        self.arrives = self.NEW          # the snapshot a sync brings (None = nothing comes)
+        self.fresh = [self.LINE]         # its lines
+        self.job_status = "done"
+        self.pending_job = None
+        self.fail_post = False
+        self.row = row(id=7, ref="DASH-SP-889", job_name=self.CARTON, batch=1, qty=15, production_date="2026-12-26")
+        t = self
+
+        class JS:
+            SB_URL, SB_KEY = "http://x", "k"
+
+            def sb(js, method, path, body=None, headers=None):
+                t.calls.append((method, path))
+                if path.startswith("pact_fg_receipts"):
+                    return [{"job_name": t.FG_JOB, "batch_no": 1, "product_code": "FGO632", "product_name": "Vada Pao",
+                             "entries": [{"doc": "FGRN-26-27/9314", "date": "2026-12-26"}]}]
+                if path.startswith("inventory_snapshots") and "probe" in path:
+                    return [{"synced_at": at, "probe": dict(d[0])} for at, d in sorted(t.snaps.items(), reverse=True)]
+                if path.startswith("inventory_snapshots"):
+                    from urllib.parse import unquote
+                    at = unquote(path.split("synced_at=eq.")[1].split("&")[0])
+                    return [{"synced_at": at, "data": t.snaps[at]}]
+                if path.startswith("pact_jobs") and method == "POST":
+                    if t.fail_post:
+                        raise RuntimeError("Supabase POST pact_jobs -> HTTP 500: no")
+                    t.posts.append(body)
+                    if t.arrives:
+                        t.snaps[t.arrives] = t.fresh
+                    return []
+                if path.startswith("pact_jobs") and "status=in." in path:
+                    return [t.pending_job] if t.pending_job else []
+                if path.startswith("pact_jobs"):
+                    return [{"status": t.job_status, "error": "Login did not complete"}]
+                if path.startswith(S.QUEUE) and method == "PATCH":
+                    t.patches.append((path, body))
+                    return [dict(t.row, status="processing")] if (body or {}).get("status") == "processing" else []
+                if path.startswith(S.QUEUE):
+                    return [dict(t.row)]
+                return []   # fg_pact_queue: the FG robot left no report of this receipt
+        self.js = JS()
+        S.queue = lambda: self.js
+        S.upload_run = lambda *a, **k: None
+
+    def tearDown(self):
+        S.HERE, S.queue, S.run_pact, S.upload_run, S.ARM_FILE, S.STOCK_POLL_S, S.STOCK_WAIT_S, S.time.sleep = self.old
+        self.tmp.cleanup()
+
+    def lot(self, ask=True, **kw):
+        r, res = dict(self.row, **kw), {}
+        S.prepare_lot(self.js, r, res, lambda *_: None, ask=ask)
+        return r, res
+
+    def test_refusal_rules(self):
+        self.assertIsNone(S.stock_ask_refusal(False, False, 5 * 3600))
+        self.assertIsNone(S.stock_ask_refusal(False, False, None))            # age not readable: it asks
+        self.assertIn("switched off", S.stock_ask_refusal(False, True, 5 * 3600))
+        self.assertIn("already", S.stock_ask_refusal(True, False, 5 * 3600))
+        self.assertIn("only 90 s ago", S.stock_ask_refusal(False, False, 90))
+        self.assertIsNone(S.stock_ask_refusal(False, False, S.STOCK_FRESH_S))
+
+    def test_only_the_no_lot_stop_is_marked(self):
+        mk = lambda: [{"job_name": self.FG_JOB, "batch_no": 1, "product_code": "FGO632", "entries": [{"doc": "FGRN-26-27/9314"}]}]
+        with self.assertRaises(S.Stop) as e:
+            S.inside_lot(self.CARTON, 1, S.add_stock_lots(mk(), []))
+        self.assertTrue(e.exception.no_lot)
+        two = [dict(self.LINE), dict(self.LINE, batch="FGO632/26122602")]
+        with self.assertRaises(S.Stop) as e:
+            S.inside_lot(self.CARTON, 1, S.add_stock_lots(mk(), two))
+        self.assertFalse(e.exception.no_lot)                                   # two lots: a fresh list is no answer
+        with self.assertRaises(S.Stop) as e:
+            S.inside_lot(self.CARTON, 3, S.add_stock_lots(mk(), []))
+        self.assertFalse(getattr(e.exception, "no_lot", False))                # no FG receipt at all
+
+    def test_lot_in_the_list_nothing_is_asked(self):                           # the usual path is untouched
+        self.snaps[self.OLD] = [self.LINE]
+        r, res = self.lot()
+        self.assertEqual((r["inside_lot"], r["lot_mfg"]), ("FGO632/26122601", "2026-12-26"))
+        self.assertNotIn("stock_ask", res)
+        self.assertFalse([c for c in self.calls if "pact_jobs" in c[1]], self.calls)
+        self.assertTrue(all(m == "GET" for m, _ in self.calls))
+
+    def test_miss_then_fresh_list_sends_the_challan_round_again(self):
+        with self.assertRaises(S.Later) as e:
+            self.lot()
+        self.assertTrue(str(e.exception).startswith(S.STOCK_NOTE))
+        self.assertIn("18:50 IST", str(e.exception))
+        self.assertIn("FGO632/26122601", str(e.exception))
+        self.assertEqual(len(self.posts), 1)
+        b = self.posts[0]                                                      # the row the dashboard button makes
+        self.assertEqual({k: b[k] for k in ("invoice", "status", "dry_run", "payload")},
+                         {"invoice": "sync:inventory", "status": "queued", "dry_run": False, "payload": {"__sync": "inventory"}})
+        self.assertEqual(sorted(b), ["dry_run", "id", "invoice", "payload", "status"])
+        writes = [c for c in self.calls if c[0] != "GET"]
+        self.assertEqual(writes, [("POST", "pact_jobs")])                      # the only write, and not to a robot queue
+
+    def test_test_run_never_asks(self):
+        with self.assertRaises(S.Stop) as e:
+            self.lot(ask=False)
+        self.assertNotIsInstance(e.exception, S.Later)
+        self.assertIn("is not in PACT's BatchWise stock", str(e.exception))
+        self.assertIn("test run", str(e.exception))
+        self.assertEqual(self.posts, [])
+        self.assertTrue(all(m == "GET" for m, _ in self.calls))
+
+    def test_no_second_ask_for_the_same_challan(self):
+        with self.assertRaises(S.Stop) as e:
+            self.lot(note=S.STOCK_NOTE + " at 18:50 IST: lot X is in it now")
+        self.assertNotIsInstance(e.exception, S.Later)
+        self.assertIn("already", str(e.exception))
+        self.assertEqual(self.posts, [])
+
+    def test_young_list_is_not_asked_for_again(self):
+        import datetime as dt
+        at = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=60)).isoformat()
+        self.snaps = {at: self.snaps[self.OLD]}
+        with self.assertRaises(S.Stop) as e:
+            self.lot()
+        self.assertNotIsInstance(e.exception, S.Later)
+        self.assertIn("s ago", str(e.exception))
+        self.assertEqual(self.posts, [])
+
+    def test_off_file_means_as_before(self):
+        open(os.path.join(self.tmp.name, S.STOCK_OFF_FILE), "w").close()
+        with self.assertRaises(S.Stop) as e:
+            self.lot()
+        self.assertNotIsInstance(e.exception, S.Later)
+        self.assertIn("switched off", str(e.exception))
+        self.assertEqual(self.posts, [])
+
+    def test_fresh_list_without_the_lot_stops_with_the_same_reason(self):
+        self.fresh = [{"code": "RM0270", "doc": "X", "batch": "L1"}]
+        with self.assertRaises(S.Stop) as e:
+            self.lot()
+        self.assertNotIsInstance(e.exception, S.Later)
+        self.assertIn("is not in PACT's BatchWise stock", str(e.exception))
+        self.assertIn("still not there", str(e.exception))
+        self.assertEqual(len(self.posts), 1)
+
+    def test_no_list_comes_stops_with_the_same_reason(self):
+        self.arrives, S.STOCK_WAIT_S = None, 0.05
+        S.time.sleep = self.old[-1]
+        S.STOCK_POLL_S = 0.01
+        with self.assertRaises(S.Stop) as e:
+            self.lot()
+        self.assertNotIsInstance(e.exception, S.Later)
+        self.assertIn("is not in PACT's BatchWise stock", str(e.exception))
+        self.assertIn("press Retry", str(e.exception))
+
+    def test_asking_fails_stops_with_the_same_reason(self):
+        self.fail_post = True
+        with self.assertRaises(S.Stop) as e:
+            self.lot()
+        self.assertNotIsInstance(e.exception, S.Later)
+        self.assertIn("is not in PACT's BatchWise stock", str(e.exception))
+        self.assertIn("did not work", str(e.exception))
+
+    def test_a_running_sync_is_waited_for_not_doubled(self):
+        self.pending_job = {"id": "job-1", "status": "processing"}
+        logs = []
+        self.assertEqual(S.ask_stock_sync(self.js, logs.append), "job-1")
+        self.assertEqual(self.posts, [])
+        self.pending_job = None
+        jid = S.ask_stock_sync(self.js, logs.append)
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.posts[0]["id"], jid)
+
+    def test_wait_rules(self):
+        now = [0.0]
+        clock = lambda: now[0]
+        sleep = lambda s: now.__setitem__(0, now[0] + 5)
+        self.snaps[self.NEW] = self.fresh
+        self.assertEqual(S.wait_stock_sync(self.js, "j", self.OLD, lambda *_: None, sleep, clock), (self.NEW, None))
+        self.assertEqual(now[0], 5)
+        now[0] = 0.0                                                            # nothing newer than what we had
+        at, why = S.wait_stock_sync(self.js, "j", self.NEW, lambda *_: None, sleep, clock)
+        self.assertEqual((at, why), (None, "no fresh stock list came from PACT in %d s" % S.STOCK_WAIT_S))
+        self.assertGreaterEqual(now[0], S.STOCK_WAIT_S)
+        self.assertLess(now[0], S.STOCK_WAIT_S + 6)                             # never longer than the limit
+        now[0], self.job_status, self.arrives = 0.0, "failed", None             # PACT login failed: one more ask, then stop
+        at, why = S.wait_stock_sync(self.js, "j", self.NEW, lambda *_: None, sleep, clock)
+        self.assertIsNone(at)
+        self.assertIn("failed (Login did not complete)", why)
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(now[0], 10)
+
+    def test_limits_keep_a_waiting_run_far_from_the_420_s_stop(self):
+        self.assertLessEqual(S.STOCK_WAIT_S + 2 * S.STOCK_POLL_S + 60, 200)
+
+    def run_save(self):
+        S.ARM_FILE = os.path.join(self.tmp.name, "ARM_SP_DESKTOP")
+        open(S.ARM_FILE, "w").close()
+        buf = io.StringIO()
+        was, S.SAVE_READY = S.SAVE_READY, True
+        try:
+            with redirect_stdout(buf):
+                code = S.main(["--ref", "DASH-SP-889", "--save"])
+        finally:
+            S.SAVE_READY = was
+        return code, json.loads(buf.getvalue().strip().splitlines()[-1])
+
+    def test_real_run_goes_back_to_pending_and_never_opens_pact(self):
+        S.run_pact = lambda *a, **k: self.fail("PACT must not be opened in the run that waited for the stock list")
+        code, res = self.run_save()
+        self.assertEqual(code, 1)
+        self.assertFalse(res["saved"])
+        self.assertTrue(res["again"])
+        self.assertEqual(res["writes"], [])
+        self.assertTrue(res["stock_ask"]["asked"])
+        claim, back = self.patches
+        self.assertEqual(claim[1]["status"], "processing")
+        self.assertIn("status=eq.processing", back[0])                         # only while it is still ours
+        self.assertEqual(back[1]["status"], "pending")
+        self.assertTrue(back[1]["note"].startswith(S.STOCK_NOTE))
+        self.assertNotIn("finished_at", back[1])
+
+    def test_second_run_posts_with_the_fresh_list_and_asks_nothing(self):
+        self.snaps[self.NEW] = self.fresh
+        self.row["note"] = S.STOCK_NOTE + " at 18:50 IST"
+        seen = {}
+
+        def pact(held, out_dir, log, line=False):
+            seen.update(lot=held["inside_lot"], really=held["really"])
+            return {"post": {"doc": "26-27/4700"}}
+        S.run_pact = pact
+        code, res = self.run_save()
+        self.assertEqual((code, res["doc"], seen["lot"]), (0, "26-27/4700", "FGO632/26122601"))
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.patches[-1][1]["status"], "done")
+
+    def test_real_run_without_a_fresh_list_fails_as_before(self):
+        self.arrives, S.STOCK_WAIT_S = None, 0
+        S.run_pact = lambda *a, **k: self.fail("PACT must not be opened without a lot")
+        code, res = self.run_save()
+        self.assertEqual(code, 1)
+        self.assertNotIn("again", res)
+        self.assertEqual(self.patches[-1][1]["status"], "failed")
+        self.assertIn("is not in PACT's BatchWise stock", self.patches[-1][1]["note"])
+        self.assertIn("press Retry", self.patches[-1][1]["note"])
+
+
 if __name__ == "__main__":
     unittest.main()
