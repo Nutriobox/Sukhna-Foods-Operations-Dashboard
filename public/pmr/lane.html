@@ -52,7 +52,7 @@ async function laneBoot() {
   const name = 'PACT window ' + (LANE.k + 1), t0 = Date.now(); document.title = name;
   $('wait').textContent = name + ' · starting…';
   const bar = document.createElement('div'); bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483646;background:#1E4221;color:#fff;font:600 13px system-ui,Segoe UI,Arial;padding:7px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'; document.body.appendChild(bar);
-  const ch = new BroadcastChannel('sukhna-pmr-run-' + LANE.id), acks = {}; let work = null, stop = false, w = null, ended = false, last = 'waiting for work…';
+  const ch = new BroadcastChannel('sukhna-pmr-run-' + LANE.id), acks = {}; let work = null, stop = false, w = null, ended = false, last = 'waiting for work…', signOut = null;
   const send = (m) => { try { ch.postMessage(Object.assign({ k: LANE.k, run: LANE.run }, m)); } catch (e) { /* closed */ } };
   const ask = (m) => new Promise((res, rej) => { const key = m.t + ':' + m.i; acks[key] = res; send(m); setTimeout(() => { if (acks[key]) { delete acks[key]; rej(new Error('the main PMR page did not answer')); } }, 90000); });
   ch.onmessage = (e) => { const m = e.data || {}; if (m.run !== LANE.run) return; if (m.t === 'stop') stop = true; if (m.k !== LANE.k) return; if (m.t === 'work') work = m; if (m.t === 'ack') { const key = m.what + ':' + m.i, f = acks[key]; if (f) { delete acks[key]; f(m); } } };
@@ -81,11 +81,26 @@ async function laneBoot() {
     // the sign-ins of the same user still reached PACT together, PACT answered an error, its page presses Log in only
     // twice, and windows 3 and 4 sat at the login while 1 and 2 worked (first real 4-window run, 26-12-2026). The lock is
     // held from opening PACT until it is signed in, and Chrome hands it to the windows in the order they asked.
-    const signIn = async () => { if (stop) return; w = window.SukhnaPactPanel.begin(name); fit(); say('opening PACT…'); await window.SukhnaPactLabels.login(w, say); };
+    // PACT gives out a fixed number of login sessions. With none free it shows "Login sessions not available" and stays
+    // at its login page (owner's Chrome, 26-12-2026: 4 PACT pages in, the 5th refused). Then this screen does not wait
+    // for a person: it tells the PMR page, which gives its products to the screens that are working.
+    let noLogin = false;
+    const noSession = () => new Promise((res) => { const t0 = Date.now(); let ob = null, said = false;
+      const iv = setInterval(() => { try { const d = w.document, A = w.__sukhnaAuto, atLogin = !!d.querySelector('#txtUserName');
+          if (!ob && atLogin && w.MutationObserver) { ob = new w.MutationObserver(() => { try { if (/login sessions?( are)? not available/i.test(d.body.innerText || '')) said = true; } catch (e) { /* gone */ } }); ob.observe(d.body, { childList: true, subtree: true }); }
+          if (!atLogin && d.querySelectorAll('.PACTTabItemTitle').length) { clearInterval(iv); return; }   // signed in
+          if (atLogin && (said || (A && A.tries >= 2 && Date.now() - A.last > 6000))) { clearInterval(iv); res(true); return; }
+        } catch (e) { /* PACT is loading */ }
+        if (Date.now() - t0 > 55000) clearInterval(iv); }, 400); });
+    const signIn = async () => { if (stop) return; w = window.SukhnaPactPanel.begin(name); fit(); say('opening PACT…');
+      const lg = window.SukhnaPactLabels.login(w, say); lg.catch(() => {});
+      if ((await Promise.race([lg.then(() => 'in'), noSession().then(() => 'none')])) === 'none') noLogin = true; };
     if (LANE.k) await nap(LANE.k * 600);
     if (navigator.locks && navigator.locks.request) { say('waiting for its turn to sign in to PACT…'); await navigator.locks.request('sukhna-pact-signin', signIn); }
     else { if (LANE.k) { say('starting in ' + Math.round(LANE.k * 2.5) + ' s…'); await nap(LANE.k * 1900); } await signIn(); }
     if (!w || stop) return;
+    if (noLogin) { say('no login session free in PACT · its products go to the other screens'); send({ t: 'nologin' }); return; }
+    send({ t: 'in' });
     const code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text(), sc = w.document.createElement('script'); sc.textContent = code; w.document.head.appendChild(sc);
     if (typeof w.sukhnaPmrPost !== 'function') throw new Error('could not start in the PACT window');
     // PACT stays behind this window's status card (owner 26-12-2026: "here pact screen need to hide - i need only 4
@@ -105,8 +120,17 @@ async function laneBoot() {
       }
     } catch (e) { /* stand-in panel: nothing to hide */ }
     let cur = ''; w.addEventListener('message', (e) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) say(cur + e.data.sukhnaPactStep.text); });
+    signOut = async () => { try { const d = w.document; if (!d.querySelectorAll('.PACTTabItemTitle').length) return;
+        const el = [...d.querySelectorAll('span,div,a,button')].filter((e) => /^\s*sign ?out\s*$/i.test(e.innerText || '') && e.children.length < 3), x = el.find((e) => e.tagName === 'SPAN') || el[0]; if (!x) return;
+        say('signing out of PACT'); x.click(); for (let i = 0; i < 10; i++) { await nap(150); if (!w.document.querySelectorAll('.PACTTabItemTitle').length) break; } } catch (e) { /* closed */ } };
     const gone = (async () => { while (!w.closed) await nap(1000); return { ok: false, error: 'PACT was closed in ' + name }; })();
-    for (let i = 0; i < work.items.length && !stop; i++) {
+    for (let i = 0; !stop; i++) {
+      if (i >= work.items.length) {   // own list done: is a product waiting whose screen got no PACT login session?
+        const a = await Promise.race([ask({ t: 'idle', i }).catch(() => null), nap(8000).then(() => null)]);   // no answer (an older PMR page): its list is done
+        if (a && a.items && a.items.length) { a.items.forEach((x) => work.items.push(x)); Object.assign(work.jobNo, a.jobNo || {}); }
+        else if (a && a.wait) { say('its list is done · waiting while another screen signs in'); await nap(2500); i--; continue; }
+        else break;
+      }
       const b = work.items[i];
       if (!work.jobNo[b.bomCode]) {   // this product's job first, in this same window
         const d = work.defs[b.bomCode] || {}; cur = 'Job ' + b.bomName + ' · '; say(cur + 'starting');
@@ -125,7 +149,7 @@ async function laneBoot() {
     }
     say(stop ? 'stopped' : 'done');
   } catch (e) { send({ t: 'error', i: -1, msg: String((e && e.message) || e) }); }
-  finally { try { if (w) { w.__keep(false); w.close(); } } catch (e) { /* closed */ } end(); }
+  finally { if (signOut) await signOut(); try { if (w) { w.__keep(false); w.close(); } } catch (e) { /* closed */ } end(); }
 }
 
 
