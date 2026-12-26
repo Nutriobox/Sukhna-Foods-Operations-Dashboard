@@ -93,11 +93,36 @@ const AUTOLOGIN = `<script>(function(){try{
   }, 1500);
 }catch(e){}})();</script>`;
 
+// Timers for a covered window (owner 26-12-2026: "4 screen but still speed is very slow").
+// Chrome slows the timers of a covered or minimised window to one a second; measured on the owner's Chrome on
+// 24-12 and 26-12-2026: a page's timers fall from 20 a second to 1, a worker's stay at 20. The PMR page's extra PACT
+// windows are covered most of the time (the main page, Excel, anything in front), so steps of seconds took minutes.
+// Only where the page that holds PACT asks for it (window.parent.__sukhnaWorkerTimers === true, set by
+// /pmr/lane.html), and only while that window is hidden, setTimeout and setInterval are timed by a worker instead of
+// the page. It is put first in <head>, before PACT's own scripts, so PACT's framework wraps these functions like the
+// browser's. A visible window, a PACT opened on its own and every other tool keep the browser's own timers.
+const TIMERS = `<script>(function(){try{
+  if (window.top === window) return;
+  var on = false; try { on = window.parent.__sukhnaWorkerTimers === true; } catch (e) {}
+  if (!on || !window.Worker || !window.Blob || !window.URL) return;
+  var src = "var T={};onmessage=function(e){var d=e.data;if(d.c){clearTimeout(T[d.id]);clearInterval(T[d.id]);delete T[d.id];return;}T[d.id]=d.r?setInterval(function(){postMessage(d.id)},d.ms):setTimeout(function(){delete T[d.id];postMessage(d.id)},d.ms);};";
+  var wk = new Worker(URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+  var cb = {}, n = 1000000000, nST = window.setTimeout, nSI = window.setInterval, nCT = window.clearTimeout, nCI = window.clearInterval;
+  var S = window.__sukhnaWT = { on: true, viaWorker: 0, viaBrowser: 0 };
+  wk.onmessage = function (e) { var id = e.data, f = cb[id]; if (!f) return; if (!f.r) delete cb[id];
+    try { if (typeof f.fn === "function") f.fn.apply(window, f.a); else (0, eval)(String(f.fn)); } catch (err) { nST(function () { throw err; }, 0); } };
+  wk.onerror = function () { S.on = false; };
+  var add = function (r, fn, ms, a) { var id = ++n; cb[id] = { fn: fn, a: a, r: r }; S.viaWorker++; wk.postMessage({ id: id, r: r, ms: Math.max(4, +ms || 0) }); return id; };
+  window.setTimeout = function (fn, ms) { if (!S.on || !document.hidden) { S.viaBrowser++; return nST.apply(window, arguments); } return add(0, fn, ms, Array.prototype.slice.call(arguments, 2)); };
+  window.setInterval = function (fn, ms) { if (!S.on || !document.hidden) { S.viaBrowser++; return nSI.apply(window, arguments); } return add(1, fn, ms, Array.prototype.slice.call(arguments, 2)); };
+  window.clearTimeout = window.clearInterval = function (id) { if (cb[id]) { delete cb[id]; wk.postMessage({ id: id, c: 1 }); return; } nCT.call(window, id); nCI.call(window, id); };
+}catch(e){}})();</script>`;
+
 export async function GET() {
   try {
     const r = await fetch(`${ORIGIN}/PACTALLUSUREWEB/index.html`, { cache: "no-store" });
     const html = await r.text();
-    const out = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, (h) => h + DESKTOP + REPORT + KEYBOARD + AUTOLOGIN) : DESKTOP + html;
+    const out = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, (h) => h + TIMERS + DESKTOP + REPORT + KEYBOARD + AUTOLOGIN) : DESKTOP + html;
     return new Response(out, { status: r.status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   } catch {
     return new Response("PACT is not reachable", { status: 502 });
