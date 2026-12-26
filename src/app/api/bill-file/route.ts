@@ -23,7 +23,7 @@ function problem(e: unknown, root: string): string {
 
 /** Is Google Drive set up here, and does it save in the test folder? No address or secret is given out. */
 export async function GET() {
-  return json({ ok: true, drive: !!(process.env.BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE || "").trim() && !!(process.env.GOOGLE_DRIVE_SCRIPT_URL || "").trim(), qa: isQa(process.env) });
+  return json({ ok: true, drive: !!(process.env.BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE || "").trim() && !!(process.env.GOOGLE_DRIVE_SCRIPT_URL || "").trim() && !!process.env.INGEST_SECRET, qa: isQa(process.env) });
 }
 
 export async function POST(req: Request) {
