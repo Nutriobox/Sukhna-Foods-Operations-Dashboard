@@ -1969,7 +1969,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
               <span>The last posting was not confirmed. Tick only after you looked in PACT and bill {b.invoice} is not there.</span>
             </label>
           )}
-          {!sup.supplier && checkOn("supplier") && (
+          {!chosenSup && checkOn("supplier") && (
             <label className="pstatus warn" style={{ maxWidth: 470, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 8 }}>
               <input type="checkbox" checked={ackNoSupplier} onChange={(e) => setAckNoSupplier(e.target.checked)} />
               <Icon n="alert" size={16} />Supplier not in your PACT master — add it in PACT, or tick to push anyway.
