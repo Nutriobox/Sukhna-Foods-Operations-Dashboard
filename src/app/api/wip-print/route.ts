@@ -22,9 +22,11 @@
  */
 import { requireAdmin } from "@/lib/dashboard-auth";
 import { DATE_RE, QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
-import { leaseDecision, type Lease } from "@/lib/fg-print";
+import { leaseDecision, slipEscPos, type Lease } from "@/lib/fg-print";
 import { DEVICES, REQUESTS, deviceIdOf } from "@/lib/print-devices";
 import { noteSlipScreen, readSlipScreen } from "@/lib/wip-slip-screen";
+import { rfpDoc, slipQty, slipQtyText, slipUnit, withSlipQty } from "@/lib/slip-qty";
+import { noteSlipQty, readSlipQty } from "@/lib/slip-qty-server";
 import { autoPrintable, buildWipPrintData, cleanWipSettings, sentId, sentNote, sentScreen, slipFromResult, slipOutcome, slipRef, slipScreenProblem, wipSlipLines, type SlipRequest, type SlipScreen, type WipPrintSettings, type WipQueueRow, type WipRobotSlip } from "@/lib/wip-print";
 
 export const dynamic = "force-dynamic";
@@ -165,9 +167,24 @@ export async function GET(req: Request) {
           if (s1.why) { await patchJob(j.entry_id, j.note, { status: "failed", note: s1.why, attempts: j.attempts + 1 }); continue; }
           screen = s1.d!.name;
         }
-        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values: d.values, slip: d.slip, ...(screen ? { screen } : {}) });
+        // owner 2026-12-26: a quantity edited in the Reprint slip box goes on the slip's Quantity line. Only a slip that
+        // was asked with Reprint is looked up; the first slip of a challan is never changed. The check against PACT
+        // above is on the voucher's own quantity and is not changed by it.
+        const typed = d.ready && /^(re)?print requested/i.test(j.note || "") ? await readSlipQty(j.entry_id) : null;
+        if (typed === undefined) continue;                                   // not readable now: asked again in 3 s
+        const values = withSlipQty(d.values, typed);
+        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values, slip: typed ? wipSlipLines(values) : d.slip, ...(screen ? { screen } : {}) });
       }
       return json({ ok: true, settings: s, jobs: out });
+    }
+
+    // the page watching a "Reprint slip" of a receipt entered in PACT: has the screen printed it?
+    if (sp.get("receipt_print")) {
+      const id = Number(sp.get("receipt_print"));
+      if (!Number.isInteger(id) || id < 1) return json({ ok: false, error: "bad_input" }, 400);
+      const [r] = (await rows<{ status: string; note: string | null }>(`${REQUESTS}?select=status,note&id=eq.${id}&kind=eq.wip&ref=like.RFP-*`)) || [];
+      if (!r) return json({ ok: false, error: "not_found" }, 404);
+      return json({ ok: true, status: r.status, note: r.status === "failed" || r.status === "cancelled" ? r.note : null });
     }
 
     const entryId = Number(sp.get("entry_id"));
@@ -205,7 +222,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
-  let body: { action?: unknown; entry_id?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown; b64?: unknown };
+  let body: { action?: unknown; entry_id?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown; b64?: unknown; slip_qty?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; unit?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -218,6 +235,48 @@ export async function POST(req: Request) {
       const r = await putJson(SETTINGS_PATH, settings);
       return json({ ok: r.ok, settings });
     }
+    // Owner 2026-12-26 ("WIP: add a Reprint Slip option" + edit quantity): the slip of a receipt that was entered in
+    // PACT itself (no challan here). The item, quantity and date come from PACT's own WIP report as the dashboard
+    // has it; the quantity can be edited for the slip. The slip goes straight into the print queue of the chosen
+    // screen. PACT, the WIP robot, its queue and the WIP print jobs are not touched.
+    if (body?.action === "reprint_receipt") {
+      const doc = rfpDoc(body.doc), jobName = typeof body.job_name === "string" ? body.job_name.trim().slice(0, 300) : "";
+      const batch = Number(body.batch), device = deviceIdOf(body.device_id);
+      if (!doc || !jobName || !Number.isInteger(batch) || batch < 1) return json({ ok: false, error: "bad_input" }, 400);
+      const typed = slipQty(body.slip_qty);
+      if (typed === null) return json({ ok: false, error: "bad_qty" }, 400);
+      if (!device || device === "bad") return json({ ok: false, error: "no_screen" }, 409);
+      const [dev] = (await rows<{ id: string; name: string }>(`${DEVICES}?select=id,name&id=eq.${device}&active=eq.true`)) || [];
+      if (!dev) return json({ ok: false, error: "no_screen" }, 409);
+      const recs = (await rows<{ product_code: string | null; product_name: string | null; entries: { doc?: string; qty?: number; date?: string }[] | null }>(
+        `pact_wip_receipts?select=product_code,product_name,entries&job_name=eq.${encodeURIComponent(jobName)}&batch_no=eq.${batch}`)) || [];
+      let hit: { code: string; name: string; qty: number; date: string } | null = null;
+      for (const r of recs) for (const e of r.entries || []) {
+        if (rfpDoc(e.doc) === doc && Number(e.qty) > 0) hit = { code: String(r.product_code || ""), name: String(r.product_name || ""), qty: Number(e.qty), date: String(e.date || "") };
+      }
+      if (!hit || !hit.name) return json({ ok: false, error: "not_found" }, 404);
+      const mine = (await rows<{ ref: string }>(`${QUEUE}?select=ref&status=eq.done&pact_doc=like.*${encodeURIComponent(doc.replace(/^RFP-/, ""))}&limit=1`)) || [];
+      if (mine.length) return json({ ok: false, error: "has_challan", ref: mine[0].ref }, 409);
+      const ref = `${doc}-SLIP`;
+      const waiting = (await rows<{ id: number }>(`${REQUESTS}?select=id&ref=eq.${encodeURIComponent(ref)}&device_id=eq.${device}&status=in.(queued,sending)&limit=1`)) || [];
+      if (waiting.length) return json({ ok: true, unchanged: true, id: waiting[0].id, device: dev.name });
+      const dm = /^(\d{4})-(\d{2})-(\d{2})/.exec(hit.date);
+      const values = withSlipQty({ rfp: doc, product: hit.name, code: hit.code, batch_alloc: `Batch ${batch}`, lot: "", mfg: "", exp: "",
+        qty: slipQtyText(hit.qty), uom: slipUnit(body.unit), date_time: dm ? `${dm[3]}/${dm[2]}/${dm[1]}` : "", ref: "" }, typed);
+      // no challan and no lot is known for a receipt entered in PACT: those two lines are left out, never guessed
+      const lines = wipSlipLines(values).filter((l) => !/^(Challan|Lot No)\s*:/.test(l.text));
+      const bytes = slipEscPos(lines);
+      const path = `_print/jobs/${device}/${doc.replace(/[^A-Za-z0-9_-]/g, "")}-slip-${now.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
+      const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, { method: "POST", headers: sh({ "content-type": "application/octet-stream", "x-upsert": "true" }), body: Buffer.from(bytes) });
+      if (!up.ok) return json({ ok: false, error: "unavailable" });
+      const ins = await sb(REQUESTS, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify({ device_id: device, kind: "wip", ref,
+        entry_id: null, size: "slip", file_path: path, bytes: bytes.length, copies: 1, status: "queued",
+        note: "slip of a receipt entered in PACT, asked on the WIP page" + (typeof typed === "number" ? `, quantity edited to ${typed}` : "") }) });
+      if (!ins.ok) return json({ ok: false, error: "unavailable" });
+      const [row] = (await ins.json()) as { id: number }[];
+      return json({ ok: true, id: row?.id ?? null, device: dev.name, qty: values.qty });
+    }
+
     if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
 
     if (body?.action === "result") {
@@ -265,6 +324,13 @@ export async function POST(req: Request) {
       if (q.status !== "done" || !q.pact_doc) return json({ ok: false, error: "not_posted" }, 409);
       const [job] = (await rows<Job>(`${JOBS}?select=*&entry_id=eq.${entryId}`)) || [];
       if (job && job.status === "pending") return json({ ok: true, status: "pending", unchanged: true });
+      // owner 2026-12-26: the quantity edited in the Reprint slip box, for this slip only. Written on every Reprint
+      // (not edited = none, so an older edit is forgotten) and before the print is asked, so the slip is never
+      // drawn without it.
+      const typed = slipQty(body.slip_qty);
+      if (typed === null) return json({ ok: false, error: "bad_qty" }, 400);
+      const same = typeof typed === "number" && Math.abs(typed - Number(q.qty)) < 1e-6;
+      if (!(await noteSlipQty(entryId, typeof typed === "number" && !same ? typed : null))) return json({ ok: false, error: "unavailable" });
       // owner 2026-12-25: the screen where Reprint is pressed prints it; pressed elsewhere -> the challan's own screen
       const dev = deviceIdOf(body.device_id);
       if (dev && dev !== "bad" && !(await noteSlipScreen(entryId, dev))) return json({ ok: false, error: "unavailable" });
