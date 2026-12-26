@@ -1352,6 +1352,70 @@ class FillRules(unittest.TestCase):
         self.assertTrue(S.lot_box_shows("FN0840/07122601.", "FNO840/07122601"))
         self.assertFalse(S.lot_box_shows(".", "FNO840/07122601"))
         self.assertFalse(S.lot_box_shows("FNO840/07122602.", "FNO840/07122601"))
+        self.assertTrue(S.lot_box_shows("FGC834/26122601.", "FGO834/26122601"))     # 26 Dec DASH-SP-891: lots start with FG now
+        self.assertTrue(S.lot_box_shows("FGOU4/26122601.", "FGO834/26122601"))
+        self.assertFalse(S.lot_box_shows("FGC834/26122602.", "FGO834/26122601"))
+        self.assertFalse(S.lot_box_shows("FNO834/26122601.", "FGO834/26122601"))    # FN is another lot
+        self.assertFalse(S.lot_box_shows("XYZ834/26122601.", "XYO834/26122601"))
+
+    def test_report_lot(self):   # owner 2026-12-26: stock list not synced since 12:38, cartons stopped
+        rep = {"writes": ["lot FG0632/26122601", "lot FG0632/26122601 qty 61", "post"]}
+        self.assertEqual(S.report_lot(rep, "FGO632", ["2026-12-26"], 1), "FGO632/26122601")      # exact code, not the screen read
+        self.assertEqual(S.report_lot({"writes": ["lot FN0613/25122601", "post"]}, "FGO613", ["2026-12-25"], 1), "FNO613/25122601")
+        self.assertEqual(S.report_lot(rep, "FGO632", ["2026-12-25", "2026-12-26"], 1), "FGO632/26122601")
+        self.assertIsNone(S.report_lot(rep, "FGO632", ["2026-12-26"], 2))                         # another batch
+        self.assertIsNone(S.report_lot(rep, "FGO633", ["2026-12-26"], 1))                         # another product
+        self.assertIsNone(S.report_lot(rep, "FGO632", ["2026-12-27"], 1))                         # another day
+        self.assertIsNone(S.report_lot({"writes": ["lot FG0632/26122601"]}, "FGO632", ["2026-12-26"], 1))   # never posted
+        self.assertIsNone(S.report_lot({"writes": ["lot FG0632/26122601", "lot FG0632/26122602", "post"]}, "FGO632", ["2026-12-26"], 1))
+        self.assertIsNone(S.report_lot(None, "FGO632", ["2026-12-26"], 1))
+        self.assertIsNone(S.report_lot(rep, "RM0632", ["2026-12-26"], 1))
+
+    def test_report_lots(self):
+        carton = "VADA PAO - APNI MANDI (70 GMS/8 PCS/16 PACK) 26-12-2026 15-CARTON SECONDARY"
+        mk = lambda: [{"job_name": "Created by AI - VADA PAO - APNI MANDI (70 GMS/8 PCS) 26-12-2026 4BATCH", "batch_no": 1,
+                       "product_code": "FGO632", "product_name": "Vada Pao", "entries": [{"doc": "FGRN-26-27/9314", "date": "2026-12-26"}]},
+                      {"job_name": "Created by AI - VADA PAO - APNI MANDI (70 GMS/8 PCS) 26-12-2026 4BATCH", "batch_no": 2,
+                       "product_code": "FGO632", "entries": [{"doc": "FGRN-26-27/9318", "date": "2026-12-26"}]},
+                      {"job_name": carton, "batch_no": 1, "product_code": "FGC632", "entries": [{"doc": "SSP-26-27/1"}]}]
+        asked = []
+
+        class JS:
+            def sb(self, method, path):
+                asked.append((method, path))
+                return [{"ref": "DASH-FG-840", "batch": 1, "status": "done"}] if "9314" in path else []
+        reads = []
+        read = lambda ref: reads.append(ref) or {"writes": ["lot FG0632/26122601", "post"]}
+        fg = S.add_stock_lots(mk(), [])                       # nothing synced
+        with self.assertRaises(S.Stop) as e:
+            S.inside_lot(carton, 1, fg)
+        self.assertIn("BatchWise", str(e.exception))
+        S.report_lots(JS(), carton, 1, fg, lambda *_: None, read=read)
+        lot, hit, mfg = S.inside_lot(carton, 1, fg)
+        self.assertEqual((lot, mfg, hit["product_code"]), ("FGO632/26122601", "2026-12-26", "FGO632"))
+        self.assertIn("DASH-FG-840", hit["lot_from"])
+        self.assertEqual(reads, ["DASH-FG-840"])              # only the inside pack of this batch is looked up
+        self.assertTrue(all(m == "GET" and "status=eq.done" in p for m, p in asked), asked)
+        self.assertTrue(any("pact_doc=eq.26-27%2F9314" in p for m, p in asked) and any("job_name=eq.Created%20by%20AI" in p for m, p in asked), asked)
+
+        class JS2:   # the latest receipt left no report (26 Dec, DASH-FG-883): an earlier receipt of the same job and batch
+            def sb(self, method, path):
+                if "pact_doc=eq." in path:
+                    return [{"ref": "DASH-FG-883", "batch": 1, "status": "done"}]
+                return [{"ref": "DASH-FG-883", "batch": 1}, {"ref": "DASH-FG-880", "batch": 1}, {"ref": "DASH-FG-870", "batch": 2}, {"ref": "X", "batch": 1}]
+        fg = S.add_stock_lots(mk(), [])
+        S.report_lots(JS2(), carton, 1, fg, lambda *_: None,
+                      read=lambda ref: {"DASH-FG-880": {"writes": ["lot FG0632/26122601 qty 100", "post"]}, "DASH-FG-870": {"writes": ["lot FG0632/26122602", "post"]}}.get(ref))
+        self.assertEqual(S.inside_lot(carton, 1, fg)[0], "FGO632/26122601")
+        self.assertIn("DASH-FG-880", fg[0]["lot_from"])
+        fg = S.add_stock_lots(mk(), [{"code": "FGO632", "doc": "FGRN-26-27/9314", "batch": "FGO632/26122601", "mfg": "26/Dec/2026"}])
+        reads[:] = []
+        S.report_lots(JS(), carton, 1, fg, lambda *_: None, read=read)
+        self.assertEqual(reads, [])                           # the stock list has it: the report is not asked
+        fg = S.add_stock_lots(mk(), [])
+        S.report_lots(JS(), carton, 1, fg, lambda *_: None, read=lambda ref: {"writes": ["lot FG0632/26122601"]})
+        with self.assertRaises(S.Stop):                       # that receipt was never posted by the robot: still stops
+            S.inside_lot(carton, 1, fg)
 
     def test_lot_seen(self):
         self.assertTrue(S.lot_seen("FN01233/16122601", "FNO1233/16122601"))

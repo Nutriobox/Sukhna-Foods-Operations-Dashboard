@@ -803,7 +803,8 @@ def inside_lot(carton_job, batch, fg_rows):
     if len(lots) != 1:
         raise Stop("Batch No of the FG receipt of %s (%s, %s, batch %s) %s: no lot typed, stopped, nothing saved"
                    % (code, hit.get("product_name") or "", docs, batch,
-                      "is not in PACT's BatchWise stock (not synced yet, or none left)" if not lots
+                      "is not in PACT's BatchWise stock (not synced yet, or none left) and the FG robot's own "
+                      "report of that receipt has no Batch No for it" if not lots
                       else "is not one: %s" % ", ".join(lots)))
     mfgs = {stock_date(x.get("mfg")) for x in hit.get("stock") or () if str(x.get("batch") or "").strip() == lots[0]}
     mfgs.discard(None)
@@ -837,6 +838,100 @@ def add_stock_lots(fg_rows, stock):
         hits = [x for e in r.get("entries") or () for x in by.get((code, str(e.get("doc") or "").strip().upper()), ())]
         r["lots"] = sorted({str(x.get("batch") or "").strip() for x in hits} - {"", "-", "\u2014"})
         r["stock"] = [{k: x.get(k) for k in ("batch", "doc", "mfg", "exp", "warehouse")} for x in hits][:6]
+    return fg_rows
+
+
+def report_lot(report, code, dates, batch):
+    """Pure, tested. Owner 2026-12-26 ("the batch is not created by robot and entry failed"): the stock list had not
+    been synced since 12:38, so every carton of a product received after that stopped with "not in PACT's BatchWise
+    stock". The FG robot itself keeps the Batch No it made in PACT in its run report (writes: "lot <no>", "post").
+    report = that report.json, code = the FG product code (exact, from PACT), dates = ISO dates the lot may carry (the
+    job's date, the receipt's date), batch = the job batch. -> the lot spelled with the exact code, else None.
+    The report's lot is a screen read (O/0 alike), so it only counts when it reads as <code>/<DDMMYY><BB> (or with
+    FN for FG, PACT's alias); nothing is made up: no report, no "post", another number -> None (the run stops)."""
+    code = re.sub(r"\s+", "", str(code or "")).upper()
+    writes = [str(x) for x in (report or {}).get("writes") or ()]
+    if "post" not in writes or not re.fullmatch(r"F[GN][A-Z0-9]{1,10}", code):
+        return None
+    fold = lambda t: re.sub(r"[\s.]+", "", str(t or "").upper()).translate(str.maketrans("OCDQIL|", "0000111"))
+    seen = {fold(x[4:].split(" qty ")[0]) for x in writes if x.startswith("lot ")} - {""}
+    if len(seen) != 1:
+        return None
+    got = seen.pop()
+    try:
+        bb = "%02d" % int(batch)
+    except (TypeError, ValueError):
+        return None
+    for d in dates or ():
+        m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(d or ""))
+        if not m:
+            continue
+        tail = "%s%s%s%s" % (m.group(3), m.group(2), m.group(1)[2:], bb)
+        for head in (code, ("FN" if code[:2] == "FG" else "FG") + code[2:]):
+            if fold(head + "/" + tail) == got:
+                return "%s/%s" % (head, tail)
+    return None
+
+
+def inside_rows(carton_job, batch, fg_rows):
+    """Pure, tested. The FG receipt rows of the packs inside a carton job (inside_lot's own rule)."""
+    m = DATE_IN_NAME.search(str(carton_job or ""))
+    if not m:
+        return []
+    key = _words(carton_job)[:3]
+    out = []
+    for r in fg_rows or ():
+        name = str(r.get("job_name") or "")
+        if m.group(0) not in name or re.search(r"CARTON|SECOND", name.upper()):
+            continue
+        try:
+            same = int(r.get("batch_no") or 0) == int(batch)
+        except (TypeError, ValueError):
+            same = False
+        if same and _words(name)[:3] == key:
+            out.append(r)
+    return out
+
+
+def report_lots(js, carton_job, batch, fg_rows, log, read=None):
+    """The inside packs' FG receipts that PACT's synced stock list does not show yet: their Batch No from the FG
+    robot's run report of that very receipt (fg_pact_queue row with the same FGRN number, done). Read only."""
+    from urllib.parse import quote
+    if read is None:
+        import fg_desktop as FD
+        read = lambda ref: FD.report_json(js, ref)
+    dm = DATE_IN_NAME.search(str(carton_job or ""))
+    for r in inside_rows(carton_job, batch, fg_rows):
+        if r.get("lots") or r.get("lot"):
+            continue
+        found, rows, dates = {}, {}, ["%s-%s-%s" % (dm.group(3), dm.group(2), dm.group(1))] if dm else []
+        for e in r.get("entries") or ():
+            dates.append(str(e.get("date") or ""))
+            num = re.sub(r"^FGRN-", "", str(e.get("doc") or "").strip().upper())
+            if re.fullmatch(r"[0-9]{2}-[0-9]{2}/[0-9]+", num):
+                for q in js.sb("GET", "fg_pact_queue?select=ref,batch,status&status=eq.done&pact_doc=eq.%s" % quote(num, safe="")) or []:
+                    rows[str(q.get("ref") or "")] = q
+        # 26 Dec: Aloo Samosa's latest receipt (DASH-FG-883) left no report; an earlier receipt of the SAME job and
+        # batch carries the same Batch No, so the job's other posted receipts are asked too. All must agree.
+        if r.get("job_name"):
+            for q in js.sb("GET", "fg_pact_queue?select=ref,batch,status&status=eq.done&pact_doc=not.is.null&job_name=eq.%s"
+                           % quote(str(r["job_name"]), safe="")) or []:
+                rows[str(q.get("ref") or "")] = q
+        for ref, q in sorted(rows.items()):
+            try:
+                same = int(q.get("batch") or 0) == int(batch)
+            except (TypeError, ValueError):
+                same = False
+            if not same or not re.fullmatch(r"DASH-FG-\d+", ref):
+                continue
+            lot = report_lot(read(ref), r.get("product_code"), dates, batch)
+            log("FG receipt of %s batch %s is not in the synced stock list; the FG robot's report of %s gives lot %s"
+                % (r.get("product_code"), batch, ref, lot))
+            if lot:
+                found[lot] = ref
+        if len(found) == 1:
+            r["lots"] = list(found)
+            r["lot_from"] = "FG robot's run report %s (PACT's stock list not synced yet)" % list(found.values())[0]
     return fg_rows
 
 
@@ -935,18 +1030,20 @@ def batch_box_label(lines):
 
 def lot_seen(text, want):
     """Pure, tested. Does a screen read of the Batch Number box show the lot no? (O/0, I/1 alike.)"""
-    look = lambda t: re.sub(r"[\s.]+", "", str(t or "").upper().translate(str.maketrans("O0IL|", "00111")))
+    look = lambda t: re.sub(r"[\s.]+", "", str(t or "").upper().translate(str.maketrans("OCDQIL|", "0000111")))
     return bool(text) and bool(want) and look(want) in look(text)
 
 
 def lot_box_shows(text, want):
     """Pure, tested. The greyed lot window box (faint for OCR) shows the lot: exact (O/0 alike), or the
-    same date+batch part after "/" and an FN... code before it."""
+    same date+batch part after "/" and a code before it that starts as the wanted one (FN..., or FG...: 26 Dec
+    DASH-SP-891, the box showed FGO834/26122601. and was read as "FGC834/26122601.", so the run stopped)."""
     if lot_seen(text, want):
         return True
     m = re.search(r"([A-Z0-9]{3,10})\s*/\s*(\d{8})", str(text or "").upper())
     w = re.search(r"/(\d{8})\.*$", str(want or "").strip())   # the wanted lot may carry dots (owner: add a dot)
-    return bool(m and w and m.group(2) == w.group(1) and m.group(1).startswith("FN"))
+    head = re.sub(r"\s+", "", str(want or "")).upper()[:2]
+    return bool(m and w and m.group(2) == w.group(1) and head in ("FN", "FG") and m.group(1).startswith(head))
 
 
 def lot_dates_open(lines):
@@ -4482,12 +4579,16 @@ def prepare_lot(js, row, res, log):
     if not snap:
         raise Stop("PACT BatchWise stock (inventory_snapshots) not readable: Batch No not known, stopped, nothing saved")
     add_stock_lots(fg, snap[0].get("data") or [])
+    try:   # owner 2026-12-26: a receipt newer than the last stock sync must not stop the carton
+        report_lots(js, row["job_name"], row["batch"], fg, log)
+    except Exception as e:
+        log("FG robot's run reports not read (%r): only the synced stock list counts" % (e,))
     res["stock_synced_at"] = snap[0].get("synced_at")
     log("PACT BatchWise stock as synced at %s: %d lines" % (snap[0].get("synced_at"), len(snap[0].get("data") or [])))
     row["inside_lot"], hit, row["lot_mfg"] = inside_lot(row["job_name"], row["batch"], fg)
     res["inside_lot"] = {"lot": row["inside_lot"], "mfg": row["lot_mfg"], "fg_job": hit.get("job_name"),
                          "fg_code": hit.get("product_code"), "fg_docs": [e.get("doc") for e in hit.get("entries") or ()],
-                         "pact_stock": hit.get("stock")}
+                         "pact_stock": hit.get("stock"), "lot_from": hit.get("lot_from") or "PACT's BatchWise stock"}
     log("inside FG lot: %s (%s)" % (row["inside_lot"], json.dumps(res["inside_lot"])))
     d = decanting_stock(snap[0].get("data") or [], hit.get("product_code"), row["inside_lot"])
     why = decanting_reason(d, hit.get("product_name"), row["inside_lot"], snap[0].get("synced_at"))
