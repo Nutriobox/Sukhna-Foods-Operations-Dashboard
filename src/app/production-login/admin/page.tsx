@@ -118,7 +118,7 @@ export default function ProductionAdminPage() {
             <td style={td}>
               {s.passes.length ? s.passes.map((p) => (
                 <div key={p.id} style={{ marginBottom: 4 }}>
-                  Has a pass since {when(p.created_at)} (by {p.made_by}); last used {when(p.last_seen)}{" "}
+                  Has a pass since {when(p.created_at)} ({p.made_by === "auto" ? "given by itself: its app proved itself" : `by ${p.made_by}`}); last used {when(p.last_seen)}{" "}
                   <button style={{ ...quiet, padding: "3px 8px", color: "#b42318" }} onClick={() => { if (window.confirm(`Cancel this pass of ${s.name}? The screen will show the sign-in page within 10 minutes.`)) act({ action: "cancel_pass", pass_id: p.id }, "Pass cancelled."); }}>Cancel pass</button>
                 </div>
               )) : <span style={{ color: "#b42318" }}>No pass yet</span>}

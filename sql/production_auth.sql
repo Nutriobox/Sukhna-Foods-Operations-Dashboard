@@ -15,7 +15,7 @@
 -- Nothing reads them until the dashboard code is live, and that code does nothing while PRODUCTION_AUTH_MODE
 -- is not set.
 --
--- Undo: drop table public.production_access_log, public.production_screen_passes,
+-- Undo: drop table public.production_screen_seen, public.production_access_log, public.production_screen_passes,
 --                  public.production_screen_codes, public.production_login_codes, public.production_people;
 -- ============================================================================
 
@@ -84,6 +84,18 @@ alter table public.production_access_log enable row level security;
 
 revoke all on public.production_people, public.production_login_codes, public.production_screen_codes,
               public.production_screen_passes, public.production_access_log from anon, authenticated;
+
+-- Screens recognised by themselves (owner 2026-12-26: nothing is typed or changed on a screen).
+-- From which internet address each screen's app last proved itself with its device token. Written by the gate
+-- only while PRODUCTION_AUTH_MODE is watch / admin / on; a few rows per screen. No link to any other table.
+create table if not exists public.production_screen_seen (
+  device_id uuid        not null,                 -- print_devices.id
+  ip        text        not null,                 -- IPv4 address, or the first four groups of an IPv6 one
+  at        timestamptz not null default now(),
+  primary key (device_id, ip)
+);
+alter table public.production_screen_seen enable row level security;
+revoke all on public.production_screen_seen from anon, authenticated;
 
 -- The first admin. Take away the two dashes, type the real email (small letters) and run this line once.
 -- At least two admins are advised; the others can then be added on the admin page.
