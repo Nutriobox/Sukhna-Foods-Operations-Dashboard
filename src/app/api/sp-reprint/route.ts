@@ -74,9 +74,7 @@ export async function GET(req: Request) {
       const r = await rest(`print_requests?select=status,note&file_path=eq.${encodeURIComponent(String(d.file))}&limit=1`);
       screen = r.ok ? ((await r.json()) as { status?: string; note?: string }[])[0] || null : null;
     }
-    // owner 2026-12-25 (sticker check): held for its 2-sticker sample; the supervisor approves in the Sticker check box
-    const verify = String(screen?.note || "").startsWith("VERIFY ");
-    return json({ ok: true, status, stage: reprintStage(status, d.step, screen?.status), note, device: d.device_name, screen, ...(verify ? { verify: true } : {}) });
+    return json({ ok: true, status, stage: reprintStage(status, d.step, screen?.status), note, device: d.device_name, screen });
   } catch {
     return json({ ok: false, error: "unavailable" });
   }

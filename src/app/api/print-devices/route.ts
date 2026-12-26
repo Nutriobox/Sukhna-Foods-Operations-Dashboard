@@ -26,14 +26,12 @@ import {
 import { USE_FILE, canChoose, choiceFits, cleanUse, isStickerRef, printerForJob, printerInPath, screenTells, type Choice, type Use } from "@/lib/printer-calibrate";
 import { readChoice } from "@/lib/printer-choice";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
-import { heldIdOf, inScope, isOn } from "@/lib/sticker-verify";
-import { holdForCheck, verifySettings, type VJob } from "@/lib/sticker-verify-server";
 
 export const dynamic = "force-dynamic";
 const BUCKET = "fg-robot";
 
 type Device = { id: string; name: string; kind: string; active: boolean; last_seen: string | null; printers: unknown; app_version: string | null };
-type Job = { id: number; device_id: string; kind: string; ref: string | null; size: string; file_path: string; bytes: number | null; copies: number; status: string; updated_at: string; attempts: number; created_at: string; note: string | null };
+type Job = { id: number; device_id: string; kind: string; ref: string | null; size: string; file_path: string; bytes: number | null; copies: number; status: string; updated_at: string; attempts: number; created_at: string };
 
 async function rows<T>(path: string): Promise<T[] | null> {
   const r = await sb(path);
@@ -121,20 +119,10 @@ export async function GET(req: Request) {
         use = u.ok ? cleanUse(await u.json()) : u.status === 404 || /not.?found/i.test(await u.text()) ? {} : null;
         if (!use) return json({ ok: true, jobs: [] });   // not readable this time: the app asks again in 5 s
       }
-      // Owner 2026-12-25 (sticker verification): on a screen where it is switched on, a challan's stickers print a
-      // 2-sticker sample first and the rest waits for the supervisor (src/lib/sticker-verify.ts). Off = as before.
-      const vset = send.some((j) => inScope(j)) ? await verifySettings() : {};
       for (const j of send) {
-        // a sample / rest of a held job uses the printer chosen for the held job itself
-        const hid = heldIdOf(j.note);
-        const [orig] = hid ? (await rows<Job>(`${REQUESTS}?select=created_at&id=eq.${hid}`)) || [] : [];
-        const choice = await choiceFor(orig ? { ...j, created_at: orig.created_at } : j);
+        const choice = await choiceFor(j);
         if (choice === undefined) continue;   // not readable this time: asked again, never printed on a guess
         if (choice && choice.device_id !== dev.id) { await moveJob(j, choice.device_id); continue; }
-        if (inScope(j)) {   // on the screen that prints it
-          if (vset === undefined) continue;                               // switch not readable now: asked again in 5 s
-          if (isOn(vset, dev.id)) { await holdForCheck(j as unknown as VJob); continue; }
-        }
         const url = await signedUrl(j.file_path);
         if (!url) continue;
         await sb(`${REQUESTS}?id=eq.${j.id}&device_id=eq.${dev.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" },
