@@ -183,6 +183,55 @@ def set_positions(x, want, D, log):
     return False, shown
 
 
+def positions_windows(w, D, before):
+    """The open 'Print Barcode Positions' windows (PACT's own pop-ups and new top windows)."""
+    out = []
+    for x in list(D.dialogs(w)) + [x for h, x in _top_windows().items() if h not in before]:
+        try:
+            if is_positions_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle()))):
+                out.append(x)
+        except Exception:
+            pass
+    return out
+
+
+def answer_positions(w, D, before, chosen, log, res):
+    """PACT's 'Print Barcode Positions' question, if it is open: Row / Column typed for the layouts in POSITIONS
+    (owner 2026-12-26), then its OK. -> True when OK was pressed. Used by both print steps: 2026-12-26 13:20 the
+    print straight to a screen had no answer for this window, so PACT waited on it and every later FG run found
+    'a pop-up is already open' (FGRN 9301 stickers twice, then DASH-FG-840)."""
+    for x in positions_windows(w, D, before):
+        try:
+            xb, xn = _buttons(x)
+            k = ok_choice(xn)
+            if k is None:
+                continue
+            want = positions_for(chosen)
+            if want:
+                try:
+                    done, shown = set_positions(x, want, D, log)
+                except Exception as e:
+                    done, shown = False, "not typed (%s)" % type(e).__name__
+                res["positions"] = {"layout": chosen, "want": list(want), "set": bool(done), "shown": shown}
+                log("PACT asks 'Print Barcode Positions' (%s): Row %s / Column %s %s; OK pressed" % (
+                    chosen, want[0], want[1], "typed and checked" if done else "NOT taken (boxes show %s)" % (shown,)))
+            else:
+                log("PACT asks 'Print Barcode Positions': OK pressed with PACT's own Row / Column")
+            _press(xb[k], D)
+            return True
+        except Exception:
+            pass
+    return False
+
+
+def cancel_positions(w, D, before, log):
+    """A 'Print Barcode Positions' window still open after a print step gave up: closed with its Cancel, so it
+    does not block the next run. Nothing is printed by Cancel."""
+    for x in positions_windows(w, D, before):
+        log("'Print Barcode Positions' is still open: closing it with Cancel (nothing printed)")
+        _close_window(x, D, log)
+
+
 def ok_choice(buttons):
     """Pure, tested. [(name, help)] -> index of the button that is exactly OK (also OCR's 0K), else None."""
     for i, (name, help_) in enumerate(buttons):
@@ -517,31 +566,9 @@ def print_to_pdf(w, lay, D, out_dir, log, name="fg-label.pdf"):
         return None
     asked = []
     def positions_ok():
-        # 2026-12-19 sample of "AllSure Label": PACT first asks "Print Barcode Positions" (Row 1, Column 1 = where
-        # on the label sheet to start). Its OK is pressed once with PACT's own values; nothing is typed.
-        for x in list(D.dialogs(w)) + [x for h, x in _top_windows().items() if h not in before]:
-            try:
-                if not is_positions_window(" | ".join(l["text"] for l in D.ocr_rect(x.rectangle()))):
-                    continue
-                xb, xn = _buttons(x)
-                k = ok_choice(xn)
-                if k is not None:
-                    want = positions_for(chosen)
-                    if want:
-                        try:
-                            done, shown = set_positions(x, want, D, log)
-                        except Exception as e:
-                            done, shown = False, "not typed (%s)" % type(e).__name__
-                        res["positions"] = {"layout": chosen, "want": list(want), "set": bool(done), "shown": shown}
-                        log("PACT asks 'Print Barcode Positions' (%s): Row %s / Column %s %s; OK pressed" % (
-                            chosen, want[0], want[1], "typed and checked" if done else "NOT taken (boxes show %s)" % (shown,)))
-                    else:
-                        log("PACT asks 'Print Barcode Positions': OK pressed with PACT's own Row / Column")
-                    _press(xb[k], D)
-                    return True
-            except Exception:
-                pass
-        return False
+        # 2026-12-19 sample of "AllSure Label": PACT first asks "Print Barcode Positions" (Row, Column = where on the
+        # label sheet to start). Answered once, see answer_positions().
+        return answer_positions(w, D, before, chosen, log, res)
     def next_window():
         got = print_dialog() or save_window()
         if not got and not asked and positions_ok():
@@ -656,6 +683,10 @@ def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
         return res
     before_win = set(_top_windows())
     before = file_sig(out_file) if out_file else None
+    try:   # the layout chosen in the Print window, read before its OK: decides Row / Column further down
+        chosen = layout_shown(" | ".join(l["text"] for l in D.ocr_rect(lay.rectangle())))
+    except Exception:
+        chosen = None
     _press(btns[i], D)
 
     def print_dialog():
@@ -666,9 +697,20 @@ def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
             except Exception:
                 pass
         return None
-    pd = D.wait_until(print_dialog, 60, 1.0)
+    asked = []
+
+    def next_window():
+        got = print_dialog()
+        if got is None and not asked and answer_positions(w, D, before_win, chosen, log, res):
+            asked.append(1)   # PACT's Row / Column question answered once; the Windows Print window comes next
+        return got
+    pd = D.wait_until(next_window, 60, 1.0)
     if pd is None:
         res["error"] = "the Windows Print window (printer choice) did not open"
+        try:
+            cancel_positions(w, D, before_win, log)
+        except Exception:
+            pass
         return res
     try:
         combo = next(c for c in pd.descendants(control_type="ComboBox") if c.element_info.automation_id == "1139")

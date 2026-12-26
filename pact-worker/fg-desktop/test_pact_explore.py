@@ -349,10 +349,19 @@ class Positions(unittest.TestCase):
         win = _Win([_Box("txtRowPos", "1")])
         self.assertEqual(X.set_positions(win, (2, 1), _Desk(win), lambda m: None), (False, None))
 
-    def test_only_the_pdf_print_asks(self):
-        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pact_explore.py"), encoding="utf-8").read()
-        self.assertEqual(src.count("= set_positions(x, want, D, log)"), 1)   # one caller: the PDF print step
-        self.assertEqual(src.count("positions_for(chosen)"), 1)
+    def test_both_print_steps_answer_the_window(self):
+        """2026-12-26: the print straight to a screen had no answer for 'Print Barcode Positions' and PACT waited
+        on it (FGRN 9301 stickers, then DASH-FG-840 blocked). Both print steps now use the one shared answer."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        src = open(os.path.join(here, "pact_explore.py"), encoding="utf-8").read()
+        pdf = src[src.index("def print_to_pdf("):src.index("def screen_printers_conf(")]
+        drv = src[src.index("def print_to_driver("):src.index("def queue_watch(")]
+        self.assertEqual(pdf.count("answer_positions(w, D, before, chosen, log, res)"), 1)
+        self.assertEqual(drv.count("answer_positions(w, D, before_win, chosen, log, res)"), 1)
+        self.assertIn("cancel_positions(w, D, before_win, log)", drv)        # never left open when the step gives up
+        self.assertEqual(src.count("= set_positions(x, want, D, log)"), 1)   # typed in one place only
+        fg = open(os.path.join(here, "fg_desktop.py"), encoding="utf-8").read()
+        self.assertEqual(fg.count(r"Print\s*Qty|Generate\s+Batch|Barcode\s+Positions"), 2)   # a left-open one is closed at run start
 
 
 if __name__ == "__main__":

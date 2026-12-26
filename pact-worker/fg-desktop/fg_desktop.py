@@ -3634,15 +3634,16 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
                     log("PACT's 'Do you want to discard changes?' was left open: Yes (the unsaved draft is dropped)")
                     D.click(yes["x"] + yes["w"] / 2, yes["y"] - 18); nap(2.0)
                     t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle())) if D.dialogs(w) else ""
-            if re.search(r"Print\s*Qty|Generate\s+Batch", t, re.I):
+            if re.search(r"Print\s*Qty|Generate\s+Batch|Barcode\s+Positions", t, re.I):
                 # 2026-12-21 (DASH-FG-550): a sticker look left PACT's Barcode (Print Qty) window open. Pick / sticker
                 # windows only: closed with their Cancel / Close icon, nothing saved
+                # 2026-12-26 (DASH-FG-840): the same for a left-open "Print Barcode Positions" (Row / Column) window
                 log("a Barcode / Generate Batch window was left open: closing it with its Cancel / Close icon")
                 import pact_explore as _PX
                 _PX._close_window(D.dialogs(w)[0], D, log); nap(1.0)
                 if D.dialogs(w):
                     t = " ".join(l["text"] for l in D.ocr_rect(D.dialogs(w)[0].rectangle()))
-                    if re.search(r"Print\s*Qty|Generate\s+Batch", t, re.I):
+                    if re.search(r"Print\s*Qty|Generate\s+Batch|Barcode\s+Positions", t, re.I):
                         _PX._close_window(D.dialogs(w)[0], D, log); nap(1.0)
             if D.dialogs(w) and re.search(r"Stages|Detailed", t):
                 D.keys("{ESC}"); nap(1.5)
