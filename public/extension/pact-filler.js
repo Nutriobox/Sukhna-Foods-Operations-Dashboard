@@ -213,7 +213,8 @@ async function sukhnaFillStockInward(job) {
     // ---------- 2. header ----------
     step(`Supplier: ${bill.supplier}`);
     await typeInto(q('input[id="100"]'), bill.supplier);
-    await pickSuggestion(bill.supplier);
+    try { await pickSuggestion(bill.supplier); }
+    catch (e) { checkError(); fail(`PACT has no supplier named "${bill.supplier}". Add it in PACT with this name, or pick its PACT name in Party name`); }
     if (bill.supplierCode) {
       await until(() => (q('#dcAlpha13') || {}).value === String(bill.supplierCode), { timeout: 6000, what: `supplier code ${bill.supplierCode}` });
     } else {
