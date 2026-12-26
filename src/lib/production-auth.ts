@@ -1,8 +1,9 @@
 /**
  * Sukhna Production Tracking sign-in: the codes (Node only; pure, tested in tests/production-gate.test.mjs).
  *
- * A code is never stored: only an HMAC of it, keyed by PRODUCTION_AUTH_SECRET (this module's own secret; it never
- * falls back to a Supabase key), so a copied table row cannot be turned back into a code.
+ * A code is never stored: only an HMAC of it, keyed by the secret in use (PRODUCTION_AUTH_SECRET, or when that is not
+ * set a key made from DASHBOARD_TOOLS_SECRET; never a Supabase key), so a copied table row cannot be turned back
+ * into a code.
  */
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 
@@ -17,7 +18,11 @@ export const SCREEN_CODE_MINUTES = 15;  // screen code
 export const MAX_TRIES = 5;
 export const RESEND_GAP_S = 30;
 
-export const authSecret = () => (process.env.PRODUCTION_AUTH_SECRET || "").trim();
+/** Same rule as pickSecret() in production-gate.ts (tests/production-gate.test.mjs checks they agree). */
+export const authSecret = () => {
+  const own = (process.env.PRODUCTION_AUTH_SECRET || "").trim(), tools = (process.env.DASHBOARD_TOOLS_SECRET || "").trim();
+  return own.length >= 32 ? own : tools.length >= 32 ? "production-tracking:shared:v1:" + tools : "";
+};
 export const normEmail = (v: unknown) => String(v ?? "").trim().toLowerCase().slice(0, 200);
 export const emailOk = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 200;
 export const cleanName = (v: unknown) => String(v ?? "").replace(/[\u0000-\u001f<>]/g, " ").trim().slice(0, 60);

@@ -253,3 +253,31 @@ test("codes: shape, hashes, tries, never the last admin away", () => {
   assert.equal(A.leavesNoAdmin([], { email: "c@x.co", role: "viewer", is_active: true }), true);
   assert.equal(A.cleanName("  <b>Ravi</b>\n "), "b Ravi /b");
 });
+
+test("the secret in use: own one first, else one made from the Costing sign-in secret, never a Supabase key", async () => {
+  const own = "o".repeat(40), tools = "t".repeat(40);
+  assert.equal(G.pickSecret(own, tools), own);
+  assert.equal(G.pickSecret("  " + own + " ", ""), own);
+  const shared = G.pickSecret("", tools);
+  assert.equal(shared, G.SHARED_LABEL + tools);
+  assert.notEqual(shared, tools);
+  assert.equal(G.pickSecret("short", tools), shared, "an own secret under 32 characters is not used");
+  for (const [o, x] of [["", ""], [undefined, undefined], ["short", "also-short"], [null, 12345], ["", "x".repeat(31)]]) assert.equal(G.pickSecret(o, x), "");
+  // a pass signed with the shared key cannot be read with the Costing secret itself, and the other way round
+  const s = { k: "e", u: "a@b.co", r: "admin", iat: NOW, chk: NOW, exp: NOW + 600 };
+  const tok = await G.signSession(s, shared);
+  assert.ok(await G.readSession(tok, shared, NOW));
+  assert.equal(await G.readSession(tok, tools, NOW), null);
+  assert.equal(await G.readSession(await G.signSession(s, tools), shared, NOW), null);
+  // the Node side follows the same rule, and a Supabase key alone is never taken
+  const names = ["PRODUCTION_AUTH_SECRET", "DASHBOARD_TOOLS_SECRET", "SUPABASE_SERVICE_KEY"];
+  const keep = names.map((k) => process.env[k]);
+  try {
+    for (const [o, x] of [[own, tools], ["", tools], ["short", tools], ["", ""], ["", "x".repeat(31)], [" " + own + " ", ""]]) {
+      process.env.PRODUCTION_AUTH_SECRET = o; process.env.DASHBOARD_TOOLS_SECRET = x; process.env.SUPABASE_SERVICE_KEY = "k".repeat(80);
+      assert.equal(A.authSecret(), G.pickSecret(o, x), JSON.stringify([o.length, x.length]));
+    }
+  } finally {
+    names.forEach((k, i) => { if (keep[i] === undefined) delete process.env[k]; else process.env[k] = keep[i]; });
+  }
+});

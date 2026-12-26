@@ -41,6 +41,20 @@ export const levelOf = (s: Session | null): number => (!s ? 0 : s.k === "s" ? 4 
 
 export const secretOk = (s: unknown): s is string => typeof s === "string" && s.trim().length >= 32;
 
+/** Label put in front of the Costing / Salary sign-in secret when this module has no secret of its own. */
+export const SHARED_LABEL = "production-tracking:shared:v1:";
+/**
+ * The secret in use. PRODUCTION_AUTH_SECRET when it is set (32+ characters). Otherwise one made from
+ * DASHBOARD_TOOLS_SECRET (the Costing / Salary sign-in secret, already on the server) with a fixed label in front:
+ * a different key, so neither sign-in can read or make the other one's cookies or codes. Never a Supabase key.
+ * "" = none: sign-in answers "not set up" and the switch can do no more than watch.
+ * (Setting PRODUCTION_AUTH_SECRET later changes the key: every screen then needs a new screen code.)
+ */
+export function pickSecret(own: unknown, tools: unknown): string {
+  if (secretOk(own)) return own.trim();
+  return secretOk(tools) ? SHARED_LABEL + tools.trim() : "";
+}
+
 /** The switch. Anything unknown = off. "admin" / "on" without a usable secret can never lock anyone out: watch. */
 export function modeOf(raw: unknown, secret: unknown): Mode {
   const m = String(raw || "").trim().toLowerCase();
