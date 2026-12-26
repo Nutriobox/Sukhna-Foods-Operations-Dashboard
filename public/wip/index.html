@@ -224,6 +224,14 @@
   #fgPrSet .row2{display:flex;gap:10px}#fgPrSet .row2>div{flex:1}
   #fgPrSet .hint{color:#6b7280;font-size:11.5px}
   #fgPrSet .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+  /* owner 2026-12-26: the code box of a sticker reprint (rpOtp...) */
+  #rpOtp{position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:10000;display:flex;align-items:center;justify-content:center}
+  #rpOtp.wait{background:transparent}
+  #rpOtp .box{background:#fff;border-radius:14px;padding:18px 20px;width:min(480px,94vw);font-size:13px;box-shadow:0 20px 50px -12px rgba(0,0,0,.45)}
+  #rpOtp h3{margin:0 0 4px}
+  #rpOtp .hint{color:#6b7280;font-size:11.5px}
+  #rpOtp input{width:100%;box-sizing:border-box;font:inherit;font-size:26px;font-weight:700;letter-spacing:8px;text-align:center;padding:8px;margin-top:10px;border:1px solid #cfd8d1;border-radius:8px}
+  #rpOtp .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}#rpOtp .btn:disabled{opacity:.5;cursor:default}
   .qbtn{font:inherit;font-size:10.5px;font-weight:800;color:var(--brand-d);background:#fff;border:1px solid #cfd8d1;border-radius:6px;padding:0 6px;margin-left:3px;cursor:pointer}
   @media print{ .qbtn{display:none!important} }
   /* PACT robot window switch (owner 2026-12-04) */
@@ -1988,12 +1996,114 @@
   }
   function fgRpName(id){ var q = wipQ({ id: id }); return q && q.pact_doc ? 'FGRN ' + String(q.pact_doc).replace(/^.*\//, '') : 'DASH-FG-' + id; }
   var FG_RP_ROBOT_MS = 20 * 60 * 1000;   // the robot's own limit for one reprint is 18 min
+  /* Owner 2026-12-26 ("Email OTP Verification for Sticker Reprinting"): a STICKER reprint (FG challan, FG receipt
+     entered in PACT, Secondary voucher) needs a 6-digit code that the server mails to the MIS email. The server is the
+     guard: it refuses a sticker reprint without the right code (5 minutes, one use, only for that voucher, product,
+     batch, quantity and screen). This box only asks for the code. While the server's switch is off it answers "off"
+     and the reprint goes on exactly as before, with no box. Never for a slip, never for Submit & Print.
+       rpOtpGate(url, body, go): go(null) = no code needed (or the server decides); go({ otp_id, otp_code }) = typed
+       and found right: the caller adds both to the same request and sends it. */
+  var rpOtpOn = null;
+  function rpOtpEnd(){ if (rpOtpOn && rpOtpOn.timer) clearInterval(rpOtpOn.timer); rpOtpOn = null; var el = document.getElementById('rpOtp'); if (el) el.remove(); }
+  function rpOtpAdd(body, otp){ if (otp){ body.otp_id = otp.otp_id; body.otp_code = otp.otp_code; } return body; }
+  function rpOtpClock(ms){ var t = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(t / 60) + ':' + ('0' + t % 60).slice(-2); }
+  function rpOtpText(d){
+    var e = d && d.error;
+    return e === 'otp_wrong' ? 'Wrong code. ' + (d.left === 1 ? '1 try is left.' : (d.left || 0) + ' tries are left.')
+      : e === 'otp_blocked' ? 'Too many wrong codes: this code is closed. Send a new code.'
+      : e === 'otp_expired' ? 'This code is older than 5 minutes. Send a new code.'
+      : e === 'otp_used' ? 'This code was already used. Send a new code.'
+      : e === 'otp_mismatch' ? 'This code is for another reprint (the voucher, quantity or screen is different). Send a new code.'
+      : e === 'otp_needed' ? 'A sticker reprint needs the code from the MIS email, and no code came with this request. Try again.'
+      : e === 'otp_wait' ? 'A code was asked a moment ago. Wait ' + (d.wait_s || 30) + ' seconds and try again.'
+      : e === 'otp_busy' ? 'Too many codes were asked in the last 10 minutes. Wait a few minutes and try again.'
+      : e === 'otp_mail' ? 'The code email could not be sent. Try again; nothing was printed.'
+      : e === 'otp_setup' ? 'The code check is not set up on the server, so stickers cannot be reprinted now. Tell the office.'
+      : 'The server did not answer. Try again; nothing was printed.';
+  }
+  function rpOtpPost(st, extra){
+    var b = {}, k; for (k in st.body) b[k] = st.body[k]; for (k in extra) b[k] = extra[k];
+    return fetch(st.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; });
+  }
+  function rpOtpGate(url, body, go){
+    if (rpOtpOn) return;
+    var el = document.createElement('div'); el.id = 'rpOtp'; el.className = 'wait'; document.body.appendChild(el);   // stops a second press at once; shows nothing yet
+    var st = rpOtpOn = { url: url, body: body, go: go, el: el, id: null, end: 0, againAt: 0, timer: null, busy: false, first: true, what: '', to: '' };
+    setTimeout(function(){ if (rpOtpOn === st && st.first && st.busy){ el.className = ''; el.innerHTML = '<div class="box"><div class="hint">One moment: asking the server…</div></div>'; } }, 700);
+    rpOtpSend();
+  }
+  function rpOtpSend(){
+    var st = rpOtpOn; if (!st || st.busy) return;
+    st.busy = true; var first = st.first, err = document.getElementById('ro-err'); if (err) err.textContent = 'Sending a new code…';
+    rpOtpPost(st, { otp: 'send', origin: st.body.origin || (fgDevice() || {}).id, operator: wipOperator() }).then(function(d){
+      if (rpOtpOn !== st) return;
+      st.busy = false; st.first = false;
+      if (d && d.ok && d.otp_id){
+        st.id = d.otp_id; st.end = Date.now() + (Number(d.valid_s) || 300) * 1000; st.againAt = Date.now() + (Number(d.again_in) || 30) * 1000;
+        st.what = String(d.what || ''); st.to = String(d.to || '');
+        rpOtpPaint(d.same ? 'A code for this reprint was sent a moment ago: type that one.' : ''); return;
+      }
+      // first ask, and the answer is not about a code (switch off, or the reprint's own refusal): go on as before, the server decides
+      if (first && !(d && /^otp_/.test(d.error || ''))){ rpOtpEnd(); st.go(null); return; }
+      if (st.id){ var e2 = document.getElementById('ro-err'); if (e2) e2.textContent = rpOtpText(d); rpOtpTick(); return; }
+      st.el.className = '';
+      st.el.innerHTML = '<div class="box"><h3>Code not sent</h3><div style="color:#b91c1c;margin-top:6px">' + fgRpEsc(rpOtpText(d)) + '</div>'
+        + '<div class="acts"><button type="button" class="btn prim" onclick="rpOtpSend()">Try again</button><button type="button" class="btn" onclick="rpOtpEnd()">Cancel</button></div></div>';
+    });
+  }
+  function rpOtpPaint(msg){
+    var st = rpOtpOn; if (!st) return;
+    st.el.className = '';
+    st.el.innerHTML = '<div class="box"><h3>Code needed to reprint stickers</h3>'
+      + '<div class="hint" id="ro-what"></div>'
+      + '<div style="margin-top:8px">A 6-digit code was sent to the MIS email<span id="ro-to"></span>. Ask MIS for the code and type it here.</div>'
+      + '<input id="ro-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="------" aria-label="6-digit code">'
+      + '<div class="hint" id="ro-left" style="margin-top:6px"></div>'
+      + '<div id="ro-err" style="color:#b91c1c;margin-top:6px;min-height:1.3em"></div>'
+      + '<div class="acts"><button type="button" class="btn prim" id="ro-go" onclick="rpOtpCheck()">Verify and print</button>'
+      + '<button type="button" class="btn" id="ro-again" onclick="rpOtpSend()" disabled>Send a new code</button>'
+      + '<button type="button" class="btn" onclick="rpOtpEnd()">Cancel</button></div></div>';
+    document.getElementById('ro-what').textContent = st.what;
+    document.getElementById('ro-to').textContent = st.to ? ' (' + st.to + ')' : '';
+    document.getElementById('ro-err').textContent = msg || '';
+    var inp = document.getElementById('ro-code');
+    inp.oninput = function(){ inp.value = inp.value.replace(/\D/g, '').slice(0, 6); };
+    inp.onkeydown = function(ev){ if (ev.key === 'Enter') rpOtpCheck(); };
+    try { inp.focus(); } catch(e){}
+    if (st.timer) clearInterval(st.timer);
+    st.timer = setInterval(rpOtpTick, 500); rpOtpTick();
+  }
+  function rpOtpTick(){
+    var st = rpOtpOn, left = document.getElementById('ro-left'), again = document.getElementById('ro-again'), go = document.getElementById('ro-go'), inp = document.getElementById('ro-code');
+    if (!st || !left || !again || !go || !inp) return;
+    var ms = st.end - Date.now(), wait = st.againAt - Date.now(), over = ms <= 0;
+    left.textContent = over ? 'This code has run out (5 minutes). Send a new code.' : 'The code works once, for ' + rpOtpClock(ms) + ' more.';
+    go.disabled = over || st.busy; inp.disabled = over;
+    again.disabled = wait > 0 || st.busy;
+    again.textContent = wait > 0 ? 'Send a new code (' + rpOtpClock(wait) + ')' : 'Send a new code';
+  }
+  function rpOtpCheck(){
+    var st = rpOtpOn, inp = document.getElementById('ro-code'), err = document.getElementById('ro-err');
+    if (!st || !inp || !err || st.busy || !st.id) return;
+    var code = inp.value.replace(/\D/g, '');
+    if (code.length !== 6){ err.textContent = 'Type the 6 digits of the code.'; return; }
+    st.busy = true; err.textContent = 'Checking the code…'; rpOtpTick();
+    var otp = { otp_id: st.id, otp_code: code };
+    rpOtpPost(st, { otp: 'check', otp_id: st.id, otp_code: code }).then(function(d){
+      if (rpOtpOn !== st) return;
+      st.busy = false;
+      if (!d || /^otp_/.test(d.error || '')){ err.textContent = rpOtpText(d); if (d){ inp.value = ''; try { inp.focus(); } catch(e){} } rpOtpTick(); return; }
+      rpOtpEnd(); st.go(otp);   // right code (or the reprint's own refusal, which the reprint request then shows as before)
+    });
+  }
   function fgReprint(id){
     if (wipLockBusy || fgRpBusy()) return;
     fgPickPrinter({ device: (fgDevice() || {}).id, ref: 'DASH-FG-' + id, what: 'The stickers', go: 'Reprint' }, function(printer){ fgReprintGo(id, printer); });
   }
-  function fgReprintGo(id, printer){
+  function fgReprintGo(id, printer, otp){
     if (wipLockBusy || fgRpBusy()) return;
+    if (otp === undefined){ rpOtpGate('/api/fg-print', { action: 'reprint', entry_id: id, printer: printer || undefined }, function(o){ fgReprintGo(id, printer, o || null); }); return; }   // owner 2026-12-26: the MIS email code first
     var date = wipCurrentDate, name = fgRpName(id), info = null, sentSeen = 0;
     fgRpStart({ title: 'Reprinting stickers: ' + name, name: name + ' stickers', first: 'Sending the request', maxMs: FG_RP_ROBOT_MS, every: 8000,
       late: 'After 20 minutes there is still no result: the robot or PACT on the robot box is very slow right now. Check the screen: if nothing printed, press Reprint stickers again later. PACT was not touched.',
@@ -2014,10 +2124,10 @@
             : 'Waiting for the robot: it opens the receipt in PACT and makes the stickers' });
         });
       } });
-    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id, printer: printer || undefined }) })
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rpOtpAdd({ action: 'reprint', entry_id: id, printer: printer || undefined }, otp)) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
-        if (!(d && d.ok)){ fgRpEnd('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : 'The server did not take the reprint; try again. PACT is not touched.'); return; }
+        if (!(d && d.ok)){ fgRpEnd('err', 'Reprint not started', d && d.error === 'not_posted' ? 'This challan is not posted in PACT yet, so nothing is printed.' : d && /^otp_/.test(d.error || '') ? rpOtpText(d) : 'The server did not take the reprint; try again. PACT is not touched.'); return; }
         info = { at: d.at || new Date().toISOString() };
         if (fgRp){ fgRp.step = d.unchanged ? 'A sticker print for this challan was already waiting' : d.screen ? 'Sent to the screen: waiting for it to print' : 'Waiting for the robot'; fgRpTick(); }
       });
@@ -2153,7 +2263,9 @@
       body.count = n; body.layout = document.getElementById('rc-type').value; body.small = document.getElementById('rc-size').value === 'small';
     }
     if (what !== 'stickers'){ fgRcptSendGo(x, what, body, dev); return; }
-    fgPickPrinter({ device: dev, what: 'The stickers', go: 'Print' }, function(printer){ if (printer) body.printer = printer; fgRcptSendGo(x, what, body, dev); });
+    fgPickPrinter({ device: dev, what: 'The stickers', go: 'Print' }, function(printer){ if (printer) body.printer = printer;
+      rpOtpGate('/api/fg-print', body, function(o){ fgRcptSendGo(x, what, rpOtpAdd(body, o), dev); });   // owner 2026-12-26: the MIS email code first (stickers only)
+    });
   }
   function fgRcptSendGo(x, what, body, dev){
     var err = document.getElementById('rc-err'), go = document.getElementById('rc-go');
@@ -2187,6 +2299,7 @@
             : d && d.error === 'not_found' ? 'PACT\'s report does not show this receipt any more. Press Sync from PACT and try again.'
             : d && d.error === 'has_challan' ? 'This receipt belongs to a challan here: use the Reprint buttons on that challan.'
             : d && d.error === 'bad_qty' ? SLIP_QTY_BAD
+            : d && /^otp_/.test(d.error || '') ? rpOtpText(d)
             : 'The server did not take the request; try again. PACT is not touched.';
           err.textContent = why;
           fgRpEnd('err', 'Reprint not started', why);
@@ -2243,13 +2356,16 @@
     if (!Number.isInteger(n) || n < 1 || n > max){ err.textContent = 'Enter how many stickers, 1 to ' + max + '.'; return; }
     if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
     var layout = document.getElementById('sr-type').value;
-    fgPickPrinter({ device: dev, what: 'The carton stickers', go: 'Print' }, function(printer){ spRpSendGo(x, n, dev, layout, printer); });
+    fgPickPrinter({ device: dev, what: 'The carton stickers', go: 'Print' }, function(printer){
+      rpOtpGate('/api/sp-reprint', { doc: x.doc, count: n, device_id: dev, layout: layout, origin: (fgDevice() || {}).id, printer: printer || undefined },
+        function(o){ spRpSendGo(x, n, dev, layout, printer, o); });   // owner 2026-12-26: the MIS email code first
+    });
   }
-  function spRpSendGo(x, n, dev, layout, printer){
+  function spRpSendGo(x, n, dev, layout, printer, otp){
     var err = document.getElementById('sr-err'), go = document.getElementById('sr-go');
     if (!err || !go || go.disabled) return;
     go.disabled = true; err.textContent = '';
-    fetch('/api/sp-reprint', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ doc: x.doc, count: n, device_id: dev, layout: layout, origin: (fgDevice() || {}).id, printer: printer || undefined }) })
+    fetch('/api/sp-reprint', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rpOtpAdd({ doc: x.doc, count: n, device_id: dev, layout: layout, origin: (fgDevice() || {}).id, printer: printer || undefined }, otp)) })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (!(d && d.ok && d.id)){
@@ -2260,6 +2376,7 @@
             old_year: 'This voucher is from another financial year: print it from PACT.',
             robot_busy: 'The robot is busy with another job. Try again in 2 minutes.',
             robot_offline: 'The Secondary robot is not online, so nothing was sent. Check PACT on its computer.' })[d && d.error]
+            || (d && /^otp_/.test(d.error || '') ? rpOtpText(d) : '')
             || 'The server did not take the request; try again. PACT is not touched.';
           return;
         }

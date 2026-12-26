@@ -36,6 +36,7 @@ import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision,
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 import { slipQty, withSlipQty } from "@/lib/slip-qty";
+import { otpDone, otpStep } from "@/lib/reprint-otp-server";
 
 export const dynamic = "force-dynamic";
 
@@ -281,7 +282,8 @@ type ScreenReq = { id: number; ref: string; device_id: string; status: string; n
 export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
   let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown;
-    what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown; printer?: unknown; slip_qty?: unknown };
+    what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown; printer?: unknown; slip_qty?: unknown;
+    otp?: unknown; otp_id?: unknown; otp_code?: unknown; origin?: unknown; operator?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -325,16 +327,23 @@ export async function POST(req: Request) {
         if (typed === null) return json({ ok: false, error: "bad_qty" }, 400);
         if (typeof typed === "number") reqDoc.slip_qty = typed;
       }
+      let otpPass: string | null = null;
       if (what === "stickers") {
         const count = Number(body.count);
         const layout = typeof body.layout === "string" && RECEIPT_LAYOUTS.includes(body.layout) ? body.layout : "FG Label";
         if (!Number.isInteger(count) || count < 1 || count > 500) return json({ ok: false, error: "bad_count" }, 400);
         Object.assign(reqDoc, { count, layout, small: body.small === true });
+        // owner 2026-12-26: a sticker reprint needs the code mailed to MIS (reprint-otp.ts). Stickers only, never the
+        // slip; nothing happens here while the STICKER_REPRINT_OTP setting is not "on".
+        const step = await otpStep({ kind: "fg_receipt", ref: hit.doc, product: hit.name, batch: `Batch ${batch}`, qty: count, device_id: device }, body);
+        if ("stop" in step) return step.stop;
+        otpPass = step.pass;
         // owner 2026-12-24: the printer chosen in the popup (none chosen clears an earlier choice for this receipt)
         const pick = cleanPick(body.printer), no = Number(/(\d+)\s*$/.exec(hit.doc)?.[1]);
         if (no) await noteChoice(`FGRN-${no}`, pick && pick.device_id === device ? pick : null);
       }
       const ok = await putJson(`${RECEIPT_DIR}/${reqDoc.id}.json`, reqDoc);
+      await otpDone(otpPass, ok, `sent to the FG robot (${reqDoc.id})`);
       return json({ ok, id: reqDoc.id, device: dev.name, qty: hit.qty });
     }
 
@@ -429,6 +438,10 @@ export async function POST(req: Request) {
       if (job && job.status === "pending" && !stuck) return json({ ok: true, status: "pending", unchanged: true, at: now });
       // owner 2026-12-24: the printer chosen in the popup; the reprint then goes to that screen and printer
       const pick = cleanPick(body.printer);
+      // owner 2026-12-26: a sticker reprint needs the code mailed to MIS (reprint-otp.ts); before anything is written.
+      // The quantity is the challan's own sticker count. Nothing happens here while STICKER_REPRINT_OTP is not "on".
+      const step = await otpStep({ kind: "fg_challan", ref: q.ref, doc: q.pact_doc || "", product: q.job_name || "", batch: `Batch ${q.batch}`, qty: Number(q.qty), device_id: pick?.device_id || "" }, body);
+      if ("stop" in step) return step.stop;
       if (pick) await noteChoice(q.ref, pick);
       const r = job
         ? await sb(`${JOBS}?entry_id=eq.${entryId}&status=eq.${job.status}`, {
@@ -453,6 +466,7 @@ export async function POST(req: Request) {
         await sb("print_requests", { method: "POST", headers: { Prefer: "return=minimal" },
           body: JSON.stringify({ ...sr, ...(pick ? { device_id: pick.device_id } : {}), status: "queued", note: "reprint requested on the FG page" }) });
       }
+      await otpDone(step.pass, r.ok, sr ? "sent to the screen again" : "sent to the FG robot");
       return json({ ok: r.ok, status: "pending", screen: !!sr, at: now });   // at: the page's reprint lock counts screen prints from here
     }
     return json({ ok: false, error: "bad_input" }, 400);
