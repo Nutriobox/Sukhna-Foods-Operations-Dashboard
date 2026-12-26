@@ -279,5 +279,81 @@ class DirectPrinters(unittest.TestCase):
         self.assertIsNotNone(X.probe_screen("127.0.0.1", port))
 
 
+
+class _Box:
+    """A text box of PACT's small window, as much of it as set_positions uses."""
+    def __init__(self, aid, text, takes=True):
+        self.aid, self.text, self.takes = aid, text, takes
+        self.element_info = type("EI", (), {"automation_id": aid})()
+
+    def rectangle(self):
+        return type("R", (), {"left": 0, "right": 10, "top": 0 if self.aid == "txtRowPos" else 20, "bottom": 10 if self.aid == "txtRowPos" else 30})()
+
+    def window_text(self):
+        return self.text
+
+
+class _Win:
+    def __init__(self, boxes):
+        self.boxes = boxes
+
+    def descendants(self, control_type=None):
+        return self.boxes
+
+
+class _Desk:
+    """Clicks pick the box under the point; Ctrl+A then digits replace its text (when the box takes typing)."""
+    def __init__(self, win):
+        self.win, self.cur, self.sel, self.typed = win, None, False, []
+
+    def click(self, x, y, double=False):
+        self.cur = next(b for b in self.win.boxes if b.rectangle().top <= y <= b.rectangle().bottom)
+
+    def keys(self, seq):
+        self.typed.append(seq)
+        if seq == "^a":
+            self.sel = True
+        elif seq.isdigit() and self.cur is not None:
+            if self.cur.takes:
+                self.cur.text = seq if self.sel else self.cur.text + seq
+            self.sel = False
+
+
+class Positions(unittest.TestCase):
+    """Owner 2026-12-26: Allsure -> Row 2, Column 1 in PACT's 'Print Barcode Positions'; other layouts as before."""
+
+    def test_only_allsure(self):
+        self.assertEqual(X.positions_for("AllSure Label"), (2, 1))
+        for lay in ("FG Label", "Manufacture For", "Small Label", "Sticker_Small", None, ""):
+            self.assertIsNone(X.positions_for(lay), lay)
+        self.assertTrue(set(X.POSITIONS) <= set(X.LAYOUTS))
+
+    def test_typed_and_checked(self):
+        win = _Win([_Box("txtRowPos", "1"), _Box("txtColPos", "1")])
+        d = _Desk(win)
+        ok, shown = X.set_positions(win, (2, 1), d, lambda m: None)
+        self.assertTrue(ok)
+        self.assertEqual(shown, ("2", "1"))
+        self.assertEqual(d.typed[-1], "{TAB}")          # the cursor leaves the last box before OK
+        self.assertNotIn("{ENTER}", d.typed)
+
+    def test_not_taken_goes_back_to_pacts_values(self):
+        win = _Win([_Box("txtRowPos", "1", takes=False), _Box("txtColPos", "1")])
+        notes = []
+        ok, shown = X.set_positions(win, (2, 1), _Desk(win), notes.append)
+        self.assertFalse(ok)
+        self.assertEqual(shown, ("1", "1"))
+        self.assertTrue(notes)
+
+    def test_boxes_missing(self):
+        win = _Win([_Box("txtRowPos", "1")])
+        self.assertEqual(X.set_positions(win, (2, 1), _Desk(win), lambda m: None), (False, None))
+
+    def test_only_the_pdf_print_asks(self):
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pact_explore.py"), encoding="utf-8").read()
+        self.assertEqual(src.count("= set_positions(x, want, D, log)"), 1)   # one caller: the PDF print step
+        self.assertEqual(src.count("positions_for(chosen)"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

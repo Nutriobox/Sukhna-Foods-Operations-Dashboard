@@ -129,6 +129,60 @@ def is_positions_window(ocr_text):
     return bool(re.search(r"Barcode\s+Positions", t, re.I) and re.search(r"\bRow\b", t, re.I) and re.search(r"\bColumn\b", t, re.I))
 
 
+# Owner 2026-12-24 and again 2026-12-26: "if choose the Allsure option [PACT] gives column 1 and row 1, then I want
+# row 2 column 1". Only for the layouts named here does the robot type Row / Column in PACT's "Print Barcode
+# Positions" window before its OK; every other layout keeps PACT's own values, as before.
+POSITIONS = {"AllSure Label": (2, 1)}   # layout -> (Row, Column)
+
+
+def positions_for(layout):
+    """Pure, tested. The (Row, Column) to type in 'Print Barcode Positions' for this layout, or None = PACT's own."""
+    return POSITIONS.get(layout)
+
+
+def _edit_text(e):
+    try:
+        v = e.iface_value.CurrentValue
+        if v is not None:
+            return str(v).strip()
+    except Exception:
+        pass
+    return (e.window_text() or "").strip()
+
+
+def set_positions(x, want, D, log):
+    """Type Row and Column into the two boxes of 'Print Barcode Positions' (txtRowPos / txtColPos) and check that
+    both show them. Row is typed, then the Column box is clicked, then Tab: PACT takes a box's value when the
+    cursor leaves it. -> (ok, what the boxes show). On a miss PACT's first values are typed back."""
+    boxes = {}
+    for c in x.descendants(control_type="Edit"):
+        if c.element_info.automation_id in ("txtRowPos", "txtColPos"):
+            boxes[c.element_info.automation_id] = c
+    if len(boxes) != 2:
+        return False, None
+    row, col = boxes["txtRowPos"], boxes["txtColPos"]
+    first = (_edit_text(row), _edit_text(col))
+
+    def type_in(e, val):
+        r = e.rectangle()
+        D.click((r.left + r.right) / 2, (r.top + r.bottom) / 2); time.sleep(0.3)
+        D.keys("^a"); D.keys(str(val)); time.sleep(0.3)
+
+    def put(vals):
+        type_in(row, vals[0])
+        type_in(col, vals[1])
+        D.keys("{TAB}"); time.sleep(0.4)
+        return (_edit_text(row), _edit_text(col))
+    shown = put(want)
+    if shown == (str(want[0]), str(want[1])):
+        return True, shown
+    log("'Print Barcode Positions': the boxes show Row %r / Column %r after typing %s / %s; typing PACT's first values back"
+        % (shown[0], shown[1], want[0], want[1]))
+    if all(re.fullmatch(r"\d{1,2}", v or "") for v in first):
+        shown = put(first)
+    return False, shown
+
+
 def ok_choice(buttons):
     """Pure, tested. [(name, help)] -> index of the button that is exactly OK (also OCR's 0K), else None."""
     for i, (name, help_) in enumerate(buttons):
@@ -437,6 +491,10 @@ def print_to_pdf(w, lay, D, out_dir, log, name="fg-label.pdf"):
         return res
     before = set(_top_windows())
     pdf = os.path.join(out_dir, name)
+    try:   # the layout chosen in the Print window, read before its OK: decides Row / Column further down
+        chosen = layout_shown(" | ".join(l["text"] for l in D.ocr_rect(lay.rectangle())))
+    except Exception:
+        chosen = None
     log("pressing OK in PACT's Print window (FG Label), default printer %s" % PDF_PRINTER)
     _press(btns[i], D)
 
@@ -468,7 +526,17 @@ def print_to_pdf(w, lay, D, out_dir, log, name="fg-label.pdf"):
                 xb, xn = _buttons(x)
                 k = ok_choice(xn)
                 if k is not None:
-                    log("PACT asks 'Print Barcode Positions': OK pressed with PACT's own Row / Column")
+                    want = positions_for(chosen)
+                    if want:
+                        try:
+                            done, shown = set_positions(x, want, D, log)
+                        except Exception as e:
+                            done, shown = False, "not typed (%s)" % type(e).__name__
+                        res["positions"] = {"layout": chosen, "want": list(want), "set": bool(done), "shown": shown}
+                        log("PACT asks 'Print Barcode Positions' (%s): Row %s / Column %s %s; OK pressed" % (
+                            chosen, want[0], want[1], "typed and checked" if done else "NOT taken (boxes show %s)" % (shown,)))
+                    else:
+                        log("PACT asks 'Print Barcode Positions': OK pressed with PACT's own Row / Column")
                     _press(xb[k], D)
                     return True
             except Exception:
