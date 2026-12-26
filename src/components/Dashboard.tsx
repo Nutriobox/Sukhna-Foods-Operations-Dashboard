@@ -2627,6 +2627,12 @@ const TileSvg = {
       <path d="M15.5 7c0 2.5 2 3.5 4 3.5l-3 3.5"/>
     </svg>
   ),
+  transfer: (
+    <svg viewBox="0 0 24 24" aria-hidden>
+      <path d="M4 8h15"/><path d="M15 4l4 4-4 4"/>
+      <path d="M20 16H5"/><path d="M9 12l-4 4 4 4"/>
+    </svg>
+  ),
   arrow: (
     <svg viewBox="0 0 24 24" aria-hidden>
       <path d="M5 12h14M13 6l6 6-6 6"/>
@@ -2784,6 +2790,17 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
             <span className="tile-ttl">Lab</span>
             <span className="tile-sub">QC test register &mdash; enter lab readings for each RM / FG, checked against the ideal values, with pass / fail and saved reports.</span>
             <span className="tile-meta">Date-wise register · shared with the Sukhna Ops app</span>
+            <span className="tile-go">Open {TileSvg.arrow}</span>
+          </span>
+        </a>
+        <a className="tile pacttally" href="/pact-to-tally">
+          <span className="tile-band" />
+          <TileInfoButton k="pactToTally" />
+          <span className="tile-body">
+            <span className="tile-ic">{TileSvg.transfer}</span>
+            <span className="tile-ttl">PACT to Tally</span>
+            <span className="tile-sub">Fetch sales data from PACT ERP, review and validate transactions, and transfer them to TallyPrime.</span>
+            <span className="tile-meta">PACT ERP → TallyPrime Gold</span>
             <span className="tile-go">Open {TileSvg.arrow}</span>
           </span>
         </a>
