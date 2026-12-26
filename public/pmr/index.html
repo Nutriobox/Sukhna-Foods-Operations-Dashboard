@@ -722,6 +722,20 @@ function sessionWait(w, say) {
   }, 250);
   return () => { clearInterval(iv); try { if (ob) ob.disconnect(); } catch (e) { /* gone */ } };
 }
+// The material lines of a PMR that is still to be posted, from the BOM list as it is now (see buildVouchers: the same sum).
+// Used only when this browser read the BOM list from PACT AFTER the plan was made; otherwise the plan's own lines.
+function linesNow(b) {
+  const bom = state.byCode[b.bomCode || b.jobBomCode]; if (!bom) return null;
+  const q = Number(b.batchQty) || 1, out = [];
+  const add = (l, stage) => out.push({ materialCode: l.materialCode, materialName: l.materialName, qty: q === 1 ? l.qtyPerBatch : +(l.qtyPerBatch * q).toFixed(3), uom: l.uom, stage });
+  (bom.stage1 || []).forEach((l) => add(l, 1)); (bom.stage2 || []).forEach((l) => add(l, 2));
+  return out.length ? out : null;
+}
+function sameLines(a, b) {
+  const sum = (ls) => { const m = {}; (ls || []).forEach((l) => { if (l.materialCode && Number(l.qty) > 0) m[l.materialCode] = (m[l.materialCode] || 0) + Number(l.qty); }); return m; };
+  const x = sum(a), y = sum(b), ks = Object.keys(Object.assign({}, x, y));
+  return ks.every((k) => x[k] != null && y[k] != null && Math.abs(x[k] - y[k]) <= Math.max(0.05, y[k] * 0.005));
+}
 // the closing text of a run that set PMRs aside
 function notPosted(skipped, posted, total) {
   return posted + ' of ' + total + ' PMRs are posted. NOT posted (with the later batches of the same product): ' +
@@ -750,7 +764,11 @@ async function postInChrome(id, w0, resume) {
     const row = (await progress(id, { op: 'claim', by: state.operator || 'web', resume: !!resume })).row;
     loadSubmitted();
     const p = row.payload || {}, rs = row.result || {};
-    const jobs = p.jobs || [], pmrs = p.pmrs || [], prodDate = ddmmSlash(row.production_date || p.group.productionDate), docDate = ddmmSlash(todayIso());
+    const jobs = p.jobs || [], prodDate = ddmmSlash(row.production_date || p.group.productionDate), docDate = ddmmSlash(todayIso());
+    // the BOM list was read from PACT after this plan was made: PMRs not yet posted follow it (PACT's PMR does anyway)
+    const bomNewer = Date.parse(state.syncedAt || '') > Date.parse(row.created_at || '') && !state.syncing, doneBefore = new Set(((row.result || {}).pmrs || []).filter((x) => x.pmrNo && !String(x.pmrNo).startsWith('unconfirmed')).map((x) => x.jobBomCode + '#' + x.batchNo));
+    let bomChanged = 0;
+    const pmrs = (p.pmrs || []).map((b) => { if (!bomNewer || doneBefore.has(b.jobBomCode + '#' + b.batchNo)) return b; const ln = linesNow(b); if (!ln || sameLines(ln, b.lines)) return b; bomChanged++; return Object.assign({}, b, { lines: ln }); });
     const jobNo = Object.fromEntries((rs.jobs || []).filter((j) => j.jobNo).map((j) => [j.bomCode, j.jobNo]));
     const done = new Set((rs.pmrs || []).filter((x) => x.pmrNo && !String(x.pmrNo).startsWith('unconfirmed')).map((x) => x.jobBomCode + '#' + x.batchNo));
     // Post had been pressed but the number was never confirmed: ask, never post it twice blindly
@@ -763,7 +781,7 @@ async function postInChrome(id, w0, resume) {
     }
     const total = jobs.length + pmrs.length; let n = Object.keys(jobNo).length + done.size;
     const pct = () => Math.max(2, Math.round(n / total * 100));
-    step('Opening PACT in this Chrome…');
+    step('Opening PACT in this Chrome…' + (bomChanged ? '\n' + bomChanged + ' PMR' + (bomChanged === 1 ? '' : 's') + ' still to post: the BOM in PACT differs from the plan, posting with the BOM as read at ' + new Date(state.syncedAt).toLocaleTimeString() : ''));
     const stopWait = sessionWait(w, step);
     try { await window.SukhnaPactLabels.login(w, step); } finally { stopWait(); }
     const code = await (await fetch('/extension/pact-pmr.js', { cache: 'no-store' })).text();
@@ -856,7 +874,7 @@ async function postInChrome(id, w0, resume) {
         prodTx = er ? ' · Production tab not updated: ' + String(er).slice(0, 90) : ' · Production tab updated';
       }
     } catch (e) { prodTx = ' · Production tab not updated'; }
-    await progress(id, { op: 'done', note: 'Posted in Chrome by ' + (state.operator || 'web') + ' in ' + Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s' + (lanesUsed ? ' · ' + lanesUsed + ' PACT windows' + (laneStats && laneStats.asked > lanesUsed ? ' (PACT had no login session for ' + (laneStats.asked - lanesUsed) + ' more)' : '') : '') + chk.text + prodTx });
+    await progress(id, { op: 'done', note: 'Posted in Chrome by ' + (state.operator || 'web') + ' in ' + Math.floor(secs / 60) + ' min ' + (secs % 60) + ' s' + (lanesUsed ? ' · ' + lanesUsed + ' PACT windows' + (laneStats && laneStats.asked > lanesUsed ? ' (PACT had no login session for ' + (laneStats.asked - lanesUsed) + ' more)' : '') : '') + (bomChanged ? ' · ' + bomChanged + ' PMR' + (bomChanged === 1 ? '' : 's') + ' posted with the BOM of today, not the plan’s' : '') + chk.text + prodTx });
     ok = true;
     runLog({ id, secs, windows: lanesUsed || 1, jobs: jobs.length, pmrs: pmrs.length, lines: pmrs.reduce((t, b) => t + (b.lines || []).length, 0), fell: lanesFell, lanes: laneStats && laneStats.per, check: chk.text, bad: chk.bad.slice(0, 20) });
     if (chk.bad.length) alert('Posting is finished, but look at these PMRs in PACT:\n\n' + chk.bad.slice(0, 12).join('\n') + (chk.bad.length > 12 ? '\n… and ' + (chk.bad.length - 12) + ' more' : ''));
