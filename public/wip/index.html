@@ -1111,6 +1111,8 @@
       fgPmLoad(date, function(){ if (WK === 'fg' && wipCurrentDate === date) wipRenderJobBatches(date); }, 'job');
       return;
     }
+    // FG only (owner 2026-12-26): which Batch 1 still waits for its 2 sample stickers; read before the first draw
+    if (WK === 'fg' && !wipIsSample && fgSmFirst(date, function(){ if (WK === 'fg' && wipCurrentDate === date) wipRenderJobBatches(date); })) return;
     var g = wipGroups.filter(function(x){ return x.date === date; })[0];
     fgPmMark(date, g);
     var byName = {}, order = [];
@@ -1165,7 +1167,9 @@
         var chal = Array.isArray(F.challans) && F.challans.length ? F.challans : null;
         var editable = issued;
         if (editable) anyEditable = true;
-        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
+        // FG only (owner 2026-12-26): Batch 1 with no FG yet keeps its quantity box locked until 2 sample stickers printed
+        var smWait = WK === 'fg' && fgSmNeeds(date, key, bn, issued, !!chal, pact, entries);
+        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, sample: smWait, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
                           spMax: WK === 'sp' ? spMaxOf(b) : null, spCalc: WK === 'sp' && b.sp_cartons && b.sp_cartons.status === 'ok' ? spCalcText(b.sp_cartons) : '',
                           pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: false,
                           docSet: (chal || []).reduce(function(o, c){ if (c && c.doc) o[wipDocKey(c.doc)] = true; return o; }, {}),
@@ -1181,11 +1185,12 @@
           + (WK === 'fg' && editable ? '<div class="stk">Type <select class="jlay" id="jlay-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker type in PACT (Barcode > Print Layout)">'
              + FG_TYPES.map(function(t){ return '<option value="' + t + '"' + (t === 'FG Label' ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></div>'
              + '<div class="stk">Size <select class="jsmall" id="jsmall-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker roll size">'
-             + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>' : '');
+             + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>' : '')
+          + (smWait ? '<div class="fgsm" id="jsm-' + idx + '">' + fgSmCell(date, key, idx) + '</div>' : '');
           // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
           : !issued ? ['lock', WK === 'sp' && b.sp_fg_lot ? 'FG not passed' : !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
-          : ['open', 'Open'];
+          : smWait ? ['lock', 'Sample first'] : ['open', 'Open'];
         body += '<tr class="brow b-' + state[0] + '">'
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
           + '<span class="bst ' + state[0] + '">' + state[1] + '</span>' + fgPmTag(b) + '</div></div></td>'
@@ -1540,6 +1545,140 @@
     return b.pm_issued === 'no' ? '<div class="pmtag no">PM not issued</div>'
       : '<div class="pmtag" title="' + (b.pm_note || '') + '">PM issued' + (b.pm_issued === 'job' ? ' (job)' : '') + '</div>';
   }
+  /* ---- FG sample stickers before the Batch 1 quantity (owner 2026-12-26: "keep the FG Batch 1 quantity input locked.
+     Enable the Sample Stickers button. Allow the operator to print two sample stickers. After successful sample
+     printing, automatically unlock the FG Batch 1 quantity input. No separate approval is required.") ----
+     FG only, Batch 1 only, and only while the server says the switch is on (/api/fg-print?samples=<date>); off or not
+     readable = the page is exactly as before. The samples are PACT's own sticker of the product's LAST receipt (PACT
+     prints a sticker only for a posted receipt), 2 of them, through the robot's existing receipt reprint: nothing is
+     posted and no challan is made, so they are never part of the FG quantity. Submit & Print is not changed. */
+  var fgSm = {}, fgSmBusy = {}, fgSmCb = {}, fgSmOffAt = 0;   // date -> { on, items, at } or { error, at }
+  var FG_SM_MS = 16 * 60 * 1000;                               // longest wait for one sample (the server gives up at 15)
+  function fgSmLoad(date, cb){
+    if (cb) fgSmCb[date] = cb;
+    if (fgSmBusy[date]) return;
+    fgSmBusy[date] = true;
+    var stop = window.AbortController ? new AbortController() : null, cut = setTimeout(function(){ if (stop) stop.abort(); }, 8000);
+    fetch('/api/fg-print?samples=' + encodeURIComponent(date), stop ? { signal: stop.signal, cache: 'no-store' } : { cache: 'no-store' })
+      .then(function(r){ return r.ok ? r.json() : null; }).catch(function(){ return null; })
+      .then(function(d){
+        clearTimeout(cut); fgSmBusy[date] = false;
+        // a failed read keeps the last good one; with none, nothing is locked by the sample step
+        if (d && d.ok){ fgSm[date] = { on: d.on === true, items: d.items || {}, at: Date.now() }; if (d.on !== true) fgSmOffAt = Date.now(); }
+        else if (!fgSm[date] || fgSm[date].error) fgSm[date] = { error: true, at: Date.now() };
+        var f = fgSmCb[date]; delete fgSmCb[date];
+        if (f) f(); else fgSmApply(date);
+      });
+  }
+  // true = this date's sample state is still being read for its first draw (cb draws when it is here)
+  function fgSmFirst(date, cb){
+    var d = fgSm[date];
+    if (d === undefined){
+      if (Date.now() - fgSmOffAt < 300000){ fgSm[date] = { on: false, items: {}, at: fgSmOffAt }; return false; }   // switched off: no wait
+      fgSmLoad(date, cb); return true;
+    }
+    if (Date.now() - d.at > (d.on || d.error ? 20000 : 300000)) fgSmLoad(date, null);   // fresh for the next draw
+    return false;
+  }
+  // null = switch off or not readable: nothing locks. Else the job's sample state ({ open, state, step, can_skip }).
+  function fgSmOf(date, key){ var d = fgSm[date]; return d && d.on && d.items ? (d.items[key] || { state: 'new', open: false }) : null; }
+  function fgSmNeeds(date, key, bn, issued, inPact, punched, entries){
+    if (WK !== 'fg' || wipIsSample || bn !== 1 || !issued) return false;
+    if (inPact || (punched !== null && punched > 0) || (entries && entries.length)) return false;   // Batch 1 already has FG
+    var v = fgSmOf(date, key);
+    return !!v && !v.open;
+  }
+  function fgSmCell(date, key, idx){
+    var v = fgSmOf(date, key) || {}, wait = v.state === 'waiting', failed = v.state === 'failed';
+    var note = wait || failed ? fgRpEsc(v.step || '') : 'The quantity box opens after the 2 sample stickers print. Nothing is posted in PACT.';
+    return '<div class="stk"><button type="button" class="btn" style="padding:7px 10px;font-size:13px" onclick="fgSmGo(' + idx + ')"' + (wait ? ' disabled' : '')
+        + ' title="Prints 2 of PACT\'s own stickers of this product\'s last receipt, to check the printer and the label. Nothing is posted.">'
+        + (wait ? 'Sample is printing&hellip;' : failed ? 'Print 2 sample stickers again' : 'Print 2 sample stickers') + '</button></div>'
+      + '<div class="stk" style="white-space:normal;max-width:230px;margin-left:auto;margin-right:auto' + (failed ? ';color:#a3262b' : '') + '">' + note + '</div>'
+      + (v.can_skip ? '<div class="stk"><button type="button" class="qbtn" onclick="fgSmSkip(' + idx + ')" title="The sample did not print. Go on without it; this is written down with your name.">Go on without sample</button></div>' : '');
+  }
+  // After a fresh read: rows that waited are opened or their note is refreshed in place (no redraw: nothing typed is lost)
+  function fgSmApply(date){
+    if (WK !== 'fg' || !wipJobMode || wipCurrentDate !== date) return;
+    var changed = false;
+    wipJobRows.forEach(function(r, i){
+      if (!r.sample) return;
+      var cell = document.getElementById('jsm-' + i), v = fgSmOf(date, r.key);
+      if (v && !v.open){ if (cell) cell.innerHTML = fgSmCell(date, r.key, i); return; }
+      r.sample = false; changed = true;
+      if (cell) cell.remove();
+      var el = document.getElementById('jchal-' + i), tr = el && el.closest ? el.closest('tr') : null, tag = tr ? tr.querySelector('.bst') : null;
+      if (tr){ tr.classList.remove('b-lock'); tr.classList.add('b-open'); }
+      if (tag){ tag.className = 'bst open'; tag.textContent = 'Open'; }
+    });
+    if (changed){ wipJobGate(); wipJobPending(); }
+    // the sample state came late (first read failed) or the switch was just put on: a Batch 1 that must wait is drawn
+    // again, but never while something is typed or a window is open
+    else if (wipJobRows.some(function(r, i){ return !r.sample && r.batch === 1 && fgSmNeeds(date, r.key, 1, r.issued, wipJobPunched(i) > 0, null, r.entries); }) && !wipAutoBlocked())
+      wipRenderJobBatches(date);
+  }
+  function fgSmGo(idx){
+    var r = wipJobRows[idx], date = wipCurrentDate;
+    if (WK !== 'fg' || !r || !r.sample || wipLockBusy || fgRpBusy()) return;
+    var dev = fgDevice();
+    if (!dev){ wipLockBusy = true; wipLockShow('err', 'Choose the screen first', 'This browser has no screen to print on. Open Settings, then Devices, and choose the screen whose printer should print the sample. Then press Print 2 sample stickers again. Nothing was printed or posted.', true); return; }
+    var layout = (document.getElementById('jlay-' + idx) || {}).value || 'FG Label', small = fgIsSmall(idx);
+    fgPickPrinter({ device: dev.id, what: 'The 2 sample stickers', go: 'Print sample' }, function(printer){
+      if (wipLockBusy || fgRpBusy() || wipCurrentDate !== date || wipJobRows[idx] !== r) return;
+      fgSmSend(r, date, dev, layout, small, printer);
+    });
+  }
+  function fgSmSend(r, date, dev, layout, small, printer){
+    var where = fgRpEsc(dev.name || 'the screen'), started = false;
+    fgRpStart({ title: 'Printing 2 sample stickers: ' + wipProductName(r.name), name: 'Sample stickers', first: 'Sending the request', maxMs: FG_SM_MS, every: 5000,
+      late: 'The sample has not printed after 16 minutes: the robot or ' + where + ' did not finish it. Press Print 2 sample stickers again, or Go on without sample. Nothing was posted in PACT.',
+      after: function(){ setTimeout(function(){ fgSmLoad(date, null); }, fgSmBusy[date] ? 1500 : 0); },
+      check: function(cb){
+        if (!started){ cb({}); return; }
+        fetch('/api/fg-print?sample=' + encodeURIComponent(date) + '&job=' + encodeURIComponent(r.key), { cache: 'no-store' })
+          .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+          .then(function(d){
+            var v = d && d.ok && d.item;
+            if (!v){ cb({}); return; }
+            if (v.open){ cb({ done: 'ok', title: 'Sample stickers printed', msg: '2 sample stickers printed on ' + where + '. Check them. The Batch 1 quantity box is open now. Nothing was posted in PACT.' }); return; }
+            if (v.state === 'failed'){ cb({ done: 'err', title: 'Sample not printed', msg: fgRpDot(v.step || 'no reason given') + ' Press Print 2 sample stickers again, or Go on without sample. Nothing was posted in PACT.' }); return; }
+            cb({ step: fgRpEsc(v.step || 'Waiting for the robot (it does one job at a time)') });
+          });
+      } });
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'sample', date: date, job_key: r.key, job_name: r.name, batch: 1,
+        device_id: dev.id, layout: layout, small: small, printer: printer || undefined, operator: wipOperator() }) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (d && d.ok && d.state === 'waiting'){ started = true; if (fgRp){ fgRp.step = 'Waiting for the robot: 2 stickers of receipt ' + fgRpEsc(wipRfpShort(d.doc || '')); fgRpTick(); } return; }
+        if (d && d.ok && d.state === 'none'){ fgRpEnd('ok', 'No sample for this product', 'PACT has no earlier receipt of this product, so there is no sticker to print as a sample. The Batch 1 quantity box is open now. Nothing was posted.'); return; }
+        if (d && d.ok){ fgRpEnd('ok', 'Sample already done', 'The sample of this job is already done. The Batch 1 quantity box is open.'); return; }
+        var e = d && d.error;
+        fgRpEnd('err', 'Sample not started', (e === 'waiting' ? 'A sample of this job is already on its way (asked on another screen). Wait for it.'
+          : e === 'no_screen' ? 'That screen is not paired any more. Open Settings, then Devices, and choose the screen again.'
+          : e === 'not_needed' ? 'Batch 1 of this job already has an FG challan, so no sample is needed. Refresh the page.'
+          : e === 'too_many' ? 'Too many samples were asked for this job. Ask MIS to check the printer.'
+          : e === 'off' ? 'The sample step is switched off. Refresh the page.'
+          : 'The server did not take the request; check the internet and try again.') + ' Nothing was printed or posted.');
+      });
+  }
+  function fgSmSkip(idx){
+    var r = wipJobRows[idx], date = wipCurrentDate;
+    if (WK !== 'fg' || !r || !r.sample || wipLockBusy || fgRpBusy()) return;
+    if (!window.confirm('Go on without the 2 sample stickers for this job?\n\nThis is written down with your name. Press Cancel to try the sample again.')) return;
+    wipLockBusy = true; wipLockShow('busy', 'One moment&hellip;', 'Opening the Batch 1 quantity box&hellip;');
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'sample_skip', date: date, job_key: r.key, batch: 1, operator: wipOperator() }) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (d && d.ok){ wipLockHide(); fgSmLoad(date, null); return; }
+        wipLockShow('err', 'Not opened', (d && d.error === 'waiting' ? 'A sample of this job is still on its way. Wait for it.' : d && d.error === 'not_tried' ? 'Print the 2 sample stickers first; this button is only for a sample that did not print.'
+          : 'The server did not answer; check the internet and try again.') + ' Nothing was posted.', true);
+      });
+  }
+  // Another screen may have printed the sample: a waiting Batch 1 on this screen is looked at again every 10 s
+  setInterval(function(){
+    if (WK !== 'fg' || wipIsSample || document.hidden || !wipJobMode || fgRp) return;
+    if (wipJobRows.some(function(r){ return r.sample; })) fgSmLoad(wipCurrentDate, null);
+  }, 10000);
   /* Secondary Packing (owner 2026-12-22: "if FG entry is pass then secondary carton job need to be enable"): a carton
      batch also opens once the FG receipt of the product inside it is found (sp_fg_lot from /api/sp-jobs; 'none' = FG
      receipt found but no stock line, 'many_fg' = more than one FG product). 'no_fg' / 'no_date' = FG not passed. An
@@ -3278,6 +3417,9 @@
       // A locked batch (not issued / no stock production) never gets a challan, so it does not hold
       // back the next open batch (owner 2026-12-05: Batch 1 red, Batch 2 green -> Batch 2 editable).
       if (!r.issued){ el.disabled = true; el.placeholder = '—'; return; }
+      // FG Batch 1 waiting for its 2 sample stickers (owner 2026-12-26): its box stays locked; it still counts as the
+      // batch before Batch 2, so the later batches open exactly as they do today (r.sample is only ever set on FG)
+      if (r.sample){ el.disabled = true; el.placeholder = '—'; lastByKey[r.key] = i; return; }
       var prev = lastByKey[r.key];
       var open = (prev === undefined) || wipJobPunched(prev) > 0 || wipJobRows[prev].entries.length > 0 || wipJobTyped(prev) > 0;
       el.disabled = !open; el.placeholder = open ? '0' : '—';

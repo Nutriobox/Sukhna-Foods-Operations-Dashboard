@@ -37,6 +37,7 @@ import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 import { slipQty, withSlipQty } from "@/lib/slip-qty";
 import { otpDone, otpStep } from "@/lib/reprint-otp-server";
+import { sampleOf, samplesFor, skipSample, startSample } from "@/lib/fg-sample-server";
 
 export const dynamic = "force-dynamic";
 
@@ -141,6 +142,10 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   try {
     if (sp.get("settings")) return json({ ok: true, settings: await loadSettings() });
+
+    // Owner 2026-12-26: 2 sample stickers before the FG Batch 1 quantity (src/lib/fg-sample.ts); read only here
+    if (sp.get("samples") !== null) return json(await samplesFor(sp.get("samples") || ""));
+    if (sp.get("sample") !== null) return json(await sampleOf(sp.get("sample") || "", sp.get("job") || ""));
 
     const rp = sp.get("receipt_print");
     if (rp !== null) {
@@ -288,6 +293,12 @@ export async function POST(req: Request) {
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
   try {
+    // Owner 2026-12-26: 2 sample stickers before the FG Batch 1 quantity. PACT's own sticker of the product's last
+    // receipt, through the robot's existing receipt reprint step; never posts, no challan or print job is touched.
+    if (body?.action === "sample" || body?.action === "sample_skip") {
+      const a = body.action === "sample" ? await startSample(body as Record<string, unknown>) : await skipSample(body as Record<string, unknown>);
+      return json(a.body, a.status);
+    }
     if (body?.action === "settings") {
       const g = await requireAdmin(req);
       if (g.ok === false) return json({ ok: false, error: g.error }, g.status);
