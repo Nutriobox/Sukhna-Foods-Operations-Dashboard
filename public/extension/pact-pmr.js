@@ -25,7 +25,12 @@
     var spent = 0, last = Date.now();
     for (;;) {
       var v = f(); if (v) return v;
-      var now = Date.now(); if (!document.hidden) spent += Math.min(now - last, 500); last = now;
+      // The clock of a wait. Until 26-12-2026 it stood still while the tab was not in front, so a wait that is MEANT to
+      // run out ("is this job already in PACT?" = 6 s without a row) never ended there: run #73 sat on job 4 for 9
+      // minutes until the owner brought the tab back. Now it also runs in the background, at half speed (PACT is about
+      // that much slower there) and each poll counts for at most 40 ms: where Chrome lets the tab poll only once a
+      // second the clock almost stands still, so PACT working slowly there is still not cut off.
+      var now = Date.now(); spent += document.hidden ? Math.min(now - last, 80) / 2 : Math.min(now - last, 500); last = now;
       if (spent > ms) fail('PACT: timed out waiting for ' + what);
       await sleep(40);   // 80 until 23-12: a PMR has some 150 waits, half of each poll is lost time
     }
