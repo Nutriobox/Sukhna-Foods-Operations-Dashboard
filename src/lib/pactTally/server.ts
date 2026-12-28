@@ -153,7 +153,7 @@ export async function settings(guid: string | undefined): Promise<Settings> {
 }
 export async function context(l: Link, approver = ""): Promise<Ctx> {
   const shown = lastDest(l), fits = (x: any) => (shown && x && x.companyGuid === shown.guid ? x : null), v = fits(l.vouchers);
-  return { masters: fits(l.masters), settings: await settings(shown?.guid), vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver };
+  return { masters: fits(l.masters), settings: await settings(shown?.guid), vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" };
 }
 export const fingerprint = (inv: Invoice, c: Checked, dest: { guid: string } | null) => createHash("sha256").update(fingerprintText(inv, c, dest)).digest("hex");
 export function evaluate(inv: Invoice, ctx: Ctx) { const c = check(inv, ctx); return { ...c, fingerprint: fingerprint(inv, c, ctx.dest) }; }

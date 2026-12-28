@@ -78,6 +78,11 @@
       party: tg(b, 'PARTYLEDGERNAME'), amount: r2(Math.abs(num(tg(b, 'AMOUNT')))), optional: tg(b, 'ISOPTIONAL') === 'Yes', cancelled: tg(b, 'ISCANCELLED') === 'Yes',
       tagRegister: m ? m[1] : '', tagDoc: m ? m[2] : '', udfDoc: tg(b, 'UDF:PACTDOCNO') || tg(b, 'PACTDOCNO'), udfKind: tg(b, 'UDF:PACTKIND') || tg(b, 'PACTKIND') };
   }
+  /** Items of a voucher; null when Tally did not send quantities. */
+  function readItems(b) {
+    const l = (b.match(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<\/ALLINVENTORYENTRIES\.LIST>/g) || []).map(i => { const q = /^\s*(-?[\d.,]+)\s*(.*)$/.exec(tg(i, 'BILLEDQTY')) || []; return { item: tg(i, 'STOCKITEMNAME'), qty: Math.abs(num(q[1])), unit: (q[2] || '').trim(), amount: r2(Math.abs(num(tg(i, 'AMOUNT')))), has: !!q[1] }; }).filter(x => x.item);
+    return l.length && l.every(x => x.has) ? l : null;
+  }
   const tdlDate = d => { const [y, m, dd] = d.split('-'); return +dd + '-' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m - 1] + '-' + y; };
   /** Vouchers of a period that could be PACT sales: marked ones, and every sales-side voucher for the same-party / same-amount check. */
   async function vouchers(send, company, from, to) {
@@ -92,7 +97,7 @@
     if (!DOC_RE.test(docNo)) throw new Error('This document number cannot be searched in Tally.');
     const got = new Map();
     for (const f of ['$Narration CONTAINS "' + tagOf(register, docNo) + '"', '$PACTDocNo = "' + docNo + '"', '$VoucherNumber = "' + docNo + '"'])
-      for (const b of blocks(await send(collection('PTFnd', 'Voucher', VFETCH, f, company)), 'VOUCHER')) { const v = readVoucher(b); got.set(v.guid || v.masterId, v); }
+      for (const b of blocks(await send(collection('PTFnd', 'Voucher', VFETCH + ', AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Amount', f, company)), 'VOUCHER')) { const v = Object.assign(readVoucher(b), { items: readItems(b) }); got.set(v.guid || v.masterId, v); }
     const all = [...got.values()];
     const marked = all.filter(v => (v.tagDoc === docNo && v.tagRegister === register) || (v.udfDoc === docNo && (!v.udfKind || norm(v.udfKind) === 'sales')));
     return { marked: marked.filter(v => !v.cancelled), cancelled: marked.filter(v => v.cancelled), sameNumber: all.filter(v => !marked.includes(v) && v.number === docNo && !v.cancelled) };
@@ -123,7 +128,7 @@
     if (v.entry !== 'inventory' && v.entry !== 'accounting') p.push('Entry type is not decided.');
     const lines = v.lines || [], leds = v.ledgers || [];
     if (!lines.length) p.push('No lines.');
-    for (const l of lines) if (!l.ledger || !(l.amount > 0) || (v.entry === 'inventory' && (!l.item || !(l.qty > 0) || !l.unit))) { p.push('A line is not complete.'); break; }
+    for (const l of lines) if (!l.ledger || !(l.amount > 0 || (l.free === true && l.amount === 0)) || (v.entry === 'inventory' && (!l.item || !(l.qty > 0) || !l.unit))) { p.push('A line is not complete.'); break; }
     const cr = r2(lines.reduce((s, l) => s + (+l.amount || 0), 0) + leds.reduce((s, l) => s + (+l.amount || 0), 0));
     if (!(v.total > 0) || Math.abs(cr - v.total) > 0.005) p.push('Debit and credit do not match (' + amt(v.total) + ' / ' + amt(cr) + ').');
     return p;
@@ -136,7 +141,7 @@
     x.push('<PARTYLEDGERNAME>' + esc(v.party) + '</PARTYLEDGERNAME><PARTYNAME>' + esc(v.party) + '</PARTYNAME><BASICBASEPARTYNAME>' + esc(v.party) + '</BASICBASEPARTYNAME>');
     if (v.gstin) x.push('<PARTYGSTIN>' + esc(v.gstin) + '</PARTYGSTIN>');
     if (v.state) x.push('<STATENAME>' + esc(v.state) + '</STATENAME><PLACEOFSUPPLY>' + esc(v.state) + '</PLACEOFSUPPLY>');
-    x.push('<NARRATION>' + esc(tagOf(v.register, v.docNo)) + '</NARRATION><PERSISTEDVIEW>' + view + '</PERSISTEDVIEW>');
+    x.push('<NARRATION>' + esc(tagOf(v.register, v.docNo) + (v.testNote ? ' ' + v.testNote : '')) + '</NARRATION><PERSISTEDVIEW>' + view + '</PERSISTEDVIEW>');
     x.push(inv ? '<VCHENTRYMODE>Item Invoice</VCHENTRYMODE><ISINVOICE>Yes</ISINVOICE>' : '<ISINVOICE>No</ISINVOICE>');
     if (opt.optional) x.push('<ISOPTIONAL>Yes</ISOPTIONAL>');
     const L = inv ? 'LEDGERENTRIES.LIST' : 'ALLLEDGERENTRIES.LIST';
@@ -171,6 +176,11 @@
     if (f.date !== v.date) d.push('date ' + f.date);
     if (Math.abs(f.amount - v.total) > 0.005) d.push('amount ' + amt(f.amount));
     if (norm(f.type) !== norm(v.voucherType)) d.push('voucher type ' + f.type);
+    if (v.entry === 'inventory' && f.items) {                       // every item with its quantity and value, not only the total
+      const sum = (l, n, q) => { const m = {}; for (const x of l) { const k = norm(x[n]) + ' | ' + norm(x.unit); m[k] = m[k] || [0, 0]; m[k][0] += +x[q]; m[k][1] += +x.amount; } return m; };
+      const a = sum(f.items, 'item', 'qty'), b = sum(v.lines, 'item', 'qty');
+      for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!a[k] || !b[k] || Math.abs(a[k][0] - b[k][0]) > 0.0005 || Math.abs(a[k][1] - b[k][1]) > 0.005) d.push('item ' + k.split(' | ')[0]);
+    }
     return d.join(', ');
   }
   /** Look only. -> {outcome: verified | failed (= not in Tally) | review, ...} */
@@ -203,6 +213,7 @@
     hooks = hooks || {};
     const v = params.voucher, stop = (m, extra) => Object.assign({ outcome: 'failed', message: m, sent: false }, extra || {});
     const no = writeBlock(cfg, params.companyGuid, v && v.docNo); if (no) return stop(no);
+    if ((v.testNote || (v.lines || []).some(l => l.free)) && !/\btest\b/i.test(cfg.companyName || '')) return stop('This entry was prepared for a test. It can only go into a TEST company.');
     const bad = voucherProblems(v); if (bad.length) return stop(bad.join(' '));
     if (hooks.otherImporter && await hooks.otherImporter()) return stop('The old PACT Import app is running on this PC (port 5070). Close it first, so that only one program can post.');
     const c = await check(send, { name: cfg.companyName, guid: cfg.companyGuid, port: cfg.tallyPort });

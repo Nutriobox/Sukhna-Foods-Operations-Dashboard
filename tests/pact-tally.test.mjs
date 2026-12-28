@@ -91,6 +91,21 @@ test("vouchers of a period are found whatever its days are, also in Tally's Educ
   const T = mockTally({ vouchers: [v(1, "20261130"), v(2, "20261201"), v(3, "20261231"), v(4, "20270102"), v(5, "20270131")] }), got = async (a, b) => (await C.vouchers(T.send, "PACT Test Company", a, b)).map((x) => +x.number);
   assert.deepEqual(await got("2026-11-16", "2027-01-12"), [1, 2, 3, 4]); assert.deepEqual(await got("2026-12-01", "2026-12-17"), [2]); assert.deepEqual(await got("2026-12-13", "2026-12-31"), [3]);
 });
+test("a test exception lets one invoice through, only in test mode and only for a TEST company", async () => {
+  const lines = [item(), item({ code: "FG2", name: "Dal", rate: 0, amount: 0, igsttax_amount: 0 })], p = post({ party: { code: "77", name: "Biryani", gstin: "" }, voucher_date: "2026-12-28" }, lines);
+  const mk = (o = {}) => { const c = ctx(o); c.settings["item:FG2"] = { tally: "Tally Kebab", basis: "pack", factor: 9.6, pactUnit: "Carton" }; c.masters.ledgers.find((l) => l.name === "Party HR").state = ""; c.settings["test:FSIV-AF/26-27/900"] = { date: "2026-12-31", zeroItems: ["FG2"], supply: "inter", notInListYet: true }; return c; };
+  const inv = V.toInvoice(p), r = V.check(inv, mk({ testMode: true })); assert.equal(r.status, "ready", why(r)); assert.equal(r.notes.filter((n) => n.startsWith(V.TEST_ONLY)).length, 4);
+  assert.deepEqual([r.voucher.date, r.voucher.total, r.voucher.lines[1].amount, r.voucher.lines[1].free], ["2026-12-31", 2520, 0, true]);
+  assert.equal(V.check(inv, mk()).status, "review"); assert.equal(V.check(inv, mk({ testMode: true, dest: { name: "Allsure", guid: "guid-test-1" } })).status, "review");
+  const v = { ...r.voucher, approvedBy: "a@b" }; assert.deepEqual(C.voucherProblems(v), []); assert.match(C.voucherXml(v), /\[PACT:sales:FSIV-AF\/26-27\/900\] TEST entry\. PACT invoice date 2026-12-28\./);
+  const T = mockTally(), live = await C.importOne(T.send, { writeMode: "live", companyName: "Allsure", companyGuid: "guid-test-1" }, { companyGuid: "guid-test-1", voucher: v }); assert.match(live.message, /only go into a TEST company/); assert.equal(T.imports, 0);
+  assert.notDeepEqual(C.voucherProblems({ ...v, lines: v.lines.map(({ free, ...l }) => l) }), []);
+});
+test("read-back compares every item, not only the total", () => {
+  const v = { party: "P", date: "2026-12-31", total: 100, voucherType: "Sales", entry: "inventory", lines: [{ item: "A", qty: 2, unit: "Carton", amount: 100 }, { item: "B", qty: 3, unit: "Carton", amount: 0 }] }, f = { party: "P", date: "2026-12-31", amount: 100, type: "Sales" };
+  const A = { item: "A", qty: 2, unit: "Carton", amount: 100 }, B = { item: "B", qty: 3, unit: "Carton", amount: 0 };
+  assert.equal(C.differs({ ...f, items: [A, B] }, v), ""); assert.match(C.differs({ ...f, items: [A] }, v), /item b/); assert.match(C.differs({ ...f, items: [{ ...A, qty: 1 }, B] }, v), /item a/);
+});
 test("lost reply: read back, not sent again; not there = unknown, not failed", async () => {
   let T = mockTally({ mode: "lost" }), r = await C.importOne(T.send, cfg, job()); assert.deepEqual([r.outcome, r.replyLost, T.vouchers.length], ["verified", true, 1]);
   T = mockTally({ mode: "vanish" }); r = await C.importOne(T.send, cfg, job()); assert.deepEqual([r.outcome, T.imports], ["unknown", 1]);
