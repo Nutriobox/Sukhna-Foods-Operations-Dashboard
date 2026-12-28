@@ -468,7 +468,7 @@ const INFO: Record<TileKey, Info> = {
     title: "PACT to Tally",
     mode: "Manual",
     schedule: "On demand · posting only after approval",
-    users: "Accounts (email sign-in)",
+    users: "Accounts",
     tasks: ["Fetch sales", "Review and validate", "Approve", "Post to Tally"],
     about:
       "Reads the sales invoices PACT sends, checks each one against Tally, and shows the exact Tally entry before anyone approves it. Nothing is posted without an approval, and only into the one Tally company that is allowed.",

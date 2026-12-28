@@ -55,7 +55,7 @@ test("a change in the invoice, a link or the company ends the approval; a plain 
 });
 test("rupee round-off only when chosen", () => { const c = ctx(); c.settings["choice:round_off"].value = "rupee"; c.settings["role:round_off"] = { tally: "Round Off" }; const r = go(post({}, [item({ rate: 0.2503, amount: 2402.88, igsttax_amount: 120.14 })]), c); assert.equal(r.total, 2523); assert.equal(r.roundOff, -0.02); assert.deepEqual(C.voucherProblems(r.voucher), []); });
 test("day/month dates are read; nonsense is refused", () => { assert.equal(V.parseDate("27/10/2026"), "2026-10-27"); for (const x of ["31/02/2026", "Oct 5", "", null]) assert.equal(V.parseDate(x), ""); });
-test("the page and its API need sign-in; only the connector route has its own key", () => { for (const p of ["/pact-to-tally", "/api/pact-tally/status", "/api/pact-tally/submit"]) assert.ok(isToolsProtectedPath(p)); assert.ok(!isToolsProtectedPath("/api/pact-tally/connector")); });
+test("PACT to Tally opens without the email code; Factory Costing and Salary Structure still need it", () => { assert.ok(!isToolsProtectedPath("/pact-to-tally")); for (const p of ["/costing/index.html", "/salary/index.html", "/api/salary-data"]) assert.ok(isToolsProtectedPath(p)); });
 
 // ---- the part that runs on the Tally PC
 const cfg = { writeMode: "test", companyName: "PACT Test Company", companyGuid: "guid-test-1" };

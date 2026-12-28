@@ -92,9 +92,8 @@ export function isToolsProtectedPath(path: string): boolean {
   if (path === "/salary" || path.startsWith("/salary/")) return true;
   const costingReport = path.match(/^\/api\/costing\/([^/?]+)$/);
   if (costingReport) return costingReport[1] !== "pm";
-  // PACT to Tally shows sales invoices. Its connector route has its own secret (the Tally PC has no browser sign-in).
-  if (path === "/pact-to-tally" || path.startsWith("/pact-to-tally/")) return true;
-  if (path.startsWith("/api/pact-tally/")) return path !== "/api/pact-tally/connector";
+  // /pact-to-tally is open since 2026-12-28 (owner: "just remove it ... only to pact to tally tab"). Its API decides by itself who may
+  // approve and post: src/lib/pactTally/server.ts who(). Without a sign-in only while posting is limited to the TEST company.
   if (path === "/api/costing-overrides") return true;
   if (path === "/api/salary-data") return true;
   // /api/bill-library (the private bill files in Google Drive) is guarded in the route itself, by the factory network: src/lib/billLibraryAccess.ts

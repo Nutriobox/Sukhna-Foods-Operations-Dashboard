@@ -38,18 +38,20 @@ export async function audit(actor: string, event: string, extra: Record<string, 
 }
 
 // ---- who -------------------------------------------------------------------------------------------------
-/** Viewing = the existing dashboard email sign-in (dashboard_tool_emails). Approving = also an active "admin" in the existing production_people roles, or in pact_tally_config.approvers. Read fresh each time. */
-export async function who(req: Request): Promise<{ email: string; canApprove: boolean }> {
+/** Viewing is open (owner 2026-12-28). Without a sign-in a person can also link, approve and post, but ONLY while posting is limited to a TEST company; with a live company that needs the existing dashboard email sign-in (dashboard_tool_emails). Approving = also an active "admin" in the existing production_people roles, or in pact_tally_config.approvers. Read fresh each time. */
+export async function who(req: Request): Promise<{ email: string; canApprove: boolean; signedIn: boolean }> {
   const s = await verifyToolsSession(readToolsCookie(req.headers.get("cookie")));
-  if (!s) throw new Fail(401, "Sign in to use this tool.");
+  if (!s) { const c = await config().catch(() => null); return { email: "no sign-in", canApprove: openTest(c), signedIn: false }; }
   const e = encodeURIComponent(s.u);
   const mail = await db<{ is_active: boolean }[]>(`dashboard_tool_emails?select=is_active&email=eq.${e}`);
   if (!mail[0]?.is_active) throw new Fail(403, "This email is no longer allowed to open this tool.");
   const extra = (await config().catch(() => null))?.approvers || [];
-  if (extra.includes(s.u)) return { email: s.u, canApprove: true };
+  if (extra.includes(s.u)) return { email: s.u, canApprove: true, signedIn: true };
   const p = await db<{ role: string; is_active: boolean }[]>(`production_people?select=role,is_active&email=eq.${e}`).catch(() => []);
-  return { email: s.u, canApprove: !!p[0] && p[0].is_active && p[0].role === "admin" };
+  return { email: s.u, canApprove: !!p[0] && p[0].is_active && p[0].role === "admin", signedIn: true };
 }
+/** Posting is limited to a TEST company. */
+export const openTest = (c: { write_mode: string; company_name: string | null } | null) => !!c && c.write_mode === "test" && /\btest\b/i.test(c.company_name || "");
 export function sameOrigin(req: Request) {
   const o = req.headers.get("origin"); if (!o) return;
   let h = ""; try { h = new URL(o).host; } catch { /* refused below */ }

@@ -3,9 +3,9 @@ import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchI
 import { itemKey, partyKey, ROLES } from "@/lib/pactTally/validate";
 /**
  * /api/pact-tally/<action> : the PACT to Tally page. Every action checks the person again on the server.
- *   GET  status | invoices?from&to | invoice?id | history?id            anyone who may open the tool
+ *   GET  status | invoices?from&to | invoice?id | history?id            open
  *   POST refresh {from,to}                                              ask the connector to read Tally again (reads only)
- *   POST setting {key,value} | approve {items} | submit {job} | reconcile {job}     approvers only
+ *   POST setting {key,value} | approve {items} | submit {job} | reconcile {job}     approvers; without a sign-in only while posting is limited to the TEST company
  * Nothing here writes to PACT. `submit` reaches only the one company set in pact_tally_config, and only for approved invoices.
  */
 export const runtime = "nodejs";
@@ -75,6 +75,7 @@ export const POST = wrap(async (req, a) => {
     await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify(rows) });
     return json({ ok: true });
   }
+  if (!me.canApprove && !me.signedIn) throw new Fail(401, "Sign in to approve or post.");
   if (!me.canApprove) throw new Fail(403, "You can view this page. Approving and changing links needs an admin.");
   if (a === "setting") {
     const d = destOf(l); if (!d) throw new Fail(409, "Connect Tally first: links are saved for the open company.");
