@@ -53,6 +53,14 @@ test("a change in the invoice, a link or the company ends the approval; a plain 
   const c2 = ctx(); c2.settings["item:FG1"].factor = 5;
   for (const other of [f(post({}, [item(), item()])), f(post(), c2), f(post(), ctx(), { guid: "other" })]) assert.notEqual(other, base);
 });
+test("another person reading other dates does not wipe this reading, and an unread date does not end an approval", () => {
+  assert.deepEqual(V.readWindow({ from: "2026-12-13", to: "2027-01-12" }, { from: "2026-11-16", to: "2026-12-17" }), { from: "2026-11-16", to: "2027-01-12" });
+  assert.deepEqual(V.readWindow({ from: "2026-12-13", to: "2027-01-12" }, { from: "2026-04-01", to: "2026-05-01" }), { from: "2026-12-13", to: "2027-01-12" });
+  assert.deepEqual(V.readWindow({ from: "a", to: "b" }, null), { from: "a", to: "b" });
+  const inv = V.toInvoice(post()), ok = V.check(inv, ctx()), un = V.check(inv, ctx({ vouchersFrom: "2026-12-13" })), c = ctx({ vouchersFrom: "2026-12-13" }); delete c.settings["party:77"]; const both = V.check(inv, c);
+  assert.equal(un.status, "review"); assert.ok(V.onlyUnread(un.issues)); assert.equal(V.fingerprintText(inv, un, { guid: "g" }), V.fingerprintText(inv, ok, { guid: "g" }));
+  assert.ok(!V.onlyUnread(both.issues)); assert.ok(!V.onlyUnread([]));
+});
 test("rupee round-off only when chosen", () => { const c = ctx(); c.settings["choice:round_off"].value = "rupee"; c.settings["role:round_off"] = { tally: "Round Off" }; const r = go(post({}, [item({ rate: 0.2503, amount: 2402.88, igsttax_amount: 120.14 })]), c); assert.equal(r.total, 2523); assert.equal(r.roundOff, -0.02); assert.deepEqual(C.voucherProblems(r.voucher), []); });
 test("day/month dates are read; nonsense is refused", () => { assert.equal(V.parseDate("27/10/2026"), "2026-10-27"); for (const x of ["31/02/2026", "Oct 5", "", null]) assert.equal(V.parseDate(x), ""); });
 test("PACT to Tally opens without the email code; Factory Costing and Salary Structure still need it", () => { assert.ok(!isToolsProtectedPath("/pact-to-tally")); for (const p of ["/costing/index.html", "/salary/index.html", "/api/salary-data"]) assert.ok(isToolsProtectedPath(p)); });

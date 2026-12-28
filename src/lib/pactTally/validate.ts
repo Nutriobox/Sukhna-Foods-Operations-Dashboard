@@ -192,8 +192,8 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
 
   // ---- already in Tally?  regular and optional; PACT number in the narration tag or in the PACTDocNo field
   let inTally: TallyVoucher | null = null;
-  if (!ctx.vouchers) add("existing", "Tally has not been checked for this invoice yet.");
-  else if (inv.date && ((ctx.vouchersFrom || "9999") > inv.date || (ctx.vouchersTo || "") < inv.date)) add("existing", "Tally has not been checked for this date yet.");
+  if (!ctx.vouchers) add("existing", `${UNREAD} for this invoice yet.`);
+  else if (inv.date && ((ctx.vouchersFrom || "9999") > inv.date || (ctx.vouchersTo || "") < inv.date)) add("existing", `${UNREAD} for this date yet.`);
   else {
     const hits = ctx.vouchers.filter((v) => (v.tagDoc === inv.documentId && v.tagRegister === "sales") || (v.udfDoc === inv.documentId && (!v.udfKind || norm(v.udfKind) === "sales")));
     const live = hits.filter((v) => !v.cancelled);
@@ -219,6 +219,16 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
 
 /** Is every name on the invoice linked to Tally? */
 export function mapping(inv: Invoice, S: Settings) { return { party: !!S[partyKey(inv)], items: inv.lines.filter((l) => S[itemKey(l)]).length, of: inv.lines.length }; }
+
+/** Issue text when Tally was simply not read for this period: nothing about the invoice changed, so an approval stays. */
+export const UNREAD = "Tally has not been checked";
+export const onlyUnread = (issues: { message: string }[]) => issues.length > 0 && issues.every((x) => x.message.startsWith(UNREAD));
+/** Tally is kept for ONE period. Two people on different dates must not wipe each other's, so a new reading also covers the last one, up to `max` days. */
+export function readWindow(want: { from: string; to: string }, had: { from?: string; to?: string } | null, max = 75) {
+  if (!had?.from || !had?.to) return want;
+  const from = had.from < want.from ? had.from : want.from, to = had.to > want.to ? had.to : want.to;
+  return Date.parse(to) - Date.parse(from) <= max * 86400000 ? { from, to } : want;
+}
 
 /** What a person reviews. Any change in the invoice, the links or the company gives another text, so the approval ends. */
 export function fingerprintText(inv: Invoice, c: Checked, dest: { guid: string } | null): string {

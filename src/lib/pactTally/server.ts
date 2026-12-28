@@ -8,7 +8,7 @@
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readToolsCookie, verifyToolsSession } from "@/lib/tools-session";
-import { check, fingerprintText, mapping, parseDate, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
+import { check, fingerprintText, mapping, onlyUnread, parseDate, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
 
 const SB = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
 const FEED = () => ({ url: (process.env.AIFI_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.AIFI_SUPABASE_SERVICE_KEY || "" });
@@ -195,6 +195,7 @@ export async function submitJob(jobId: string, actor: string, l: Link): Promise<
   if (destOf(l)?.guid !== j.dest_company_guid) throw new Fail(409, "This was approved for another Tally company.");
   if (j.status !== "approved") throw new Fail(409, j.status === "verified" ? "Already in Tally." : ["queued", "posting"].includes(j.status) ? "It is already on its way to Tally." : ["unknown", "review"].includes(j.status) ? "The last result is not clear. Check it in Tally first." : "Approve it again first.");
   const inv = await fetchOne(j.document_id), ctx = await context(l, j.approved_by), e = inv && evaluate(inv, ctx);
+  if (e && e.fingerprint === j.fingerprint && onlyUnread(e.issues)) throw new Fail(409, "Tally was not read for this invoice's date. Press Fetch from PACT for its dates, then post again. The approval is kept.");
   if (!e || e.status !== "ready" || e.fingerprint !== j.fingerprint) {
     await db(`pact_tally_jobs?id=eq.${j.id}&status=eq.approved`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "changed", error: "Changed after approval. Review it again.", updated_at: new Date().toISOString() }) });
     await audit(actor, "approval ended", { document_id: j.document_id, dest_company: j.dest_company, job_id: j.id, status: "changed", error: e?.issues[0]?.message || "Changed after approval." });

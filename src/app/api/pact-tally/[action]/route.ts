@@ -1,6 +1,6 @@
 import core from "../../../../../connector/pact-tally/core.js";
 import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchInvoices, fetchOne, fetchSamples, jobs, json, lastDest, link, postedList, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
-import { itemKey, partyKey, ROLES } from "@/lib/pactTally/validate";
+import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
 /**
  * /api/pact-tally/<action> : the PACT to Tally page. Every action checks the person again on the server.
  *   GET  status | invoices?from&to | invoice?id | history?id            open
@@ -68,10 +68,12 @@ export const POST = wrap(async (req, a) => {
   if (a === "refresh") {
     if (l.status !== "connected") throw new Fail(409, `${l.message} ${l.next || ""}`.trim());
     if (!DAY.test(b.from) || !DAY.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > 31 * 86400000) throw new Fail(400, "Choose a correct From and To date.");
-    const busy = await db<any[]>(`pact_tally_commands?select=id&status=in.(queued,running)&op=in.(masters,vouchers,reference)&created_at=gte.${new Date(Date.now() - 120000).toISOString()}&limit=1`);
-    if (busy.length) return json({ ok: true, already: true });
-    const S = await settings(lastDest(l)?.guid), rows: { op: string; params: object; asked_by: string }[] = [{ op: "vouchers", params: { from: shift(b.from, -15), to: shift(b.to, 15) }, asked_by: me.email }];
-    if (b.masters !== false) rows.push({ op: "masters", params: {}, asked_by: me.email }, { op: "reference", params: { voucherType: S["choice:voucher_type"]?.value || "Sales" }, asked_by: me.email });
+    const busy = await db<any[]>(`pact_tally_commands?select=op,params&status=in.(queued,running)&op=in.(masters,vouchers,reference)&created_at=gte.${new Date(Date.now() - 120000).toISOString()}&order=created_at.desc&limit=20`);
+    const next = busy.find((x) => x.op === "vouchers")?.params, had = next || (l.vouchers?.companyGuid === lastDest(l)?.guid ? l.vouchers : null);
+    const want = { from: shift(b.from, -15), to: shift(b.to, 15) };
+    if (busy.length && next && next.from <= b.from && next.to >= b.to) return json({ ok: true, already: true });   // someone's reading already covers these dates
+    const S = await settings(lastDest(l)?.guid), rows: { op: string; params: object; asked_by: string }[] = [{ op: "vouchers", params: readWindow(want, had), asked_by: me.email }];
+    if (b.masters !== false && !busy.length) rows.push({ op: "masters", params: {}, asked_by: me.email }, { op: "reference", params: { voucherType: S["choice:voucher_type"]?.value || "Sales" }, asked_by: me.email });
     await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify(rows) });
     return json({ ok: true });
   }
