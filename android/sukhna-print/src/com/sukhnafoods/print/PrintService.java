@@ -37,7 +37,9 @@ import java.util.List;
  *  1.2.0 (owner 2026-12-28): the jobs are worked by Runner, which keeps its own record on the disk (Journal), so a
  *  job carries on after the app is refreshed, closed, killed or the screen restarts, and is never printed twice.
  *  ONE worker per app process (static), whatever Android does with this service. While a job is open the CPU is
- *  kept awake (the screen may go off). If the app is swiped away, the service is started again 2 s later. */
+ *  kept awake (the screen may go off). If the app is swiped away, the service is started again 2 s later.
+ *
+ *  1.3.0 (owner 2026-12-28): the app updates itself from the dashboard site (Updater), between jobs only. */
 public class PrintService extends Service {
     static final String TAG = "SUKHNAPRINT";
     static final int TSC = 0x1203, TVS = 0x2AAF;
@@ -83,8 +85,10 @@ public class PrintService extends Service {
     @SuppressWarnings("deprecation")
     static Notification note(Context c, String text) {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, "print") : new Notification.Builder(c);
+        int fl = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0;      // a tap opens the app
+        PendingIntent open = PendingIntent.getActivity(c, 2, new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), fl);
         return b.setContentTitle("Sukhna Print").setContentText(text).setSmallIcon(android.R.drawable.ic_menu_upload)
-                .setOngoing(true).build();
+                .setContentIntent(open).setOngoing(true).build();
     }
     private Notification note(String text) { return note(this, text); }
 
@@ -237,6 +241,8 @@ public class PrintService extends Service {
                         say(h.optBoolean("ok") ? "Online as " + Api.name(c) : "Server not reached");
                     } catch (Exception e) { say("Server not reached: " + e.getMessage()); }
                 }
+                // 1.3.0: the app's own update, only when no job is open and the screen is quiet (Updater)
+                if (r.view() == null && Updater.pass(c, false, MainActivity.lastTouch)) { sleep(60000); continue; }
                 wait = r.step();
                 Runner.View v = r.view();
                 if (wl != null) {

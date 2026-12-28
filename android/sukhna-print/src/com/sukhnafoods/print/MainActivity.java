@@ -3,6 +3,7 @@ package com.sukhnafoods.print;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
@@ -36,6 +37,16 @@ public class MainActivity extends Activity {
     private TextView pTitle, pCount, pNote;
     private ProgressBar pBar;
     private String shownButtons = "";
+    /** 1.3.0: when this screen was last touched (the app start counts as a touch). */
+    static volatile long lastTouch = System.currentTimeMillis();
+    private boolean resumed;
+    private String pageTag, newTag;            // the page's version when it was loaded, and now
+    private long tagAsked;
+    private static final String TAG_JS = "(function(){try{var x=window.__sp||(window.__sp={});if(!x.busy){x.busy=1;"
+            + "fetch(location.pathname,{method:'HEAD',cache:'no-store'}).then(function(r){x.tag=r.ok?(r.headers.get('etag')||r.headers.get('last-modified')||''):'';x.busy=0})"
+            + ".catch(function(){x.busy=0})}return x.tag||''}catch(e){return ''}})()";
+
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent e) { lastTouch = System.currentTimeMillis(); return super.dispatchTouchEvent(e); }
     private final Runnable poll = new Runnable() { public void run() { refresh(); tick.postDelayed(this, 500); } };
 
     @Override protected void onCreate(Bundle b) {
@@ -98,7 +109,16 @@ public class MainActivity extends Activity {
         s.setDatabaseEnabled(true);
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
-        web.setWebViewClient(new WebViewClient());   // links stay inside the app
+        web.setWebViewClient(new WebViewClient() {   // links stay inside the app
+            @Override public void onPageFinished(WebView v, String url) { pageTag = null; newTag = null; tagAsked = 0; }
+            /** 1.3.0: the page did not load (no network): tried again by itself every 10 s. */
+            @Override public void onReceivedError(final WebView v, android.webkit.WebResourceRequest rq, android.webkit.WebResourceError er) {
+                if (rq == null || !rq.isForMainFrame()) return;
+                tick.postDelayed(new Runnable() { public void run() {
+                    try { v.loadUrl(Api.pageUrl(MainActivity.this)); } catch (Exception ignored) { }
+                } }, 10000);
+            }
+        });
         try { web.loadUrl(Api.pageUrl(this)); } catch (Exception e) { web.loadData("Page not opened: " + e.getMessage(), "text/plain", "UTF-8"); }
         root = new FrameLayout(this);
         root.addView(web);
@@ -108,8 +128,38 @@ public class MainActivity extends Activity {
         refresh();
     }
 
-    @Override protected void onResume() { super.onResume(); tick.removeCallbacks(poll); tick.post(poll); }
-    @Override protected void onPause() { tick.removeCallbacks(poll); super.onPause(); }
+    @Override protected void onResume() { super.onResume(); resumed = true; tick.removeCallbacks(poll); tick.post(poll); }
+    @Override protected void onPause() { resumed = false; tick.removeCallbacks(poll); super.onPause(); }
+
+    /** 1.3.0: a changed dashboard page is loaded again by itself (rules: Updates.reloadPage); and Android's own
+     *  "update the app?" box, when it needs a tap, is shown once the app is on the screen and no job is open. */
+    private void housekeeping(boolean jobOpen) {
+        if (web == null || !resumed) return;
+        long now = System.currentTimeMillis();
+        Intent box = Updater.confirm;
+        if (box != null && !jobOpen) {
+            Updater.confirm = null;
+            try { startActivity(box.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception e) { PrintService.say("update box not shown: " + e.getMessage()); }
+        }
+        if (Updates.reloadPage(pageTag, newTag, jobOpen, lastTouch, now)) {
+            PrintService.say("Dashboard page changed: loading it again");
+            pageTag = null; newTag = null;
+            web.reload();
+            return;
+        }
+        if (now - tagAsked < (pageTag == null ? 5000 : Updates.PAGE_CHECK_MS)) return;
+        tagAsked = now;
+        try {
+            web.evaluateJavascript(TAG_JS, new android.webkit.ValueCallback<String>() {
+                public void onReceiveValue(String v) {
+                    if (v == null) return;
+                    String t = v.replace("\\\"", "").replace("\"", "").trim();
+                    if (t.length() == 0 || "null".equals(t)) return;
+                    if (pageTag == null) pageTag = t; else newTag = t;
+                }
+            });
+        } catch (Exception ignored) { }
+    }
 
     private View makePanel() {
         panel = new LinearLayout(this);
@@ -150,6 +200,7 @@ public class MainActivity extends Activity {
     private void refresh() {
         if (panel == null) return;
         Runner.View v = PrintService.view();
+        housekeeping(v != null);
         if (v == null) { panel.setVisibility(View.GONE); shownButtons = ""; buttons.removeAllViews(); return; }
         if (panel.getVisibility() != View.VISIBLE) {
             panel.setVisibility(View.VISIBLE);

@@ -10,5 +10,8 @@ public class BootReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context c, Intent i) {
         String a = i.getAction();
         if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) PrintService.start(c);
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) {       // 1.3.0: after its own update, back on the screen if Android allows
+            try { c.startActivity(new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored) { }
+        }
     }
 }

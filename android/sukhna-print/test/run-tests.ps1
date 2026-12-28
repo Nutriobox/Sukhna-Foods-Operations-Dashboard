@@ -8,12 +8,12 @@ $jdk  = 'C:\Program Files\Android\Android Studio\jbr\bin'
 $out  = Join-Path $env:TEMP 'sukhna-print-tests'
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $out | Out-Null
-$pure = 'Rules','Units','Journal','Runner','Bridge' | ForEach-Object { "$app\src\com\sukhnafoods\print\$_.java" }
+$pure = 'Rules','Units','Journal','Runner','Bridge','Updates' | ForEach-Object { "$app\src\com\sukhnafoods\print\$_.java" }
 $tests = Get-ChildItem "$here" -Filter *.java | ForEach-Object FullName
 & "$jdk\javac.exe" -nowarn -d $out @pure @tests
 if ($LASTEXITCODE) { throw 'javac' }
 $fail = 0
-foreach ($t in 'RulesTest','UnitsTest','RunnerTest') {
+foreach ($t in 'RulesTest','UnitsTest','UpdatesTest','RunnerTest') {
   $args2 = @('-cp', $out, "com.sukhnafoods.print.$t")
   if ($t -eq 'UnitsTest') { $args2 += $Files }
   & "$jdk\java.exe" @args2

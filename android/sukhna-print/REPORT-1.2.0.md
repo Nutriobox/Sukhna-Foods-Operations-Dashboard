@@ -142,3 +142,54 @@ To run the tests again: `powershell -File android\sukhna-print\test\run-tests.ps
 
 **Rollback:** install the old APK again (`Claude outputs/mis-screen-printers/SukhnaPrint-1.1.1.apk`, or 1.1.0). A
 lower version needs an uninstall first, and then the screen must be paired again.
+
+---
+
+# Sukhna Print 1.3.0 – one APK, updated from one place (28 Dec 2026)
+
+Status: **built and tested on this PC. Not installed anywhere, not committed, nothing published on the live site.**
+1.3.0 is 1.2.0 (above) plus the two things below. It replaces 1.2.0: install 1.3.0, not 1.2.0.
+
+- APK: `android/sukhna-print/build/SukhnaPrint-1.3.0.apk` (versionCode 7, same signing key,
+  SHA-256 120c421585c0585b7432031c53fc42171b393ddedb959dab6e4b168c71fdffda). The same file is for all three screens.
+
+## What is new
+
+1. **Dashboard page changes show by themselves.** The page inside the app always came from the dashboard site, but a
+   screen kept its old copy until someone reloaded it. Now the app checks every 2 minutes whether the page changed.
+   If it changed, the app loads it again, but only when no print job is open and nobody touched the screen for
+   5 minutes, so a half-typed entry is never lost. If the page cannot load (no network), it tries again every 10 s.
+2. **The app updates itself.** A new app version is put in ONE place: two files in the dashboard's `public` folder
+   (`apps/sukhna-print/latest.json` and the APK). Every screen's app reads that file every 30 minutes.
+   - It downloads a newer version and checks its size and SHA-256. Android also refuses any file not signed with
+     this app's own key.
+   - It installs only when no print job is open and nobody touched the screen for 10 minutes.
+   - `latest.json` can name the screens that get a version first ("only"), so a version can go to one screen first.
+   - A version that does not install is tried 3 times, then once a day. An update problem never stops printing.
+   - `publish-update.ps1` makes the two files. It does not commit, push or deploy.
+
+## What still needs a hand on each screen
+
+- **One last manual install** of 1.3.0 on each screen (pen drive or USB). 1.1.x cannot update itself.
+- **One tap, once per screen:** the first time the app updates itself, Android asks to allow Sukhna Print to
+  install apps. After that, Android 12 and newer should install later updates with no tap. If the screens' Android
+  does not allow that, each update shows Android's own "Update?" box and needs one tap. No pen drive or USB again.
+- **After an app update the app closes once.** Printing in the background starts again by itself. Someone taps the
+  Sukhna Print icon (or its notification) to see the page again. The app tries to come back by itself, but Android
+  may not allow it.
+
+## Tests
+
+- Update rules (version, file place, size + SHA-256, "only" list, quiet time, retries, page reload): PASS.
+- All 1.2.0 tests again on 1.3.0 (18 cases, 400 random runs, 40 forced kills): PASS.
+- `publish-update.ps1` tried into a scratch folder: files correct. The live site has no update file (404), so no
+  screen will update until one is published.
+
+## Not tested
+
+- **Nothing of 1.3.0 has run on Android.** The self-update, the page reload and the "allow" tap are not seen
+  working. The first screen is the real test.
+- Also changed for the self-update: the app now targets Android 11 rules (target 30, was 28). I expect no visible
+  change on the screens' Android 13, but it is not seen on a device.
+- The first real self-update can only be tried after 1.3.0 is on a screen AND a later version (1.3.1) is published
+  on the live site. Publishing needs a push to main, with your word.

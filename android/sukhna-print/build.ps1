@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Force "$out\classes" | Out-Null
 
 # app icon (Sukhna Foods logo, res\mipmap-*): compiled resources linked into the apk
 & "$bt\aapt2.exe" compile --dir "$here\res" -o "$out\res.zip"; if ($LASTEXITCODE) { throw 'aapt2 compile' }
-& "$bt\aapt2.exe" link -I $jar --manifest "$here\AndroidManifest.xml" -R "$out\res.zip" --auto-add-overlay --min-sdk-version 21 --target-sdk-version 28 -o "$out\base.apk"; if ($LASTEXITCODE) { throw 'aapt2 link' }
+& "$bt\aapt2.exe" link -I $jar --manifest "$here\AndroidManifest.xml" -R "$out\res.zip" --auto-add-overlay --min-sdk-version 21 --target-sdk-version 30 -o "$out\base.apk"; if ($LASTEXITCODE) { throw 'aapt2 link' }
 $srcs = @(Get-ChildItem "$here\src" -Recurse -Filter *.java | ForEach-Object FullName)
 & "$jdk\javac.exe" -nowarn -source 8 -target 8 -bootclasspath $jar -d "$out\classes" @srcs; if ($LASTEXITCODE) { throw 'javac' }
 $cls = @(Get-ChildItem "$out\classes" -Recurse -Filter *.class | ForEach-Object FullName)
