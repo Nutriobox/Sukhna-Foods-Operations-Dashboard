@@ -86,6 +86,11 @@ test("same unit keeps the quantity exactly; three parties give three vouchers, s
   assert.match(why(V.check(V.toInvoice({ ...post(), voucher_no: "FSIV-TEST/26-27/9", raw: { ...post().raw, voucher_no: "FSIV-TEST/26-27/9" } }), ctx({ dest: { name: "Allsure", guid: "x" } }))), /only go into a TEST company/);
   const live = { writeMode: "live", companyName: "Allsure Services", companyGuid: "L" }; assert.equal(C.writeBlock(live, "L", "FSIV-AF/26-27/1"), ""); assert.match(C.writeBlock(live, "L", "FSIV-TEST/26-27/1"), /made-up/); assert.match(C.writeBlock({ ...live, writeMode: "test" }, "L"), /word TEST/);
 });
+test("vouchers of a period are found whatever its days are, also in Tally's Educational mode", async () => {
+  const v = (id, date) => ({ guid: "g" + id, id, date, type: "Sales", number: String(id), party: "P", amount: "1.00" });
+  const T = mockTally({ vouchers: [v(1, "20261130"), v(2, "20261201"), v(3, "20261231"), v(4, "20270102"), v(5, "20270131")] }), got = async (a, b) => (await C.vouchers(T.send, "PACT Test Company", a, b)).map((x) => +x.number);
+  assert.deepEqual(await got("2026-11-16", "2027-01-12"), [1, 2, 3, 4]); assert.deepEqual(await got("2026-12-01", "2026-12-17"), [2]); assert.deepEqual(await got("2026-12-13", "2026-12-31"), [3]);
+});
 test("lost reply: read back, not sent again; not there = unknown, not failed", async () => {
   let T = mockTally({ mode: "lost" }), r = await C.importOne(T.send, cfg, job()); assert.deepEqual([r.outcome, r.replyLost, T.vouchers.length], ["verified", true, 1]);
   T = mockTally({ mode: "vanish" }); r = await C.importOne(T.send, cfg, job()); assert.deepEqual([r.outcome, T.imports], ["unknown", 1]);

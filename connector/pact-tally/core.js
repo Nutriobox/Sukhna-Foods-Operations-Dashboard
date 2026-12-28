@@ -82,8 +82,10 @@
   /** Vouchers of a period that could be PACT sales: marked ones, and every sales-side voucher for the same-party / same-amount check. */
   async function vouchers(send, company, from, to) {
     if (!/^\d{4}-\d\d-\d\d$/.test(from) || !/^\d{4}-\d\d-\d\d$/.test(to)) throw new Error('Bad period.');
-    const x = await send(collection('PTVch', 'Voucher', VFETCH, '$Date >= $$Date:"' + tdlDate(from) + '" AND $Date <= $$Date:"' + tdlDate(to) + '"', company));
-    return blocks(x, 'VOUCHER').map(readVoucher);
+    // Whole months, first day to first day: Tally's Educational mode silently finds nothing for other dates (12-Jan). Exact days are cut here.
+    const [y, m] = to.split('-').map(Number), end = m === 12 ? (y + 1) + '-01-01' : y + '-' + String(m + 1).padStart(2, '0') + '-01';
+    const x = await send(collection('PTVch', 'Voucher', VFETCH, '$Date >= $$Date:"' + tdlDate(from.slice(0, 8) + '01') + '" AND $Date < $$Date:"' + tdlDate(end) + '"', company));
+    return blocks(x, 'VOUCHER').map(readVoucher).filter(v => v.date >= from && v.date <= to);
   }
   /** Every voucher (any date, regular or optional) carrying this PACT number: narration tag, UDF, or the same voucher number. */
   async function findDoc(send, company, register, docNo) {

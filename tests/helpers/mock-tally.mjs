@@ -3,6 +3,9 @@ import http from "node:http";
 const x = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 const un = (s) => String(s).replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 const tag = (b, t) => un((new RegExp(`<${t}(?: [^>]*)?>([^<]*)</${t}>`).exec(b) || [])[1] || "");
+// As seen on the real TallyPrime in Educational mode: only the 1st, 2nd and 31st exist. Any other date is empty, and nothing is "before" an empty date.
+const day = (t) => { const [d, m, y] = t.split("-"), D = +d; return [1, 2, 31].includes(D) ? y + String("JanFebMarAprMayJunJulAugSepOctNovDec".indexOf(m) / 3 + 1).padStart(2, "0") + String(D).padStart(2, "0") : ""; };
+const inDates = (f) => { const c = [...f.matchAll(/\$Date (>=|<=|<) \$\$Date:"([^"]+)"/g)].map((m) => [m[1], day(m[2])]); return (v) => c.every(([o, d]) => (o === ">=" ? v.date >= d : o === "<" ? v.date < d : v.date <= d)); };
 export function mockTally(o = {}) {
   const T = { companies: [{ name: "PACT Test Company", guid: "guid-test-1" }], vouchers: [], imports: 0, mode: "normal", ledgers: [], items: [], ...o };
   const env = (b) => `<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA><COLLECTION>${b}</COLLECTION></DATA></BODY></ENVELOPE>`;
@@ -21,7 +24,7 @@ export function mockTally(o = {}) {
     if (id === "PTVt") return env('<VOUCHERTYPE NAME="Sales"><PARENT>Sales</PARENT><NUMBERINGMETHOD>Manual</NUMBERINGMETHOD></VOUCHERTYPE>');
     if (id === "PTUn") return env('<UNIT NAME="Kg"></UNIT>');
     if (id === "PTRef") return env(T.vouchers.map(vx).join(""));
-    const hit = /Narration CONTAINS/.test(f) ? (v) => (v.narration || "").includes(arg) : /PACTDocNo/.test(f) ? (v) => v.doc === arg : /VoucherNumber/.test(f) ? (v) => v.number === arg : () => true;
+    const hit = /Narration CONTAINS/.test(f) ? (v) => (v.narration || "").includes(arg) : /PACTDocNo/.test(f) ? (v) => v.doc === arg : /VoucherNumber/.test(f) ? (v) => v.number === arg : /\$Date/.test(f) ? inDates(f) : () => true;
     return env(T.vouchers.filter(hit).map(vx).join(""));
   };
   T.send = async (xml) => { if (T.mode === "closed") throw new Error("ECONNREFUSED"); const r = T.answer(xml); if (r === null) throw new Error("no answer within 60 s"); return r; };
