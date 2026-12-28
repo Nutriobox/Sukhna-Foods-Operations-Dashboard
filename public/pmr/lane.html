@@ -138,6 +138,11 @@ async function laneBoot() {
         const d = work.defs[b.bomCode] || {}; cur = 'Job ' + b.bomName + ' · '; say(cur + 'starting');
         if (work.dry || !work.folder) { send({ t: 'error', i, msg: 'the job of ' + b.bomName + ' is not in PACT yet' }); break; }
         const jr = await Promise.race([w.sukhnaPmrJob({ bomCode: b.bomCode, bomName: b.bomName, docName: b.docName, batches: d.batches, prodDate: work.prodDate, folder: work.folder, outputs: d.outputs || [], reuse: !!work.reuse, noFolder: true }), gone]);
+        if (jr && !jr.ok && jr.error) {   // owner 28-12-2026: a job that cannot be made is set aside with its PMRs; the other products go on
+          const ra = await ask({ t: 'refused', i, msg: 'Job not made: ' + String(jr.error) }).catch(() => null);
+          if (ra && ra.ok && ++skipRun < 3) { skipBom[b.bomCode] = 1; say('Job NOT made · ' + b.bomName + ' · going on with the next product'); continue; }
+          send({ t: 'error', i, msg: 'Job: ' + jr.error }); break;
+        }
         if (!jr || !jr.ok || !jr.jobNo) { send({ t: 'error', i, msg: 'Job: ' + ((jr && jr.error) || 'PACT stopped') }); break; }
         const ja = await ask({ t: 'job', i, jobNo: jr.jobNo, ms: jr.ms || 0 }).catch(() => null); if (!ja || !ja.ok) { stop = true; break; }
         work.jobNo[b.bomCode] = jr.jobNo; say('Job ' + jr.jobNo + ' made · ' + b.bomName);

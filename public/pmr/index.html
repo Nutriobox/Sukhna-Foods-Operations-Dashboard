@@ -836,7 +836,17 @@ async function postInChrome(id, w0, resume) {
       head = 'Job ' + (Object.keys(jobNo).length + 1) + '/' + jobs.length + ' · ' + j.bomName; sub('starting');
       const r = await guard(w.sukhnaPmrJob({ bomCode: j.bomCode, bomName: j.bomName, docName: j.docName, batches: j.batches, prodDate, folder: jobFolder(row.production_date || p.group.productionDate),
         outputs: (j.outputs && j.outputs.length ? j.outputs : (state.byCode[j.bomCode] || {}).outputs) || [], reuse: (row.attempts || 0) > 1 }));
+      // Owner 28-12-2026: "if any 1 job fail you need to continue rest all and whatever not done only it need to mentioned".
+      // PACT answered and the job was not made: this product is set aside with all its PMRs and the others go on. (A
+      // PACT window that was closed is not an answer: that still stops the run.)
+      if (r && !r.ok && r.error && !/PACT window was closed/i.test(r.error)) {
+        const b1 = pmrs.filter((x) => x.jobBomCode === j.bomCode).sort((a, c) => a.batchNo - c.batchNo)[0];
+        setAside(j.bomCode, j.bomName, b1 ? b1.batchNo : 1, 'Job not made: ' + r.error);
+        if (skipRun >= 3) throw new Error(notPosted(skipped, done.size, pmrs.length) + ' Three products one after another: stopped here');
+        head = 'Job NOT made · ' + j.bomName; sub('going on with the next product'); continue;
+      }
       if (!r || !r.ok) throw new Error('Job ' + j.bomName + ': ' + ((r && r.error) || 'PACT stopped'));
+      skipRun = 0;
       jobNo[j.bomCode] = r.jobNo; n++; lastJob = r.jobNo; head = 'Job ' + r.jobNo + ' made · ' + j.bomName; sub('saving');
       await progressSure(id, { op: 'job', bomCode: j.bomCode, jobNo: r.jobNo, note: 'progress:' + pct() + '|Job ' + r.jobNo + ' made for ' + j.bomName });
       loadSubmitted();
