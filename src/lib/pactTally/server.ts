@@ -102,7 +102,16 @@ export async function fetchInvoices(from: string, to: string): Promise<Invoice[]
   for (let i = 0; i < ids.length; i += 40) all.push(...(await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=in.(${ids.slice(i, i + 40).map((x) => encodeURIComponent('"' + x.replace(/["\\]/g, "") + '"')).join(",")})&order=id.asc`)));
   return (await newest(all)).filter((x) => x.date >= from && x.date <= to).sort((a, b) => (a.date + a.documentId).localeCompare(b.date + b.documentId, undefined, { numeric: true }));
 }
+/** Demo invoices (made up). They are served only while posting is limited to the TEST company, and never mixed with PACT's. */
+export const isSample = (id: string) => id.startsWith("FSIV-TEST/");
+const sample = (r: any) => toInvoice({ voucher_no: r.voucher_no, received_at: r.received_at, token_ok: true, raw: r.raw });
+const demoOn = async () => (await config()).write_mode === "test";
+export async function fetchSamples(from: string, to: string): Promise<Invoice[]> {
+  if (!(await demoOn())) throw new Fail(400, "Demo invoices are available only while posting is limited to the TEST company.");
+  return (await db<any[]>("pact_tally_samples?select=*&order=id.desc&limit=200")).map(sample).filter((x) => x.date >= from && x.date <= to);
+}
 export async function fetchOne(id: string): Promise<Invoice | null> {
+  if (isSample(id)) { if (!(await demoOn())) return null; const r = (await db<any[]>(`pact_tally_samples?select=*&voucher_no=eq.${encodeURIComponent(id)}`))[0]; return r ? sample(r) : null; }
   const heads = await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=eq.${encodeURIComponent(id)}&order=id.asc`);
   return (await newest(heads))[0] || null;
 }

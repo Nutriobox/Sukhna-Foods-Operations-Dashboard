@@ -27,15 +27,18 @@ export default function PactToTally() {
   const [sel, setSel] = useState<Set<string>>(new Set()), [tab, setTab] = useState("all"), [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState("");
   const [open, setOpen] = useState<string[] | null>(null), [setup, setSetup] = useState(false), [hist, setHist] = useState<string | null>(null), [ask, setAsk] = useState<{ list: Any[]; retry: boolean } | null>(null);
 
+  const [reg, setReg] = useState("sales");
   const status = useCallback(async () => { const s = await api.current("GET", "status"); setSt(s); return s; }, []);
-  const load = useCallback(async (f: string, t: string) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}`); setData({ ...d, from: f, to: t }); setSel(new Set()); }, []);
+  const load = useCallback(async (f: string, t: string) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}&register=${reg}`); setData({ ...d, from: f, to: t }); setSel(new Set()); }, [reg]);
   const run = useRef(0);
   /** One action at a time on screen. A newer action takes over: `mine()` tells an older one that it may not touch the page any more. */
   const go = useCallback(async (name: string, fn: (mine: () => boolean) => Promise<void>) => { const id = ++run.current, mine = () => run.current === id; setBusy(name); setErr(""); setMsg(""); try { await fn(mine); } catch (e) { if (mine()) setErr((e as Error).message); } finally { if (mine()) setBusy(""); } }, []);
+  /** Demo invoices are all in December 2026 (dates that Tally's Educational mode takes); PACT's own start at today. */
+  const pickReg = useCallback((r: string) => { setReg(r); setData(null); setSel(new Set()); setFrom(r === "demo" ? "2026-12-01" : today()); setTo(r === "demo" ? "2026-12-31" : today()); }, []);
   useEffect(() => {
     const d = new URLSearchParams(window.location.search).get("demo") === "1"; setDemo(d); if (d) api.current = makeDemo(rules) as Any;
-    setFrom(d ? "2026-12-07" : today()); setTo(d ? "2026-12-09" : today()); go("status", async () => { await status(); });
-  }, [go, status]);
+    setFrom(d ? "2026-12-07" : today()); setTo(d ? "2026-12-09" : today()); go("status", async () => { const s = await status(); if (!d && s.writeMode === "test") pickReg("demo"); });
+  }, [go, status, pickReg]);
 
   /** Ask the connector to read Tally again and wait for it (reads only). */
   const readTally = async (f: string, t: string, masters: boolean) => {
@@ -66,7 +69,7 @@ export default function PactToTally() {
   const postAll = (list0: Any[], retry: boolean) => { setAsk(null); return go("post", async () => {
     const bad: string[] = []; let sent = 0;
     for (const r of list0) { try { let job = r.job?.id; if (retry) { const a = await api.current("POST", "approve", { items: [{ id: r.id, fingerprint: r.fingerprint }] }); if (!a.results[0].ok) throw new Error(a.results[0].message); job = a.results[0].job || job; } await api.current("POST", "submit", { job, company }); sent++; } catch (e) { bad.push(`${r.id}: ${(e as Error).message}`); } }
-    for (let i = 0; i < 40 && sent; i++) { const d = await api.current("GET", `invoices?from=${data.from}&to=${data.to}`); setData({ ...d, from: data.from, to: data.to }); if (!d.rows.some((x: Any) => x.status === "sending")) break; await new Promise((r) => setTimeout(r, 3000)); }
+    for (let i = 0; i < 40 && sent; i++) { const d = await api.current("GET", `invoices?from=${data.from}&to=${data.to}&register=${reg}`); setData({ ...d, from: data.from, to: data.to }); if (!d.rows.some((x: Any) => x.status === "sending")) break; await new Promise((r) => setTimeout(r, 3000)); }
     setSel(new Set()); if (sent) setMsg(`${sent} sent to ${company}. Only invoices read back from Tally show as Posted.`); if (bad.length) throw new Error("Not sent: " + bad.join(" | "));
   }); };
   const toggle = (id: string) => setSel((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x; });
@@ -91,14 +94,15 @@ export default function PactToTally() {
 
       <section className="p2t-card"><div className="p2t-bar">
         <label>From date<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label><label>To date<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
-        <label>Sales register<select defaultValue="sales"><option value="sales">Factory Sales Invoice</option></select></label>
-        <button className="p2t-btn pri" onClick={fetchPact} disabled={["fetch", "check", "post"].includes(busy) || !from || !to}>{busy === "fetch" ? "Fetching…" : busy === "check" ? "Checking Tally…" : "Fetch from PACT"}</button></div>
+        <label>Sales register<select value={reg} disabled={!!busy} onChange={(e) => pickReg(e.target.value)}>{!demo && st?.writeMode === "test" && <option value="demo">Demo invoices (made up)</option>}<option value="sales">Factory Sales Invoice{!demo && st?.writeMode === "test" ? " (real, from PACT)" : ""}</option></select></label>
+        <button className="p2t-btn pri" onClick={fetchPact} disabled={["fetch", "check", "post"].includes(busy) || !from || !to}>{busy === "fetch" ? "Fetching…" : busy === "check" ? "Checking Tally…" : reg === "demo" ? "Show demo invoices" : "Fetch from PACT"}</button></div>
+        {reg === "demo" && <p className="p2t-small"><b>Demo data.</b> These invoices are made up. They go only into {company || "the TEST company"}, never into the real one.</p>}
         {err && <p className="p2t-err" role="alert">{err}</p>}{msg && <p className="p2t-ok" role="status">{msg}</p>}
-        {!data && !err && <p className="p2t-empty">{busy === "fetch" ? "Reading the invoices from PACT. A full month can take a few seconds." : "No invoices are loaded yet. Choose the dates and press Fetch from PACT. The dates are invoice dates, not the day PACT sent them."}</p>}
+        {!data && !err && <p className="p2t-empty">{busy === "fetch" ? "Reading the invoices from PACT. A full month can take a few seconds." : "No invoices are loaded yet. " + (reg === "demo" ? "Press Show demo invoices." : "Choose the dates and press Fetch from PACT. The dates are invoice dates, not the day PACT sent them.")}</p>}
         {data && <>
           <div className="p2t-tiles">{([["all", "Total invoices", rows.length], ["ready", "Ready", n("ready")], ["review", "Needs review", others], ["in_tally", "Already in Tally", n("in_tally")]] as [string, string, number][]).map(([k, t, v]) => <button key={k} className={tab === k ? "on" : ""} aria-pressed={tab === k} onClick={() => setTab(k)}><b>{v}</b>{t}</button>)}</div>
           {data.reconcile && <Reconcile r={data.reconcile} />}
-          {!rows.length ? <p className="p2t-empty">PACT has sent no sales invoice dated {day(data.from)}{data.to !== data.from ? ` to ${day(data.to)}` : ""}. Try a longer period.</p> :
+          {!rows.length ? <p className="p2t-empty">{reg === "demo" ? "There is no demo invoice" : "PACT has sent no sales invoice"} dated {day(data.from)}{data.to !== data.from ? ` to ${day(data.to)}` : ""}. Try a longer period.</p> :
           <div className="p2t-scroll"><table><thead><tr><th><input type="checkbox" aria-label="Select all ready invoices" disabled={!ready.length} checked={!!ready.length && ready.every((r) => sel.has(r.id))} onChange={(e) => setSel(e.target.checked ? new Set(ready.map((r) => r.id)) : new Set())} /></th><th>Invoice</th><th>Date</th><th>Party</th><th>Items and quantity</th><th className="r">Total</th><th>Mapping</th><th>Status</th><th>Action</th></tr></thead>
             <tbody>{list.map((r) => <tr key={r.id}><td><input type="checkbox" aria-label={"Select " + r.id} disabled={!pickable(r)} checked={sel.has(r.id)} onChange={() => toggle(r.id)} /></td>
               <td className="nw"><b>{r.id}</b></td><td className="nw">{day(r.date)}</td><td>{r.party.name || "-"}</td><td className="p2t-items">{r.items.map((x: Any, k: number) => <div key={k}>{x.name}: <b>{x.qty.toLocaleString("en-IN")} {x.unit}</b></div>)}{r.lines > r.items.length && <button className="lnk" onClick={() => setOpen([r.id])}>and {r.lines - r.items.length} more</button>}</td><td className="r nw">{money(r.total)}</td><td className="nw"><span className={r.mapping.party ? "p2t-ok" : "p2t-err"}>Party {r.mapping.party ? "linked" : "not linked"}</span><br /><span className={r.mapping.items === r.mapping.of ? "p2t-ok" : "p2t-err"}>Items {r.mapping.items} of {r.mapping.of}</span></td>

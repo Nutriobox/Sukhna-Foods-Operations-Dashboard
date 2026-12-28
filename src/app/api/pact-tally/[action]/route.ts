@@ -1,5 +1,5 @@
 import core from "../../../../../connector/pact-tally/core.js";
-import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchInvoices, fetchOne, jobs, json, lastDest, link, postedList, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
+import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchInvoices, fetchOne, fetchSamples, jobs, json, lastDest, link, postedList, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
 import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
 /**
  * /api/pact-tally/<action> : the PACT to Tally page. Every action checks the person again on the server.
@@ -39,12 +39,12 @@ export const GET = wrap(async (req, a) => {
   if (a === "invoices") {
     const from = q.get("from") || "", to = q.get("to") || "", reg = q.get("register") || "sales";
     if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Fail(400, "Choose a correct From and To date.");
-    if (reg !== "sales") throw new Fail(400, "Only the Factory Sales Invoice register is available.");
+    if (reg !== "sales" && reg !== "demo") throw new Fail(400, "Only the Factory Sales Invoice register is available.");
     if (Date.parse(to) - Date.parse(from) > 31 * 86400000) throw new Fail(400, "Choose 31 days or less.");
-    const l = await link(), [list, ctx] = await Promise.all([fetchInvoices(from, to), context(l)]), js = await jobs(l, list.map((x) => x.documentId));
+    const l = await link(), [list, ctx] = await Promise.all([reg === "demo" ? fetchSamples(from, to) : fetchInvoices(from, to), context(l)]), js = await jobs(l, list.map((x) => x.documentId));
     const rows = list.map((i) => shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest, ctx.settings));
     // reconcile with PACT's own posted list, for the days that list covers
-    const P = ctx.posted, end = P && P.to < to ? P.to : to, covered = P ? list.filter((x) => x.date <= end) : [];
+    const P = reg === "demo" ? null : ctx.posted, end = P && P.to < to ? P.to : to, covered = P ? list.filter((x) => x.date <= end) : [];
     const theirs = P ? [...P.docs].filter(([, d]) => d.date >= from && d.date <= end) : [], ours = new Set(list.map((x) => x.documentId));
     return json({ ok: true, rows, reconcile: P ? { upTo: end, invoices: covered.length, pactInvoices: theirs.length, lines: covered.reduce((s, x) => s + x.sourceLines, 0), pactLines: theirs.reduce((s, [, d]) => s + (d.items || 0), 0), missing: theirs.filter(([id]) => !ours.has(id)).map(([id]) => id).slice(0, 50), syncedAt: P.syncedAt } : null, total: list.reduce((s, x) => s + x.total, 0) });
   }
