@@ -120,6 +120,7 @@ function Conn({ t, s, m, next, at }: { t: string; s?: string; m?: Any; next?: st
   return <div><div className="p2t-small">{t}</div><div className={"p2t-dot " + (s || "")}>{s ? CONN[s] : "Checking…"}</div>{m && <div className="p2t-small">{m}</div>}{next && <div className="p2t-next">Next step: {next}</div>}{at && <div className="p2t-small">Last checked {when(at)}</div>}</div>;
 }
 function Reconcile({ r }: { r: Any }) {
+  if (!r.invoices && !r.pactInvoices) return <p className="p2t-small">{`PACT's own posted list has been read only up to ${day(r.upTo)}, or has no invoice in these dates, so there is nothing to compare yet.`}</p>;
   const ok = r.invoices === r.pactInvoices && r.lines === r.pactLines && !r.missing.length;
   return <p className={ok ? "p2t-ok" : "p2t-err"}>{ok ? "Matches PACT's posted list" : "Does not match PACT's posted list"} up to {day(r.upTo)}: {r.invoices} of {r.pactInvoices} invoices, {r.lines} of {r.pactLines} lines.{r.missing.length ? ` Not received: ${r.missing.slice(0, 5).join(", ")}${r.missing.length > 5 ? " ..." : ""}.` : ""} PACT sends no invoice total, so the total cannot be compared.</p>;
 }
