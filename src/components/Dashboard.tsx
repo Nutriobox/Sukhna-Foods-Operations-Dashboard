@@ -3785,7 +3785,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
   const pageAdded = scanPages > 1 && addedPages.includes(scanPage);
   const pageList = Array.from({ length: scanPages }, (_, i) => i + 1);
   const nextPage = scanPages > 1 ? pageList.find((p) => p > scanPage && !addedPages.includes(p)) ?? pageList.find((p) => p !== scanPage && !addedPages.includes(p)) : undefined;
-  if (mode === "add") return <AddBill nextId={nextId} existing={existing} onClose={onClose} onSave={onSave} onUpload={() => setMode("pdf")} onLibrary={() => setMode("library")} />;
+  if (mode === "add") return <AddBill nextId={nextId} existing={existing} onClose={onClose} onSave={onSave} onUpload={() => setMode("pdf")} />;
 
   function submit() {
     if (!vendor.trim()) { setErr("Enter the vendor name."); return; }
@@ -3822,11 +3822,12 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
           {scanFile && mode !== "library" && <BillPreview file={scanFile} page={scanPage} />}
           <div className="bedata">
           {!edit && <div className="bemodes">
-            <button className={"bemode" + (mode === "pdf" ? " active" : "")} onClick={() => setMode("pdf")}><Icon n="upload" size={14} />Upload Bill (PDF / Image)</button>
-            <button className={"bemode" + (mode === "library" ? " active" : "")} disabled={busy} onClick={() => setMode("library")}><Icon n="folder" size={14} />Online Bill Library</button>
+            <button className={"bemode" + (mode === "pdf" || mode === "library" ? " active" : "")} onClick={() => setMode("pdf")}><Icon n="upload" size={14} />Upload Bill (PDF / Image)</button>
             <button className="bemode" onClick={() => setMode("add")}><Icon n="plus" size={14} />Add Bill Manually</button>
            </div>}
-          {mode === "library" && <BillLibrary bills={library} disabled={busy} onPick={(file, e) => { setMode("pdf"); handleScan(file, e); }} onOpenBill={(id) => onOpenBill?.(id)} />}
+          {mode === "library" && <div className="bedrop lib">
+            <div className="bl-back"><b style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><Icon n="folder" size={17} />Online Bill Library</b><button type="button" className="btn btn-ghost" onClick={() => setMode("pdf")}><Icon n="upload" size={13} />Upload a file instead</button></div>
+            <BillLibrary bills={library} disabled={busy} onPick={(file, e) => { setMode("pdf"); handleScan(file, e); }} onOpenBill={(id) => onOpenBill?.(id)} /></div>}
           {mode !== "library" && <>
           {mode === "pdf" && (
             <div className={"bedrop" + (busy ? " busy" : "") + (scanUrl && !busy ? " done" : "")} onClick={() => { if (!busy) fileRef.current?.click(); }}>
@@ -3838,6 +3839,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
               ) : (
                 <><Icon n="upload" size={26} /><b>Click to upload the scanned bill</b><small>PDF, JPG or PNG. It&rsquo;s read automatically, saved with the bill, and runs the same checks.</small></>
               )}
+              {!busy && !edit && <button type="button" className="btn btn-ghost bedrop-lib" onClick={(e) => { e.stopPropagation(); setMode("library"); }}><Icon n="folder" size={14} />Online Bill Library</button>}
             </div>
           )}
           {mode !== "manual" && scanPages > 1 && scanBody && (
@@ -4000,7 +4002,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
 // unit come from the PACT supplier / product master, so nothing has to be
 // matched later; the bill joins the inbox and opens Upload to PACT ready to post.
 type AddRow = { product: string; level: string; qty: string; price: string; rate: string; mfg: string };
-function AddBill({ nextId, existing, onClose, onSave, onUpload, onLibrary }: { onLibrary: () => void; nextId: number; existing: InDashboard[]; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; onUpload: () => void }) {
+function AddBill({ nextId, existing, onClose, onSave, onUpload }: { nextId: number; existing: InDashboard[]; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; onUpload: () => void }) {
   const today = new Date().toISOString().slice(0, 10);
   const [sup, setSup] = useState("");
   const [billNo, setBillNo] = useState("");
@@ -4080,7 +4082,6 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload, onLibrary }: { o
         <div className="pbody">
           <div className="bemodes">
             <button className="bemode" onClick={onUpload}><Icon n="upload" size={14} />Upload Bill (PDF / Image)</button>
-            <button className="bemode" onClick={onLibrary}><Icon n="folder" size={14} />Online Bill Library</button>
             <button className="bemode active"><Icon n="plus" size={14} />Add Bill Manually</button>
           </div>
           <div className="beform">
