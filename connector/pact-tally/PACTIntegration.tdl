@@ -20,7 +20,6 @@
 [System: Formula]
     PLBase : "http://127.0.0.1:5071/tally/"
     PLUser : IF $$IsEmpty:$$CmpUserName THEN "no-login" ELSE $$CmpUserName
-    PLDate : $$Date:($$StringPart:$DocDate:8:2 + "-" + $$StringPart:$DocDate:5:2 + "-" + $$StringPart:$DocDate:0:4)
 
 [#Menu: Gateway of Tally]
     Add : Item : Before : @@locQuit : PACT Integration : Menu : PL Main
@@ -129,7 +128,7 @@
 
 [Field: PL F Date]
     Use    : PL Txt
-    Set As : $$String:@@PLDate
+    Set As : $DocDate
     Width  : 11
 
 [Field: PL F Doc]
