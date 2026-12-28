@@ -262,3 +262,25 @@ do $$ begin
       public.pact_tally_finish(uuid,text,jsonb), public.pact_tally_reconcile(uuid,text,jsonb) from anon, authenticated;
   end if;
 end $$;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Older sales invoices, only to look at: PACT's posted list (detail_fsi_snapshot) with its product lines (invoice_lines).
+-- Both are kept by the existing sync; this only reads them. PACT's own feed, with prices and GST, starts on 27 Oct 2026.
+create or replace function public.pact_tally_past(p_from text, p_to text, p_doc text default null) returns jsonb language sql stable set search_path = public as $$
+  with l as (select r->>0 id, r->>1 party, left(r->>2, 10) d, nullif(r->>3, '')::int n
+               from detail_fsi_snapshot, jsonb_array_elements(rows::jsonb) r
+              where detail_fsi_snapshot.id = 1 and left(r->>2, 10) between p_from and p_to and (p_doc is null or r->>0 = p_doc)),
+  g as (select l.id, x->>0 name, count(*) lines, sum((x->>1)::numeric) qty
+          from l join invoice_lines i on i.kind = 'b2b' and i.doc_no = l.id, jsonb_array_elements(i.lines) x group by 1, 2),
+  a as (select id, count(*) products, sum(lines) got,
+               jsonb_agg(jsonb_build_object('name', name, 'lines', lines, 'qty', qty) order by lines desc, name) items from g group by 1)
+  select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'party', l.party, 'date', l.d, 'sourceLines', l.n, 'products', coalesce(a.products, 0), 'got', coalesce(a.got, 0), 'items', coalesce(a.items, '[]'::jsonb)) order by l.d, l.id), '[]'::jsonb)
+    from l left join a on a.id = l.id;
+$$;
+revoke all on function public.pact_tally_past(text, text, text) from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke all on function public.pact_tally_past(text, text, text) from anon, authenticated;
+    grant execute on function public.pact_tally_past(text, text, text) to service_role;
+  end if;
+end $$;

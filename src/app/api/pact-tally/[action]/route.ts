@@ -1,5 +1,5 @@
 import core from "../../../../../connector/pact-tally/core.js";
-import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchInvoices, fetchOne, fetchSamples, jobs, json, lastDest, link, postedList, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
+import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchInvoices, fetchOne, fetchPast, fetchSamples, jobs, json, lastDest, link, postedList, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
 import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
 /**
  * /api/pact-tally/<action> : the PACT to Tally page. Every action checks the person again on the server.
@@ -12,6 +12,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 const DAY = /^\d{4}-\d{2}-\d{2}$/, DOC = /^[A-Za-z0-9][A-Za-z0-9\/_\-. ]{0,59}$/, UUID = /^[0-9a-f-]{36}$/;
+const MAX_DAYS = 190, LONG = "Choose 6 months or less.";
 const VOUCHERS_FRESH_MS = 30 * 60_000;
 const shift = (d: string, n: number) => new Date(Date.parse(d + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
 
@@ -40,17 +41,24 @@ export const GET = wrap(async (req, a) => {
     const from = q.get("from") || "", to = q.get("to") || "", reg = q.get("register") || "sales";
     if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Fail(400, "Choose a correct From and To date.");
     if (reg !== "sales" && reg !== "demo") throw new Fail(400, "Only the Factory Sales Invoice register is available.");
-    if (Date.parse(to) - Date.parse(from) > 31 * 86400000) throw new Fail(400, "Choose 31 days or less.");
-    const l = await link(), [list, ctx] = await Promise.all([reg === "demo" ? fetchSamples(from, to) : fetchInvoices(from, to), context(l)]), js = await jobs(l, list.map((x) => x.documentId));
-    const rows = list.map((i) => shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest, ctx.settings));
+    if (Date.parse(to) - Date.parse(from) > MAX_DAYS * 86400000) throw new Fail(400, LONG);
+    const l = await link(), [list, ctx, old] = await Promise.all([reg === "demo" ? fetchSamples(from, to) : fetchInvoices(from, to), context(l), reg === "demo" ? [] : fetchPast(from, to)]), js = await jobs(l, list.map((x) => x.documentId));
+    const has = new Set(list.map((x) => x.documentId)), past = old.filter((x) => !has.has(x.id));
+    const rows: any[] = list.map((i) => shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest, ctx.settings));
+    for (const x of past) rows.push({ id: x.id, date: x.date, party: { name: x.party }, status: "past", total: null, lines: x.products, sourceLines: x.sourceLines, items: x.items.slice(0, 3), issues: [], note: "", mapping: null, job: null, tally: null, short: x.got !== x.sourceLines });
+    rows.sort((a, b) => (b.date + b.id).localeCompare(a.date + a.id, undefined, { numeric: true }));   // newest first
     // reconcile with PACT's own posted list, for the days that list covers
-    const P = reg === "demo" ? null : ctx.posted, end = P && P.to < to ? P.to : to, covered = P ? list.filter((x) => x.date <= end) : [];
-    const theirs = P ? [...P.docs].filter(([, d]) => d.date >= from && d.date <= end) : [], ours = new Set(list.map((x) => x.documentId));
-    return json({ ok: true, rows, reconcile: P ? { upTo: end, invoices: covered.length, pactInvoices: theirs.length, lines: covered.reduce((s, x) => s + x.sourceLines, 0), pactLines: theirs.reduce((s, [, d]) => s + (d.items || 0), 0), missing: theirs.filter(([id]) => !ours.has(id)).map(([id]) => id).slice(0, 50), syncedAt: P.syncedAt } : null, total: list.reduce((s, x) => s + x.total, 0) });
+    const P = reg === "demo" ? null : ctx.posted, istDay = (t: string) => new Date(Date.parse(t) + 5.5 * 3600000).toISOString().slice(0, 10),
+      full = P && P.syncedAt && P.to >= istDay(P.syncedAt) ? shift(istDay(P.syncedAt), -1) : P?.to || to,   // on the day of the sync invoices still grow
+      end = P && full < to ? full : to, covered = P ? list.filter((x) => x.date <= end) : [];
+    const theirs = P ? [...P.docs].filter(([, d]) => d.date >= from && d.date <= end) : [], ours = new Set([...has, ...past.map((x) => x.id)]), older = past.filter((x) => x.date <= end);
+    return json({ ok: true, rows, reconcile: P ? { upTo: end, invoices: covered.length + older.length, pactInvoices: theirs.length, lines: covered.reduce((s, x) => s + x.sourceLines, 0) + older.reduce((s, x) => s + x.got, 0), pactLines: theirs.reduce((s, [, d]) => s + (d.items || 0), 0), missing: theirs.filter(([id]) => !ours.has(id)).map(([id]) => id).slice(0, 50), syncedAt: P.syncedAt } : null, total: list.reduce((s, x) => s + x.total, 0) });
   }
   if (a === "invoice") {
     const id = q.get("id") || ""; if (!DOC.test(id)) throw new Fail(400, "Bad invoice number.");
-    const l = await link(), inv = await fetchOne(id); if (!inv) throw new Fail(404, "PACT has not sent this invoice.");
+    const l = await link(), inv = await fetchOne(id);
+    if (!inv) { const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (p) return json({ ok: true, past: p }); }
+    if (!inv) throw new Fail(404, "PACT has not sent this invoice.");
     const ctx = await context(l, me.email), e = evaluate(inv, ctx), j = (await jobs(l, [id])).get(id), S = ctx.settings;
     const bad = e.voucher ? core.voucherProblems(e.voucher) : ["-"];
     return json({ ok: true, row: shown(inv, e, j, !!ctx.dest, S), invoice: { ...inv, partyKey: partyKey(inv), lines: inv.lines.map((x) => ({ ...x, key: itemKey(x), link: S[itemKey(x)] || null })) }, notes: e.notes, supply: e.supply, roundOff: e.roundOff, voucher: e.voucher, xml: bad.length ? null : core.voucherXml(e.voucher), dest: destOf(l) || lastDest(l), writeStop: writeStop(l) });
@@ -67,7 +75,7 @@ export const POST = wrap(async (req, a) => {
   const me = await who(req), b = (await req.json().catch(() => null)) || {}, l = await link();
   if (a === "refresh") {
     if (l.status !== "connected") throw new Fail(409, `${l.message} ${l.next || ""}`.trim());
-    if (!DAY.test(b.from) || !DAY.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > 31 * 86400000) throw new Fail(400, "Choose a correct From and To date.");
+    if (!DAY.test(b.from) || !DAY.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > MAX_DAYS * 86400000) throw new Fail(400, "Choose a correct From and To date, 6 months or less.");
     const busy = await db<any[]>(`pact_tally_commands?select=op,params&status=in.(queued,running)&op=in.(masters,vouchers,reference)&created_at=gte.${new Date(Date.now() - 120000).toISOString()}&order=created_at.desc&limit=20`);
     const next = busy.find((x) => x.op === "vouchers")?.params, had = next || (l.vouchers?.companyGuid === lastDest(l)?.guid ? l.vouchers : null);
     const want = { from: shift(b.from, -15), to: shift(b.to, 15) };

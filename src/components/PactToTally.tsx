@@ -9,9 +9,12 @@ type Any = any;
 const money = (n: number) => "₹" + Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const day = (d: string) => (d ? new Date(d + "T00:00:00Z").toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }) : "-");
 const when = (d?: string | null) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
+const PAGE = 100, REFRESH_MS = 5 * 60000;
 const today = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
+/** `n` whole months back from today, in India. */
+const back = (n: number) => { const d = new Date(today() + "T00:00:00Z"), k = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - n); d.setUTCDate(Math.min(k, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); return d.toISOString().slice(0, 10); };
 const CONN: Record<string, string> = { connected: "Connected", offline: "Offline", not_configured: "Not configured" };
-const LABEL: Record<string, string> = { ready: "Ready", review: "Needs review", in_tally: "Posted / in Tally", approved: "Approved", failed: "Failed", sending: "Sending", unclear: "Check in Tally" };
+const LABEL: Record<string, string> = { ready: "Ready", review: "Needs review", in_tally: "Posted / in Tally", approved: "Approved", failed: "Failed", sending: "Sending", unclear: "Check in Tally", past: "View only" };
 
 async function live(method: "GET" | "POST", path: string, body?: Any) {
   // Every request ends: without a limit one lost answer would leave the page on "Testing..." for ever.
@@ -27,17 +30,19 @@ export default function PactToTally() {
   const [sel, setSel] = useState<Set<string>>(new Set()), [tab, setTab] = useState("all"), [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState("");
   const [open, setOpen] = useState<string[] | null>(null), [setup, setSetup] = useState(false), [hist, setHist] = useState<string | null>(null), [ask, setAsk] = useState<{ list: Any[]; retry: boolean } | null>(null);
 
-  const [reg, setReg] = useState("sales");
+  const [reg, setReg] = useState("sales"), [find, setFind] = useState(""), [who, setWho] = useState(""), [show, setShow] = useState(PAGE), [at, setAt] = useState("");
   const status = useCallback(async () => { const s = await api.current("GET", "status"); setSt(s); return s; }, []);
-  const load = useCallback(async (f: string, t: string) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}&register=${reg}`); setData({ ...d, from: f, to: t }); setSel(new Set()); }, [reg]);
+  const load = useCallback(async (f: string, t: string, r: string = reg, keep = false) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}&register=${r}`); setData({ ...d, from: f, to: t }); setAt(new Date().toISOString()); if (!keep) setSel(new Set()); }, [reg]);
   const run = useRef(0);
   /** One action at a time on screen. A newer action takes over: `mine()` tells an older one that it may not touch the page any more. */
   const go = useCallback(async (name: string, fn: (mine: () => boolean) => Promise<void>) => { const id = ++run.current, mine = () => run.current === id; setBusy(name); setErr(""); setMsg(""); try { await fn(mine); } catch (e) { if (mine()) setErr((e as Error).message); } finally { if (mine()) setBusy(""); } }, []);
-  /** Demo invoices are all in December 2026 (dates that Tally's Educational mode takes); PACT's own start at today. */
-  const pickReg = useCallback((r: string) => { setReg(r); setData(null); setSel(new Set()); setFrom(r === "demo" ? "2026-12-01" : today()); setTo(r === "demo" ? "2026-12-31" : today()); }, []);
+  /** Show a period at once (reads PACT's data only; Tally is read by the Fetch button). */
+  const period = useCallback((f: string, t: string, r: string) => { setFrom(f); setTo(t); setShow(PAGE); go("fetch", async (mine) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}&register=${r}`); if (!mine()) return; setData({ ...d, from: f, to: t }); setAt(new Date().toISOString()); setSel(new Set()); }); }, [go]);
+  /** PACT's register opens with the last six months. Demo invoices are all in December 2026 (dates that Tally's Educational mode takes). */
+  const pickReg = useCallback((r: string) => { setReg(r); setData(null); setFind(""); setWho(""); setTab("all"); period(r === "demo" ? "2026-12-01" : back(6), r === "demo" ? "2026-12-31" : today(), r); }, [period]);
   useEffect(() => {
     const d = new URLSearchParams(window.location.search).get("demo") === "1"; setDemo(d); if (d) api.current = makeDemo(rules) as Any;
-    setFrom(d ? "2026-12-07" : today()); setTo(d ? "2026-12-09" : today()); go("status", async () => { const s = await status(); if (!d && s.writeMode === "test") pickReg("demo"); });
+    setFrom(d ? "2026-12-07" : today()); setTo(d ? "2026-12-09" : today()); go("status", async () => { await status(); if (!d) pickReg("sales"); });
   }, [go, status, pickReg]);
 
   /** Ask the connector to read Tally again and wait for it (reads only). */
@@ -58,12 +63,20 @@ export default function PactToTally() {
     if (s.connector.status !== "connected" || s.tally.status !== "connected") throw new Error("The invoices are from PACT, but Tally could not be checked: " + (s.connector.status !== "connected" ? `${s.connector.message} ${s.connector.next || ""}` : s.tally.message).trim());
     setBusy("check"); await readTally(from, to, !s.masters); if (mine()) await load(from, to);
   });
+  // Six months stay current by themselves: a quiet reading every five minutes while nobody is working on the page.
+  const idle = !demo && reg === "sales" && !!data && !busy && !sel.size && !open && !setup && hist === null && !ask;
+  useEffect(() => {
+    if (!idle) return;
+    const k = setInterval(() => { if (document.visibilityState === "visible") { load(data.from, data.to, reg, true).catch(() => undefined); status().catch(() => undefined); } }, REFRESH_MS);
+    return () => clearInterval(k);
+  }, [idle, data, reg, load, status]);
   const again = async () => { await status(); if (data) await load(data.from, data.to); };
 
   const rows: Any[] = data?.rows || [], n = (s: string) => rows.filter((r) => r.status === s).length;
-  const others = rows.length - n("ready") - n("in_tally");
-  const list = useMemo(() => rows.filter((r) => tab === "all" || (tab === "review" ? !["ready", "in_tally"].includes(r.status) : r.status === tab)), [rows, tab]);
-  const picked = rows.filter((r) => sel.has(r.id)), pickable = (r: Any) => ["ready", "approved"].includes(r.status), ready = list.filter(pickable), toApprove = picked.filter((r) => r.status === "ready"), toPost = picked.filter((r) => r.status === "approved"), failed = rows.filter((r) => r.status === "failed");
+  const others = rows.length - n("ready") - n("in_tally") - n("past"), parties = useMemo(() => [...new Set((data?.rows || []).map((r: Any) => r.party.name || "-"))].sort() as string[], [data]);
+  const list = useMemo(() => { const w = find.trim().toLowerCase(); return rows.filter((r) => (tab === "all" || (tab === "review" ? !["ready", "in_tally", "past"].includes(r.status) : r.status === tab)) && (!who || (r.party.name || "-") === who) && (!w || (r.id + " " + r.party.name + " " + r.items.map((x: Any) => x.name).join(" ")).toLowerCase().includes(w))); }, [rows, tab, find, who]);
+  const shownRows = list.slice(0, show);
+  const picked = rows.filter((r) => sel.has(r.id)), pickable = (r: Any) => ["ready", "approved"].includes(r.status), ready = shownRows.filter(pickable), toApprove = picked.filter((r) => r.status === "ready"), toPost = picked.filter((r) => r.status === "approved"), failed = rows.filter((r) => r.status === "failed");
   const company = st?.tally?.company?.name, can = !!st?.me.canApprove;
   /** One after the other. Each one is checked again on the server, and a repeat can never make a second voucher. */
   const postAll = (list0: Any[], retry: boolean) => { setAsk(null); return go("post", async () => {
@@ -96,19 +109,24 @@ export default function PactToTally() {
         <label>From date<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label><label>To date<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         <label>Sales register<select value={reg} disabled={!!busy} onChange={(e) => pickReg(e.target.value)}>{!demo && st?.writeMode === "test" && <option value="demo">Demo invoices (made up)</option>}<option value="sales">Factory Sales Invoice{!demo && st?.writeMode === "test" ? " (real, from PACT)" : ""}</option></select></label>
         <button className="p2t-btn pri" onClick={fetchPact} disabled={["fetch", "check", "post"].includes(busy) || !from || !to}>{busy === "fetch" ? "Fetching…" : busy === "check" ? "Checking Tally…" : reg === "demo" ? "Show demo invoices" : "Fetch from PACT"}</button></div>
+        {!demo && reg === "sales" && <div className="p2t-quick">{([["Today", today()], ["Last month", back(1)], ["Last 3 months", back(3)], ["Last 6 months", back(6)]] as [string, string][]).map(([t, f]) => <button key={t} className="p2t-btn" disabled={["fetch", "check", "post"].includes(busy)} aria-pressed={data?.from === f && data?.to === today()} onClick={() => period(f, today(), "sales")}>{t}</button>)}{at && <span className="p2t-small">Updated {when(at)}. Refreshes itself every 5 minutes.</span>}</div>}
         {reg === "demo" && <p className="p2t-small"><b>Demo data.</b> These invoices are made up. They go only into {company || "the TEST company"}, never into the real one.</p>}
         {err && <p className="p2t-err" role="alert">{err}</p>}{msg && <p className="p2t-ok" role="status">{msg}</p>}
-        {!data && !err && <p className="p2t-empty">{busy === "fetch" ? "Reading the invoices from PACT. A full month can take a few seconds." : "No invoices are loaded yet. " + (reg === "demo" ? "Press Show demo invoices." : "Choose the dates and press Fetch from PACT. The dates are invoice dates, not the day PACT sent them.")}</p>}
+        {!data && !err && <p className="p2t-empty">{busy === "fetch" ? "Reading the invoices from PACT. Six months can take up to half a minute." : "No invoices are loaded yet. " + (reg === "demo" ? "Press Show demo invoices." : "Choose the dates and press Fetch from PACT. The dates are invoice dates, not the day PACT sent them.")}</p>}
         {data && <>
-          <div className="p2t-tiles">{([["all", "Total invoices", rows.length], ["ready", "Ready", n("ready")], ["review", "Needs review", others], ["in_tally", "Already in Tally", n("in_tally")]] as [string, string, number][]).map(([k, t, v]) => <button key={k} className={tab === k ? "on" : ""} aria-pressed={tab === k} onClick={() => setTab(k)}><b>{v}</b>{t}</button>)}</div>
+          <div className="p2t-tiles">{([["all", "Total invoices", rows.length], ["ready", "Ready", n("ready")], ["review", "Needs review", others], ["in_tally", "Already in Tally", n("in_tally")], ...(n("past") ? [["past", "Older, view only", n("past")]] : [])] as [string, string, number][]).map(([k, t, v]) => <button key={k} className={tab === k ? "on" : ""} aria-pressed={tab === k} onClick={() => { setTab(k); setShow(PAGE); }}><b>{v.toLocaleString("en-IN")}</b>{t}</button>)}</div>
           {data.reconcile && <Reconcile r={data.reconcile} />}
+          {!!n("past") && <p className="p2t-small"><b>Older, view only:</b> PACT started sending prices and GST on 27 Oct 2026. Older invoices show the party, products and quantity from PACT&apos;s posted list. They cannot be approved or posted.</p>}
+          {rows.length > 10 && <div className="p2t-bar p2t-find"><label>Search<input type="search" value={find} placeholder="Invoice, party or item" onChange={(e) => { setFind(e.target.value); setShow(PAGE); }} /></label><label>Party<select value={who} onChange={(e) => { setWho(e.target.value); setShow(PAGE); }}><option value="">All parties</option>{parties.map((x) => <option key={x}>{x}</option>)}</select></label><span className="p2t-small">{list.length.toLocaleString("en-IN")} invoice(s)</span></div>}
           {!rows.length ? <p className="p2t-empty">{reg === "demo" ? "There is no demo invoice" : "PACT has sent no sales invoice"} dated {day(data.from)}{data.to !== data.from ? ` to ${day(data.to)}` : ""}. Try a longer period.</p> :
           <div className="p2t-scroll"><table><thead><tr><th><input type="checkbox" aria-label="Select all ready invoices" disabled={!ready.length} checked={!!ready.length && ready.every((r) => sel.has(r.id))} onChange={(e) => setSel(e.target.checked ? new Set(ready.map((r) => r.id)) : new Set())} /></th><th>Invoice</th><th>Date</th><th>Party</th><th>Items and quantity</th><th className="r">Total</th><th>Mapping</th><th>Status</th><th>Action</th></tr></thead>
-            <tbody>{list.map((r) => <tr key={r.id}><td><input type="checkbox" aria-label={"Select " + r.id} disabled={!pickable(r)} checked={sel.has(r.id)} onChange={() => toggle(r.id)} /></td>
+            <tbody>{shownRows.map((r) => r.status === "past" ? <tr key={r.id}><td /><td className="nw"><b>{r.id}</b></td><td className="nw">{day(r.date)}</td><td>{r.party.name || "-"}</td><td className="p2t-items">{r.items.map((x: Any, k: number) => <div key={k}>{x.name}: <b>{x.lines.toLocaleString("en-IN")} line{x.lines === 1 ? "" : "s"}</b></div>)}{r.lines > r.items.length && <button className="lnk" onClick={() => setOpen([r.id])}>and {r.lines - r.items.length} more</button>}</td><td className="r">not sent</td><td>-</td><td><span className="p2t-st past">{LABEL.past}</span></td><td><button className="lnk" onClick={() => setOpen([r.id])}>View</button></td></tr> : <tr key={r.id}><td><input type="checkbox" aria-label={"Select " + r.id} disabled={!pickable(r)} checked={sel.has(r.id)} onChange={() => toggle(r.id)} /></td>
               <td className="nw"><b>{r.id}</b></td><td className="nw">{day(r.date)}</td><td>{r.party.name || "-"}</td><td className="p2t-items">{r.items.map((x: Any, k: number) => <div key={k}>{x.name}: <b>{x.qty.toLocaleString("en-IN")} {x.unit}</b></div>)}{r.lines > r.items.length && <button className="lnk" onClick={() => setOpen([r.id])}>and {r.lines - r.items.length} more</button>}</td><td className="r nw">{money(r.total)}</td><td className="nw"><span className={r.mapping.party ? "p2t-ok" : "p2t-err"}>Party {r.mapping.party ? "linked" : "not linked"}</span><br /><span className={r.mapping.items === r.mapping.of ? "p2t-ok" : "p2t-err"}>Items {r.mapping.items} of {r.mapping.of}</span></td>
               <td><span className={"p2t-st " + r.status}>{LABEL[r.status]}</span>{r.note && <div className="p2t-why">{r.note}</div>}{r.status === "in_tally" && (r.tally || r.job) && <div className="p2t-why ok">Voucher {r.tally?.number || r.job?.voucherNo || "-"}{r.tally?.optional ? " (optional)" : ""}</div>}
                 {r.status === "review" && <div className="p2t-why">{r.issues[0]?.message}{r.issues.length > 1 && <button className="lnk" onClick={() => setOpen([r.id])}>and {r.issues.length - 1} more</button>}</div>}</td>
               <td className="nw"><button className="lnk" onClick={() => setOpen([r.id])}>View</button>{r.issues.some((i: Any) => ["party", "item"].includes(i.action)) && <button className="lnk" onClick={() => setOpen([r.id])}>Map ledger</button>}<button className="lnk" onClick={() => setHist(r.id)}>Import history</button></td></tr>)}</tbody></table></div>}
+          {list.length > show && <p><button className="p2t-btn" onClick={() => setShow(show + PAGE)}>Show {Math.min(PAGE, list.length - show)} more of {(list.length - show).toLocaleString("en-IN")}</button></p>}
+          {!!rows.length && !list.length && <p className="p2t-empty">No invoice matches this search.</p>}
           <div className="p2t-foot"><span><b>{picked.length}</b> selected · <b>{money(picked.reduce((s, r) => s + r.total, 0))}</b></span><span className="p2t-gap" />{!!failed.length && <button className="p2t-btn" disabled={!can || !!busy || !!st?.writeStop} onClick={() => setAsk({ list: failed, retry: true })}>Retry failed entries ({failed.length})</button>}<button className="p2t-btn" disabled={!toApprove.length || !can || !!busy} title={can ? "" : "Approving needs an admin"} onClick={() => setOpen(toApprove.map((r) => r.id))}>Verify &amp; approve{toApprove.length ? ` (${toApprove.length})` : ""}</button><button className="p2t-btn pri" disabled={!toPost.length || !can || !!busy || !!st?.writeStop} title={st?.writeStop || ""} onClick={() => setAsk({ list: toPost, retry: false })}>{busy === "post" ? "Posting…" : `Post to Tally${toPost.length ? ` (${toPost.length})` : ""}`}</button></div>
           {st && !st.me.canApprove && <p className="p2t-small">{st.me.signedIn ? `Signed in as ${st.me.email}. You can view; approving needs an admin.` : <>Anyone can view. To link, approve or post, an approver must <a href="/tools-login?next=/pact-to-tally">sign in</a>.</>}</p>}
         </>}
@@ -140,7 +158,7 @@ function Pick({ label, value, options, onSave, disabled }: { label: string; valu
 function Review({ ids, api, st, onClose }: { ids: string[]; api: typeof live; st: Any; onClose: (changed: boolean) => void }) {
   const [at, setAt] = useState(0), [d, setD] = useState<Any>(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [seen, setSeen] = useState<Record<string, string>>({}), [res, setRes] = useState<Any[]>([]), [yes, setYes] = useState(false), changed = useRef(false);
   const id = ids[at], close = useCallback(() => onClose(changed.current), [onClose]);
-  const load = useCallback(async () => { const r = await api("GET", "invoice?id=" + encodeURIComponent(id)); setD(r); if (["ready", "failed"].includes(r.row.status)) setSeen((s) => ({ ...s, [id]: r.row.fingerprint })); return r; }, [api, id]);
+  const load = useCallback(async () => { const r = await api("GET", "invoice?id=" + encodeURIComponent(id)); setD(r); if (r.past) return r; if (["ready", "failed"].includes(r.row.status)) setSeen((s) => ({ ...s, [id]: r.row.fingerprint })); return r; }, [api, id]);
   useEffect(() => { setD(null); setErr(""); setYes(false); load().catch((e) => setErr(e.message)); }, [load]);
   const act = async (fn: () => Promise<void>) => { if (busy) return; setBusy(true); setErr(""); try { await fn(); changed.current = true; } catch (e) { setErr((e as Error).message); } setBusy(false); };
   const save = (key: string, value: Any) => act(async () => { await api("POST", "setting", { key, value }); await load(); });
@@ -149,6 +167,7 @@ function Review({ ids, api, st, onClose }: { ids: string[]; api: typeof live; st
   const send = () => act(async () => { await api("POST", "submit", { job: d.row.job.id, company: d.dest.name }); await wait(); });
   const look = () => act(async () => { await api("POST", "reconcile", { job: d.row.job.id }); await new Promise((x) => setTimeout(x, 8000)); await load(); });
   const can = st?.me.canApprove, M = st?.masters, i = d?.invoice, v = d?.voucher, allSeen = ids.every((x) => seen[x]);
+  if (d?.past) return <PastInvoice p={d.past} onClose={close} />;
   return <Box wide title={ids.length > 1 ? `Review ${at + 1} of ${ids.length}` : "Invoice"} onClose={close}>
     {err && <p className="p2t-err" role="alert">{err}</p>}{res.map((r) => <p key={r.id} className={r.ok ? "p2t-ok" : "p2t-err"}>{r.id}: {r.message}</p>)}
     {!d ? !err && <p>Loading…</p> : <>
@@ -170,6 +189,13 @@ function Review({ ids, api, st, onClose }: { ids: string[]; api: typeof live; st
         {d.row.status === "unclear" && <button className="p2t-btn pri" disabled={!can || busy} onClick={look}>{busy ? "Checking…" : "Check in Tally"}</button>}
       </div></>}
   </Box>;
+}
+function PastInvoice({ p, onClose }: { p: Any; onClose: () => void }) {
+  return <Box wide title="Older invoice (view only)" onClose={onClose}>
+    <div className="p2t-facts"><div><span>Invoice</span><b>{p.id}</b></div><div><span>Date</span><b>{day(p.date)}</b></div><div><span>Party in PACT</span><b>{p.party}</b></div></div>
+    <p className="p2t-small">From PACT&apos;s posted list. PACT&apos;s feed with prices and GST started on 27 Oct 2026, so this invoice has none here and cannot be posted. One line is one pack or carton scanned in PACT. The quantity is in PACT&apos;s base unit: grams, ml or pieces, depending on the product.</p>
+    {p.got !== p.sourceLines && <p className="p2t-err">PACT lists {p.sourceLines} lines, but {p.got} were received.</p>}
+    <div className="p2t-scroll"><table><thead><tr><th>Product</th><th className="r">Lines</th><th className="r">Quantity (g / ml / pcs)</th></tr></thead><tbody>{p.items.map((x: Any) => <tr key={x.name}><td>{x.name}</td><td className="r">{x.lines.toLocaleString("en-IN")}</td><td className="r">{Number(x.qty).toLocaleString("en-IN")}</td></tr>)}<tr><td><b>{p.items.length} product(s)</b></td><td className="r"><b>{Number(p.got).toLocaleString("en-IN")}</b></td><td /></tr></tbody></table></div></Box>;
 }
 function ItemPick({ l, M, disabled, onSave }: { l: Any; M: Any; disabled: boolean; onSave: (v: Any) => void }) {
   const [t, setT] = useState(""), [f, setF] = useState(""), [v, setV] = useState(false), it = M?.items.find((x: Any) => x.name === t), same = !!it && it.unit.trim().toLowerCase() === l.unit.trim().toLowerCase();

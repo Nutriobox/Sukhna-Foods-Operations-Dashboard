@@ -86,12 +86,14 @@ const SEL = "select=id,voucher_no,received_at,token_ok,d:raw->>voucher_date";
 async function newest(heads: Head[]): Promise<Invoice[]> {
   const by = new Map<string, Head[]>(); for (const h of heads) if (h.voucher_no) by.set(h.voucher_no, [...(by.get(h.voucher_no) || []), h]);
   const pick = [...by.values()].map((l) => { const ok = l.filter((x) => x.token_ok), best = (ok.length ? ok : l).reduce((a, b) => (b.id > a.id ? b : a)); return { best, times: l.length }; });
-  const out: Invoice[] = [];
-  for (let i = 0; i < pick.length; i += 5) {
-    const part = pick.slice(i, i + 5), got = await feed<{ id: number; raw: any }[]>(`pact_events?select=id,raw&id=in.(${part.map((x) => x.best.id).join(",")})`);
-    for (const { best, times } of part) { const r = got.find((x) => x.id === best.id); if (r) out.push(toInvoice({ ...best, raw: r.raw, times } as Post)); }
-  }
-  return out;
+  const parts: (typeof pick)[] = []; for (let i = 0; i < pick.length; i += 5) parts.push(pick.slice(i, i + 5));
+  const out: Invoice[][] = []; let at = 0;
+  const work = async () => { while (at < parts.length) {   // six readers: six months are about 30 parts
+    const k = at++, part = parts[k], got = await feed<{ id: number; raw: any }[]>(`pact_events?select=id,raw&id=in.(${part.map((x) => x.best.id).join(",")})`);
+    out[k] = part.flatMap(({ best, times }) => { const r = got.find((x) => x.id === best.id); return r ? [toInvoice({ ...best, raw: r.raw, times } as Post)] : []; });
+  } };
+  await Promise.all(Array.from({ length: Math.min(6, parts.length) }, work));
+  return out.flat();
 }
 /** Sales invoices dated from..to. An invoice whose newest copy moved to another date is left out here and found there. */
 export async function fetchInvoices(from: string, to: string): Promise<Invoice[]> {
@@ -102,6 +104,9 @@ export async function fetchInvoices(from: string, to: string): Promise<Invoice[]
   for (let i = 0; i < ids.length; i += 40) all.push(...(await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=in.(${ids.slice(i, i + 40).map((x) => encodeURIComponent('"' + x.replace(/["\\]/g, "") + '"')).join(",")})&order=id.asc`)));
   return (await newest(all)).filter((x) => x.date >= from && x.date <= to).sort((a, b) => (a.date + a.documentId).localeCompare(b.date + b.documentId, undefined, { numeric: true }));
 }
+/** Invoices of PACT's posted list that its feed never sent (it started on 27 Oct 2026): party, date and products only, no price or GST. They can be looked at, never posted. */
+export type Past = { id: string; party: string; date: string; sourceLines: number | null; products: number; got: number; items: { name: string; lines: number; qty: number }[] };
+export const fetchPast = (from: string, to: string, doc?: string) => rpc<Past[]>("pact_tally_past", { p_from: from, p_to: to, p_doc: doc || null });
 /** Demo invoices (made up). They are served only while posting is limited to the TEST company, and never mixed with PACT's. */
 export const isSample = (id: string) => id.startsWith("FSIV-TEST/");
 const sample = (r: any) => toInvoice({ voucher_no: r.voucher_no, received_at: r.received_at, token_ok: true, raw: r.raw });
