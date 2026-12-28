@@ -830,7 +830,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {pactListOpen && <PactSiListView bills={bills} onClose={() => setPactListOpen(false)} />}
       {editId != null && bills.some((x) => x.id === editId) && <BillEntry key={editId} edit={bills.find((x) => x.id === editId)} nextId={editId} onAttach={async () => ""} onClose={() => setEditId(null)} onSave={() => {}} onEdit={saveEdit}
         existing={inDashboardList(bills.filter((x) => x.id !== editId))} />}
-      <AddBillFlow opener={openAdd} bills={bills} onOpenBill={(id) => { setSiPage("inbox"); setModalId(id); }} onAttach={attachScan} onOpen={() => startTransition(() => setSiPage((p) => (p === "home" ? "inbox" : p)))} onInbox={() => setSiPage("inbox")} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />
+      <AddBillFlow opener={openAdd} bills={bills} onOpenBill={(id) => { setSiPage("inbox"); setEditId(id); }} onAttach={attachScan} onOpen={() => startTransition(() => setSiPage((p) => (p === "home" ? "inbox" : p)))} onInbox={() => setSiPage("inbox")} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
       {/* Manual sales order entry */}
@@ -3527,6 +3527,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
     const sum = edit.items.reduce((t, it) => t + it.gross, 0) + (edit.otherCharges || []).reduce((t, c) => t + c.amount + (c.gst || 0), 0) + edit.roundOff;
     return Math.abs(sum - edit.grandTotal) > 1 ? { taxable: null, gstTotal: null, grandTotal: edit.grandTotal } : null;
   });
+  const locked = !!edit && !canEdit(edit);   // posted or voided: shown as saved, nothing can be changed (opened from the Online Bill Library)
   const [err, setErr] = useState("");
   const [mode, setMode] = useState<"pdf" | "manual" | "add" | "library">(edit ? "manual" : startMode);
   const [scanUrl, setScanUrl] = useState(edit?.scanUrl || "");
@@ -3788,6 +3789,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
   if (mode === "add") return <AddBill nextId={nextId} existing={existing} onClose={onClose} onSave={onSave} onUpload={() => setMode("pdf")} />;
 
   function submit() {
+    if (locked) return;
     if (!vendor.trim()) { setErr("Enter the vendor name."); return; }
     if (!invoice.trim()) { setErr("Enter the invoice number."); return; }
     if (!dateStr) { setErr("Pick the invoice date."); return; }
@@ -3813,8 +3815,8 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
         <div className="phead">
           <span className="pbadge" style={{ background: "#0284c7", boxShadow: "0 6px 16px rgba(2,132,199,.35)" }}><Icon n="upload" size={15} /></span>
           <div className="pttl">
-            <h2>{edit ? "Edit bill" : "Add a bill"}</h2>
-            <div className="sub">{edit ? "Correct what does not match the paper bill, then save. Nothing is sent to PACT from here." : <>Enter a bill manually — it joins the Invoice Inbox and runs the same 3 checks &amp; Upload-to-PACT flow.</>}</div>
+            <h2>{locked ? "Bill details" : edit ? "Edit bill" : "Add a bill"}</h2>
+            <div className="sub">{locked ? `This bill is ${billVoucher(edit!.items) ? "already in PACT as " + billVoucher(edit!.items) : edit!.items.some((it) => it.uploaded) ? "marked as posted" : "voided"}, so it can be looked at here but not changed or posted again.` : edit ? "Correct what does not match the paper bill, then save. Nothing is sent to PACT from here." : <>Enter a bill manually — it joins the Invoice Inbox and runs the same 3 checks &amp; Upload-to-PACT flow.</>}</div>
           </div>
           <button className="mclose" onClick={onClose}><Icon n="x" size={16} /></button>
         </div>
@@ -3867,6 +3869,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
             <div className="behist review" style={{ margin: "14px 0 0" }}><Icon n="alert" size={14} /><span className="behist-t">{postedSame ? "A voucher with the same products and quantities is already in PACT, under a different bill number: " : `Invoice ${invoice} from this vendor is already in PACT: `}{posted.slice(0, 4).map((p) => p.docNo + (p.date ? " (" + p.date.split("-").reverse().join("/") + ")" : "")).join(", ")}{posted.length > 4 ? ` and ${posted.length - 4} more` : ""}. Adding it again may post it twice.</span>
               {nextPage && !pageAdded && scanBody && <button className="btn btn-ghost" style={{ padding: "7px 12px" }} disabled={busy} onClick={() => readScan(scanBody, nextPage)}>Skip to page {nextPage}</button>}</div>
           )}
+          <fieldset disabled={locked} className="belock">
           <div className="beform">
             <div className="besec">Bill details</div>
             <div className="begrid">
@@ -3969,11 +3972,12 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
 
             <label className="befield full"><span>Note (optional)</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Anything to flag for review" /></label>
           </div>
+          </fieldset>
           </>}
           </div>
         </div>
         {mode !== "library" && <div className="pfoot" style={{ flexWrap: "wrap", gap: 10 }}>
-          <span className={"pstatus " + (check.status === "OK" && !totalMismatch && !blank && !noStamp ? "ok" : "err")}>
+          {locked ? <span className="pstatus ok"><Icon n="lock" size={16} />{billVoucher(edit!.items) ? `In PACT as ${billVoucher(edit!.items)}. ` : ""}This bill is protected: it cannot be entered or posted a second time</span> : <span className={"pstatus " + (check.status === "OK" && !totalMismatch && !blank && !noStamp ? "ok" : "err")}>
             <Icon n={check.status === "OK" && !totalMismatch && !blank && !noStamp ? "checkCircle" : "alert"} size={16} />
             {blank
               ? busy ? "Reading the bill…" : "Not checked yet — fill in the vendor, invoice number and items"
@@ -3984,12 +3988,12 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
                 : chargeTotal && Math.abs(preview.taxable + preview.gstTotal + preview.roundOff + chargeTotal - preview.grandTotal) <= 1 && check.checks.every((c) => c.status !== "fail" || c.key === "totals")
                 ? `Totals match the bill. Will show as Needs review because of ₹${inr(chargeTotal)} other charges, which need approval`
                 : "Will show as Needs review — " + (check.checks.find((c) => c.status === "fail")?.label || "check the totals")}
-          </span>
+          </span>}
           <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
-            <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Cancel</button>
-            <button className="btn btn-primary" style={{ padding: "10px 15px" }} onClick={submit} disabled={busy || saving || pageAdded}><Icon n={edit ? "check" : "plus"} size={14} />{edit ? (saving ? "Saving…" : "Save changes") : pageAdded ? "This page is already added" : nextPage ? `Add & read page ${nextPage}` : "Add bill to dashboard"}</button>
+            <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>{locked ? "Close" : "Cancel"}</button>
+            {!locked && <button className="btn btn-primary" style={{ padding: "10px 15px" }} onClick={submit} disabled={busy || saving || pageAdded}><Icon n={edit ? "check" : "plus"} size={14} />{edit ? (saving ? "Saving…" : "Save changes") : pageAdded ? "This page is already added" : nextPage ? `Add & read page ${nextPage}` : "Add bill to dashboard"}</button>}
           </div>
-          {!busy && toReview > 0 && <div className="pstatus err" style={{ flexBasis: "100%", marginTop: 2 }}><Icon n="alert" size={16} />{toReview} product{toReview > 1 ? "s" : ""} could not be matched automatically. Pick {toReview > 1 ? "them" : "it"} above, or add the bill now and pick later; it can&rsquo;t be posted to PACT until then.</div>}
+          {!busy && !locked && toReview > 0 && <div className="pstatus err" style={{ flexBasis: "100%", marginTop: 2 }}><Icon n="alert" size={16} />{toReview} product{toReview > 1 ? "s" : ""} could not be matched automatically. Pick {toReview > 1 ? "them" : "it"} above, or add the bill now and pick later; it can&rsquo;t be posted to PACT until then.</div>}
           {err && <div className="pstatus err" style={{ flexBasis: "100%", marginTop: 2 }}><Icon n="alert" size={16} />{err}</div>}
         </div>}
       </div>

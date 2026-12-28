@@ -98,3 +98,23 @@ export function filterLibrary(list: LibEntry[], f: LibFilter): LibEntry[] {
   });
 }
 export const dayIST = (iso: string) => { const t = Date.parse(iso); return isFinite(t) ? new Date(t + 330 * 60000).toISOString().slice(0, 10) : ""; };
+
+// ---- the one date field (owner 2026-12-28): a range picked in one calendar, both days included
+export type Range = { from: string; to: string };
+export const isoOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const plus = (day: string, n: number) => { const [y, m, d] = day.split("-").map(Number); return isoOf(new Date(y, m - 1, d + n)); };
+/** today = yyyy-mm-dd. This month: from the 1st up to today. */
+export const QUICK: [string, (today: string) => Range][] = [
+  ["Today", (t) => ({ from: t, to: t })],
+  ["Yesterday", (t) => ({ from: plus(t, -1), to: plus(t, -1) })],
+  ["Last 7 Days", (t) => ({ from: plus(t, -6), to: t })],
+  ["This Month", (t) => ({ from: t.slice(0, 8) + "01", to: t })],
+];
+/** The next range after a click on a day: the first click starts it, the second ends it (in either order). */
+export const clickDay = (r: Range, day: string): Range => (!r.from || r.to ? { from: day, to: "" } : day < r.from ? { from: day, to: r.from } : { from: r.from, to: day });
+/** The days of a month in weeks from Monday; "" outside the month. */
+export function monthGrid(y: number, m: number): string[] {
+  const lead = (new Date(y, m, 1).getDay() + 6) % 7, n = new Date(y, m + 1, 0).getDate(), out = [...Array(lead).fill(""), ...Array.from({ length: n }, (_, i) => isoOf(new Date(y, m, i + 1)))];
+  while (out.length % 7) out.push("");
+  return out;
+}
