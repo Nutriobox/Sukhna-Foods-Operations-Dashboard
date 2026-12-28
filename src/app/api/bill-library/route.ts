@@ -1,10 +1,10 @@
 import { json, SERVICE_KEY, SUPABASE_URL } from "@/lib/wip-entries";
 import { folderId } from "@/lib/billDriveFolder";
-import { devices, whoIs } from "@/lib/billLibraryAccess";
+import { mayOpenBills } from "@/lib/billLibraryAccess";
 
 /**
  * The files of the Google Drive bills folder, for the Online Bill Library (owner 2026-12-28). Reading only. Every
- * request must come from an approved device or a signed-in admin (src/lib/billLibraryAccess.ts). Drive is read by gmail/bill-folder.gs, which only gives files inside that folder.
+ * request must come from the factory's own internet connection (src/lib/billLibraryAccess.ts). Drive is read by gmail/bill-folder.gs, which only gives files inside that folder.
  *   GET                 -> { ok, files, syncedAt, walking }   from the index (table bill_library_files), no call to Drive
  *   GET ?file=<id>[&download=1]  -> the original file, straight from Drive
  *   GET ?thumbs=<id>,.. -> { ok, thumbs: { id: dataUrl | "" } }  small pictures, kept in the index
@@ -44,12 +44,10 @@ const row = (f: Meta, walk: number) => ({ file_id: f.id, name: f.name, path: f.p
 const save = async (files: Meta[], walk: number) => { if (files.length) await db(`${FILES}?on_conflict=file_id`, { method: "POST", prefer: "resolution=merge-duplicates,return=minimal", body: JSON.stringify(files.map((f) => row(f, walk))) }); };
 const setState = (patch: Record<string, unknown>) => db(`${STATE}?id=eq.1`, { method: "PATCH", prefer: "return=minimal", body: JSON.stringify(patch) });
 
-const refused = () => json({ ok: false, error: "This device is not approved for the bill library." }, 401);
+const refused = () => json({ ok: false, error: "Google Drive bills open only on the factory internet." }, 403);
 
 export async function POST(req: Request) {
-  const who = await whoIs(req);
-  if (!who) return refused();
-  if (who.role === "staff") await devices(`id=eq.${who.id}`, { method: "PATCH", body: JSON.stringify({ last_seen: new Date().toISOString() }) }).catch(() => {});
+  if (!(await mayOpenBills(req))) return refused();
   if (!ready()) return json({ ok: false, reason: "not_configured" });
   const full = (await req.json().catch(() => null))?.full === true;
   try {
@@ -83,7 +81,7 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
-  if (!(await whoIs(req))) return refused();
+  if (!(await mayOpenBills(req))) return refused();
   if (!ready()) return json({ ok: false, reason: "not_configured" });
   const q = new URL(req.url).searchParams, file = q.get("file"), thumbs = q.get("thumbs");
   try {

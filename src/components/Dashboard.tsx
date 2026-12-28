@@ -281,6 +281,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     try {
       r = await (await fetch("/api/bill-file", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ scanUrl: b.scanUrl, posted: b.items.length > 0 && b.items.every((it) => it.uploaded), vendor: b.vendor, invoice: b.invoice, date: `${d[3]}-${String(month).padStart(2, "0")}-${d[1]}` }) })).json();
     } catch { /* reported below */ }
+    if (r.reason === "network") return "The Google Drive copy is saved by itself when the dashboard is open on the factory internet.";
     if (r.reason === "cloud") return "Google Drive is not set up on this website yet."; // it has no bills folder either
     // Only the Drive fields are written, on the bill as it is in the database now: another computer may have posted it meanwhile.
     if (r.drive?.ok) await patchFresh(b.id, { driveUrl: r.drive.url || "saved", driveTest: r.drive.qa || undefined, drivePosted: b.items.every((it) => it.uploaded) || undefined });

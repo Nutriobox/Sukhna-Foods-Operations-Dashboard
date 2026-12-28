@@ -1,51 +1,40 @@
 /**
- * Who may open the Google Drive files of the Online Bill Library (owner 2026-12-28: no email code for every employee).
- * A phone or PC asks once with a name; an admin (an email of the tools sign-in) approves it once. After that the device
- * itself is known by a random key in a cookie the page cannot read; only the key's hash is stored. Asked on every request,
- * so a removed device is out at once. Server only. Test: tests/bill-library-access.test.mjs
+ * Who may open the Google Drive files of the Online Bill Library (owner 2026-12-28: no code, no login, no approval of
+ * devices). The dashboard has no sign-in of its own, so the server goes by the network: any phone or PC on the factory's
+ * internet connection. Which connection that is nobody types in. The registered factory screens prove themselves with
+ * their own key every few seconds, and the middleware writes down the address they come from (production-edge.ts,
+ * noteScreenApp). When the internet provider gives the factory a new address, the screens carry it over by themselves.
+ * Asked on every request. Server only. Test: tests/bill-library-access.test.mjs
+ *
+ * Also let in: a person signed in to the dashboard tools (Factory Costing sign-in), and BILL_LIBRARY_NETWORKS, an
+ * optional list of further fixed addresses. The writing down needs PRODUCTION_AUTH_MODE to be watch, admin or on.
  */
-import { createHash, randomBytes, randomInt } from "node:crypto";
+import { ipKey, SEEN_TABLE } from "./production-gate";
 import { readToolsCookie, verifyToolsSession } from "./tools-session";
 
-export const DEVICE_COOKIE = "bl_device";
-export type Device = { id: string; name: string; code: string; agent: string | null; requested_at: string; approved_at: string | null; approved_by: string | null; removed_at: string | null; last_seen: string | null };
-export type Who = { role: "admin"; name: string } | { role: "staff"; name: string; id: string };
+/** An address counts this long after a screen was last there: a night or a weekend with the screens switched off. */
+export const NETWORK_HOURS = 72;
 
-const env = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
-export async function devices(query: string, init: RequestInit = {}): Promise<Device[]> {
-  const { url, key } = env();
-  if (!url || !key) throw new Error("The device list is not set up on the server.");
-  const r = await fetch(`${url}/rest/v1/bill_library_devices?${query}`, { ...init, cache: "no-store", headers: { apikey: key, authorization: `Bearer ${key}`, "content-type": "application/json", prefer: "return=representation" } });
-  if (!r.ok) throw new Error("The device list could not be read (" + r.status + ").");
-  return r.json();
-}
+/** The address a request came from. Vercel writes this header itself; what a visitor puts in it is thrown away. */
+export const addressOf = (req: Request) => ipKey((req.headers.get("x-forwarded-for") || "").split(",")[0]);
 
-export const hashOf = (token: string) => createHash("sha256").update("bill-library:" + token).digest("hex");
-export const newKey = () => ({ token: randomBytes(32).toString("base64url"), code: String(randomInt(1000, 10000)) });
-export function deviceToken(req: Request): string {
-  const m = /(?:^|;\s*)bl_device=([\w-]{40,60})(?:;|$)/.exec(req.headers.get("cookie") || "");
-  return m ? m[1] : "";
-}
-export const deviceCookie = (token: string) => `${DEVICE_COOKIE}=${token}; Path=/api/bill-library; HttpOnly; Secure; SameSite=Strict; Max-Age=${400 * 86400}`;
-
-export async function deviceOf(req: Request): Promise<Device | null> {
-  const t = deviceToken(req);
-  return t ? (await devices(`token_hash=eq.${hashOf(t)}&select=*`))[0] || null : null;
-}
-export const approved = (d: Device | null) => !!d && !!d.approved_at && !d.removed_at;
-
-/** The email of a signed-in admin. */
-export async function adminOf(req: Request): Promise<string> { return (await verifyToolsSession(readToolsCookie(req.headers.get("cookie"))))?.u || ""; }
-
-/** Who is asking, or null: then nothing is given out. When the list cannot be read the answer is no, never yes. */
-export async function whoIs(req: Request): Promise<Who | null> {
-  const admin = await adminOf(req);
-  if (admin) return { role: "admin", name: admin };
-  const d = await deviceOf(req).catch(() => null);
-  return d && approved(d) ? { role: "staff", name: d.name, id: d.id } : null;
-}
-/** A change must come from the dashboard's own page. */
-export function ownPage(req: Request): boolean {
-  const o = req.headers.get("origin");
-  try { return !!o && new URL(o).host === (req.headers.get("x-forwarded-host") || req.headers.get("host")); } catch { return false; }
+export async function mayOpenBills(req: Request): Promise<boolean> {
+  if (!process.env.VERCEL) return true;   // the copy on a person's own computer
+  if (await verifyToolsSession(readToolsCookie(req.headers.get("cookie")))) return true;
+  const ip = addressOf(req);
+  if (!ip) return false;
+  if ((process.env.BILL_LIBRARY_NETWORKS || "").split(",").some((x) => x.trim() && ipKey(x) === ip)) return true;
+  const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key = process.env.SUPABASE_SERVICE_KEY || "";
+  if (!url || !key) return false;
+  try {
+    const get = async (path: string) => {
+      const r = await fetch(`${url}/rest/v1/${path}`, { cache: "no-store", signal: AbortSignal.timeout(5000), headers: { apikey: key, authorization: `Bearer ${key}` } });
+      const rows = r.ok ? await r.json() : null;
+      return Array.isArray(rows) ? rows : [];
+    };
+    const since = new Date(Date.now() - NETWORK_HOURS * 3600000).toISOString();
+    const ids = (await get(`${SEEN_TABLE}?select=device_id&ip=eq.${encodeURIComponent(ip)}&at=gt.${since}&limit=50`)).map((x: { device_id: string }) => x.device_id).filter((x) => /^[\w-]{1,60}$/.test(x));
+    // Only screens that are still registered count: one that was removed opens nothing any more.
+    return ids.length > 0 && (await get(`print_devices?select=id&active=eq.true&id=in.(${ids.join(",")})&limit=1`)).length > 0;
+  } catch { return false; }   // not readable now: no, never yes
 }
