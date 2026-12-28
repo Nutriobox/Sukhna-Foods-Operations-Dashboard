@@ -71,7 +71,7 @@ export function makeStore() {
           if (conflictCol === clash && /ignore-duplicates/.test(prefer)) continue;
           return json(409, { code: "23505", message: `duplicate key value violates unique constraint (${name}.${clash})` });
         }
-        const id = r.id ?? (UUID_ID.has(name) ? crypto.randomUUID() : (seq[name] = (seq[name] || 0) + 1));
+        const id = r.id ?? (UUID_ID.has(name) ? crypto.randomUUID() : (seq[name] = Math.max(seq[name] || 0, ...[...rows, ...made].map((x) => (Number.isInteger(x.id) ? x.id : 0))) + 1));
         made.push({ created_at: now, updated_at: now, ...(name.endsWith("_pact_queue") ? { attempts: 0, note: null, pact_doc: null, started_at: null, finished_at: null, server: null } : {}), ...r, id });
       }
       rows.push(...made);
@@ -79,6 +79,9 @@ export function makeStore() {
     }
     if (method === "PATCH") {
       const doc = JSON.parse(bodyText || "{}"), hit = rows.filter(match);
+      // unique columns hold on a change too, as in Postgres (23505)
+      const clash = (UNIQUE[name] || []).find((c) => doc[c] !== null && doc[c] !== undefined && (hit.length > 1 || rows.some((x) => !hit.includes(x) && x[c] !== null && x[c] !== undefined && cmp(x[c], doc[c]) === 0)));
+      if (clash && hit.length) return json(409, { code: "23505", message: `duplicate key value violates unique constraint (${name}.${clash})` });
       for (const r of hit) Object.assign(r, doc);
       return /return=representation/.test(prefer) ? json(200, hit.map((r) => ({ ...r }))) : json(204);
     }

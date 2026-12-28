@@ -17,6 +17,7 @@ const arg = (k) => (process.argv.find((a) => a.startsWith(k + "=")) || "").slice
 const only = arg("only") ? arg("only").split(",") : null, shots = arg("shots");
 const STORE_PORT = 54399, PORT = 3111, BASE = `http://localhost:${PORT}`;
 const MIS = "24cbff2b-5270-4c5c-91b2-4738b2671895", COLD = "911d2096-2405-43e9-bc19-c84346ae85c7", MOMO = "36423e37-7c7a-4e36-8df9-f8ceb9a2b34f";
+const THIRD = "0c5f83de-0000-4000-8000-000000000001";   // a third listed screen (stands for Momo Area once it is listed)
 const TODAY = (() => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); })();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -25,7 +26,7 @@ let store = makeStore();
 const seed = () => {
   store = makeStore();
   store.table("screen_servers").push({ device_id: MIS, server: "sukhna-dev-1-ls" }, { device_id: COLD, server: "sukhna-dev-2-ls" });
-  store.table("print_devices").push({ id: MIS, name: "MIS Screen" }, { id: COLD, name: "Cold Section" }, { id: MOMO, name: "Momo Area" });
+  store.table("print_devices").push({ id: MIS, name: "MIS Screen" }, { id: COLD, name: "Cold Section" }, { id: MOMO, name: "Momo Area" }, { id: THIRD, name: "Third Screen" });
 };
 seed();
 const dbServer = http.createServer((req, res) => {
@@ -41,7 +42,7 @@ const dbServer = http.createServer((req, res) => {
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/SUPABASE|RESEND|PACT|VERCEL|OTP|PRODUCTION_|AGENT_KEY|SECRET/i.test(k)));
 Object.assign(env, {
   SUPABASE_URL: `http://127.0.0.1:${STORE_PORT}`, SUPABASE_SERVICE_KEY: "test-key-not-real", NEXT_TELEMETRY_DISABLED: "1",
-  WIP_PACT_QUEUE: "on", FG_PACT_QUEUE: "on", SP_PACT_QUEUE: "on", PRODUCTION_TX_MODE: "on", PRODUCTION_TX_SCREENS: `${MIS},${COLD}`,
+  WIP_PACT_QUEUE: "on", FG_PACT_QUEUE: "on", SP_PACT_QUEUE: "on", PRODUCTION_TX_MODE: "on", PRODUCTION_TX_SCREENS: `${MIS},${COLD},${THIRD}`,
 });
 const next = spawn(process.execPath, [nextBin, "dev", "-p", String(PORT)], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
 let nextLog = ""; next.stdout.on("data", (d) => (nextLog += d)); next.stderr.on("data", (d) => (nextLog += d));
@@ -104,7 +105,10 @@ async function until(page, what, test, ms = 30000) {
   throw new Error(`waited ${ms / 1000}s for "${what}"; last: ${JSON.stringify(last)}`);
 }
 const n = (t) => store.table(t).length;
-const counts = (q = "wip_pact_queue") => `challans ${n("wip_challan_entries")}, queue rows ${n(q)}, records ${n("production_transactions")}`;
+const recs = () => store.table("production_transactions").filter((x) => x.job_key !== "#screen-turn");
+const hide = (page, on) => page.evaluate((on) => { Object.defineProperty(document, "hidden", { configurable: true, get: () => on }); document.dispatchEvent(new Event("visibilitychange")); }, on);
+const direct = (page, api, kind, dev, over = {}) => page.evaluate(([api, kind, dev, over]) => fetch(api, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ date: new Date().toLocaleDateString("en-CA"), kind, entries: [Object.assign({ item_code: "TJ-1", item_name: "x", batch: 2, challan_wip: 3, at: new Date().toISOString(), client_key: crypto.randomUUID(), device_id: dev }, over)] }) }).then((r) => r.json()).catch(() => null), [api, kind, dev, over]);
+const counts = (q = "wip_pact_queue") => `challans ${n("wip_challan_entries")}, queue rows ${n(q)}, records ${recs().length}`;
 const lastEntry = () => store.table("wip_challan_entries").at(-1);
 async function shot(page, name) { if (shots) { fs.mkdirSync(shots, { recursive: true }); await page.screenshot({ path: path.join(shots, name + ".png") }).catch(() => {}); } }
 async function run(id, title, fn) {
@@ -137,11 +141,11 @@ const ageRecord = (ms) => store.table("production_transactions").forEach((t) => 
 await waitUp();
 browser = await chromium.launch({ headless: true, executablePath: path.join(process.env.LOCALAPPDATA, "ms-playwright", "chromium-1255", "chrome-win64", "chrome.exe") });
 
-await run("S1", "Normal Submit: Processing with a 5-minute countdown, robot posts, Completed", async (say) => {
+await run("S1", "Normal Submit: Processing with a clock, robot posts, Completed, screen unlocks", async (say) => {
   const ctx = await screen(), page = await openPage(ctx); await ready(page);
   await typeSubmit(page, 0, 5);
   const a = await until(page, "Processing", (l) => l.word === "Processing" && /^\d:\d\d$/.test(l.left));
-  say(`wait box: "${a.word}" · ${a.left} left · ${a.stage}`); await shot(page, "S1-processing");
+  say(`wait box: "${a.word}" · ${a.left} since Submit · ${a.stage}`); await shot(page, "S1-processing");
   await until(page, "saved", () => n("wip_pact_queue") === 1);
   store.robot("wip_pact_queue", lastEntry().id, "processing");
   const b = await until(page, "robot entering", (l) => /entering it now/.test(l.stage));
@@ -149,7 +153,7 @@ await run("S1", "Normal Submit: Processing with a 5-minute countdown, robot post
   store.robot("wip_pact_queue", lastEntry().id, "done", { pact_doc: "RFP-26-27/9001", note: "saved" });
   const c = await until(page, "Completed", (l) => l.open && !l.word && /Completed|Printing/.test(l.title + l.text));
   say(`ended: "${c.title}" · ${c.text.slice(0, 120)}`); await shot(page, "S1-completed");
-  say(counts()); expect(n("wip_challan_entries") === 1 && n("wip_pact_queue") === 1 && n("production_transactions") === 1, "one challan, one queue row, one record");
+  say(counts()); expect(n("wip_challan_entries") === 1 && n("wip_pact_queue") === 1 && recs().length === 1, "one challan, one queue row, one record");
   await ctx.close();
 });
 
@@ -159,7 +163,7 @@ await run("S2", "The server saved it but its answer never reached the screen: se
   const page = await openPage(ctx); await ready(page);
   await typeSubmit(page, 0, 6);
   await until(page, "wait box", (l) => !!l.word);
-  await until(page, "record known + queued", () => n("production_transactions") === 1 && n("wip_pact_queue") === 1, 20000);
+  await until(page, "record known + queued", () => recs().length === 1 && n("wip_pact_queue") === 1, 20000);
   const a = await until(page, "Processing after the re-send", (l) => l.word === "Processing" && /robot/.test(l.stage), 30000);
   say(`after the lost answer: "${a.word}" · ${a.stage}`);
   say(counts()); expect(n("wip_challan_entries") === 1, "exactly one challan after the re-send");
@@ -200,7 +204,7 @@ await run("S4", "Screen crashed before the challan left it: reopened inside 5 mi
   const b = await until(page, "Processing", (l) => l.word === "Processing" && /robot/.test(l.stage), 20000); say(`then: "${b.word}" · ${b.left} left · ${b.stage}`);
   store.robot("wip_pact_queue", lastEntry().id, "done", { pact_doc: "RFP-26-27/9004" });
   const c = await until(page, "Completed", (l) => /Completed/.test(l.title)); say(`ended: "${c.title}"`);
-  say(counts()); expect(n("wip_challan_entries") === 1 && n("production_transactions") === 1, "one challan");
+  say(counts()); expect(n("wip_challan_entries") === 1 && recs().length === 1, "one challan");
   await ctx.close();
 });
 
@@ -220,70 +224,73 @@ await run("S5", "Internet drops at Submit and comes back: Paused, then Resuming,
   await ctx.close();
 });
 
-await run("S6", "Offline for more than 5 minutes: Timed Out, box closes, screen unlocked; nothing is sent until a person presses Send", async (say) => {
+await run("S6", "Offline for more than 5 minutes before the challan left the screen: stays locked (Paused); when the internet is back it is NOT sent by itself, a person presses Send", async (say) => {
   const ctx = await screen(MIS, "MIS Screen", { clock: true }), page = await openPage(ctx); await ready(page);
   await ctx.setOffline(true);
   await typeSubmit(page, 0, 11);
   await until(page, "Paused", (l) => l.word === "Paused", 30000);
   await page.clock.fastForward("05:10"); say("5 minutes 10 seconds pass with no internet");
-  const a = await until(page, "Timed out bar", (l) => /Timed out/.test(l.note) && !l.open, 20000); say(`bar: ${a.note.slice(0, 230)}`); await shot(page, "S6-timed-out");
-  const busy = await page.evaluate(() => wipLockBusy); expect(busy === false, "screen unlocked"); say("wait box closed, screen unlocked");
+  await sleep(3000);
+  const a = await lock(page); say(`still: "${a.word}" · ${a.title} · clock ${a.left}`); await shot(page, "S6-still-paused");
+  expect(a.open && a.word === "Paused" && (await page.evaluate(() => wipLockBusy)) === true, "still locked and Paused after 5 minutes offline");
   expect(n("wip_challan_entries") === 0, "nothing was sent");
-  await ctx.setOffline(false);
-  await page.reload(); await ready(page); await sleep(6000);
-  expect(n("wip_challan_entries") === 0, "NOT sent by itself after the internet is back"); say("internet back, page reopened: not sent by itself");
-  const b = await until(page, "never sent bar", (l) => /never sent/.test(l.note), 20000); say(`bar: ${b.note.slice(0, 200)}`); await shot(page, "S6-never-sent-ask");
-  const tag = await page.evaluate(() => document.querySelector("#wipItems").textContent.includes("Not sent yet")); expect(tag, "Not sent yet tag on the challan");
+  await ctx.setOffline(false); say("internet back");
+  await page.clock.fastForward("00:10");
+  const b = await until(page, "not-sent bar", (l) => /Timed out|never sent/.test(l.note) && !l.open, 30000); say(`bar: ${b.note.slice(0, 230)}`); await shot(page, "S6-not-sent");
+  expect(/kept on this screen|never sent/.test(b.note), "says it is kept on this screen, not sent");
+  expect((await page.evaluate(() => wipLockBusy)) === false, "screen free: nothing of it is with the robot"); say("the server never had it: box closed, screen free");
+  await sleep(3000); expect(n("wip_challan_entries") === 0, "NOT sent by itself after the internet is back");
+  await page.reload(); await ready(page); await sleep(4000);
+  expect(n("wip_challan_entries") === 0, "not sent by a reload either"); say("page reopened: still not sent by itself");
+  const c = await until(page, "never sent bar", (l) => /never sent/.test(l.note), 20000); say(`bar: ${c.note.slice(0, 200)}`);
   await page.evaluate(() => { [...document.querySelectorAll("#txNote .btn")].find((b) => /Send now/.test(b.textContent)).click(); });
   await until(page, "sent", () => n("wip_challan_entries") === 1 && n("wip_pact_queue") === 1, 20000);
-  say("a person pressed Send now: " + counts()); expect(n("production_transactions") === 1, "one record");
-  await sleep(1500); await page.reload(); await ready(page); await sleep(4000);
-  expect(n("wip_challan_entries") === 1, "still one after another reload");
+  say("a person pressed Send now: " + counts()); expect(recs().length === 1, "one record");
   await ctx.close();
 });
 
-await run("S7", "5 minutes pass while the robot is still entering it: Timed Out, unlocked, robot NOT interrupted, real result shows later", async (say) => {
+await run("S7", "5 minutes pass while the robot is still entering it: the screen STAYS locked, robot not interrupted, unlocks only on the real result", async (say) => {
   const ctx = await screen(), page = await openPage(ctx); await ready(page);
   await typeSubmit(page, 0, 12);
   await until(page, "queued", () => n("wip_pact_queue") === 1);
   const id = lastEntry().id; store.robot("wip_pact_queue", id, "processing");
   await until(page, "robot entering", (l) => /entering it now/.test(l.stage));
   const before = JSON.stringify(store.table("wip_pact_queue")[0]);
-  const t = store.table("production_transactions")[0]; t.submitted_at = new Date(Date.parse(t.submitted_at) - 300000).toISOString(); say("server clock: 5 minutes since Submit, robot still working");
-  const a = await until(page, "Timed out bar", (l) => /Timed out/.test(l.note) && !l.open, 20000); say(`bar: ${a.note.slice(0, 220)}`); await shot(page, "S7-timed-out-robot-working");
-  expect(/nothing was stopped/.test(a.note), "says nothing was stopped");
-  expect(JSON.stringify(store.table("wip_pact_queue")[0]) === before, "robot row untouched by the timeout"); say("robot's queue row: unchanged");
-  await until(page, "reason noted", () => !!store.table("production_transactions")[0].timeout_reason, 10000); say(`recorded reason: ${store.table("production_transactions")[0].timeout_reason}`);
-  const tag = await page.waitForFunction(() => /Timed out/.test(document.querySelector("#wipItems").textContent), null, { timeout: 20000 }).then(() => true).catch(() => false);
-  expect(tag, "Timed out tag on the challan"); say("challan shows: Processing + Timed out tag; no Retry");
-  const retry = await page.evaluate((id) => fetch("/api/wip-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "retry", entry_id: id }) }).then((r) => r.json()), id);
-  expect(retry.unchanged === true && retry.status === "processing", "a Retry call changes nothing while the robot works");
-  store.robot("wip_pact_queue", id, "done", { pact_doc: "RFP-26-27/9007" }); say("robot finished 5+ minutes after Submit");
-  const done = await page.waitForFunction(() => /PACT: Done/.test(document.querySelector("#wipItems").textContent) && !/Timed out/.test(document.querySelector("#wipItems").textContent), null, { timeout: 30000 }).then(() => true).catch(() => false);
-  expect(done, "challan shows Done by itself"); say("challan now shows: PACT: Done"); await shot(page, "S7-done-later");
+  await ageLocal(page, 330000); ageRecord(330000); say("5 minutes 30 seconds since Submit, robot still working");
+  const a = await until(page, "longer than 5 minutes", (l) => l.open && /Taking longer than 5 minutes/.test(l.text), 20000); say(`box: "${a.word}" · clock ${a.left} · ${a.text.slice(0, 200)}`); await shot(page, "S7-still-locked-after-5-min");
+  await sleep(8000);
+  const b = await lock(page); expect(b.open && b.word === "Processing" && (await page.evaluate(() => wipLockBusy)) === true && !/Timed out/.test(b.note), "still locked, no Timed Out bar"); say("8 seconds later: still locked");
+  expect(JSON.stringify(store.table("wip_pact_queue")[0]) === before, "robot row untouched"); say("robot's queue row: unchanged");
+  await until(page, "5-minute mark written", () => !!recs()[0].timed_out_at, 15000); say(`5-minute mark on the record: ${recs()[0].timeout_reason}`);
+  const again = await page.evaluate((dev) => fetch("/api/wip-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ date: new Date().toLocaleDateString("en-CA"), kind: "wip", entries: [{ item_code: "TJ-1", item_name: "x", batch: 2, challan_wip: 3, at: new Date().toISOString(), client_key: crypto.randomUUID(), device_id: dev }] }) }).then((r) => r.json()), MIS);
+  say(`a second challan sent straight to the server: ${again.error}`); expect(again.error === "screen_busy" && n("wip_challan_entries") === 1, "server refuses a second command");
+  store.robot("wip_pact_queue", id, "done", { pact_doc: "RFP-26-27/9007" }); say("robot finished");
+  const c = await until(page, "Completed", (l) => l.open && !l.word && /Completed|Printing/.test(l.title + l.text), 30000); say(`ended: "${c.title}"`); await shot(page, "S7-completed");
   say(counts()); expect(n("wip_challan_entries") === 1 && n("wip_pact_queue") === 1, "one challan");
   await ctx.close();
 });
 
-await run("S8", "Robot does not know if PACT took it: blocked, no Retry, only MIS check", async (say) => {
+await run("S8", "Robot does not know if PACT took it: the screen stays locked, no Retry, MIS check from the box; unlocks when MIS has decided", async (say) => {
   const ctx = await screen(), page = await openPage(ctx); await ready(page);
   await typeSubmit(page, 0, 13);
   await until(page, "queued", () => n("wip_pact_queue") === 1);
   const id = lastEntry().id;
   store.robot("wip_pact_queue", id, "failed", { note: "POSTED? check PACT: PACT asked 'Do you want to save?' after Post" });
-  const a = await until(page, "result not known", (l) => /result not known/i.test(l.title)); say(`box: "${a.title}" · ${a.text.slice(0, 200)}`); await shot(page, "S8-result-not-known");
-  await page.evaluate(() => wipLockHide());
-  await page.waitForFunction(() => /Result not known/.test(document.querySelector("#wipItems").textContent), null, { timeout: 20000 });
-  const row = await page.evaluate(() => { const t = document.querySelector("#wipItems"); return { text: /Result not known · blocked/.test(t.textContent), mis: [...t.querySelectorAll("button")].some((b) => b.textContent === "MIS check"), retry: [...t.querySelectorAll("button")].some((b) => b.textContent === "Retry") }; });
-  say(`challan shows: blocked=${row.text}, MIS check button=${row.mis}, Retry button=${row.retry}`); expect(row.text && row.mis && !row.retry, "blocked, MIS check, no Retry");
+  const a = await until(page, "result not known", (l) => /result not known/i.test(l.title) && /MIS check/.test(l.text)); say(`box: "${a.title}" · ${a.text.slice(0, 220)}`); await shot(page, "S8-result-not-known-locked");
+  await sleep(5000); const still = await lock(page); expect(still.open && (await page.evaluate(() => wipLockBusy)) === true, "still locked"); say("5 seconds later: still locked");
   const retry = await page.evaluate((id) => fetch("/api/wip-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "retry", entry_id: id }) }).then((r) => r.json()), id);
   say(`a Retry sent straight to the server: ${JSON.stringify(retry)}`); expect(retry.error === "blocked", "server refuses Retry");
+  const again = await page.evaluate((dev) => fetch("/api/fg-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ date: new Date().toLocaleDateString("en-CA"), kind: "fg", entries: [{ item_code: "TJ-1", item_name: "x", batch: 2, challan_wip: 3, at: new Date().toISOString(), client_key: crypto.randomUUID(), device_id: dev }] }) }).then((r) => r.json()), MIS);
+  say(`a new FG challan sent straight to the server: ${again.error}`); expect(again.error === "screen_busy", "server refuses a new command while the result is not known");
   expect(store.table("wip_pact_queue")[0].status === "failed", "queue row untouched");
-  await page.evaluate(() => { [...document.querySelectorAll("#wipItems button")].find((b) => b.textContent === "MIS check").click(); });
+  await page.evaluate(() => { [...document.querySelectorAll("#wipLock button")].find((b) => b.textContent === "MIS check").click(); });
   await page.waitForSelector("#txRes"); await shot(page, "S8-mis-check-box");
   await page.evaluate(() => { [...document.querySelectorAll("#txRes button")].find((b) => /NOT in PACT/.test(b.textContent)).click(); });
   await page.waitForFunction(() => /not set up/.test((document.getElementById("tr-err") || {}).textContent || ""), null, { timeout: 15000 });
-  say("MIS check box opens; without the mail set up in this test the server refuses (the code step is covered by the API tests)");
+  say("MIS check opens from the locked box; without the mail set up in this test the server refuses (the code step is covered by the route tests)");
+  await page.evaluate(() => txResEnd());
+  recs()[0].resolution = "not_posted"; say("MIS decides (as the route tests do with the code): NOT in PACT");
+  const c = await until(page, "failed box", (l) => l.open && !l.word && /PACT submission failed/.test(l.title), 20000); say(`box: "${c.title}" (OK closes it; Retry is allowed again)`);
   await ctx.close();
 });
 
@@ -308,7 +315,7 @@ await run("S10", "Server interruption: the database is down at Submit, comes bac
   const b = await until(page, "Processing", (l) => l.word === "Processing" && /robot/.test(l.stage), 20000); say(`then: "${b.word}" · ${b.stage}`);
   store.robot("wip_pact_queue", lastEntry().id, "done", { pact_doc: "RFP-26-27/9010" });
   const c = await until(page, "Completed", (l) => l.open && !l.word && /Completed|Printing/.test(l.title + l.text)); say(`ended: "${c.title}"`);
-  say(counts()); expect(n("wip_challan_entries") === 1 && n("production_transactions") === 1, "one challan");
+  say(counts()); expect(n("wip_challan_entries") === 1 && recs().length === 1, "one challan");
   await ctx.close();
 });
 
@@ -333,7 +340,7 @@ await run("S12", "Momo Area (not listed): the page and the server behave as befo
   await until(page, "queued", () => n("wip_pact_queue") === 1);
   store.robot("wip_pact_queue", lastEntry().id, "done", { pact_doc: "RFP-26-27/9012" });
   const c = await until(page, "Done", (l) => l.open && /Done|Printing/.test(l.title + l.text)); say(`ended: "${c.title}"`);
-  say(counts()); expect(n("production_transactions") === 0, "no record for an unlisted screen");
+  say(counts()); expect(recs().length === 0, "no record for an unlisted screen");
   await ctx.close();
 });
 
@@ -350,26 +357,24 @@ await run("S13", "FG receipt from Cold Section: same wait box; queue row and rec
   await ctx.close();
 });
 
-await run("S14", "Secondary from Cold Section, a post that takes longer than 5 minutes: Timed Out and unlocked at 5 min, robot left alone, Posted shows later", async (say) => {
+await run("S14", "Secondary from Cold Section, a post that takes longer than 5 minutes: stays locked the whole time, robot left alone, unlocks when it is posted", async (say) => {
   const ctx = await screen(COLD, "Cold Section"), page = await openPage(ctx, "sp"); await ready(page);
   await typeSubmit(page, 0, 2);
-  const a = await until(page, "Processing", (l) => l.word === "Processing", 30000); say(`wait box: "${a.word}" · ${a.left} left`);
+  const a = await until(page, "Processing", (l) => l.word === "Processing", 30000); say(`wait box: "${a.word}" · ${a.left}`);
   await until(page, "queued", () => n("sp_pact_queue") === 1, 20000);
   const q = store.table("sp_pact_queue")[0]; say(`queue row server: ${q.server}`); expect(q.server === "sukhna-dev-2-ls", "Cold Section -> sukhna-dev-2-ls");
   store.robot("sp_pact_queue", q.entry_id, "processing");
   await until(page, "robot entering", (l) => /entering it now/.test(l.stage));
   const before = JSON.stringify(store.table("sp_pact_queue")[0]);
-  const t = store.table("production_transactions")[0]; t.submitted_at = new Date(Date.parse(t.submitted_at) - 300000).toISOString(); say("5 minutes since Submit, the robot is still in PACT");
-  const b = await until(page, "Timed out bar", (l) => /Timed out/.test(l.note) && !l.open, 20000); say(`bar: ${b.note.slice(0, 200)}`); await shot(page, "S14-sp-timed-out");
-  expect(await page.evaluate(() => wipLockBusy) === false, "screen unlocked"); say("wait box closed, screen unlocked");
+  await ageLocal(page, 400000); ageRecord(400000); say("6 minutes 40 seconds since Submit, the robot is still in PACT");
+  const b = await until(page, "longer than 5 minutes", (l) => l.open && /Taking longer than 5 minutes/.test(l.text), 20000); say(`box: "${b.word}" · clock ${b.left}`); await shot(page, "S14-sp-still-locked");
+  expect((await page.evaluate(() => wipLockBusy)) === true && !/Timed out/.test(b.note), "screen still locked");
   expect(JSON.stringify(store.table("sp_pact_queue")[0]) === before, "robot row untouched"); say("robot's queue row: unchanged (same line, same server)");
   store.robot("sp_pact_queue", q.entry_id, "done", { pact_doc: "26-27/4700" }); say("robot finished at about 6 min 48 s");
-  const done = await page.waitForFunction(() => /PACT: Posted/.test(document.querySelector("#wipItems").textContent) && !/Timed out/.test(document.querySelector("#wipItems").textContent), null, { timeout: 30000 }).then(() => true).catch(() => false);
-  expect(done, "challan shows Posted by itself"); say("challan now shows: PACT: Posted"); await shot(page, "S14-sp-posted-later");
+  const c = await until(page, "Completed", (l) => l.open && !l.word && /Completed|Printing|Posted|Done/.test(l.title + l.text), 30000); say(`ended: "${c.title}"`); await shot(page, "S14-sp-completed");
   say(counts("sp_pact_queue")); expect(n("wip_challan_entries") === 1 && n("sp_pact_queue") === 1, "one challan, one queue row");
   await ctx.close();
 });
-
 
 await run("S15", "Screen off for 6 minutes while the robot posted it: on reopening it asks the server first and says Completed (not 'not sent')", async (say) => {
   const ctx = await screen(); let page = await openPage(ctx); await ready(page);
@@ -385,15 +390,18 @@ await run("S15", "Screen off for 6 minutes while the robot posted it: on reopeni
   await ctx.close();
 });
 
-await run("S16", "Screen off for 6 minutes, robot not done yet: on reopening, Timed Out with the true place (robot line), no local 'not sent' copy", async (say) => {
+await run("S16", "Screen off for 6 minutes, robot not done yet: on reopening the lock is back with the true place (robot line), then the real result", async (say) => {
   const ctx = await screen(); let page = await openPage(ctx); await ready(page);
   await typeSubmit(page, 0, 22);
   await until(page, "queued", () => n("wip_pact_queue") === 1);
   await ageLocal(page, 360000); await page.close(); ageRecord(360000); say("screen off 6 minutes; challan still in the robot line");
+  const before = JSON.stringify(store.table("wip_pact_queue")[0]);
   page = await openPage(ctx);
-  const c = await until(page, "Timed out bar", (l) => /Timed out/.test(l.note) && !l.open, 20000); say(`bar: ${c.note.slice(0, 200)}`); await shot(page, "S16-reopened-late-in-line");
-  expect(/robot's line/.test(c.note) && !/kept on this screen/.test(c.note), "says robot line, not 'kept on this screen'");
-  await sleep(4000); const notSent = await page.evaluate(() => /Not sent yet|never sent/.test(document.querySelector("#wipItems").textContent + ((document.getElementById("txNote") || {}).textContent || ""))); expect(!notSent, "no 'Not sent yet' / 'never sent'");
+  const c = await until(page, "lock back", (l) => l.open && /Waiting for the PACT robot/.test(l.stage) && /Taking longer than 5 minutes/.test(l.text), 20000); say(`on reopening: "${c.word}" · clock ${c.left} · ${c.stage}`); await shot(page, "S16-reopened-late-in-line");
+  expect(!/Timed out|never sent|kept on this screen/.test(c.note + c.text), "no 'not sent' wording");
+  expect(JSON.stringify(store.table("wip_pact_queue")[0]) === before, "nothing was sent again by reopening");
+  store.robot("wip_pact_queue", lastEntry().id, "done", { pact_doc: "RFP-26-27/9016" });
+  const d = await until(page, "Completed", (l) => /Completed/.test(l.title), 20000); say(`then: "${d.title}"`);
   say(counts()); expect(n("wip_challan_entries") === 1, "one challan");
   await ctx.close();
 });
@@ -429,9 +437,182 @@ await run("S18", "Switch on but the SQL not run yet: a listed screen submits exa
     say(`boxes seen: ${seen.join(" → ")}`); expect(!seen.includes("Paused"), "never Paused");
     store.robot("wip_pact_queue", lastEntry().id, "done", { pact_doc: "RFP-26-27/9018" });
     const c = await until(page, "Done", (l) => l.open && !l.word && /Printing|Done|Completed/.test(l.title + l.text), 30000); say(`ended: "${c.title}"`);
-    say(counts()); expect(n("wip_challan_entries") === 1 && n("production_transactions") === 0, "saved the old way");
+    say(counts()); expect(n("wip_challan_entries") === 1 && recs().length === 0, "saved the old way");
     await ctx.close();
   } finally { store.handle = real; }
+});
+
+/* ---- owner 2026-12-28: "Persistent Full-Screen Lock and Backend Command Protection" ---- */
+await run("L1", "Refresh while the robot works, with NOTHING remembered on the screen: the lock comes back from the server, nothing is sent again", async (say) => {
+  const ctx = await screen(); let page = await openPage(ctx); await ready(page);
+  await typeSubmit(page, 0, 31);
+  await until(page, "queued", () => n("wip_pact_queue") === 1);
+  const id = lastEntry().id; store.robot("wip_pact_queue", id, "processing");
+  await until(page, "robot entering", (l) => /entering it now/.test(l.stage));
+  const before = JSON.stringify(store.table("wip_pact_queue")[0]);
+  await page.evaluate(() => { localStorage.removeItem("sukhna_tx_wait_v1"); localStorage.removeItem("sukhna_wip_jobs_v2"); }); say("the screen forgets its own note of the wait (as after a cleared app)");
+  await page.reload(); say("browser refreshed");
+  const a = await until(page, "lock back", (l) => l.open && /entering it now/.test(l.stage), 25000); say(`after refresh: "${a.word}" · clock ${a.left} · ${a.stage}`); await shot(page, "L1-lock-back-after-refresh");
+  expect((await page.evaluate(() => wipLockBusy)) === true, "screen locked again");
+  await page.close(); say("browser tab closed");
+  page = await openPage(ctx); say("tab opened again");
+  const b = await until(page, "lock back again", (l) => l.open && /entering it now/.test(l.stage), 25000); say(`after reopen: "${b.word}" · ${b.stage}`);
+  expect(JSON.stringify(store.table("wip_pact_queue")[0]) === before && n("wip_challan_entries") === 1, "the command was not started again"); say("robot's queue row unchanged; " + counts());
+  store.table("wip_print_jobs").push({ entry_id: id, status: "printed", ref: "DASH-WIP-" + id });
+  store.robot("wip_pact_queue", id, "done", { pact_doc: "RFP-26-27/9101" });
+  const c = await until(page, "Completed", (l) => /Completed/.test(l.title), 20000); say(`ended: "${c.title}" · ${c.text.slice(0, 260)}`); await shot(page, "L1-completed");
+  expect(/not sent again/.test(c.text), "says it was not sent again");
+  await page.evaluate(() => wipLockHide()); await sleep(1500);
+  expect((await page.evaluate(() => wipLockBusy)) === false && !(await lock(page)).open, "unlocked after OK");
+  await page.reload(); await ready(page); await sleep(4000);
+  expect(!(await lock(page)).open, "no lock after the command is finished"); say("after the result: a refresh shows no lock");
+  await ctx.close();
+});
+
+await run("L2", "Second command while locked, page lock bypassed: the server refuses it (WIP, FG, Secondary, no-key request); a second tab of the same screen locks too", async (say) => {
+  const ctx = await screen(), page = await openPage(ctx); await ready(page);
+  await typeSubmit(page, 0, 32);
+  await until(page, "queued", () => n("wip_pact_queue") === 1);
+  const got = [];
+  for (const [api, kind] of [["/api/wip-inbox", "wip"], ["/api/fg-inbox", "fg"], ["/api/sp-inbox", "sp"]]) got.push((await direct(page, api, kind, MIS)).error);
+  got.push((await direct(page, "/api/wip-inbox", "wip", MIS, { client_key: undefined })).error);
+  say(`sent straight to the server while locked (WIP, FG, Secondary, no key): ${got.join(", ")}`);
+  expect(got.every((e) => e === "screen_busy"), "all refused with screen_busy");
+  say(counts()); expect(n("wip_challan_entries") === 1 && n("wip_pact_queue") === 1 && n("fg_pact_queue") === 0 && n("sp_pact_queue") === 0, "nothing new saved or queued");
+  const tab = await openPage(ctx, "fg"); say("a second tab of the same screen is opened on the FG page");
+  const a = await until(tab, "second tab locked", (l) => l.open && !!l.word, 30000); say(`second tab: "${a.word}" · ${a.stage}`); await shot(tab, "L2-second-tab-locked");
+  const other = await direct(page, "/api/wip-inbox", "wip", COLD); say(`the same request as Cold Section: ${other.saved ? "saved" : other.error}`); expect(other.saved === true, "another screen is not held");
+  await ctx.close();
+});
+
+await run("L3", "Three screens: each is locked only by its own command; finishing one frees only that one", async (say) => {
+  const A = await screen(MIS, "MIS Screen"), B = await screen(COLD, "Cold Section"), C = await screen(THIRD, "Third Screen");
+  const pa = await openPage(A), pb = await openPage(B, "fg"), pc = await openPage(C, "sp");
+  await Promise.all([ready(pa), ready(pb), ready(pc)]);
+  await Promise.all([typeSubmit(pa, 0, 33), typeSubmit(pb, 0, 4), typeSubmit(pc, 0, 2)]);
+  await until(pa, "all three queued", () => n("wip_pact_queue") === 1 && n("fg_pact_queue") === 1 && n("sp_pact_queue") === 1, 40000);
+  const st = async () => [await lock(pa), await lock(pb), await lock(pc)].map((l) => (l.open && l.word ? "locked" : "free")).join(" / ");
+  say(`MIS / Cold / Third after three Submits at the same time: ${await st()}`); expect((await st()) === "locked / locked / locked", "all three locked by their own command");
+  say(`servers on the queue rows: WIP ${store.table("wip_pact_queue")[0].server}, FG ${store.table("fg_pact_queue")[0].server}, Secondary ${store.table("sp_pact_queue")[0].server}`);
+  store.robot("fg_pact_queue", store.table("fg_pact_queue")[0].entry_id, "done", { pact_doc: "FGRN-26-27/9103" });
+  await until(pb, "Cold done", (l) => l.open && !l.word && /Completed|Printing|Posted|Done/.test(l.title + l.text), 30000);
+  await pb.evaluate(() => wipLockHide()); await sleep(7000);
+  say(`after Cold Section's command is posted: ${await st()}`); expect((await st()) === "locked / free / locked", "only Cold Section is free");
+  const again = await direct(pb, "/api/fg-inbox", "fg", COLD); expect(again.saved === true, "Cold Section can submit again"); say("Cold Section's next challan is taken; MIS and Third still refused: " + [(await direct(pa, "/api/wip-inbox", "wip", MIS)).error, (await direct(pc, "/api/sp-inbox", "sp", THIRD)).error].join(", "));
+  await A.close(); await B.close(); await C.close();
+});
+
+await run("L4", "Display OFF and ON (page kept in memory): still locked, and the real result shows at once when the screen is on again", async (say) => {
+  const ctx = await screen(), page = await openPage(ctx); await ready(page);
+  await typeSubmit(page, 0, 34);
+  await until(page, "queued", () => n("wip_pact_queue") === 1);
+  const id = lastEntry().id; store.robot("wip_pact_queue", id, "processing");
+  await hide(page, true); say("display off"); await sleep(5000);
+  expect((await lock(page)).open && (await page.evaluate(() => wipLockBusy)) === true, "locked while the display is off");
+  await hide(page, false); say("display on");
+  const a = await until(page, "robot entering", (l) => l.open && /entering it now/.test(l.stage), 10000); say(`still locked: "${a.word}" · ${a.stage}`);
+  await hide(page, true); store.robot("wip_pact_queue", id, "done", { pact_doc: "RFP-26-27/9104" }); say("display off; the robot finishes meanwhile"); await sleep(3000);
+  await hide(page, false);
+  const c = await until(page, "Completed", (l) => l.open && !l.word && /Completed|Printing|Did the slip print/.test(l.title + l.text), 8000); say(`display on: "${c.title}" (the usual end of Submit & Print)`);
+  say(counts()); expect(n("wip_challan_entries") === 1, "one challan");
+  await ctx.close();
+});
+
+await run("L5", "Device restarted (browser closed completely, opened again with its kept data): the lock is back with the real status", async (say) => {
+  let ctx = await screen(), page = await openPage(ctx); await ready(page);
+  await typeSubmit(page, 0, 35);
+  await until(page, "queued", () => n("wip_pact_queue") === 1);
+  const id = lastEntry().id, before = JSON.stringify(store.table("wip_pact_queue")[0]);
+  const kept = await ctx.storageState(); await ctx.close(); say("device switched off (everything closed)");
+  store.robot("wip_pact_queue", id, "processing"); await sleep(1500);
+  ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, storageState: kept });
+  await ctx.route("**/api/wip-jobs*", (r) => r.fulfill({ json: JOBS })); await ctx.addInitScript(() => { window.print = () => {}; });
+  page = await ctx.newPage(); page.on("dialog", (d) => d.accept().catch(() => {}));
+  await page.goto(`${BASE}/wip/index.html`); say("device on again, dashboard opened (plain address, no date)");
+  const a = await until(page, "lock back", (l) => l.open && /entering it now/.test(l.stage), 25000); say(`after restart: "${a.word}" · clock ${a.left} · ${a.stage}`); await shot(page, "L5-lock-after-restart");
+  expect(n("wip_challan_entries") === 1 && n("wip_pact_queue") === 1, "nothing sent again");
+  store.robot("wip_pact_queue", id, "failed", { note: "Search window did not open: check PACT, then press Retry" });
+  const c = await until(page, "failed box", (l) => l.open && !l.word && /PACT submission failed/.test(l.title), 20000); say(`robot failed with a clear reason: "${c.title}" · ${c.text.slice(0, 150)}`);
+  await page.evaluate(() => wipLockHide()); await sleep(1000);
+  expect((await page.evaluate(() => wipLockBusy)) === false, "unlocked after a clear failure");
+  expect(before.length > 0, "x");
+  await ctx.close();
+});
+
+await run("L6", "Internet lost for more than 5 minutes while the robot works: stays locked (Paused); back online it shows the real status, nothing sent again", async (say) => {
+  const ctx = await screen(), page = await openPage(ctx); await ready(page);
+  await typeSubmit(page, 0, 36);
+  await until(page, "queued", () => n("wip_pact_queue") === 1);
+  const id = lastEntry().id; store.robot("wip_pact_queue", id, "processing");
+  await until(page, "robot entering", (l) => /entering it now/.test(l.stage));
+  await ctx.setOffline(true);
+  const a = await until(page, "Paused", (l) => l.word === "Paused", 30000); say(`internet lost: "${a.word}" · ${a.stage}`);
+  await ageLocal(page, 420000); ageRecord(420000); say("7 minutes pass with no internet"); await sleep(7000);
+  const b = await lock(page); say(`still: "${b.word}" · clock ${b.left}`); await shot(page, "L6-paused-after-7-min");
+  expect(b.open && b.word === "Paused" && (await page.evaluate(() => wipLockBusy)) === true && !/Timed out/.test(b.note), "still locked and Paused");
+  await ctx.setOffline(false); say("internet back");
+  const c = await until(page, "real status", (l) => l.open && l.word !== "Paused" && /entering it now/.test(l.stage), 30000); say(`then: "${c.word}" · ${c.stage}`);
+  store.robot("wip_pact_queue", id, "done", { pact_doc: "RFP-26-27/9106" });
+  const d = await until(page, "Completed", (l) => l.open && !l.word && /Completed|Printing/.test(l.title + l.text), 30000); say(`ended: "${d.title}"`);
+  say(counts()); expect(n("wip_challan_entries") === 1 && n("wip_pact_queue") === 1, "one challan, one queue row");
+  await ctx.close();
+});
+
+await run("L7", "Retry is a command too: same wait box, survives a refresh, and a new Submit is refused meanwhile", async (say) => {
+  const ctx = await screen(); let page = await openPage(ctx); await ready(page);
+  await typeSubmit(page, 0, 37);
+  await until(page, "queued", () => n("wip_pact_queue") === 1);
+  const id = lastEntry().id;
+  store.robot("wip_pact_queue", id, "failed", { note: "Search window did not open: check PACT, then press Retry" });
+  await until(page, "failed box", (l) => l.open && !l.word && /PACT submission failed/.test(l.title), 20000);
+  await page.evaluate(() => wipLockHide());
+  await page.waitForFunction(() => [...document.querySelectorAll("#wipItems button")].some((b) => b.textContent === "Retry"), null, { timeout: 20000 });
+  await page.evaluate(() => { [...document.querySelectorAll("#wipItems button")].find((b) => b.textContent === "Retry").click(); }); say("Retry pressed on the failed challan");
+  const a = await until(page, "wait box", (l) => l.open && l.word === "Processing" && /robot/.test(l.stage), 20000); say(`wait box: "${a.word}" · ${a.stage}`);
+  expect(store.table("wip_pact_queue")[0].status === "pending", "back in the robot's line");
+  await page.reload(); say("browser refreshed");
+  const b = await until(page, "lock back", (l) => l.open && !!l.word && /robot/.test(l.stage), 25000); say(`after refresh: "${b.word}" · ${b.stage}`);
+  const again = await direct(page, "/api/wip-inbox", "wip", MIS); say(`a new challan sent straight to the server: ${again.error}`); expect(again.error === "screen_busy", "refused while the Retry is with the robot");
+  store.robot("wip_pact_queue", id, "done", { pact_doc: "RFP-26-27/9107" });
+  const c = await until(page, "Completed", (l) => /Completed/.test(l.title), 20000); say(`ended: "${c.title}"`);
+  say(counts()); expect(n("wip_challan_entries") === 1 && n("wip_pact_queue") === 1 && store.table("wip_pact_queue")[0].attempts <= 1, "one challan, one queue row");
+  await ctx.close();
+});
+
+await run("L8", "The server refuses a Submit because the screen is busy (lock bypassed in another tab): the typed challan is not kept, the real lock is shown", async (say) => {
+  const ctx = await screen(), page = await openPage(ctx); await ready(page);
+  const first = await direct(page, "/api/fg-inbox", "fg", MIS, { item_code: "TJ-9", batch: 1 }); expect(first.saved === true, "a command of this screen is with the robot (sent from elsewhere)");
+  say("this screen already has a command with the robot (DASH-FG-" + first.items[0].id + "), but this tab does not show it yet");
+  await typeSubmit(page, 0, 38);
+  const a = await until(page, "real lock", (l) => l.open && !!l.word && /Not submitted/.test(l.note), 30000); say(`bar: ${a.note.slice(0, 180)}`); say(`box: "${a.word}" · ${a.stage}`); await shot(page, "L8-refused-busy");
+  expect(n("wip_challan_entries") === 1 && n("wip_pact_queue") === 0, "the typed WIP challan was not saved or queued");
+  const kept = await page.evaluate(() => JSON.stringify(JSON.parse(localStorage.getItem("sukhna_wip_jobs_v2") || "{}")).includes('"qty":38')); expect(!kept, "no copy kept on the screen to be sent later");
+  store.robot("fg_pact_queue", first.items[0].id, "done", { pact_doc: "FGRN-26-27/9108" });
+  await until(page, "Completed", (l) => /Completed/.test(l.title), 20000);
+  await page.evaluate(() => wipLockHide()); await page.reload(); await ready(page); await sleep(5000);
+  expect(n("wip_challan_entries") === 1, "the refused challan is never sent later by itself"); say("after the first one is posted and a refresh: the refused challan is not sent by itself; " + counts("fg_pact_queue"));
+  await ctx.close();
+});
+
+await run("L9", "Edit of a posted WIP challan is a command too: the screen locks until the robot has changed it; a new Submit is refused meanwhile", async (say) => {
+  const ctx = await screen(), page = await openPage(ctx); await ready(page);
+  await typeSubmit(page, 0, 39);
+  await until(page, "queued", () => n("wip_pact_queue") === 1);
+  const id = lastEntry().id;
+  store.robot("wip_pact_queue", id, "done", { pact_doc: "RFP-26-27/9109" });
+  await until(page, "slip question", (l) => l.open && !l.word && /Did the slip print|Completed/.test(l.title + l.text), 30000);
+  await page.evaluate(() => wipLockHide()); await sleep(3500); await page.evaluate(() => wipLockHide());
+  await page.waitForFunction(() => [...document.querySelectorAll("#wipItems button")].some((b) => b.textContent === "Edit"), null, { timeout: 20000 });
+  await page.evaluate(() => { window.prompt = () => "41"; });
+  expect(!(await lock(page)).open, "free after the challan is posted");
+  await page.evaluate(() => { [...document.querySelectorAll("#wipItems button")].find((b) => b.textContent === "Edit").click(); }); say("Edit pressed on the posted challan, quantity 39 changed to 41 (the robot is to change PACT)");
+  await until(page, "back in the line", () => store.table("wip_pact_queue")[0].status === "pending", 15000);
+  const a = await until(page, "locked again", (l) => l.open && !!l.word && /robot/.test(l.stage), 30000); say(`box: "${a.word}" · ${a.stage}`); await shot(page, "L9-edit-locks");
+  const again = await direct(page, "/api/fg-inbox", "fg", MIS); say(`a new challan sent straight to the server: ${again.error}`); expect(again.error === "screen_busy", "refused while the change is with the robot");
+  store.robot("wip_pact_queue", id, "done", { pact_doc: "RFP-26-27/9109" });
+  const c = await until(page, "Completed", (l) => /Completed/.test(l.title), 20000); say(`ended: "${c.title}"`);
+  say(counts()); expect(n("wip_challan_entries") === 1 && n("wip_pact_queue") === 1, "one challan, one queue row");
+  await ctx.close();
 });
 
 await browser.close();

@@ -8,15 +8,16 @@
  * screen keeps the challan and sends the same key again, so one Submit can not become two challans.
  * A refusal is only ever given on something positively read from the database.
  *
- * Nothing here touches PACT or a robot. The only write to a robot queue row is in txResolve, on a row that has been
- * "processing" for more than TX_STUCK_MIN minutes, after MIS typed an email code.
+ * Nothing here touches PACT or a robot. The only writes to a robot queue row are in txResolve, after MIS typed an
+ * email code: on a row left on "processing" for more than TX_STUCK_MIN minutes, and (owner 2026-12-28) on a row no
+ * robot took from the line in that time (set to failed, so it is out of the line until a person presses Retry).
  */
 import { createHash } from "node:crypto";
 import {
   OTP_MAX_TRIES, OTP_MINUTES, newOtp, otpClean, otpHash, otpLive, otpMask, otpShape, otpTo, otpVerdict, otpWaitS, type OtpRow,
 } from "@/lib/reprint-otp";
 import {
-  TX_CLAIM_S, TX_CODES, TX_LIMIT_S, TX_SAME_HOURS, TX_STUCK_MIN, TX_TABLE, keyOf, sameChallan, timeoutReason, txCanResolve, txFor, txItem, txModeOf,
+  TX_CLAIM_S, TX_CODES, TX_LIMIT_S, TX_MODULES, TX_SAME_HOURS, TX_STUCK_MIN, TX_TABLE, keyOf, sameChallan, timeoutReason, txCanResolve, txFor, txItem, txModeOf,
   txStillOpen, txView, type TxItem, type TxMode, type TxModule, type TxQueueRow, type TxRow,
 } from "@/lib/production-tx";
 import { ENTRIES, FG_QUEUE, QUEUE, SERVICE_KEY, SP_QUEUE, insertEntries, json, sb, type EntryRow } from "@/lib/wip-entries";
@@ -54,6 +55,62 @@ async function queueRows(m: TxModule, ids: number[]): Promise<Map<number, TxQueu
   return got ? new Map(got.map((q) => [Number(q.entry_id), q])) : null;
 }
 
+/* ------------------------------------------------- one command per screen (owner 2026-12-28) -------------- */
+
+/** The challans that keep this screen locked right now (txHolds), oldest first: sent from it, still with the robot
+ *  or with a PACT result nobody knows. Only modules that are on for this screen. `skip`: the challans the asking
+ *  request is itself about. Worked out from the records and the robots' queue rows each time; nothing is stored. */
+async function screenHeld(device: string, now: number, skip: { keys?: (string | null)[]; entryId?: number } = {}): Promise<TxItem[] | "missing" | "down"> {
+  const got = await read<TxRow>(`${TX_TABLE}?select=${TX_COLS}&device_id=eq.${device}&order=updated_at.desc&limit=40`);
+  if (got === "missing" || got === "down") return got;
+  const mine = got.rows.filter((t) => txFor(env(), t.module, device) === "on" && !(skip.keys || []).includes(String(t.client_key).toLowerCase())
+    && !(skip.entryId && Number(t.entry_id) === skip.entryId));
+  const out: TxItem[] = [];
+  for (const m of TX_MODULES) {
+    const part = mine.filter((t) => t.module === m);
+    if (!part.length) continue;
+    const q = await queueRows(m, part.map((t) => Number(t.entry_id)).filter(Boolean));
+    if (!q) return "down";
+    for (const t of part) { const it = txItem(t, t.entry_id ? q.get(Number(t.entry_id)) || null : null, now); if (it.holds) out.push(it); }
+  }
+  return out.sort((a, b) => Date.parse(a.submitted_at) - Date.parse(b.submitted_at));
+}
+const busyStop = (held: TxItem[]) => ({ stop: json({ ok: false, error: "screen_busy",
+  busy: held.slice(0, 5).map((h) => ({ module: h.module, ref: h.ref, key: h.key, k: h.k, qty: h.qty, date: h.date, view: h.view, sub: h.sub })) }, 409) });
+
+/* "Is this screen free?" and the write that follows are done by ONE request at a time per screen, so two requests
+   sent at the same moment (two tabs, a script) can not both find it free. The turn is one row of the record table
+   under a key made from the screen's id (no screen, no date, never listed); it is taken away when the request
+   ends, and a turn left behind by a request that died is taken over after TURN_S seconds. */
+const TURN_S = 20, TURN_JOB = "#screen-turn";
+type Turn = { id: number };
+const turnKey = (device: string) => { const h = createHash("sha256").update(`screen-turn:${device}`).digest("hex"); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`; };
+async function turnTake(device: string): Promise<Turn | "busy" | "down" | "missing"> {
+  const key = turnKey(device);
+  const once = async (): Promise<Turn | "busy" | "down" | "missing"> => {
+    try {
+      const r = await sb(`${TX_TABLE}?on_conflict=client_key`, { method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=representation" },
+        body: JSON.stringify([{ client_key: key, module: "wip", device_id: null, production_date: "1970-01-01", job_key: TURN_JOB, batch: 0, qty: 0 }]) });
+      if (!r.ok) return notThere(r.status) ? "missing" : "down";
+      const got = (await r.json()) as { id: number }[];
+      return got.length === 1 ? { id: Number(got[0].id) } : "busy";
+    } catch { return "down"; }
+  };
+  const first = await once();
+  if (first !== "busy") return first;
+  try {
+    const cut = enc(new Date(Date.now() - TURN_S * 1000).toISOString());
+    const r = await sb(`${TX_TABLE}?client_key=eq.${key}&job_key=eq.${enc(TURN_JOB)}&created_at=lt.${cut}`, { method: "DELETE", headers: { Prefer: "return=minimal" } });
+    if (!r.ok) return "busy";
+  } catch { return "down"; }
+  return once();
+}
+async function turnGive(t: Turn | null) {
+  if (!t) return;
+  try { await sb(`${TX_TABLE}?id=eq.${t.id}&job_key=eq.${enc(TURN_JOB)}`, { method: "DELETE", headers: { Prefer: "return=minimal" } }); } catch { /* taken over after TURN_S seconds */ }
+}
+const waitStop = () => ({ stop: json({ ok: false, error: "in_progress", retry_s: 3 }, 409) });
+
 /* ---------------------------------------------------------------- Submit ---------------------------------- */
 
 export type TxSaved = { saved: Saved[]; fresh: boolean[]; servers: (string | null)[]; loose?: boolean };
@@ -75,8 +132,27 @@ export async function txSave(m: TxModule, rowsIn: EntryRow[], raw: RawIn[], serv
   const mode = txFor(env(), m, raw[0]?.device_id);
   if (mode === "off") return knownOnly(m, rowsIn, raw);
   const device = keyOf(raw[0]?.device_id);
-  const keys = raw.map((e) => keyOf(e?.client_key));
-  if (keys.some((k) => !k) || new Set(keys).size !== keys.length || raw.some((e) => keyOf(e?.device_id) !== device)) return null;
+  if (mode !== "on" || !device) return txSaveIn(m, mode, device, rowsIn, raw, servers);
+  // owner 2026-12-28: one command per screen. One request at a time per screen looks and saves.
+  const turn = await turnTake(device);
+  if (turn === "down") return notConnected();
+  if (turn === "busy") return waitStop();
+  try { return await txSaveIn(m, mode, device, rowsIn, raw, servers); } finally { await turnGive(turn === "missing" ? null : turn); }
+}
+async function txSaveIn(m: TxModule, mode: TxMode, device: string | null, rowsIn: EntryRow[], raw: RawIn[], servers: (string | null)[]): Promise<null | { stop: Response } | TxSaved> {
+  // owner 2026-12-28: a line with no key (an old page, a script) from a listed screen gets a key made here, so it
+  // has a record and locks its screen like every other challan
+  const oneScreen = !raw.some((e) => keyOf(e?.device_id) !== device);
+  const keys = raw.map((e) => keyOf(e?.client_key) || (mode === "on" && device && oneScreen ? crypto.randomUUID() : null));
+  if (keys.some((k) => !k) || new Set(keys).size !== keys.length || !oneScreen) {
+    // no usable key (an old page): saved as before, but never while this screen is locked by another challan
+    if (mode === "on" && device) {
+      const held = await screenHeld(device, Date.now(), { keys });
+      if (held === "down") return notConnected();
+      if (held !== "missing" && held.length) return busyStop(held);
+    }
+    return null;
+  }
   const got = await read<TxRow>(`${TX_TABLE}?select=${TX_COLS}&client_key=in.(${keys.join(",")})`);
   if (got === "missing") return null;                                      // no record table: as before
   if (got === "down") return notConnected();                               // may already be saved under this key: never save blind
@@ -95,6 +171,14 @@ export async function txSave(m: TxModule, rowsIn: EntryRow[], raw: RawIn[], serv
     if (found) { await link(m, t.client_key, found); out[i] = { ...r, id: found }; continue; }   // (not tied this time either: found again next time)
     if (found === null || now - Date.parse(String(t.created_at || t.submitted_at)) < TX_CLAIM_S * 1000) return { stop: json({ ok: false, error: "in_progress", retry_s: 5 }, 409) };
     toInsert.push(i); ids[i] = Number(t.id);                               // the first request died before it saved: this one saves it
+  }
+
+  // owner 2026-12-28: this screen still has a challan with the robot (or one whose PACT result is not known):
+  // nothing new is taken from it. The same Submit sent again (same keys) is not "new" and went through above.
+  if (mode === "on" && device && (toClaim.length || toInsert.length)) {
+    const held = await screenHeld(device, now, { keys });
+    if (held === "down") return notConnected();
+    if (held !== "missing" && held.length) return busyStop(held);
   }
 
   // an identical challan (same job, batch, quantity) that is still open: a second one would be a duplicate
@@ -145,10 +229,23 @@ export async function txSave(m: TxModule, rowsIn: EntryRow[], raw: RawIn[], serv
     }
     // saved before under no key (the record was not in use then, or the answer to an older page was lost):
     // the same line (same job, batch and typing time) is taken over, not saved a second time
+    let unsure = false;
     await Promise.all(toClaim.map(async (i) => {
       const found = await entryLike(m, rowsIn[i]);
-      if (found && (await link(m, keys[i] as string, found))) out[i] = { ...rowsIn[i], id: found };
+      if (found === 0) return;
+      if (found === null) { unsure = true; return; }                       // could not look: never save on a guess
+      if (await link(m, keys[i] as string, found)) { out[i] = { ...rowsIn[i], id: found }; return; }
+      // the challan already has its record under another key (made at a Retry, or by a line sent with no key). It
+      // is never saved a second time: the empty record of this key goes, and the challan's own record gets this key.
+      let moved = false;
+      try {
+        const del = await sb(`${TX_TABLE}?id=eq.${ids[i]}&entry_id=is.null`, { method: "DELETE", headers: { Prefer: "return=minimal" } });
+        const r = del.ok ? await patch(`${TX_TABLE}?entry_id=eq.${found}&module=eq.${m}`, { client_key: keys[i] }, "return=representation") : null;
+        moved = !!r && r.ok && ((await r.json()) as unknown[]).length === 1;
+      } catch { moved = false; }
+      if (moved) out[i] = { ...rowsIn[i], id: found }; else unsure = true;
     }));
+    if (unsure) return { stop: json({ ok: false, error: "in_progress", retry_s: 5 }, 409) };
   }
   const ins = [...toClaim, ...toInsert].filter((i) => !out[i]).sort((a, b) => a - b);
   if (ins.length) {
@@ -225,28 +322,76 @@ async function openTwin(m: TxModule, r: EntryRow, key: string, now: number, befo
 
 /* ---------------------------------------------------------------- Retry ----------------------------------- */
 
-export type RetryGate = { stop: Response } | { server: string | null | undefined; used?: () => Promise<unknown> };
+export type RetryGate = { stop: Response } | { server: string | null | undefined; used?: () => Promise<unknown>; key?: string | null; end?: () => Promise<void> };
+/** The route calls this when its Retry is over, whatever happened: the screen's turn is given back. */
+export async function txRetryEnd(gate: unknown) { const g = gate as { end?: () => Promise<void> } | null; if (g && typeof g.end === "function") await g.end(); }
 
 /** Before a Retry (or a first Send of a saved challan). `q` = its queue row as the route read it (null: none).
  *  Blocked when the result is not known and nobody decided, or when MIS confirmed it IS in PACT. Returns the
  *  server recorded at Submit, so a challan that was never queued goes to its own server's robot. */
-export async function txRetryGate(m: TxModule, entryId: number, q: TxQueueRow | null): Promise<RetryGate> {
+export async function txRetryGate(m: TxModule, entryId: number, q: TxQueueRow | null, deviceIn?: unknown): Promise<RetryGate> {
   const mode: TxMode = txModeOf(env(), m);
   if (mode === "off") return { server: undefined };
-  const got = await rows<TxRow>(`${TX_TABLE}?select=${TX_COLS}&entry_id=eq.${entryId}&limit=1`);
-  const tx = got && got[0];
-  if (!tx) return { server: undefined };
-  const v = txView(tx, q, Date.now());
-  if (v.blocked) {
-    if (mode === "on") return { stop: json({ ok: false, error: "blocked", view: v.view, why: v.view === "confirmed_posted" ? "MIS confirmed this challan is in PACT" : "PACT result not known: MIS must check PACT first" }, 409) };
-    await patch(`${TX_TABLE}?id=eq.${tx.id}`, { watch_note: `watch: Retry at ${new Date().toISOString()} while ${v.view}; mode on would refuse it` });
+  // owner 2026-12-28: a Retry is a command of the screen that presses it. One command per screen (mode on, a listed
+  // screen): refused while that screen has another challan with the robot; once sent, this challan is that screen's.
+  // Sent from a browser that is not a listed screen (or with no screen id): it is a command of the challan's own screen.
+  const listed = (d: string | null) => !!d && txFor(env(), m, d) === "on";
+  let device = keyOf(deviceIn);
+  if (mode === "on" && !listed(device)) {
+    const pre = await rows<TxRow>(`${TX_TABLE}?select=device_id&entry_id=eq.${entryId}&limit=1`);
+    if (!pre) return { stop: json({ ok: false, error: "unavailable" }) };
+    const own = keyOf(pre[0]?.device_id);
+    if (listed(own)) device = own;
   }
-  // "not posted" was decided for the failure it was decided on: once sent again, the next unknown result needs MIS
-  // again. Used up only AFTER the Retry really went into the robot's line (used(), called by the route).
-  const used = tx.resolution === "not_posted" && q && q.status === "failed"
-    ? () => patch(`${TX_TABLE}?id=eq.${tx.id}&resolution=eq.not_posted`, { resolution: null, history: `MIS "not posted" decision used by a Retry at ${new Date().toISOString()}` })
-    : undefined;
-  return { server: tx.server || null, used };
+  const lock = listed(device);
+  let turn: Turn | null = null;
+  if (lock) {
+    const t = await turnTake(device as string);
+    if (t === "busy") return waitStop();
+    if (t === "down") return { stop: json({ ok: false, error: "unavailable" }) };
+    turn = t === "missing" ? null : t;
+  }
+  const end = async () => { const t = turn; turn = null; await turnGive(t); };
+  try {
+    if (lock) {
+      const held = await screenHeld(device as string, Date.now(), { entryId });
+      if (held === "down") { await end(); return { stop: json({ ok: false, error: "unavailable" }) }; }
+      if (held !== "missing" && held.length) { await end(); return busyStop(held); }
+    }
+    const got = await rows<TxRow>(`${TX_TABLE}?select=${TX_COLS}&entry_id=eq.${entryId}&limit=1`);
+    const tx = got && got[0];
+    if (!tx) {
+      if (!lock) return { server: undefined, end };
+      // a challan from before the record was in use: it gets its record now, so this screen is locked by it too
+      const key = crypto.randomUUID(), at = new Date().toISOString();
+      const used = async () => {
+        const e = await rows<EntryRow & { id: number }>(`${ENTRIES}?select=id,production_date,kind,job_key,job_name,batch,qty,client_at&id=eq.${entryId}&kind=eq.${m}&limit=1`);
+        if (!e || !e[0]) return;
+        try {
+          await sb(`${TX_TABLE}?on_conflict=entry_id`, { method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" },
+            body: JSON.stringify([{ client_key: key, module: m, device_id: device, server: null, production_date: e[0].production_date, job_key: e[0].job_key, job_name: e[0].job_name,
+              batch: e[0].batch, qty: e[0].qty, client_at: e[0].client_at, entry_id: entryId, ref: refOf(m, entryId), submitted_at: at, history: `record made at a Retry from screen ${device} at ${at}` }]) });
+        } catch { /* no record: the page waits the old way */ }
+      };
+      return { server: undefined, used, key, end };
+    }
+    const v = txView(tx, q, Date.now());
+    if (v.blocked) {
+      if (mode === "on") { await end(); return { stop: json({ ok: false, error: "blocked", view: v.view, why: v.view === "confirmed_posted" ? "MIS confirmed this challan is in PACT" : "PACT result not known: MIS must check PACT first" }, 409) }; }
+      await patch(`${TX_TABLE}?id=eq.${tx.id}`, { watch_note: `watch: Retry at ${new Date().toISOString()} while ${v.view}; mode on would refuse it` });
+    }
+    // "not posted" was decided for the failure it was decided on: once sent again, the next unknown result needs MIS
+    // again. Used up only AFTER the Retry really went into the robot's line (used(), called by the route).
+    const spent = tx.resolution === "not_posted" && !!q && q.status === "failed";
+    const used = spent || lock ? async () => {
+      const at = new Date().toISOString();
+      if (spent) await patch(`${TX_TABLE}?id=eq.${tx.id}&resolution=eq.not_posted`, { resolution: null, history: `MIS "not posted" decision used by a Retry at ${at}` });
+      // the command now belongs to the screen that sent it again, from now (the robot box recorded at Submit stays)
+      if (lock) await patch(`${TX_TABLE}?id=eq.${tx.id}`, { device_id: device, submitted_at: at,
+        history: `${spent ? 'MIS "not posted" decision used by a ' : ""}Retry from screen ${device} at ${at}; first submitted ${tx.submitted_at}${tx.device_id && tx.device_id !== device ? ` from screen ${tx.device_id}` : ""}` });
+    } : undefined;
+    return { server: tx.server || null, used, key: tx.client_key, end };
+  } catch (e) { await end(); throw e; }
 }
 
 /** Before an Edit (quantity change) of a failed challan. Edit rewrites the robot's note, and the note is what says
@@ -267,10 +412,17 @@ export async function txEditGate(m: TxModule, entryId: number, q: TxQueueRow | n
 /* ---------------------------------------------------------------- Status ---------------------------------- */
 
 /** The page's question. keys: the challans one screen is waiting for; date: every record of that day. */
-export async function txStatus(m: TxModule, device: unknown, keys: string[], date: string | null) {
+export async function txStatus(m: TxModule, device: unknown, keys: string[], date: string | null, active = false) {
   const mode = txFor(env(), m, device), now = Date.now();
   const base = { ok: true, mode, now: new Date(now).toISOString(), limit_s: TX_LIMIT_S };
   if (mode !== "on") return json(base);
+  if (active) {
+    // owner 2026-12-28: what keeps this screen locked right now, from the server's own records (any module)
+    const held = await screenHeld(keyOf(device) as string, now);
+    if (held === "missing") return json({ ...base, items: {}, active: [], missing: true });
+    if (held === "down") return json({ ...base, ok: false, error: "unavailable" });
+    return json({ ...base, items: {}, active: held });
+  }
   const filter = keys.length ? `client_key=in.(${keys.join(",")})` : date ? `production_date=eq.${date}` : "";
   if (!filter) return json({ ...base, items: {} });
   const got = await read<TxRow>(`${TX_TABLE}?select=${TX_COLS}&module=eq.${m}&${filter}&order=id.asc&limit=1000`);
@@ -349,6 +501,8 @@ export async function txResolve(m: TxModule, b: Record<string, unknown>) {
   if (!qm) return no("unavailable", 503);
   const q = qm.get(entryId) || null, now = Date.now(), v = txView(tx, q, now);
   if (!txCanResolve(v)) return no("not_needed", 409, { view: v.view });
+  // still in the robot's line: "it is in PACT" would leave it there to be posted again, so only "not posted" (taken out)
+  if (verdict === "posted" && q && q.status === "pending") return no("in_line", 409);
 
   const key = secret(), to = otpTo(process.env.PRODUCTION_TX_OTP_TO || process.env.STICKER_REPRINT_OTP_TO);
   const mailKey = process.env.RESEND_API_KEY, from = process.env.RESEND_FROM;
@@ -415,16 +569,26 @@ export async function txResolve(m: TxModule, b: Record<string, unknown>) {
   if (mine.length !== 1) return no("otp_used");
   const giveBack = async (why: string) => { await patch(`${TX_CODES}?id=eq.${id}&status=eq.approved`, { used_at: null, status: "sent", result: `not applied: ${why}` }); };
 
-  if (verdict === "not_posted" && q && q.status === "processing") {
-    // only a row no robot run can still be saving: left on "processing" for more than TX_STUCK_MIN minutes
+  if (verdict === "not_posted" && q && (q.status === "processing" || q.status === "pending")) {
+    // only a row no robot run can still be saving: left on "processing" for more than TX_STUCK_MIN minutes; or
+    // (owner 2026-12-28) one no robot has taken from the line in that time. If the robot takes it at this very
+    // moment the row is no longer "pending" and nothing is changed here.
     const cut = enc(new Date(now - TX_STUCK_MIN * 60000).toISOString());
-    const r = await patch(`${queueOf(m)}?entry_id=eq.${entryId}&status=eq.processing&or=(started_at.lt.${cut},and(started_at.is.null,updated_at.lt.${cut}))`,
+    const r = q.status === "pending"
+      ? await patch(`${queueOf(m)}?entry_id=eq.${entryId}&status=eq.pending&updated_at=lt.${cut}`,
+        { status: "failed", note: q.pact_doc
+          ? `MIS took this quantity change out of the robot's line after a long wait (email code, ${new Date(now).toISOString()}). ${q.pact_doc} is in PACT with its OLD quantity. Press Retry to send the change again.`
+          : `MIS took it out of the robot's line after a long wait: NOT posted (email code, ${new Date(now).toISOString()}). Press Retry to send it again.` }, "return=representation")
+      : await patch(`${queueOf(m)}?entry_id=eq.${entryId}&status=eq.processing&or=(started_at.lt.${cut},and(started_at.is.null,updated_at.lt.${cut}))`,
       { status: "failed", note: `MIS checked PACT: NOT posted (email code, ${new Date(now).toISOString()}). Press Retry to send it again.` }, "return=representation");
     const moved = r && r.ok ? ((await r.json().catch(() => [])) as unknown[]) : null;
     if (!moved || moved.length !== 1) { await giveBack("the robot row changed meanwhile"); return no("busy", 409); }
   }
-  const done = await patch(`${TX_TABLE}?id=eq.${tx.id}`, { resolution: verdict, resolved_at: new Date(now).toISOString(), resolved_doc: verdict === "posted" ? doc : null, resolved_code: id,
-    history: `MIS decided "${verdict}"${doc ? ` (${doc})` : ""} at ${new Date(now).toISOString()} on ${v.view}${v.stuck ? " (row left on processing)" : ""}` });
+  // a quantity change of a voucher that IS in PACT, taken out of the line: the record does not say "not posted"
+  const editOut = verdict === "not_posted" && !!q && q.status === "pending" && !!q.pact_doc;
+  const done = await patch(`${TX_TABLE}?id=eq.${tx.id}`, { resolution: editOut ? null : verdict, resolved_at: new Date(now).toISOString(), resolved_doc: verdict === "posted" ? doc : null, resolved_code: id,
+    history: editOut ? `MIS took the quantity change of ${q!.pact_doc} out of the robot's line at ${new Date(now).toISOString()}`
+      : `MIS decided "${verdict}"${doc ? ` (${doc})` : ""} at ${new Date(now).toISOString()} on ${v.view}${v.stuck ? " (row left on processing)" : ""}` });
   if (!done || !done.ok) { await giveBack("the record could not be written"); return no("unavailable", 503); }
   await patch(`${TX_CODES}?id=eq.${id}`, { result: verdict === "posted" ? `confirmed posted ${doc}` : "confirmed not posted: Retry allowed" });
   return json({ ok: true, entry_id: entryId, resolution: verdict });
@@ -440,7 +604,7 @@ const MODULE_TEXT: Record<TxModule, string> = { wip: "WIP receipt", fg: "FG rece
 function resolveMail(m: TxModule, tx: TxRow, ref: string, verdict: string, doc: string, screen: string, operator: string, code: string, note: string, at: Date) {
   const when = at.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: true });
   const row = (k: string, v: string) => `<tr><td style="padding:2px 14px 2px 0;color:#555">${k}</td><td style="padding:2px 0"><b>${esc(v)}</b></td></tr>`;
-  const says = verdict === "posted" ? `IS in PACT as ${doc}` : "is NOT in PACT";
+  const says = verdict === "posted" ? `IS in PACT as ${doc}` : /^edit /.test(note) ? "is still waiting in the robot's line (a quantity change) and should be taken out of it" : "is NOT in PACT";
   return {
     subject: `PACT check code: ${ref} ${verdict === "posted" ? "is posted" : "is NOT posted"}`,
     html:

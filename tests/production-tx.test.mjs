@@ -51,7 +51,7 @@ test("result not known: only the robot's own two kinds of note", () => {
 });
 
 test("inside 5 minutes: Processing, with where it is", () => {
-  assert.deepEqual(T.txView(tx({ entry_id: null }), null, at(10)), { view: "processing", sub: "not_saved", blocked: false, age_s: 10, stuck: false });
+  assert.deepEqual(T.txView(tx({ entry_id: null }), null, at(10)), { view: "processing", sub: "not_saved", blocked: false, age_s: 10, stuck: false, holds: true });
   assert.equal(T.txView(tx(), null, at(10)).sub, "not_queued");
   assert.equal(T.txView(tx(), { status: "pending" }, at(120)).sub, "in_line");
   const w = T.txView(tx(), { status: "processing", started_at: new Date(at(30)).toISOString() }, at(299));
@@ -133,4 +133,30 @@ test("what the page gets: the key, the challan, the server recorded at Submit", 
     entry_id: 862, ref: "DASH-SP-862", submitted_at: new Date(T0).toISOString() };
   const it = T.txItem(row, { status: "done", pact_doc: "26-27/4634", note: "saved" }, at(335));
   assert.deepEqual([it.view, it.k, it.ref, it.server, it.pact_doc, it.age_s, it.can_resolve], ["completed", "J|1", "DASH-SP-862", "sukhna-dev-2-ls", "26-27/4634", 335, false]);
+});
+
+// owner 2026-12-28: "Persistent Full-Screen Lock and Backend Command Protection"
+test("what keeps a screen locked: with the robot (any age), result not known; never a finished or a never-sent challan", () => {
+  const holds = (t, q, s) => T.txView(t, q, at(s)).holds;
+  assert.equal(holds(tx(), { status: "pending" }, 10), true);
+  assert.equal(holds(tx(), { status: "pending" }, 4000), true);                       // more than an hour in the line: still locked
+  assert.equal(holds(tx(), { status: "processing", started_at: new Date(at(30)).toISOString() }, 400), true);
+  assert.equal(holds(tx(), { status: "failed", note: "POSTED? check PACT" }, 400), true);
+  assert.equal(holds(tx({ resolution: "not_posted" }), { status: "failed", note: "POSTED? check PACT" }, 400), false);   // MIS decided
+  assert.equal(holds(tx({ resolution: "posted" }), { status: "failed", note: "POSTED? check PACT" }, 400), false);
+  assert.equal(holds(tx(), { status: "failed", note: "Search window did not open" }, 10), false);
+  assert.equal(holds(tx(), { status: "done" }, 10), false);
+  assert.equal(holds(tx(), null, 30), true);                                           // saved, not queued yet: the Submit may still be running
+  assert.equal(holds(tx(), null, 61), false);                                          // never queued: waits for Send, the screen is free
+  assert.equal(holds(tx({ entry_id: null }), null, 30), true);
+  assert.equal(holds(tx({ entry_id: null }), null, 61), false);
+});
+
+test("a challan left in the robot's line for more than 20 minutes can be taken out by MIS; before that it can not", () => {
+  const line = (mins) => T.txView(tx(), { status: "pending", updated_at: new Date(at(0)).toISOString() }, at(mins * 60));
+  assert.deepEqual([line(19).stuck, T.txCanResolve(line(19))], [false, false]);
+  assert.deepEqual([line(21).stuck, T.txCanResolve(line(21)), line(21).holds], [true, true, true]);
+  // sent again later: the wait counts from when it went back into the line, not from an old run's start
+  const again = T.txView(tx(), { status: "pending", started_at: new Date(at(0)).toISOString(), updated_at: new Date(at(3000)).toISOString() }, at(3060));
+  assert.equal(again.stuck, false);
 });

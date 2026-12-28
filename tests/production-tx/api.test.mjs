@@ -38,6 +38,7 @@ function fresh(env = {}) {
   for (const k of ["PRODUCTION_TX_MODE_FG", "PRODUCTION_TX_MODE_SP", "PRODUCTION_TX_MODE_WIP", "RESEND_API_KEY", "RESEND_FROM", "PRODUCTION_TX_OTP_TO", "STICKER_REPRINT_OTP_TO"]) if (!(k in env)) delete process.env[k];
 }
 const count = (t) => store.table(t).length;
+const cool = (t, i = 0, s = 60) => { const r = store.table(t)[i]; r.updated_at = new Date(Date.now() - s * 1000).toISOString(); };   // the robot's own "try again" time is over
 const age = (key, seconds, col = "submitted_at") => { const r = store.table("production_transactions").find((x) => x.client_key === key); r[col] = new Date(Date.parse(r[col]) - seconds * 1000).toISOString(); return r; };
 
 test("Submit from a listed screen: one challan, one queue row on its own server, one record", async () => {
@@ -151,10 +152,10 @@ test("the database fails between taking the key and saving the challan: sent aga
 test("an identical challan while the first is still open is refused; once the first is posted a second one is a real second challan", async () => {
   fresh();
   await submit(fg, "fg", [line()]);
-  const twin = await submit(fg, "fg", [line()]);
+  const twin = await submit(fg, "fg", [line({ device_id: COLD })]);      // typed again on another screen
   assert.deepEqual([twin.status, twin.body.error, twin.body.dup, twin.body.refs], [409, "duplicate_open", ["JOB-A|1"], ["DASH-FG-1"]]);
   assert.equal(count("wip_challan_entries"), 1);
-  const other = await submit(fg, "fg", [line({ challan_wip: 12 })]);    // another quantity is another challan
+  const other = await submit(fg, "fg", [line({ challan_wip: 12, device_id: COLD })]);    // another quantity is another challan
   assert.equal(other.body.saved, true);
   store.robot("fg_pact_queue", 1, "done", { pact_doc: "FGRN-26-27/9400" });
   const second = await submit(fg, "fg", [line()]);
@@ -166,9 +167,9 @@ test("an identical challan is also refused while the first one's PACT result is 
   fresh();
   await submit(fg, "fg", [line()]);
   store.robot("fg_pact_queue", 1, "failed", { note: "POSTED? check PACT: no FG receipt number read after Post" });
-  const twin = await submit(fg, "fg", [line()]);
+  const twin = await submit(fg, "fg", [line({ device_id: COLD })]);
   assert.equal(twin.body.error, "duplicate_open");
-  store.robot("fg_pact_queue", 1, "failed", { note: "Search window did not open: check PACT, then press Retry" });
+  store.robot("fg_pact_queue", 1, "failed", { note: "Search window did not open: check PACT, then press Retry" }); cool("fg_pact_queue");
   assert.equal((await submit(fg, "fg", [line()])).body.saved, true);     // a clear failure: typing it again is allowed, as before
 });
 
@@ -192,11 +193,21 @@ test("Momo Area, a plain browser, no key, or the switch off: exactly as before (
   const momo = line({ device_id: MOMO });
   await submit(wip, "wip", [momo]); await submit(wip, "wip", [momo]);
   assert.deepEqual([count("wip_challan_entries"), count("production_transactions")], [2, 0]);   // the old behaviour, untouched
-  const { client_key, ...nokey } = line();
-  await submit(fg, "fg", [nokey]);
   const { device_id, ...nodev } = line();
   await submit(fg, "fg", [nodev]);
   assert.equal(count("production_transactions"), 0);
+  // owner 2026-12-28: a line with NO KEY from a listed screen is a command of that screen too: it gets a record
+  // (key made by the server) and locks the screen, so a script can not send a second one behind the lock
+  const { client_key, ...nokey } = line({ item_code: "JOB-K" });
+  const k1 = await submit(fg, "fg", [nokey]);
+  assert.equal(k1.body.saved, true, JSON.stringify(k1.body));
+  assert.deepEqual([recs().length, recs()[0].device_id, recs()[0].job_key], [1, MIS, "JOB-K"]);
+  assert.equal((await submit(fg, "fg", [{ ...nokey, item_code: "JOB-L" }])).body.error, "screen_busy");
+  assert.equal((await submit(fg, "fg", [nokey])).body.error, "screen_busy");                                    // the same line sent again while it is with the robot: not a second challan
+  store.robot("fg_pact_queue", k1.body.items[0].id, "done", { pact_doc: "FGRN-26-27/7" });
+  const k2 = await submit(fg, "fg", [nokey]);                                                                     // and after it is posted: still the same challan
+  assert.deepEqual([k2.body.saved, k2.body.items[0].id], [true, k1.body.items[0].id]);
+  assert.deepEqual([count("wip_challan_entries"), count("fg_pact_queue"), recs().length], [4, 2, 1]);
   fresh({ PRODUCTION_TX_MODE: "off" });
   const e = line();
   await submit(fg, "fg", [e]); await submit(fg, "fg", [e]);
@@ -250,6 +261,7 @@ test("Retry: blocked while the PACT result is not known; allowed as before on a 
   const p = await call(fg, { action: "retry", entry_id: 1 });
   assert.deepEqual([p.body.status, p.body.unchanged], ["processing", true]);
   // WIP and Secondary: the same rule
+  store.robot("fg_pact_queue", 1, "done", { pact_doc: "FGRN-26-27/1" });     // MIS Screen is free again
   await submit(wip, "wip", [line()]); await submit(sp, "sp", [line({ device_id: COLD })]);
   store.robot("wip_pact_queue", 2, "failed", { note: "robot stopped mid-way: check PACT for this challan before pressing Retry" });
   store.robot("sp_pact_queue", 3, "failed", { note: "PACT robot stopped mid-run: check PACT on the AWS box (an unsaved draft may be open), then press Retry" });
@@ -392,8 +404,8 @@ const sendCode = async (body) => { const s = await call(tx, { ...body, otp: "sen
 const MAIL = { RESEND_API_KEY: "test", RESEND_FROM: "test@example.test", PRODUCTION_TX_OTP_TO: "mis@example.test" };
 
 test("review 1: Edit can not wipe 'result not known' (the note) and open Retry; from any screen or browser", async () => {
-  fresh();
-  await submit(fg, "fg", [line()]); await submit(sp, "sp", [line({ device_id: COLD })]); await submit(wip, "wip", [line()]);
+  fresh({ PRODUCTION_TX_SCREENS: `${MIS},${COLD},${MOMO}` });
+  await submit(fg, "fg", [line()]); await submit(sp, "sp", [line({ device_id: COLD })]); await submit(wip, "wip", [line({ device_id: MOMO })]);
   store.robot("fg_pact_queue", 1, "failed", { note: "POSTED? check PACT: no FG receipt number read after Post" });
   store.robot("sp_pact_queue", 2, "failed", { note: "PACT robot stopped mid-run: check PACT on the AWS box" });
   store.robot("wip_pact_queue", 3, "failed", { note: "robot stopped mid-way: check PACT for this challan before pressing Retry" });
@@ -539,10 +551,282 @@ test("review 10b: a request held up over a minute between taking the key and sav
   const first = submit(fg, "fg", [e]);
   while (!hold) await new Promise((r) => setTimeout(r, 5));
   age(e.client_key, 70, "created_at");                                     // the first request is now "dead" to the others
+  store.table("production_transactions").filter((x) => x.job_key === "#screen-turn").forEach((x) => { x.created_at = new Date(Date.now() - 70000).toISOString(); });   // and so is its turn
   const second = await submit(fg, "fg", [e]);
   assert.equal(second.body.saved, true);
   release(); const a = await first;
   store.handle = real;
   assert.equal(a.body.items[0].id, second.body.items[0].id);
   assert.deepEqual([count("wip_challan_entries"), count("fg_pact_queue")], [1, 1]);
+});
+
+/* ---- owner 2026-12-28: "Persistent Full-Screen Lock and Backend Command Protection": one command per screen ---- */
+const turns = () => store.table("production_transactions").filter((x) => x.job_key === "#screen-turn").length;
+const recs = () => store.table("production_transactions").filter((x) => x.job_key !== "#screen-turn");
+
+test("lock 1: while a screen's challan is with the robot, the server takes nothing else from that screen (any module); other screens go on", async () => {
+  fresh();
+  const a = line();
+  assert.equal((await submit(fg, "fg", [a])).body.saved, true);
+  for (const [mod, kind] of [[fg, "fg"], [wip, "wip"], [sp, "sp"]]) {
+    const r = await submit(mod, kind, [line({ item_code: "JOB-B", challan_wip: 7 })]);
+    assert.deepEqual([r.status, r.body.error, r.body.busy[0].ref, r.body.busy[0].module], [409, "screen_busy", "DASH-FG-1", "fg"]);
+  }
+  assert.deepEqual([count("wip_challan_entries"), count("fg_pact_queue"), count("wip_pact_queue"), count("sp_pact_queue"), recs().length, turns()], [1, 1, 0, 0, 1, 0]);
+  assert.equal((await submit(sp, "sp", [line({ item_code: "JOB-C", device_id: COLD })])).body.saved, true);      // Cold Section is not held by MIS Screen
+  store.robot("fg_pact_queue", 1, "processing");
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.error, "screen_busy");               // the robot is entering it
+  assert.deepEqual((await submit(fg, "fg", [a])).body.items[0].id, 1);                                            // the same Submit again is not "new"
+  store.robot("fg_pact_queue", 1, "done", { pact_doc: "FGRN-26-27/9500" });
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.saved, true);                        // posted: the screen is free
+  assert.equal(count("wip_challan_entries"), 3);
+});
+
+test("lock 2: the lock does not end at 5 minutes; a clear failure frees the screen; an unknown PACT result keeps it until MIS decides", async () => {
+  fresh(MAIL);
+  const a = line();
+  await submit(fg, "fg", [a]);
+  age(a.client_key, 900);                                                                                         // 15 minutes in the robot's line
+  const s = await ask(`kind=fg&device=${MIS}&keys=${a.client_key}`);
+  assert.deepEqual([s.items[a.client_key].view, s.items[a.client_key].holds], ["timed_out", true]);
+  assert.equal((await submit(wip, "wip", [line({ item_code: "JOB-B" })])).body.error, "screen_busy");
+  store.robot("fg_pact_queue", 1, "failed", { note: "POSTED? check PACT: no FG receipt number read after Post" });
+  assert.equal((await submit(wip, "wip", [line({ item_code: "JOB-B" })])).body.error, "screen_busy");             // not known: still locked
+  const base = { action: "resolve", kind: "fg", entry_id: 1, origin: MIS, operator: "Ravi", verdict: "posted", pact_doc: "FGRN-26-27/9501" };
+  const sent = await call(tx, { ...base, otp: "send" });
+  const code = /monospace">(\d{6})</.exec(mails[0].html)[1];
+  assert.equal((await call(tx, { ...base, otp_id: sent.body.otp_id, otp_code: code })).body.ok, true);
+  assert.equal((await submit(wip, "wip", [line({ item_code: "JOB-B" })])).body.saved, true);                      // MIS verified it: free
+  store.robot("wip_pact_queue", 2, "failed", { note: "Search window did not open: check PACT, then press Retry" });
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-D" })])).body.saved, true);                        // a clear failure: free
+});
+
+test("lock 3: the page's question 'what keeps this screen locked?' is answered from the server's records, per screen", async () => {
+  fresh();
+  const a = line(), b = line({ batch: 2, challan_wip: 4 });
+  await submit(fg, "fg", [a, b]);
+  await submit(sp, "sp", [line({ item_code: "JOB-C", device_id: COLD })]);
+  const mis = await ask(`kind=wip&device=${MIS}&active=1`), cold = await ask(`kind=fg&device=${COLD}&active=1`);
+  assert.deepEqual(mis.active.map((i) => [i.module, i.ref, i.k, i.qty, i.key, i.holds, i.sub]), [["fg", "DASH-FG-1", "JOB-A|1", 10, a.client_key, true, "in_line"], ["fg", "DASH-FG-2", "JOB-A|2", 4, b.client_key, true, "in_line"]]);
+  assert.deepEqual(cold.active.map((i) => [i.module, i.ref]), [["sp", "DASH-SP-3"]]);
+  store.robot("fg_pact_queue", 1, "done", { pact_doc: "FGRN-26-27/1" });
+  assert.equal((await ask(`kind=fg&device=${MIS}&active=1`)).active.length, 1);                                // one line of the Submit is still with the robot
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.error, "screen_busy");
+  store.robot("fg_pact_queue", 2, "failed", { note: "Search window did not open" });
+  // the FG robot may send it again by itself about 20 s after a failure: the screen stays locked for 45 s
+  assert.deepEqual((await ask(`kind=fg&device=${MIS}&active=1`)).active.map((i) => [i.ref, i.view, i.holds]), [["DASH-FG-2", "failed", true]]);
+  cool("fg_pact_queue", 1);
+  assert.deepEqual((await ask(`kind=fg&device=${MIS}&active=1`)).active, []);
+  assert.deepEqual((await ask(`kind=fg&device=${MOMO}&active=1`)).active, undefined);                           // not listed: off, no data
+});
+
+test("lock 4: a challan that never got a place in the robot's line holds the screen only for the first minute", async () => {
+  fresh();
+  const now = new Date().toISOString(), k = uuid();
+  store.table("wip_challan_entries").push({ id: 1, kind: "fg", production_date: TODAY, job_key: "JOB-A", batch: 1, qty: 10, client_at: now });
+  store.table("production_transactions").push({ id: 1, client_key: k, module: "fg", device_id: MIS, server: "sukhna-dev-1-ls", production_date: TODAY, job_key: "JOB-A", batch: 1, qty: 10, client_at: now, entry_id: 1, ref: "DASH-FG-1", submitted_at: now, created_at: now, updated_at: now });
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.error, "screen_busy");               // its Submit may still be running
+  age(k, 90);
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.saved, true);                        // not sent: it waits for Send, the screen is free
+});
+
+test("lock 5: Retry is a command of the screen that presses it: refused while that screen is busy, and then it holds that screen", async () => {
+  fresh();
+  const c = line({ item_code: "JOB-C", device_id: COLD });
+  await submit(fg, "fg", [c]);
+  store.robot("fg_pact_queue", 1, "failed", { note: "Search window did not open: check PACT, then press Retry" });
+  await submit(fg, "fg", [line()]);                                                                               // MIS Screen is busy with DASH-FG-2
+  const no = await call(fg, { action: "retry", entry_id: 1, device_id: MIS });
+  assert.deepEqual([no.status, no.body.error, no.body.busy[0].ref, store.table("fg_pact_queue")[0].status], [409, "screen_busy", "DASH-FG-2", "failed"]);
+  const yes = await call(fg, { action: "retry", entry_id: 1, device_id: COLD });
+  assert.deepEqual([yes.body.ok, yes.body.status, yes.body.key, store.table("fg_pact_queue")[0].status, store.table("fg_pact_queue")[0].server], [true, "pending", c.client_key, "pending", "sukhna-dev-2-ls"]);
+  assert.equal((await submit(sp, "sp", [line({ item_code: "JOB-D", device_id: COLD })])).body.error, "screen_busy");
+  assert.equal(turns(), 0);
+  // sent again from the OTHER screen: the challan is now that screen's command; its robot box does not change
+  store.robot("fg_pact_queue", 1, "failed", { note: "Search window did not open" });
+  store.robot("fg_pact_queue", 2, "done", { pact_doc: "FGRN-26-27/2" });
+  assert.equal((await call(fg, { action: "retry", entry_id: 1, device_id: MIS })).body.status, "pending");
+  const t = recs().find((x) => x.entry_id === 1);
+  assert.deepEqual([t.device_id, t.server], [MIS, "sukhna-dev-2-ls"]);
+  assert.match(t.history, /Retry from screen .* first submitted/);
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-E" })])).body.error, "screen_busy");
+  assert.equal((await submit(sp, "sp", [line({ item_code: "JOB-D", device_id: COLD })])).body.saved, true);
+  // an office browser (no screen) is not a screen: its Retry is as before
+  store.robot("fg_pact_queue", 1, "failed", { note: "Search window did not open" });
+  assert.equal((await call(fg, { action: "retry", entry_id: 1 })).body.status, "pending");
+});
+
+test("lock 6: Retry of a challan from before the record was in use: it gets its record now and holds the screen", async () => {
+  fresh();
+  store.table("wip_challan_entries").push({ id: 7, kind: "wip", production_date: TODAY, job_key: "JOB-OLD", job_name: "Old job", batch: 2, qty: 5, client_at: new Date().toISOString() });
+  store.table("wip_pact_queue").push({ id: 1, entry_id: 7, status: "failed", note: "line rate still 0", qty: 5, production_date: TODAY, server: null, updated_at: new Date().toISOString() });
+  const r = await call(wip, { action: "retry", entry_id: 7, device_id: MIS });
+  assert.deepEqual([r.body.ok, r.body.status, typeof r.body.key], [true, "pending", "string"]);
+  const t = recs()[0];
+  assert.deepEqual([t.client_key, t.module, t.device_id, t.entry_id, t.ref, t.job_key, t.batch, Number(t.qty)], [r.body.key, "wip", MIS, 7, "DASH-WIP-7", "JOB-OLD", 2, 5]);
+  assert.equal((await submit(fg, "fg", [line()])).body.error, "screen_busy");
+  assert.equal((await ask(`kind=wip&device=${MIS}&active=1`)).active[0].ref, "DASH-WIP-7");
+});
+
+test("lock 7: two different challans from one screen at the very same moment: only one is taken", async () => {
+  fresh();
+  const [a, b] = await Promise.all([submit(fg, "fg", [line({ item_code: "JOB-A" })]), submit(wip, "wip", [line({ item_code: "JOB-B" })])]);
+  const saved = [a, b].filter((r) => r.body.saved), stopped = [a, b].filter((r) => r.body.error === "screen_busy" || r.body.error === "in_progress");
+  assert.deepEqual([saved.length, stopped.length, count("wip_challan_entries"), recs().length, turns()], [1, 1, 1, 1, 0]);
+  // and a Retry against a Submit at the same moment
+  fresh();
+  await submit(fg, "fg", [line({ device_id: COLD })]);
+  store.robot("fg_pact_queue", 1, "failed", { note: "Search window did not open" });
+  const [x, y] = await Promise.all([call(fg, { action: "retry", entry_id: 1, device_id: MIS }), submit(wip, "wip", [line({ item_code: "JOB-B" })])]);
+  const went = [x.body.status === "pending", y.body.saved === true].filter(Boolean).length;
+  assert.equal(went, 1);
+});
+
+test("lock 8: a request with no key (an old page, or a script) is not a way round the lock", async () => {
+  fresh();
+  await submit(fg, "fg", [line()]);
+  const r = await submit(wip, "wip", [line({ item_code: "JOB-B", client_key: undefined })]);
+  assert.deepEqual([r.status, r.body.error, count("wip_challan_entries")], [409, "screen_busy", 1]);
+  store.robot("fg_pact_queue", 1, "done", { pact_doc: "FGRN-26-27/1" });
+  assert.equal((await submit(wip, "wip", [line({ item_code: "JOB-B", client_key: undefined })])).body.saved, true);   // free: saved as before
+});
+
+test("lock 9: robot off: after 20 minutes in the line MIS can take the challan out (never 'posted'), and the screen is free", async () => {
+  fresh(MAIL);
+  const a = line();
+  await submit(sp, "sp", [a]);
+  age(a.client_key, 600);
+  const base = { action: "resolve", kind: "sp", entry_id: 1, origin: MIS, operator: "Ravi" };
+  assert.equal((await call(tx, { ...base, verdict: "not_posted", otp: "send" })).body.error, "not_needed");       // 10 minutes: the robot may still take it
+  age(a.client_key, 900); store.table("sp_pact_queue")[0].updated_at = new Date(Date.now() - 25 * 60000).toISOString();
+  assert.equal((await ask(`kind=sp&device=${MIS}&active=1`)).active[0].can_resolve, true);
+  assert.equal((await call(tx, { ...base, verdict: "posted", pact_doc: "SSP-1", otp: "send" })).body.error, "in_line");
+  const sent = await call(tx, { ...base, verdict: "not_posted", otp: "send" });
+  const code = /monospace">(\d{6})</.exec(mails[0].html)[1];
+  assert.equal((await call(tx, { ...base, verdict: "not_posted", otp_id: sent.body.otp_id, otp_code: code })).body.ok, true);
+  const q = store.table("sp_pact_queue")[0];
+  assert.deepEqual([q.status, /out of the robot's line/.test(q.note), q.server], ["failed", true, "sukhna-dev-1-ls"]);
+  assert.deepEqual((await ask(`kind=sp&device=${MIS}&active=1`)).active, []);
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.saved, true);
+  // the robot took it at that very moment: nothing is changed
+  fresh(MAIL);
+  const b = line(); await submit(sp, "sp", [b]);
+  age(b.client_key, 1800); store.table("sp_pact_queue")[0].updated_at = new Date(Date.now() - 25 * 60000).toISOString();
+  const s2 = await call(tx, { ...base, verdict: "not_posted", otp: "send" });
+  const code2 = /monospace">(\d{6})</.exec(mails[0].html)[1];
+  store.robot("sp_pact_queue", 1, "processing");
+  const r2 = await call(tx, { ...base, verdict: "not_posted", otp_id: s2.body.otp_id, otp_code: code2 });
+  assert.equal(r2.body.ok, false);
+  assert.equal(store.table("sp_pact_queue")[0].status, "processing");
+});
+
+test("lock 10: a turn left behind by a request that died does not lock the screen: 'wait' for 20 seconds, then taken over", async () => {
+  fresh();
+  await submit(fg, "fg", [line({ item_code: "JOB-Z", device_id: COLD })]);                                        // (makes the tables)
+  const real = store.handle; let died = false;
+  store.handle = (m, u, h, b) => { if (m === "DELETE" && /screen-turn/.test(decodeURIComponent(u)) && !died) { died = true; return { status: 503, body: "{}" }; } return real(m, u, h, b); };
+  assert.equal((await submit(fg, "fg", [line()])).body.saved, true);                                              // saved, but its turn was not given back
+  store.handle = real;
+  store.robot("fg_pact_queue", 2, "done", { pact_doc: "FGRN-26-27/2" });
+  assert.equal(turns(), 1);
+  const wait = await submit(fg, "fg", [line({ item_code: "JOB-B" })]);
+  assert.deepEqual([wait.status, wait.body.error], [409, "in_progress"]);
+  store.table("production_transactions").filter((x) => x.job_key === "#screen-turn").forEach((x) => { x.created_at = new Date(Date.now() - 30000).toISOString(); });
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.saved, true);
+  assert.equal(turns(), 0);
+});
+
+test("lock 11: watch mode, the switch off, or a screen that is not listed: nothing is refused, exactly as before", async () => {
+  for (const env of [{ PRODUCTION_TX_MODE: "watch" }, { PRODUCTION_TX_MODE: "off" }, { PRODUCTION_TX_SCREENS: COLD }]) {
+    fresh(env);
+    assert.equal((await submit(fg, "fg", [line()])).body.saved, true);
+    assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.saved, true);
+    assert.equal((await submit(wip, "wip", [line({ item_code: "JOB-C" })])).body.saved, true);
+    assert.equal(count("wip_challan_entries"), 3);
+    assert.equal(turns(), 0);
+  }
+});
+
+test("lock 12: the database does not answer while the server looks whether the screen is free: 'not connected', nothing saved blind", async () => {
+  fresh();
+  await submit(fg, "fg", [line()]);
+  store.fail(1);
+  const r = await submit(wip, "wip", [line({ item_code: "JOB-B" })]);
+  assert.deepEqual([r.body.ok, r.body.saved, r.body.source, count("wip_challan_entries")], [true, false, "not_connected", 1]);
+  assert.equal((await submit(wip, "wip", [line({ item_code: "JOB-B" })])).body.error, "screen_busy");
+});
+
+test("lock 13: a challan that got its record at a Retry, and the screen still keeps its first copy: the copy is the SAME challan, never a second one", async () => {
+  fresh({ PRODUCTION_TX_MODE: "off" });
+  const a = line();
+  assert.equal((await submit(wip, "wip", [a])).body.saved, true);                                                // saved before the switch was on: no record
+  assert.deepEqual([count("wip_challan_entries"), recs().length], [1, 0]);
+  process.env.PRODUCTION_TX_MODE = "on";
+  store.robot("wip_pact_queue", 1, "failed", { note: "line rate still 0 after the UnitCost click" });
+  const r = await call(wip, { action: "retry", entry_id: 1, device_id: MIS });
+  assert.deepEqual([r.body.ok, recs().length, recs()[0].entry_id, recs()[0].client_key === a.client_key], [true, 1, 1, false]);
+  store.robot("wip_pact_queue", 1, "done", { pact_doc: "RFP-26-27/1" });
+  const again = await submit(wip, "wip", [a]);                                                                   // the screen sends the copy it kept (same key, same typing time)
+  assert.deepEqual([again.body.saved, again.body.items[0].id], [true, 1]);
+  assert.deepEqual([count("wip_challan_entries"), count("wip_pact_queue"), recs().length, recs()[0].client_key, recs()[0].entry_id], [1, 1, 1, a.client_key, 1]);
+  assert.equal((await submit(wip, "wip", [a])).body.items[0].id, 1);                                             // and again: still the same one
+  assert.deepEqual([count("wip_challan_entries"), count("wip_pact_queue"), turns()], [1, 1, 0]);
+});
+
+test("lock 14: WIP Edit of a challan that is in PACT is a command of the screen too", async () => {
+  fresh(MAIL);
+  const a = line(), b = line({ item_code: "JOB-B" });
+  await submit(wip, "wip", [a]); store.robot("wip_pact_queue", 1, "done", { pact_doc: "RFP-26-27/1" });
+  await submit(fg, "fg", [b]);                                                                                    // MIS Screen is busy with DASH-FG-2
+  const no = await call(wip, { action: "update", entry_id: 1, qty: 12, device_id: MIS });
+  assert.deepEqual([no.status, no.body.error, no.body.busy[0].ref, store.table("wip_pact_queue")[0].status, Number(store.table("wip_challan_entries")[0].qty)], [409, "screen_busy", "DASH-FG-2", "done", 10]);
+  const office = await call(wip, { action: "update", entry_id: 1, qty: 12 });                                     // no screen id: it is a command of the challan's own screen
+  assert.equal(office.body.error, "screen_busy");
+  const cold = await call(wip, { action: "update", entry_id: 1, qty: 12, device_id: COLD });                      // another screen that is free may change it; then it is ITS command
+  assert.deepEqual([cold.body.ok, cold.body.status, store.table("wip_pact_queue")[0].status, store.table("wip_pact_queue")[0].note, Number(store.table("wip_challan_entries")[0].qty)], [true, "pending", "pending", "edit RFP-26-27/1 to 12", 12]);
+  assert.deepEqual([recs().find((t) => t.entry_id === 1).device_id, turns()], [COLD, 0]);
+  assert.deepEqual((await ask(`kind=wip&device=${COLD}&active=1`)).active.map((i) => [i.ref, i.sub, i.view]), [["DASH-WIP-1", "in_line", "processing"]]);
+  assert.equal((await submit(sp, "sp", [line({ item_code: "JOB-D", device_id: COLD })])).body.error, "screen_busy");
+  // robot off for 25 minutes: MIS takes the CHANGE out of the line; the record never says the voucher is "not posted"
+  store.table("wip_pact_queue")[0].updated_at = new Date(Date.now() - 25 * 60000).toISOString(); age(a.client_key, 1500);
+  const base = { action: "resolve", kind: "wip", entry_id: 1, origin: COLD, operator: "Ravi", verdict: "not_posted" };
+  const sent = await call(tx, { ...base, otp: "send" });
+  const code = /monospace">(\d{6})</.exec(mails[0].html)[1];
+  assert.equal(/quantity change/.test(mails[0].html), true);
+  assert.equal((await call(tx, { ...base, otp_id: sent.body.otp_id, otp_code: code })).body.ok, true);
+  const q = store.table("wip_pact_queue")[0], t = recs().find((x) => x.entry_id === 1);
+  assert.deepEqual([q.status, /RFP-26-27\/1 is in PACT with its OLD quantity/.test(q.note), q.pact_doc, t.resolution], ["failed", true, "RFP-26-27/1", null]);
+  assert.deepEqual((await ask(`kind=wip&device=${COLD}&active=1`)).active, []);
+  // FG and Secondary never change a posted challan (as before)
+  store.robot("fg_pact_queue", 2, "done", { pact_doc: "FGRN-26-27/2" });
+  assert.equal((await call(fg, { action: "update", entry_id: 2, qty: 3, device_id: MIS })).body.error, "posted");
+});
+
+test("lock 15: a Retry sent with no screen id (or from a browser that is not a listed screen) is a command of the challan's own screen", async () => {
+  fresh();
+  const a = line(), b = line({ item_code: "JOB-B" });
+  await submit(fg, "fg", [a]); store.robot("fg_pact_queue", 1, "failed", { note: "Search window did not open" }); cool("fg_pact_queue");
+  await submit(wip, "wip", [b]);                                                                                  // MIS Screen is busy with DASH-WIP-2
+  for (const dev of [undefined, MOMO, "junk"]) {
+    const r = await call(fg, { action: "retry", entry_id: 1, device_id: dev });
+    assert.deepEqual([r.status, r.body.error, store.table("fg_pact_queue")[0].status], [409, "screen_busy", "failed"]);
+  }
+  store.robot("wip_pact_queue", 2, "done", { pact_doc: "RFP-26-27/2" });
+  const yes = await call(fg, { action: "retry", entry_id: 1 });
+  assert.deepEqual([yes.body.ok, store.table("fg_pact_queue")[0].status, recs().find((t) => t.entry_id === 1).device_id, turns()], [true, "pending", MIS, 0]);
+  assert.equal((await submit(wip, "wip", [line({ item_code: "JOB-C" })])).body.error, "screen_busy");
+});
+
+test("lock 16: FG / Secondary robot may try a failed challan again by itself: the screen stays locked for 45 s after such a failure; WIP frees at once", async () => {
+  fresh();
+  await submit(sp, "sp", [line()]);
+  store.robot("sp_pact_queue", 1, "failed", { note: "Narration box not found" });
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.error, "screen_busy");
+  assert.equal((await call(sp, { action: "retry", entry_id: 1, device_id: MIS })).body.ok, true);                 // its own Retry is never held by itself
+  store.robot("sp_pact_queue", 1, "failed", { note: "Narration box not found" }); cool("sp_pact_queue", 0, 46);
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.saved, true);
+  fresh();
+  await submit(wip, "wip", [line()]);
+  store.robot("wip_pact_queue", 1, "failed", { note: "line rate still 0 after the UnitCost click" });
+  assert.equal((await submit(fg, "fg", [line({ item_code: "JOB-B" })])).body.saved, true);
 });
