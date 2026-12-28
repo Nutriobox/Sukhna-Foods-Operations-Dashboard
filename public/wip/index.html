@@ -2062,7 +2062,7 @@
       + ' <a href="/api/fg-print?file=slip&guide=1&entry_id=' + id + '" target="_blank" rel="noopener" title="Receipt slip as PDF (layout check)">slip</a>';
     var n = p && p.count ? ' &middot; ' + (p.small_stickers ? (p.small_stickers >= p.count ? p.count + ' small' : (p.count - p.small_stickers) + ' big + ' + p.small_stickers + ' small') : p.count + ' sticker' + (p.count === 1 ? '' : 's')) + (p.sticker_layout ? ' &middot; ' + esc(p.sticker_layout) : '') : '';
     // Owner 2026-12-22 ("Reprint option slip and sticker both"): one button each; neither posts again.
-    var reprint = ' <button type="button" class="qbtn" onclick="fgReprint(' + id + ')" title="Print the same stickers again on the screen this challan came from (PACT is not touched, nothing is posted again)">Reprint stickers</button>'
+    var reprint = ' <button type="button" class="qbtn" onclick="fgReprint(' + id + ')" title="Print this challan\'s stickers again: the same ones, or another sticker type made by PACT (nothing is posted again)">Reprint stickers</button>'
       + ' <button type="button" class="qbtn" onclick="fgReprintSlip(' + id + ')" title="Print the receipt slip again on a screen\'s slip printer (PACT is not touched, nothing is posted again)">Reprint slip</button>';
     var why = p && p.problems && p.problems.length ? '<span class="why">' + esc(p.problems.join('; ')) + '</span>' : '';
     if (!p || !p.status) return '<span class="pst"><span class="qs qn" title="No print job for this challan (submitted before printing was set up)">Print: none</span>' + prev + reprint + why + '</span>';
@@ -2274,6 +2274,15 @@
   }
   function fgReprint(id){
     if (wipLockBusy || fgRpBusy()) return;
+    // Owner 2026-12-28 ("why no option to choose the label type?"): a box first, the same one as for a receipt entered
+    // by hand. "Same as printed" (the default) is the reprint as before. Another Type: the robot opens the posted
+    // receipt and PACT makes that sticker (the receipt reprint step; nothing is posted or changed).
+    var f = wipRowOfEntry(id), q = wipQ({ id: id });
+    if (!f || !q || !q.pact_doc){ fgReprintSame(id); return; }
+    fgRcptOpen(null, 'stickers', { entry: id, doc: (/^[A-Za-z]/.test(q.pact_doc) ? '' : 'FGRN-') + q.pact_doc, qty: Number(f.e.qty) || 0, job: f.r.name,
+      batch: parseInt(String(f.r.batch).replace(/\D+/g, ''), 10) || 1, unit: f.r.unit || '' });
+  }
+  function fgReprintSame(id){
     fgPickPrinter({ device: (fgDevice() || {}).id, ref: 'DASH-FG-' + id, what: 'The stickers', go: 'Reprint' }, function(printer){ fgReprintGo(id, printer); });
   }
   function fgReprintGo(id, printer, otp){
@@ -2396,8 +2405,8 @@
     return ' <button type="button" class="qbtn" onclick="fgRcptOpen(' + i + ',\'stickers\')" title="Print PACT\'s sticker of this receipt again (the robot opens it in PACT; nothing is posted)">Reprint stickers</button>'
       + ' <button type="button" class="qbtn" onclick="fgRcptOpen(' + i + ',\'slip\')" title="Print the slip of this receipt (the robot reads it in PACT; nothing is posted)">Reprint slip</button>';
   }
-  function fgRcptOpen(i, what){
-    var x = fgRcpt[i]; if (!x || wipLockBusy || fgRpBusy()) return;
+  function fgRcptOpen(i, what, ch){   // ch (owner 2026-12-28): a challan the robot posted, from its own Reprint stickers button
+    var x = ch || fgRcpt[i]; if (!x || wipLockBusy || fgRpBusy()) return;
     var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
     fetch('/api/print-devices?devices=1', { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
@@ -2410,11 +2419,13 @@
         var whole = Math.max(1, Math.min(500, Math.round(x.qty) || 1));
         el.innerHTML = '<div class="box" style="width:min(420px,94vw)"><h3 style="margin:0 0 4px">' + (what === 'slip' ? 'Reprint slip' : 'Reprint stickers') + '</h3>'
           + '<div class="hint">' + esc(wipRfpShort(x.doc)) + ' &middot; ' + esc(x.qty) + ' ' + esc(x.unit) + ' &middot; ' + esc(x.job) + ' &middot; Batch ' + esc(x.batch)
-          + '<br>This receipt was entered in PACT by hand. The robot opens it in PACT and prints; nothing is posted or changed.</div>'
+          + (x.entry ? '<br><b>Same as printed</b> prints the same stickers again. For another Type, the robot opens this receipt in PACT and PACT makes that sticker; nothing is posted or changed.</div>'
+              : '<br>This receipt was entered in PACT by hand. The robot opens it in PACT and prints; nothing is posted or changed.</div>')
           + (what === 'stickers'
             ? '<label for="rc-count">How many stickers (1 to 500)</label><input id="rc-count" type="number" min="1" max="500" step="1" value="' + whole + '">'
               + '<div class="row2"><div><label for="rc-type">Type</label><select id="rc-type" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
-              + FG_TYPES.map(function(t){ return '<option' + (t === 'FG Label' ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') + '</select></div>'
+              + (x.entry ? '<option value="" selected>Same as printed</option>' : '')
+              + FG_TYPES.map(function(t){ return '<option' + (t === 'FG Label' && !x.entry ? ' selected' : '') + '>' + esc(t) + '</option>'; }).join('') + '</select></div>'
               + '<div><label for="rc-size">Size</label><select id="rc-size" style="width:100%;font:inherit;padding:6px 8px;border:1px solid #cfd8d1;border-radius:8px">'
               + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div></div>'
             : '')   // owner 2026-12-26: no "Quantity on the slip" section here; the slip prints the receipt's own quantity
@@ -2426,11 +2437,21 @@
           + '<button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Cancel</button></div></div>';
         document.body.appendChild(el);
         document.getElementById('rc-go').onclick = function(){ fgRcptSend(x, what); };
+        var ty = document.getElementById('rc-type');
+        if (x.entry && ty){   // "Same as printed": the same file on the same screen, so count / size / screen are not asked
+          var same = function(){ ['rc-count', 'rc-size', 'rc-dev'].forEach(function(k){ var b = document.getElementById(k); if (b){ b.disabled = !ty.value; b.style.opacity = ty.value ? '' : '.45'; } }); };
+          ty.onchange = same; same();
+        }
       });
   }
   function fgRcptSend(x, what){
     var err = document.getElementById('rc-err'), dev = (document.getElementById('rc-dev') || {}).value || '';
+    if (x.entry && what === 'stickers' && !(document.getElementById('rc-type') || {}).value){   // Same as printed: the reprint as before
+      var bx = document.getElementById('fgPrSet'); if (bx) bx.remove();
+      fgReprintSame(x.entry); return;
+    }
     var body = { action: 'reprint_receipt', what: what, doc: x.doc, job_name: x.job, batch: Number(x.batch), device_id: dev };
+    if (x.entry) body.entry_id = x.entry;
     if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
     if (what === 'stickers'){
       var n = Number((document.getElementById('rc-count') || {}).value);

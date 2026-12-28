@@ -182,3 +182,15 @@ test("slip as ESC/POS bytes (Reprint slip on a screen, owner 2026-12-22)", () =>
   const d = P.buildPrintData(row(), slip(), null, S);
   assert.ok(P.slipEscPos(P.slipLines(d.values)).length > 300);
 });
+
+test("challan Reprint stickers with another type: only its own receipt, stickers only (owner 2026-12-28)", () => {
+  const mine = [{ ref: "DASH-FG-983", entry_id: 983 }];
+  assert.equal(P.ownChallanReprint("stickers", 983, mine), true);
+  assert.equal(P.ownChallanReprint("stickers", 983, [{ ref: "DASH-FG-983", entry_id: "983" }]), true);
+  assert.equal(P.ownChallanReprint("stickers", 984, mine), false);      // another challan's receipt
+  assert.equal(P.ownChallanReprint("slip", 983, mine), false);          // the slip keeps its own button
+  assert.equal(P.ownChallanReprint("stickers", NaN, mine), false);      // a receipt box that names no challan: refused as before
+  assert.equal(P.ownChallanReprint("stickers", 0, mine), false);
+  assert.equal(P.ownChallanReprint("stickers", "983", mine), false);
+  assert.equal(P.ownChallanReprint("stickers", 983, []), false);        // no challan holds it: the caller goes on as before
+});

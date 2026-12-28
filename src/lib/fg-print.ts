@@ -337,3 +337,12 @@ export function leaseDecision(lease: Lease, pc: string, now: number): { mine: bo
   if (lease.pc === pc || !(ago < LEASE_MS)) return { mine: true, active: lease.pc, ago_s: Math.round(ago / 1000) };
   return { mine: false, active: lease.pc, ago_s: Math.round(ago / 1000) };
 }
+
+/** Owner 2026-12-28 ("why no option to choose the label type?"): a receipt that belongs to a posted challan goes
+ *  through the receipt reprint step (the robot opens it, PACT makes the chosen sticker type) only when that
+ *  challan's own Reprint stickers box asks: it names its entry_id. Stickers only; the slip of a challan keeps its
+ *  own button. `mine` = the posted challan rows that hold this receipt. Pure, tested. */
+export function ownChallanReprint(what: string, entryId: unknown, mine: { entry_id?: unknown }[]): boolean {
+  const id = typeof entryId === "number" ? entryId : NaN;
+  return what === "stickers" && mine.length > 0 && Number.isInteger(id) && id > 0 && Number(mine[0].entry_id) === id;
+}

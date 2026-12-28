@@ -15,7 +15,8 @@
  *   POST { action:"reprint", entry_id }           -> posted challan back to print "pending" (never posts again)
  *   POST { action:"reprint_slip", entry_id, device_id? } -> the receipt slip again, on a screen's slip printer (the screen
  *                                                    named, else the challan's own); stickers are not printed
- *   POST { action:"reprint_receipt", what:"stickers"|"slip", doc, job_name, batch, device_id, count?, layout?, small? }
+ *   POST { action:"reprint_receipt", what:"stickers"|"slip", doc, job_name, batch, device_id, count?, layout?, small?, entry_id? }
+ *        (entry_id, owner 2026-12-28: the challan whose own receipt this is; its Reprint stickers box asks for another sticker type)
  *                                                 -> a receipt entered by hand in PACT (no challan): a request file for the FG
  *                                                    robot, which opens the posted receipt by number and prints (never posts)
  *   GET  ?receipt_print=<id>                      -> that request's status (pending | read | done | failed) and note
@@ -32,7 +33,7 @@ import { requireAdmin } from "@/lib/dashboard-auth";
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
-import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip, type Values } from "@/lib/fg-print";
+import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, ownChallanReprint, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip, type Values } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 import { slipQty, withSlipQty } from "@/lib/slip-qty";
@@ -327,8 +328,11 @@ export async function POST(req: Request) {
         if (docKey(e.doc) === docKey(body.doc) && Number(e.qty) > 0) hit = { code: r.product_code, name: r.product_name, qty: Number(e.qty), date: String(e.date || ""), doc: String(e.doc) };
       }
       if (!hit) return json({ ok: false, error: "not_found" }, 404);
-      const mine = (await rows<{ ref: string }>(`${FG_QUEUE}?select=ref&status=eq.done&pact_doc=like.*${encodeURIComponent(docKey(hit.doc))}&limit=1`)) || [];
-      if (mine.length) return json({ ok: false, error: "has_challan", ref: mine[0].ref }, 409);
+      const mine = (await rows<{ ref: string; entry_id: number }>(`${FG_QUEUE}?select=ref,entry_id&status=eq.done&pact_doc=like.*${encodeURIComponent(docKey(hit.doc))}&limit=1`)) || [];
+      // Owner 2026-12-28 ("why no option to choose the label type?"): the challan's own Reprint stickers box may ask for
+      // another PACT sticker type. It names its challan (entry_id); only that challan's receipt, stickers only. The
+      // slip of a challan keeps its own button, and any other caller is refused as before.
+      if (mine.length && !ownChallanReprint(what, entryId, mine)) return json({ ok: false, error: "has_challan", ref: mine[0].ref }, 409);
       const reqDoc: ReceiptReq = {
         id: crypto.randomUUID(), status: "pending", what, doc: hit.doc, code: hit.code, product_name: hit.name, qty: hit.qty,
         job_name: jobName, batch, batch_alloc: `Batch ${batch}`, date: hit.date, device_id: device, device_name: dev.name, at: now,
