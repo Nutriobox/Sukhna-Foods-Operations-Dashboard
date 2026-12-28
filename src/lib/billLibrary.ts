@@ -10,7 +10,9 @@ export type LibStatus = (typeof STATUSES)[number];
 export type LibEntry = {
   key: string; fileId?: string; scanUrl?: string; test?: boolean; name: string; path: string; ext: "PDF" | "JPG" | "PNG" | "WEBP";
   vendor: string; invoice: string; date: string; amount: number | null; added: string; status: LibStatus; why: string;
-  billId?: number; voucher?: string; open?: boolean; // open: a bill of it waits in the dashboard
+  billId?: number; voucher?: string; open?: boolean;
+  saved?: boolean;                             // a record of it is in the dashboard, whatever its status: it is not added again
+  maybe?: { billId: number; text: string };    // it may be there already: a person looks first
 };
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -29,12 +31,28 @@ export function billDay(full?: string): string {
 /** "2026-27" for a day (April to March). */
 export const fyOf = (day: string) => { const m = /^(\d{4})-(\d{2})/.exec(day); if (!m) return ""; const s = +m[2] >= 4 ? +m[1] : +m[1] - 1; return `${s}-${String((s + 1) % 100).padStart(2, "0")}`; };
 
+/** Names a vendor goes by: as written, and as the PACT supplier it stands for (given by the caller). */
+export type VendorOf = (vendor: string, gst?: string) => string;
+/** Vendor + invoice number + financial year: what makes two entries the same paper bill. One key per name of the vendor. */
+export function billKeys(vendor: string, gst: string | undefined, invoice: string, fy: string, vendorOf: VendorOf): string[] {
+  const no = norm(invoice);
+  return no && fy ? Array.from(new Set([norm(vendor), norm(vendorOf(vendor, gst))].filter((v) => v.length >= 3))).map((v) => `${v}|${no}|${fy}`) : [];
+}
+/** A bill as far as it is needed to know whether something is in the dashboard already. */
+export type Rec = { id: number; vendor: string; vendorGst?: string; invoice: string; dateFull?: string; scanUrl?: string };
+/** The saved bill with the same vendor, invoice number and financial year, if any. */
+export function sameInvoice<T extends Rec>(b: Rec, recs: T[], vendorOf: VendorOf): T | undefined {
+  const mine = new Set(billKeys(b.vendor, b.vendorGst, b.invoice, fyOf(billDay(b.dateFull)), vendorOf));
+  return mine.size ? recs.find((x) => x.id !== b.id && billKeys(x.vendor, x.vendorGst, x.invoice, fyOf(billDay(x.dateFull)), vendorOf).some((k) => mine.has(k))) : undefined;
+}
+const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !/^(pvt|ltd|llp|the|and|private|limited|company|india|foods?|enterprises?|traders?|trading)$/.test(w));
+
 /** What the folders and the name say: FY 2026-27 / Vendor / December / ❌ 18-12-2026_363.jpg (or vendor first, the old order). */
-export function readPath(path: string, name: string): { test: boolean; vendor: string; day: string; invoice: string } {
+export function readPath(path: string, name: string): { test: boolean; vendor: string; day: string; invoice: string; fy: string } {
   const all = path.split("/").map((s) => s.trim()).filter(Boolean), test = all[0] === TEST_FOLDER;
   const vendor = all.filter((s) => s !== TEST_FOLDER && !/^FY \d{4}-\d{2}$/.test(s) && !MONTHS.includes(s))[0] || "";
   const m = /^(\d{2})-(\d{2})-(\d{4})_(.+?)(?: \(\d+\))?\.\w+$/.exec(plainName(name));
-  return { test, vendor, day: m ? `${m[3]}-${m[2]}-${m[1]}` : "", invoice: m ? m[4] : "" };
+  return { test, vendor, day: m ? `${m[3]}-${m[2]}-${m[1]}` : "", invoice: m ? m[4] : "", fy: m ? fyOf(`${m[3]}-${m[2]}`) : /^FY (\d{4}-\d{2})$/.exec(all.find((x) => /^FY /.test(x)) || "")?.[1] || "" };
 }
 
 /** Where a bill stands. Posted only with a PACT voucher number; what is not known for sure is said to be unknown. */
@@ -51,13 +69,17 @@ export function statusOf(b: Bill, passes: (b: Bill) => boolean): { status: LibSt
   return { status: "Pending", why: "In the dashboard, not posted yet" };
 }
 
-const keyOf = (vendor: string, day: string, invoice: string) => (norm(vendor) && day && norm(invoice) ? `${norm(vendor)}|${day}|${norm(invoice)}` : "");
-
 /** One entry per file. A bill whose file is not in Drive (yet) is shown from the dashboard's own scan. Latest first. */
-export function buildLibrary(files: LibFile[], bills: Bill[], passes: (b: Bill) => boolean): LibEntry[] {
-  const byId = new Map<string, Bill[]>(), byKey = new Map<string, Bill[]>();
-  const push = (m: Map<string, Bill[]>, k: string, b: Bill) => { if (k) m.set(k, [...(m.get(k) || []), b]); };
-  for (const b of bills) { push(byId, driveId(b.items[0]?.driveUrl), b); push(byKey, keyOf(b.vendor, billDay(b.dateFull), b.invoice), b); }
+export function buildLibrary(files: LibFile[], bills: Bill[], passes: (b: Bill) => boolean, vendorOf: VendorOf = (v) => v): LibEntry[] {
+  const byId = new Map<string, Bill[]>(), byKey = new Map<string, Bill[]>(), byNo = new Map<string, Bill[]>();
+  const push = (m: Map<string, Bill[]>, k: string, b: Bill) => { if (k && !m.get(k)?.includes(b)) m.set(k, [...(m.get(k) || []), b]); };
+  for (const b of bills) {
+    push(byId, driveId(b.items[0]?.driveUrl), b);
+    push(byId, /\/bills\/drive_([\w-]{10,})\.\w+(?:#|$)/.exec(b.scanUrl || "")?.[1] || "", b);
+    const fy = fyOf(billDay(b.dateFull));
+    billKeys(b.vendor, b.vendorGst, b.invoice, fy, vendorOf).forEach((k) => push(byKey, k, b));
+    if (norm(b.invoice) && fy) push(byNo, `${norm(b.invoice)}|${fy}`, b);
+  }
 
   // The test folder holds copies of real bills: shown only while the real folder has no copy of the same file.
   const tail = (f: LibFile) => `${f.path.replace(TEST_FOLDER, "").replace(/^\/+|\/+$/g, "")}|${plainName(f.name)}|${f.size}`;
@@ -67,20 +89,35 @@ export function buildLibrary(files: LibFile[], bills: Bill[], passes: (b: Bill) 
     if (!EXT[f.mime]) continue;
     const p = readPath(f.path, f.name);
     if (p.test && real.has(tail(f))) continue;
-    const mine = byId.get(f.id) || byKey.get(keyOf(p.vendor, p.day, p.invoice)) || [];
+    // First the file itself (its Drive id on a bill), then vendor + invoice number + financial year.
+    const own = byId.get(f.id) || [], mine = own.length ? own : Array.from(new Set(billKeys(p.vendor, "", p.invoice, p.fy, vendorOf).flatMap((k) => byKey.get(k) || [])));
+    const maybe = mine.length ? pagesLeft(own) : lookAlike(p, byNo);
     mine.forEach((b) => used.add(b.id));
     // The same bill entered twice has one file: the posted one counts, then one still open, then the newest.
     const ranked = mine.map((b) => ({ b, s: statusOf(b, passes) })).sort((x, y) => rank(y) - rank(x) || y.b.id - x.b.id)[0];
     out.push({ key: "f" + f.id, fileId: f.id, test: p.test || undefined, name: plainName(f.name), path: f.path, ext: EXT[f.mime], added: f.created || f.modified,
       ...(ranked ? fromBill(ranked.b, ranked.s) : { vendor: p.vendor, invoice: p.invoice, date: p.day, amount: null, status: "Unknown" as const, why: "In Google Drive, not entered in the dashboard" }),
-      ...(ranked ? { added: ranked.b.addedAt || f.created } : {}) });
+      ...(ranked ? { added: ranked.b.addedAt || f.created, saved: !maybe } : {}), ...(maybe ? { maybe } : {}) });
   }
   for (const b of bills) {
     if (used.has(b.id) || !b.scanUrl) continue;
     const name = decodeURIComponent((b.scanUrl.split("#")[0].split("/").pop() || "").replace(/%(?![0-9a-f]{2})/gi, "%25")).replace(/^\d{10,}_/, "");
-    out.push({ key: "b" + b.id, name, path: "", ext: extOf(b.scanUrl), added: b.addedAt || "", ...fromBill(b, statusOf(b, passes)) });
+    out.push({ key: "b" + b.id, name, path: "", ext: extOf(b.scanUrl), added: b.addedAt || "", ...fromBill(b, statusOf(b, passes)), saved: true });
   }
   return out.sort((x, y) => (y.added || "").localeCompare(x.added || "") || (y.billId || 0) - (x.billId || 0));
+}
+/** One PDF can hold several bills, one per page: until every page is added a person decides about the rest. */
+function pagesLeft(own: Bill[]): LibEntry["maybe"] {
+  const pages = own.map((b) => Number(/#page=(\d+)/.exec(b.scanUrl || "")?.[1])).filter(Boolean), all = Math.max(0, ...own.map((b) => b.items[0]?.drivePages || 0));
+  const done = Array.from(new Set(pages)).sort((x, y) => x - y);
+  return !done.length || done.length !== own.length && own.some((b) => !/#page=/.test(b.scanUrl || "")) || done.length >= all ? undefined
+    : { billId: own[0].id, text: `Page ${done.join(", ")} of ${all} of this PDF ${done.length > 1 ? "are" : "is"} in the dashboard. The other pages are not` };
+}
+/** The same invoice number in the same year from a vendor that looks alike, or a long number that is hardly there twice by chance. */
+function lookAlike(p: { vendor: string; invoice: string; fy: string }, byNo: Map<string, Bill[]>): LibEntry["maybe"] {
+  const no = norm(p.invoice), w = new Set(words(p.vendor));
+  const b = no && p.fy ? (byNo.get(`${no}|${p.fy}`) || []).find((x) => no.length >= 6 || words(x.vendor).some((k) => w.has(k))) : undefined;
+  return b && { billId: b.id, text: `Invoice ${b.invoice} of ${b.vendor} (${b.dateFull}) is in the dashboard. It may be the same bill` };
 }
 const rank = (x: { b: Bill; s: { status: LibStatus } }) => (x.s.status === "Posted to PACT" ? 3 : x.b.items.every((i) => i.uploaded) ? 2 : x.b.voided ? 0 : 1);
 const fromBill = (b: Bill, s: { status: LibStatus; why: string }) => ({ vendor: b.vendor, invoice: b.invoice, date: billDay(b.dateFull), amount: b.grandTotal, billId: b.id, scanUrl: b.scanUrl,

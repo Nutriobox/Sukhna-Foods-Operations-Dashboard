@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { clickDay, monthGrid, QUICK, buildLibrary, filterLibrary, readPath, statusOf, fyOf, NO_FILTER } from "../src/lib/billLibrary.ts";
+import { sameInvoice, clickDay, monthGrid, QUICK, buildLibrary, filterLibrary, readPath, statusOf, fyOf, NO_FILTER } from "../src/lib/billLibrary.ts";
 
 const item = (o = {}) => ({ name: "Salt", uploaded: false, ...o });
 const bill = (id, o = {}, it = {}) => ({ id, vendor: "SS Foods", invoice: "A/" + id, dateFull: "10-Dec-2026", grandTotal: 100, voided: false, scanUrl: `https://x/storage/v1/object/public/scans/bills/179828963050${id}_a.jpg`, addedAt: `2026-12-1${id % 10}T00:00:00Z`, items: [item(it)], ...o });
@@ -22,11 +22,11 @@ test("statuses come from the dashboard's records only", () => {
   assert.equal(s({}, { pactFailed: "x", pactSaving: "2026-12-28" }), "Unknown");
 });
 test("folders in the new and the old order, with and without a mark", () => {
-  const want = { test: false, vendor: "SS Foods", day: "2026-12-18", invoice: "363" };
+  const want = { test: false, vendor: "SS Foods", day: "2026-12-18", invoice: "363", fy: "2026-27" };
   assert.deepEqual(readPath("FY 2026-27/SS Foods/December", "❌ 18-12-2026_363.jpg"), want);
   assert.deepEqual(readPath("SS Foods/FY 2026-27/December", "18-12-2026_363 (2).jpg"), want);
   assert.deepEqual(readPath("QA_TESTING_DATA/FY 2026-27/SS Foods/December", "✅ 18-12-2026_363.jpg"), { ...want, test: true });
-  assert.deepEqual(readPath("", "scan.pdf"), { test: false, vendor: "", day: "", invoice: "" });
+  assert.deepEqual(readPath("", "scan.pdf"), { test: false, vendor: "", day: "", invoice: "", fy: "" });
   assert.equal(fyOf("2027-03-31"), "2026-27"); assert.equal(fyOf("2027-04-01"), "2027-28");
 });
 test("one entry per file, matched to its bill by Drive id or by folder and name", () => {
@@ -64,6 +64,33 @@ test("one date range: quick picks, two clicks in either order, both days include
   const g = monthGrid(2026, 11); assert.equal(g.length % 7, 0); assert.equal(g[1], "2026-12-01"); assert.equal(g.filter(Boolean).length, 31);
   const l = buildLibrary([], [bill(1, { dateFull: "01-Dec-2026" }), bill(2, { dateFull: "28-Dec-2026" }), bill(3, { dateFull: "29-Dec-2026" })], ok);
   assert.deepEqual(filterLibrary(l, { ...NO_FILTER, from: "2026-12-01", to: "2026-12-28" }).map((e) => e.billId), [2, 1]);
+});
+
+test("the button: added for every record whatever its status, open for a new file, a look first when unsure", () => {
+  const alias = (v) => (/^s\.?s\.? food/i.test(v) ? "SS Foods" : v);
+  const st = (files, bills) => Object.fromEntries(buildLibrary(files, bills, ok, alias).map((e) => [e.fileId || "b" + e.billId, e.saved ? "added" : e.maybe ? "review" : "add"]));
+  const url = (n) => `https://drive.google.com/file/d/${ID(n)}/view`, F = (n, v, name, p = "") => file(ID(n), `${p}FY 2026-27/${v}/December`, name);
+  // pending, under review, rejected, posted, posted without a number: all are records
+  assert.deepEqual(st([1, 2, 3, 4, 5].map((n) => F(n, "X", `0${n}-12-2026_N${n}.jpg`)), [bill(1, {}, { driveUrl: url(1) }), bill(2, {}, { driveUrl: url(2), review: true }), bill(3, { voided: true }, { driveUrl: url(3) }), bill(4, { voided: true }, { driveUrl: url(4), uploaded: true, pactDocNo: "STI-1" }), bill(5, { voided: true }, { driveUrl: url(5), uploaded: true })]),
+    { [ID(1)]: "added", [ID(2)]: "added", [ID(3)]: "added", [ID(4)]: "added", [ID(5)]: "added" });
+  // no Drive id on the record: the scan's own name, or vendor + number + year, also with another date, spelling or PACT name
+  assert.deepEqual(st([F(6, "New", "06-12-2026_Q.jpg")], [bill(9, { scanUrl: `https://x/scans/bills/drive_${ID(6)}.jpg` })]), { [ID(6)]: "added" });
+  assert.deepEqual(st([F(7, "S.S. Foods Pvt Ltd", "11-12-2026_a-1.jpg")], [bill(1)]), { [ID(7)]: "added" });
+  assert.deepEqual(st([F(7, "SS Foods", "11-05-2025_A-1.jpg").path ? { ...F(7, "SS Foods", "11-05-2025_A-1.jpg") } : 0], [bill(1)]), { [ID(7)]: "add", b1: "added" });   // another year: another bill
+  // a look first: vendor alike with the same number; a long number from somebody else. A short number of somebody else is a new bill
+  assert.deepEqual(st([F(8, "Amal Armaan Sea Food", "10-12-2026_056.jpg")], [bill(1, { vendor: "Amal Arman Sea-Food", invoice: "056" })]), { [ID(8)]: "review", b1: "added" });
+  assert.deepEqual(st([F(8, "Wiser", "10-12-2026_WF-26-27-1592.jpg")], [bill(1, { vendor: "Zeta", invoice: "WF/26-27/1592" })]), { [ID(8)]: "review", b1: "added" });
+  assert.deepEqual(st([F(8, "Wiser", "10-12-2026_056.jpg")], [bill(1, { vendor: "Zeta", invoice: "056" })]), { [ID(8)]: "add", b1: "added" });
+  assert.deepEqual(st([file(ID(9), "", "scan.pdf", { mime: "application/pdf" })], [bill(1)]), { [ID(9)]: "add", b1: "added" });
+  // a PDF with several bills: open until every page is added
+  const pg = (id, n, all) => bill(id, { scanUrl: `https://x/scans/bills/drive_${ID(5)}.pdf#page=${n}` }, { driveUrl: url(5), drivePages: all }), pdf = [F(5, "X", "05-12-2026_P.pdf")];
+  assert.deepEqual(st(pdf, [pg(1, 1, 3)]), { [ID(5)]: "review" });
+  assert.deepEqual(st(pdf, [pg(1, 1, 3), pg(2, 2, 3), pg(3, 3, 3)]), { [ID(5)]: "added" });
+});
+test("the same invoice is found before adding", () => {
+  const recs = [{ id: 1, vendor: "Cosmos Ecofriends", invoice: "26/769", dateFull: "28-Oct-2026" }], v = (x) => (/cosmos/i.test(x) ? "Cosmos Ecofriends" : x);
+  const find = (o) => sameInvoice({ id: -1, vendor: "COSMOS ECO FRIENDS", invoice: "26/769..", dateFull: "28-Oct-2026", ...o }, recs, v)?.id;
+  assert.equal(find({}), 1); assert.equal(find({ invoice: "26/770" }), undefined); assert.equal(find({ dateFull: "28-Oct-2025" }), undefined); assert.equal(find({ vendor: "SS Foods" }), undefined); assert.equal(find({ invoice: "" }), undefined);
 });
 
 // ---- the Google script itself, on a small pretend Drive
