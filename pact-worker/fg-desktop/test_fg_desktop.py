@@ -861,6 +861,78 @@ class PackingShort(unittest.TestCase):
         self.assertIn("nothing saved", n)
 
 
+class LotSame(unittest.TestCase):
+    """2026-12-28 DASH-FG-975 (Veg. Spring Roll, alias FNO586): one lot read two ways on the screen."""
+    BOX, GRID = "FNOS86/28122601", "FN0586/28122601"
+
+    def test_lot_same(self):
+        self.assertTrue(F.lot_same(self.BOX, self.GRID))
+        self.assertTrue(F.lot_same("FNO586/28122601", self.GRID))
+        self.assertTrue(F.lot_same("fn0586 / 28122601", self.GRID))
+        self.assertFalse(F.lot_same("FN0586/27122601", self.GRID))      # another day's lot
+        self.assertFalse(F.lot_same("FN0586/28122602", self.GRID))      # another running number
+        self.assertFalse(F.lot_same("FN0587/28122601", self.GRID))      # another item
+        self.assertFalse(F.lot_same("N0586/28122601", self.GRID))       # a character missing
+        self.assertFalse(F.lot_same("", ""))
+        self.assertFalse(F.lot_same(None, self.GRID))
+        self.assertFalse(F.lot_same("WP0085247", "WP0085247"))          # WIP lots (no date part): rule unchanged
+
+    def test_lot_better(self):
+        self.assertEqual(F.lot_better(self.GRID, self.BOX), self.GRID)
+        self.assertEqual(F.lot_better(self.BOX, self.GRID), self.GRID)
+        self.assertEqual(F.lot_better("FN0586/28122601", "FN0586/28122601"), "FN0586/28122601")
+
+    def test_lot_on_line_look_alike(self):
+        self.assertIsNone(F.lot_on_line({"BatchNo": "FNO586/28122601", "Qty": "42"}, self.BOX, 42))
+        self.assertIn("BatchNo", F.lot_on_line({"BatchNo": "FNO586/27122601", "Qty": "42"}, self.GRID, 42))
+
+    def replay(self, picked):
+        """save_lot() with the screen reads of the 17:43 run: box FNOS86, PACT answers "Duplicate batch
+        number", the existing lot is picked from the list and reads `picked` in the grid."""
+        from unittest import mock
+        wd = {"x": 100, "y": 210, "w": 110, "h": 14}
+        qh = {"x": 300, "y": 190, "w": 60, "h": 14}
+        base = {"R": None, "lines": [], "qty_header": qh, "counts": (0.0, 21000.0), "save_add": (640, 150), "save": (1550, 20),
+                "saved_msg": False}
+        first = dict(base, text="Generate Batch Numbers", box_lots=[self.BOX], rows=[])
+        dup = dict(base, text="Generate Batch Numbers | Duplicate batch number", box_lots=[self.BOX], rows=[])
+        after = dict(base, text="Generate Batch Numbers", box_lots=[self.BOX], rows=[(picked, wd)])
+        state = {"open": True, "pressed": []}
+
+        def press(x, y, label=None):
+            state["pressed"].append(label)
+            if label == "Save":
+                state["open"] = False
+
+        dlg, w, logs = mock.MagicMock(), mock.MagicMock(), []
+        desk = mock.MagicMock()
+        desk.dialogs.side_effect = lambda _w: [dlg] if state["open"] else []
+        counts = iter([(0.0, 21000.0), (21000.0, 21000.0)])
+        writes = []
+        with mock.patch.object(F, "D", desk), mock.patch.object(F, "press", press), mock.patch.object(F, "nap", lambda *a: None), \
+                mock.patch.object(F.time, "sleep", lambda *a: None), mock.patch.object(F, "paste", lambda *a: None), \
+                mock.patch.object(F, "lot_read", mock.MagicMock(side_effect=[first, dup, after])), \
+                mock.patch.object(F, "pick_existing_lot", lambda *a: after), \
+                mock.patch.object(F, "lot_counts", lambda *a: next(counts)), \
+                mock.patch.object(F, "line_one", lambda *a: ({}, None)), mock.patch.object(F, "WRITES", writes):
+            res = F.save_lot(w, dlg, 42, "out", logs.append, really=True)
+        return res, state, writes, logs
+
+    def test_replay_dash_fg_975_goes_on(self):
+        res, state, writes, logs = self.replay(self.GRID)
+        self.assertEqual(state["pressed"], ["Save & Add", "Save"])
+        self.assertTrue(res["saved"] and res["reused_lot"])
+        self.assertEqual(res["lot"], self.GRID)
+        self.assertEqual(writes, ["lot " + self.GRID])                  # the slip takes the lot from here
+        self.assertTrue(any("the same lot" in l for l in logs))
+        self.assertIsNone(F.lot_on_line({"BatchNo": "FNO586/28122601", "Qty": "42"}, res["lot"], 42))
+
+    def test_replay_other_days_lot_still_stops(self):
+        with self.assertRaises(F.Stop) as e:
+            self.replay("FN0586/27122601")
+        self.assertIn("expected only", str(e.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
 

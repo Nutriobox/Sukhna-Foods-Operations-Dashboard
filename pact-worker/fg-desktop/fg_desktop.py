@@ -330,12 +330,29 @@ def lot_key(s):
     return re.sub(r"\s+", "", str(s or "").upper()).translate(str.maketrans("IL|O", "1110"))
 
 
+def lot_same(a, b):
+    """Pure, tested. 2026-12-28 DASH-FG-975 (Veg. Spring Roll, alias FNO586): the screen read the same lot
+    as FNOS86/28122601 in the Batch Number box and as FN0586/28122601 in the grid, so the run stopped
+    with the lot window open. Two reads are the same lot when they are equal once look-alike characters
+    are read alike (O Q D C = 0, I L | = 1, Z = 2, S = 5, B = 8), prefix included. The date and the
+    running number are digits and are not touched, so another day's lot never matches."""
+    ka, kb = (re.sub(r"\s+", "", str(x or "").upper()).translate(_LOT_LOOK) for x in (a, b))
+    return "/" in ka and ka == kb
+
+
+def lot_better(a, b):
+    """Pure, tested. Of two reads of the same lot (lot_same): the one with fewer letters, `a` when equal.
+    An FG lot is a short letter prefix and digits, so a letter where a digit stands (S for 5) is the
+    wrong read."""
+    return min((str(a), str(b)), key=lambda s: sum(ch.isalpha() for ch in s))
+
+
 def lot_on_line(line, lot, qty):
     """Pure, tested. FG line 1 (UIA {header: text}) after PACT closed the lot window: None when its
     BatchNo is `lot` and its Qty is the challan qty, else the reason (text) it is not."""
     line = line or {}
     got = lot_norm(line.get("BatchNo")) or str(line.get("BatchNo") or "").strip()
-    if got != lot and lot_key(got) != lot_key(lot):
+    if got != lot and lot_key(got) != lot_key(lot) and not lot_same(got, lot):
         return "line 1 BatchNo is %r, not %s" % (line.get("BatchNo"), lot)
     try:
         q = float(str(line.get("Qty") or "").replace(",", ""))
@@ -2321,7 +2338,18 @@ def save_lot(w, dlg, qty, out_dir, log, really):
             got = pick_existing_lot(dlg, lot, s2, out_dir, log)
             res["reused_lot"] = True
             break
-    if not got or [r[0] for r in got["rows"]] != [lot]:
+    listed = [r[0] for r in got["rows"]] if got else []
+    if len(listed) == 1 and listed[0] != lot and lot_same(listed[0], lot):
+        # 2026-12-28 DASH-FG-975: one lot, read two ways on the screen (look-alike characters only)
+        best = lot_better(listed[0], lot)
+        log("lot read as %s in the Batch Number box and as %s in the grid: the same lot, look-alike "
+            "characters only; going on with %s" % (lot, listed[0], best))
+        if "lot " + lot in WRITES:
+            WRITES[WRITES.index("lot " + lot)] = "lot " + best
+        lot = best
+        listed = [lot]
+        res["lot_no"] = [lot]
+    if not got or listed != [lot]:
         try:   # 2026-12-09: record what PACT shows when the lot row is not read
             ds = D.dialogs(w)
             log("after Save & Add: %d pop-up(s) %s" % (len(ds), [(d.window_text(), str(d.rectangle())) for d in ds]))
