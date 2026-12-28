@@ -5,6 +5,8 @@
  *   GET  ?kind=wip|fg|sp&device=<screen id>                 -> { ok, mode, now, limit_s }   (is it on for this screen?)
  *        ...&keys=<key>,<key>                               -> + items by key: the challans this screen waits for
  *        ...&date=YYYY-MM-DD                                -> + items by challan id: every record of that day
+ *        ...&active=1                                       -> + active: the challans that keep this screen locked now
+ *                                                              (owner 2026-12-28; any module, from the server's records)
  *   POST { action:"timeout", kind, device, keys, reason }   -> the screen's wait ended at the limit: note why
  *   POST { action:"resolve", kind, entry_id, verdict, pact_doc?, origin, operator, otp:"send" | otp_id + otp_code }
  *                                                           -> MIS decides a challan whose PACT result is not known
@@ -28,7 +30,7 @@ export async function GET(req: Request) {
   if (!m) return json({ ok: false, error: "bad_kind" }, 400);
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: true, mode: "off", now: new Date().toISOString(), limit_s: 300 });
   const date = p.get("date") || "";
-  return txStatus(m, p.get("device"), keysOf(p.get("keys")), DATE_RE.test(date) ? date : null);
+  return txStatus(m, p.get("device"), keysOf(p.get("keys")), DATE_RE.test(date) ? date : null, p.get("active") === "1");
 }
 
 export async function POST(req: Request) {

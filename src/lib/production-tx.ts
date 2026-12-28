@@ -19,12 +19,22 @@
  *   watch: the key is honoured and the record is kept, nothing is refused and the page shows nothing new.
  *   on:    the page shows the status words, the timer and the 5-minute limit; the refusals below are real.
  *
+ * Owner 2026-12-28 ("Persistent Full-Screen Lock and Backend Command Protection"), mode on only:
+ *   5. One command per screen. While a challan a screen sent is still with the robot (in its line, or being
+ *      entered), or its PACT result is not known, the server takes no other Submit or Retry from that screen
+ *      (txHolds), whatever the page shows. Each screen is counted by itself; the robots' own one-at-a-time line
+ *      is not changed.
+ *   6. The screen's wait box no longer ends at 5 minutes: it stays until the robot's own result is read, and it is
+ *      put back from the server's records when the page is opened again (not from what the screen remembers).
+ *      The 5-minute mark is still written on the record. This replaces "unlock at 5 minutes" of 2026-12-26.
+ *
  * Pure helpers only (tests/production-tx.test.mjs). The database and the mail: production-tx-server.ts.
  */
 
 export const TX_TABLE = "production_transactions";
 export const TX_CODES = "production_tx_codes";
 export const TX_LIMIT_S = 300;       // owner: at most 5 minutes from Submit
+export const TX_AUTO_S = 45;         // FG / Secondary robots send a failed challan again by themselves about 20 s after some failures
 export const TX_CLAIM_S = 60;        // a key taken but not tied to a challan yet: the first request may still be running
 export const TX_STUCK_MIN = 20;      // "processing" this long is no longer an active save (a robot run is cut at 7 min)
 export const TX_SAME_HOURS = 24;     // an identical challan is looked for this far back
@@ -68,18 +78,41 @@ export type TxRow = {
 export type TxQueueRow = { entry_id?: number; status: string; note?: string | null; pact_doc?: string | null; started_at?: string | null; updated_at?: string | null };
 export type TxState = "processing" | "completed" | "failed" | "timed_out" | "uncertain" | "confirmed_posted";
 export type TxSub = "" | "not_saved" | "not_queued" | "in_line" | "working";
-export type TxView = { view: TxState; sub: TxSub; blocked: boolean; age_s: number; stuck: boolean };
+export type TxView = { view: TxState; sub: TxSub; blocked: boolean; age_s: number; stuck: boolean; holds: boolean };
 
 /** Pure, tested. What a challan is right now. `q` = its row in the module's robot queue (null: none yet). */
-export function txView(tx: Pick<TxRow, "submitted_at" | "entry_id" | "resolution">, q: TxQueueRow | null | undefined, now: number): TxView {
+export function txView(tx: Pick<TxRow, "submitted_at" | "entry_id" | "resolution"> & { module?: string }, q: TxQueueRow | null | undefined, now: number): TxView {
   const t0 = Date.parse(tx.submitted_at), age_s = Number.isFinite(t0) ? Math.max(0, Math.floor((now - t0) / 1000)) : 0;
-  const out = (view: TxState, sub: TxSub = "", stuck = false): TxView => ({ view, sub, blocked: view === "uncertain" || view === "confirmed_posted", age_s, stuck });
+  const out = (view: TxState, sub: TxSub = "", stuck = false, hold = false): TxView => {
+    const v = { view, sub, blocked: view === "uncertain" || view === "confirmed_posted", age_s, stuck, holds: false };
+    v.holds = hold || txHolds(v);
+    return v;
+  };
   if (q && q.status === "done") return out("completed");                 // the robot's own result always wins
   if (tx.resolution === "posted") return out("confirmed_posted");
-  if (q && q.status === "failed") return out(uncertainNote(q.note) && tx.resolution !== "not_posted" ? "uncertain" : "failed");
+  if (q && q.status === "failed") {
+    if (uncertainNote(q.note) && tx.resolution !== "not_posted") return out("uncertain");
+    // the FG / Secondary robot may put a challan it just failed back in its line by itself (about 20 s later): the
+    // screen stays locked for TX_AUTO_S seconds after such a failure, so no other command gets in between
+    const at = Date.parse(String(q.updated_at || ""));
+    // (never after a note a person or MIS caused: the robot does not send those again)
+    const own = /^MIS |^qty changed|NOT posted|not posted/.test(String(q.note ?? ""));
+    return out("failed", "", false, !own && (tx.module === "fg" || tx.module === "sp") && Number.isFinite(at) && now - at < TX_AUTO_S * 1000);
+  }
   const sub: TxSub = !tx.entry_id ? "not_saved" : !q ? "not_queued" : q.status === "processing" ? "working" : "in_line";
-  const started = Date.parse(String(q?.started_at || q?.updated_at || "")), stuck = sub === "working" && Number.isFinite(started) && now - started > TX_STUCK_MIN * 60000;
+  // working: since the robot took it. in the line: since it was put there (a row sent again keeps an old started_at).
+  const started = Date.parse(String((sub === "working" ? q?.started_at || q?.updated_at : q?.updated_at) || ""));
+  const stuck = (sub === "working" || sub === "in_line") && Number.isFinite(started) && now - started > TX_STUCK_MIN * 60000;
   return out(age_s >= TX_LIMIT_S ? "timed_out" : "processing", sub, stuck);
+}
+/** Owner 2026-12-28: does this challan keep its screen locked (no other Submit or Retry from that screen)?
+ *  Yes while the robot has it or will have it, and while its PACT result is not known. A challan that never got a
+ *  saved row or a place in the robot's line holds the screen only for the first minute (the Submit may still be
+ *  running); after that it is "not sent" and waits for a person's Send, which a locked screen could never press. */
+export function txHolds(v: Pick<TxView, "view" | "sub" | "age_s">): boolean {
+  if (v.view === "uncertain") return true;
+  if (v.view !== "processing" && v.view !== "timed_out") return false;
+  return v.sub === "in_line" || v.sub === "working" || v.age_s < TX_CLAIM_S;
 }
 /** Would a NEW challan with the same job, batch and quantity be a second copy of this one? */
 export const txStillOpen = (v: TxView) => v.view === "processing" || v.view === "timed_out" || v.view === "uncertain";
@@ -100,12 +133,15 @@ export const sameChallan = (a: Pick<TxRow, "production_date" | "job_key" | "batc
   a.production_date === b.production_date && a.job_key === b.job_key && Number(a.batch) === Number(b.batch) && num(a.qty) === num(b.qty);
 
 /** MIS may decide only when the result is not known: a blocked "uncertain" challan, or a row the robot left on
- *  "processing" long after any run could still be saving. */
+ *  "processing" long after any run could still be saving. Owner 2026-12-28: also a row that has waited in the
+ *  robot's line for more than TX_STUCK_MIN minutes (robot off): MIS may take it out of the line ("not posted"
+ *  only), so the screen is not locked for as long as the robot is down. */
 export const txCanResolve = (v: TxView) => v.view === "uncertain" || (v.view === "timed_out" && v.stuck);
 
 export type TxItem = TxView & {
   key: string; entry_id: number | null; ref: string | null; k: string; qty: number; date: string; status: string | null; note: string | null;
   pact_doc: string | null; server: string | null; device_id: string | null; submitted_at: string; timed_out_at: string | null; resolution: string | null; can_resolve: boolean;
+  module: string; name: string | null; batch: number;
 };
 /** What the page gets for one challan. */
 export function txItem(tx: TxRow, q: TxQueueRow | null | undefined, now: number): TxItem {
@@ -114,5 +150,6 @@ export function txItem(tx: TxRow, q: TxQueueRow | null | undefined, now: number)
     ...v, key: tx.client_key, entry_id: tx.entry_id, ref: tx.ref, k: `${tx.job_key}|${tx.batch}`, qty: Number(tx.qty), date: tx.production_date,
     status: q ? q.status : null, note: q?.note ?? null, pact_doc: q?.pact_doc || tx.resolved_doc || null, server: tx.server, device_id: tx.device_id,
     submitted_at: tx.submitted_at, timed_out_at: tx.timed_out_at || null, resolution: tx.resolution || null, can_resolve: txCanResolve(v),
+    module: tx.module, name: tx.job_name || null, batch: Number(tx.batch),
   };
 }

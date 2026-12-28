@@ -15,7 +15,7 @@
  */
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
-import { txApplies, txEditGate, txRetryGate, txSave, txStopped } from "@/lib/production-tx-server";
+import { txApplies, txEditGate, txRetryEnd, txRetryGate, txSave, txStopped } from "@/lib/production-tx-server";
 import { loadServers, screenIdOf } from "@/lib/screen-servers";
 import {
   ENTRIES, SP_QUEUE, SERVICE_KEY, SUPABASE_URL, dateAllowed, DATE_RE, spQueueOn, spRefFor,
@@ -52,7 +52,7 @@ export async function POST(req: Request) {
   } catch {
     return json({ ok: false, error: "bad_json" }, 400);
   }
-  if (body?.action === "retry") return retry(Number(body.entry_id), (body as { printer?: unknown }).printer);
+  if (body?.action === "retry") return retry(Number(body.entry_id), (body as { printer?: unknown }).printer, (body as { device_id?: unknown }).device_id);
   if (body?.action === "update") return update(Number(body.entry_id), Number(body.qty));
 
   const date = typeof body?.date === "string" ? body.date : "";
@@ -96,21 +96,24 @@ async function queueRow(entryId: number) {
   return ((await r.json()) as { id: number; status: string; qty: number; pact_doc: string | null; note: string | null; started_at: string | null; updated_at: string | null }[])[0] || null;
 }
 
-async function retry(entryId: number, printer?: unknown) {
+async function retry(entryId: number, printer?: unknown, device?: unknown) {
   if (!spQueueOn()) return json({ ok: false, error: "disabled" }, 400);
   if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
+  let gate: Awaited<ReturnType<typeof txRetryGate>> | { server: undefined } | null = null;
   try {
     const pick = cleanPick(printer);
     if (pick) await noteChoice(spRefFor(entryId), pick);
     const q = await queueRow(entryId);
     // owner 2026-12-26: no Retry while the PACT result of this challan is not known (production-tx.ts)
-    const gate = !q || q.status === "failed" ? await txRetryGate("sp", entryId, q) : { server: undefined };
+    // owner 2026-12-28: and not while the screen that presses it still has another challan with the robot
+    gate = !q || q.status === "failed" ? await txRetryGate("sp", entryId, q, device) : { server: undefined };
     if (txStopped(gate)) return gate.stop;
     if (!q) {
       const e = await entryById(entryId);
       if (!e || e.kind !== "sp") return json({ ok: false, error: "not_found" }, 404);
       const ok = await queueSpEntries([{ ...e, qty: Number(e.qty) }], gate.server ? [gate.server] : []);   // its own server, as at Submit
-      return json({ ok, status: "pending" });
+      if (ok && "used" in gate && gate.used) await gate.used();
+      return json({ ok, status: "pending", key: ("key" in gate && gate.key) || undefined });
     }
     if (q.status !== "failed") return json({ ok: true, status: q.status, unchanged: true });
     const r = await sb(`${SP_QUEUE}?entry_id=eq.${entryId}&status=eq.failed`, {
@@ -118,9 +121,11 @@ async function retry(entryId: number, printer?: unknown) {
       body: JSON.stringify({ status: "pending", note: "retry requested", updated_at: new Date().toISOString() }),
     });
     if (r.ok && "used" in gate && gate.used) await gate.used();   // an MIS "not posted" decision is used up only now
-    return json({ ok: r.ok, status: "pending" });
+    return json({ ok: r.ok, status: "pending", key: ("key" in gate && gate.key) || undefined });
   } catch {
     return json({ ok: false, error: "unavailable" });
+  } finally {
+    await txRetryEnd(gate);   // the screen's turn is given back
   }
 }
 
