@@ -14,10 +14,10 @@ export const DATES_PROMPT =
   "Do not correct, complete, convert or reorder it. Look at each handwritten digit by itself: digits of similar shape are easily confused, and two digits are often written close together.\n" +
   "A number in a circle, or at the start of a group (1, 2, 3, 4), is the serial number (S No.) of the item in the table that the dates below or beside it belong to.\n" +
   "Do NOT copy the invoice, order, due, e-way bill, acknowledgement, digital signature, gate stamp or store stamp dates.\n" +
-  'Return ONLY JSON: {"dates":[{"no": string (serial number written beside the dates, else the S No. of the table row they are printed in, else ""), "item": string (product name written or printed beside the dates, else ""), "mfg": string, "exp": string, "qty": number|null (quantity written for this batch)}]}. ' +
+  'Return ONLY JSON: {"dates":[{"no": string (serial number written beside the dates, else the S No. of the table row they are printed in, else ""), "item": string (product name written or printed beside the dates, else ""), "mfg": string, "mfgMarks": number (separator strokes between the digits that are really drawn in mfg; count them on the paper, do not assume two), "exp": string, "expMarks": number (the same for exp), "unclear": boolean (true when a digit or separator of mfg or exp is missing, touching another, overwritten or hard to tell), "qty": number|null (quantity written for this batch)}]}. ' +
   'One entry per item; several entries with the same no only when one item has several batches. {"dates":[]} when there are none.';
 
-export type DateRead = { no: string; item: string; mfg: string; exp: string; qty?: number };
+export type DateRead = { no: string; item: string; mfg: string; exp: string; mfgOdd?: boolean /* a separator is missing, or it is hard to read */; expOdd?: boolean; unclear?: boolean; qty?: number };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function parseDateRead(text: string): DateRead[] | null {
@@ -25,8 +25,10 @@ export function parseDateRead(text: string): DateRead[] | null {
     const j = JSON.parse((String(text || "").match(/\{[\s\S]*\}/) || ["null"])[0]);
     if (!Array.isArray(j?.dates)) return null;
     const s = (v: unknown) => String(v ?? "").trim();
+    // Day, month and year in figures have two separators: fewer drawn on the paper means the AI put one in by itself.
+    const odd = (v: unknown, n: unknown) => /^\d{1,2}\D\d{1,2}\D\d{2,4}$/.test(s(v)) && n != null && Number(n) < 2;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return j.dates.slice(0, 200).map((x: any) => ({ no: s(x?.no).replace(/\D/g, ""), item: s(x?.item), mfg: s(x?.mfg), exp: s(x?.exp), ...(Number(x?.qty) > 0 ? { qty: Number(x.qty) } : {}) })).filter((x: DateRead) => x.mfg || x.exp);
+    return j.dates.slice(0, 200).map((x: any) => ({ no: s(x?.no).replace(/\D/g, ""), item: s(x?.item), mfg: s(x?.mfg), exp: s(x?.exp), ...(odd(x?.mfg, x?.mfgMarks) ? { mfgOdd: true } : {}), ...(odd(x?.exp, x?.expMarks) ? { expOdd: true } : {}), ...(x?.unclear === true ? { unclear: true } : {}), ...(Number(x?.qty) > 0 ? { qty: Number(x.qty) } : {}) })).filter((x: DateRead) => x.mfg || x.exp);
   } catch { return null; }
 }
 
@@ -100,6 +102,8 @@ export function checkDates(items: Item[], reads: (DateRead[] | null)[], invoiceD
     }
     const vote = (f: "mfg" | "exp") => settle(own.map((l) => (l[0]?.[f] ? { ...asWritten(l[0][f], f), raw: l[0][f] } : null)), it[f], !!it[f + "Month"]);
     const m = vote("mfg"), e = vote("exp");
+    if (m.iso && own.some((l) => l[0]?.mfgOdd)) m.ask ||= "a slash is missing on the paper";
+    if (e.iso && own.some((l) => l[0]?.expOdd)) e.ask ||= "a slash is missing on the paper";
     if (m.iso && invoiceDate && m.iso > invoiceDate && !m.month) m.ask ||= "after the bill date";
     if (m.iso && e.iso && e.iso <= m.iso) { m.ask ||= "expiry is not after it"; e.ask ||= "not after the manufactured date"; }
     it.mfg = m.iso; it.exp = e.iso;
