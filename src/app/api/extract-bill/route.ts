@@ -5,6 +5,7 @@ import { gstinsClose, isDaySwap, isMisreadOf, isOurName } from "@/lib/buyer";
 import { matchSupplier } from "@/lib/suppliers";
 import { billHistory } from "@/lib/stockHistory";
 import { readDates } from "@/lib/billDates";
+import { checkDates, DATES_PROMPT, parseDateRead } from "@/lib/dateCheck";
 import { scanSections, pdfPageImage, gstinValid, SECTIONS_NOTE, TOP_PROMPT, turnOf, type ScanImage, type Turn } from "@/lib/scanSections";
 
 /**
@@ -399,7 +400,8 @@ function normalizeBill(raw: any) {
       }
       const batch = String(it.batch ?? it.batchNo ?? "").trim();
       const subNote = String(it.note ?? it.cartons ?? "").trim();
-      return { name, hsn, qty, uom, price, net, rate, ...readDates(it), ...(batch ? { batch } : {}), ...(subNote ? { note: subNote } : {}) };
+      const sno = String(it.sno ?? "").replace(/\D/g, "");
+      return { ...(sno ? { sno } : {}), name, hsn, qty, uom, price, net, rate, ...readDates(it), ...(batch ? { batch } : {}), ...(subNote ? { note: subNote } : {}) };
     });
 
   // If a single-item bill still has null rate but printed totals exist, derive it.
@@ -519,7 +521,7 @@ export async function POST(req: Request) {
     "Ignore overlapping rubber stamps (e.g. OUT WARD, INWARD, GATE NO., MIS ENTRY) when copying printed vendor or item names.\n" +
     "Numbers may use Indian formatting (e.g. 1,23,456.00) — return them as plain numbers with no commas or currency symbols.\n" +
     "Quantities are often printed with three decimals: 10.000 is ten, not ten thousand (only a comma separates thousands). Copy the printed unit rate as it is; never adjust it to fit the quantity.\n" +
-    "Convert all dates (including 2-digit years like 19-Dec-26 or 29/9/26) to ISO format yyyy-mm-dd (assume 20xx for 2-digit years).\n\n" +
+    "Convert the invoice date (including 2-digit years like 19-Dec-26 or 29/9/26) to ISO format yyyy-mm-dd (assume 20xx for 2-digit years). Copy mfg and exp dates exactly as written.\n\n" +
     "Return ONLY a single JSON object (no markdown, no commentary) in EXACTLY this shape:\n" +
     "{\n" +
     '  "vendor": string,            // seller / supplier name from letterhead\n' +
@@ -542,15 +544,16 @@ export async function POST(req: Request) {
     '  "grandTotal": number|null,   // printed Grand Total / Invoice Total\n' +
     '  "hsnSummary": [ { "hsn": string, "rate": number } ], // GST % per HSN from any bottom HSN/SAC tax summary table (sum CGST%+SGST%)\n' +
     '  "items": [\n' +
-    '    { "name": string, "hsn": string, "qty": number, "uom": string, "price": number|null, "net": number, "discount": number|null, "rate": number|null, "mfg": string, "exp": string, "batch": string, "batches": [ { "mfg": string, "exp": string, "qty": number|null } ] }\n' +
+    '    { "sno": string, "name": string, "hsn": string, "qty": number, "uom": string, "price": number|null, "net": number, "discount": number|null, "rate": number|null, "mfg": string, "exp": string, "batch": string, "batches": [ { "mfg": string, "exp": string, "qty": number|null } ] }\n' +
+    "    // sno = serial number printed for the line (S No., Sl., Sr.), else \"\".\n" +
     "    // ONLY real goods/service lines. NEVER include OUTPUT IGST, CGST, SGST, CESS, Round Off, Sub Total, or Total rows here.\n" +
     "    // net = line taxable Amount BEFORE GST and AFTER any line discount.\n" +
     "    // price = effective UNIT price before GST (if there is a line discount, net / qty; null ONLY for lump-sum charges with no unit rate).\n" +
     "    // rate = TOTAL GST % as a plain number (0 for NIL/exempt, 5, 12, 18, 28, etc.). Check the item table, per-line tax columns, AND the bottom HSN/SAC summary table.\n" +
     "    //        If CGST % and SGST % (or UTGST %) are listed separately, SUM them (e.g. 2.5 + 2.5 -> 5, 9 + 9 -> 18).\n" +
-    "    // mfg = manufacturing / packing date of THIS item (MFG, MFD, Mfg Dt, PKD), printed or handwritten, in yyyy-mm-dd; yyyy-mm when only month and year are given; else \"\".\n" +
+    "    // mfg = manufacturing / packing date of THIS item (MFG, MFD, Mfg Dt, PKD), printed or handwritten, copied exactly as written (e.g. \"5/12/26\"; do not convert or complete it); else \"\".\n" +
     "    // exp = expiry date of THIS item (EXP, Use By, Best Before when it is a date), printed or handwritten, same format, else \"\".\n" +
-    "    //       Two dates written together for an item (e.g. 14/10/26-13/10/28) are mfg and exp. Numbered dates (1., 2., 3.) belong to the lines with those numbers.\n" +
+    "    //       Two dates written together for an item (e.g. 14/10/26-13/10/28) are mfg and exp. Numbered dates (1., 2., 3., or the number in a circle) belong to the lines with those serial numbers.\n" +
     "    //       NEVER use the invoice, order, delivery, e-way bill, due, acknowledgement, gate or store stamp date as mfg or exp. NEVER guess or calculate a date: no date for the item -> \"\".\n" +
     "    // batches = [] normally. ONLY when ONE line has two or more manufacturing batches with different dates: one entry per batch, with its own mfg, exp and qty (in the unit of the line; null if not given). mfg and exp of the line are then those of the first batch.\n" +
     "    // batch = batch/lot number if printed or handwritten, else \"\".\n" +
@@ -565,6 +568,7 @@ export async function POST(req: Request) {
   let finishReason = "";
   let dsDetail = "";
   let keyText = "";
+  let dateTexts: string[] = [];
   if (dsKey) {
     const readKeys = async (rotate: Turn, tiles: ScanImage[]) => {
       const second = await deepseekRead(dsKey, tiles, KEY_PROMPT);
@@ -574,8 +578,10 @@ export async function POST(req: Request) {
     const facing = await deepseekRead(dsKey, small, TOP_PROMPT);
     const turn: Turn | undefined = turnOf(facing.data?.text);
     const first: Turn = turn ?? 0;
-    const [bands, tiles] = await scanSections(b64, mt, [[3, 1], [3, 2]], first);
-    let [ds, { second }] = await Promise.all([deepseekRead(dsKey, bands, prompt + SECTIONS_NOTE), readKeys(first, tiles)]);
+    const [bands, tiles, half] = await scanSections(b64, mt, [[3, 1], [3, 2], [4, 2]], first);
+    // Two readings of the dates alone, on differently cut sections, to compare with the main reading (lib/dateCheck).
+    const readTheDates = (sets: ScanImage[][]) => Promise.all(sets.map((im) => deepseekRead(dsKey, im, DATES_PROMPT + SECTIONS_NOTE)));
+    let [ds, { second }, dates] = await Promise.all([deepseekRead(dsKey, bands, prompt + SECTIONS_NOTE), readKeys(first, tiles), readTheDates([tiles, half])]);
     // Still no readable GSTIN, or a turned page whose lines do not add up to its total: try the other ways up.
     const score = gstinScore(ds, second);
     const gap = ds.ok ? totalsGap(ds.data.text) : null;
@@ -590,10 +596,11 @@ export async function POST(req: Request) {
       if (turned.score > score || (wrongSum && turned.score >= 1)) {
         const again = await deepseekRead(dsKey, turned.bands, prompt + SECTIONS_NOTE);
         const newGap = again.ok && again.data.text ? totalsGap(again.data.text) : null;
-        if (again.ok && again.data.text && (turned.score > score || (newGap != null && newGap < (gap as number)))) { ds = again; second = turned.second; }
+        if (again.ok && again.data.text && (turned.score > score || (newGap != null && newGap < (gap as number)))) { ds = again; second = turned.second; dates = await readTheDates(await scanSections(b64, mt, [[3, 2], [4, 2]], turned.rotate)); }
       }
     }
     if (second.ok) keyText = second.data.text;
+    dateTexts = dates.map((x) => (x.ok ? x.data.text : ""));
     if (ds.ok && ds.data.text) {
       text = ds.data.text;
       finishReason = ds.data.finishReason || "";
@@ -631,12 +638,23 @@ export async function POST(req: Request) {
     const parsed = JSON.parse(m[0]);
     const bill = normalizeBill(parsed);
     const warnings = crossCheck(bill, keyText);
+    const dateReads = dateTexts.map(parseDateRead);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const expWas = bill.items.map((it: any) => it.exp as string);
+    warnings.push(...checkDates(bill.items, dateReads, bill.invoiceDate));
+    // The note repeats the expiry dates: it follows the checked ones.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    if (bill.items.some((it: any, i: number) => it.exp !== expWas[i])) {
+      const kept = String(bill.note || "").split(" · ").filter((x) => !/^EXP: \d{4}-\d\d-\d\d$/.test(x));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      bill.note = [...kept, ...Array.from(new Set(bill.items.map((it: any) => it.exp).filter(Boolean))).map((x) => "EXP: " + x)].join(" · ");
+    }
     const history = await billHistory(bill);
     if (history?.vendor) {
       bill.vendor = history.vendor;
       warnings.push("No vendor name is printed; " + history.vendor + " was filled in from the products");
     } else if (!bill.vendor) warnings.push("Vendor name could not be read");
-    return NextResponse.json({ ok: true, model: usedModel, bill, warnings, pages, page, history });
+    return NextResponse.json({ ok: true, model: usedModel, bill, warnings, pages, page, history, dateReads });
   } catch (e) {
     return NextResponse.json({ ok: false, reason: "parse_failed", model: usedModel, detail: String(e).slice(0, 300) });
   }
