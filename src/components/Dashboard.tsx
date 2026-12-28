@@ -1171,7 +1171,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, s
 
 type Batch = BatchRow;   // exp "" = worked out from past purchases (see expOf); expSet: a person typed or cleared it
 const monthEnd = (ym: string) => new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5), 0)).toISOString().slice(0, 10);   // "2026-06" -> 2026-06-30
-const monthWord = (ym: string) => `${MONTHS[+ym.slice(5) - 1]} ${ym.slice(0, 4)}`;
+const monthWord = (ym: string) => `${MONTHS[+ym.slice(5, 7) - 1]} ${ym.slice(0, 4)}`;
 const DATE_WORD: Record<DateState, string> = { "": "", missing: "enter date", future: "in the future", before: "before mfg", expired: "expired" };
 
 const fmtQty = (n: number) => Number(n.toFixed(3)).toLocaleString("en-IN");
@@ -1583,7 +1583,9 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   const mfgNeed = linesWith((_, x) => mfgState(x.mfg, today) === "missing"), mfgLate = linesWith((_, x) => mfgState(x.mfg, today) === "future");
   const expNeed = linesWith((i, x) => (!!x.expMonth || (checkOn("expiry") && !!x.mfg)) && !expOf(i, x)), expEarly = linesWith((i, x) => checkOn("expiry") && expState(expOf(i, x), x.mfg, today) === "before");
   const mfgDay = linesWith((_, x) => !x.mfg && !!x.month), mfgNone = mfgNeed.filter((n) => !mfgDay.includes(n));
-  const datesOk = !mfgNeed.length && !mfgLate.length && !expNeed.length && !expEarly.length;
+  // Dates the readings of the photo do not agree on: nothing is posted or printed until a person has compared them (owner 2026-12-28).
+  const dateAsk = linesWith((i, x) => (!!x.mfgAsk && !!x.mfg) || (!!x.expAsk && !!expOf(i, x)));
+  const datesOk = !mfgNeed.length && !mfgLate.length && !expNeed.length && !expEarly.length && !dateAsk.length;
   const nos = (l: number[]) => `item${l.length > 1 ? "s" : ""} ${l.join(", ")}`;
   const allUp = b.items.every((it) => it.uploaded);
   const qtyAllOK = b.items.every((itm, i2) => {
@@ -1615,6 +1617,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     mfgNone.length > 0 && `enter the manufactured date of ${nos(mfgNone)} (${reading ? "the photo is being read" : "not found on the bill"})`,
     mfgDay.length > 0 && `pick the day in the manufactured date of ${nos(mfgDay)} (the bill gives only the month)`,
     mfgLate.length > 0 && `the manufactured date of ${nos(mfgLate)} is in the future`,
+    dateAsk.length > 0 && `compare the dates of ${nos(dateAsk)} with the paper bill: correct them or press "Date is right"`,
     expNeed.length > 0 && `enter the expiry date of ${nos(expNeed)}`,
     expEarly.length > 0 && `the expiry date of ${nos(expEarly)} must be after the manufactured date`,
     !qtyAllOK && "the batch quantities must add up to the purchase quantity",
@@ -1903,13 +1906,16 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
                   const exp = expOf(i, bt), ms = done ? "" : mfgState(bt.mfg, today), es = done || (!bt.mfg && !exp && !bt.expMonth) ? "" : expState(exp, bt.mfg, today), calc = !done && !bt.exp && !!exp;
                   const mfgWord = ms !== "missing" ? "" : bt.month ? `${monthWord(bt.month)}: pick the day` : reading ? "reading the photo" : "", expWord = es === "missing" && bt.expMonth ? `${monthWord(bt.expMonth)}: pick the day` : "";
                   const mfgHint = done || ms ? "" : it.datesFrom && !typed.current.has(i) ? `from ${it.datesFrom}, check` : bt.mfg && bt.mfg === it.mfg && bt.mfg === isoDate(b.dateFull) ? "same as bill date, check" : "";
+                  const mAsk = !done && bt.mfgAsk && !(ms && bt.mfg) ? bt.mfgAsk : "", eAsk = !done && bt.expAsk && exp && !es ? bt.expAsk : "";
+                  // In words: Chrome in US English shows 11 December as 12/11/2026.
+                  const askMark = (word: string, iso: string, ok: Partial<Batch>) => <><span className="ureview bad" title="The photo is not clear here. Compare the date with the paper bill or the pack."><Icon n="alert" size={11} />{`${+iso.slice(8)} ${monthWord(iso)}? ${word}`}</span> <button type="button" className="pmini" style={{ padding: "1px 7px", fontSize: 11 }} disabled={pushing} onClick={() => setBatch(i, bi, ok)}>Date is right</button></>;
                   return (
                     <div className="pbatch6" key={bt.id}>
-                      <div className="pf"><span className="pk">Manufactured Date{ms ? <span className="ureview bad"><Icon n="alert" size={11} />{mfgWord || DATE_WORD[ms]}</span> : mfgHint ? <span className="ureview"><Icon n="alert" size={11} />{mfgHint}</span> : ""}</span>
-                        <input type="date" className={"pdate" + (ms ? " need" : mfgHint ? " calc" : "")} aria-label="Manufactured Date" aria-invalid={!!ms} value={bt.mfg} min={bt.month ? bt.month + "-01" : undefined} max={bt.month ? [monthEnd(bt.month), today].sort()[0] : today} disabled={done} title={ms === "missing" ? "No manufactured date was found on the bill. Enter the one on the pack." : undefined} onChange={(e) => setBatch(i, bi, { mfg: e.target.value, month: undefined })} />
+                      <div className="pf"><span className="pk">Manufactured Date{mAsk && bt.mfg ? askMark(mAsk, bt.mfg, { mfgAsk: undefined }) : ms ? <span className="ureview bad"><Icon n="alert" size={11} />{mfgWord || (mAsk && ms === "missing" ? mAsk : DATE_WORD[ms])}</span> : mfgHint ? <span className="ureview"><Icon n="alert" size={11} />{mfgHint}</span> : ""}</span>
+                        <input type="date" className={"pdate" + (ms || mAsk ? " need" : mfgHint ? " calc" : "")} aria-label="Manufactured Date" aria-invalid={!!ms} value={bt.mfg} min={bt.month ? bt.month + "-01" : undefined} max={bt.month ? [monthEnd(bt.month), today].sort()[0] : today} disabled={done} title={ms === "missing" ? "No manufactured date was found on the bill. Enter the one on the pack." : undefined} onChange={(e) => setBatch(i, bi, { mfg: e.target.value, month: undefined, mfgAsk: undefined })} />
                       </div>
-                      <div className="pf"><span className="pk">Expiry Date{es ? <span className="ureview bad"><Icon n="alert" size={11} />{expWord || DATE_WORD[es]}</span> : calc ? <span className="pedit" style={{ whiteSpace: "nowrap" }}> · calculated, check pack</span> : ""}</span>
-                        <input type="date" className={"pdate" + (es ? " need" : calc ? " calc" : "")} aria-label="Expiry Date" aria-invalid={!!es} value={exp} min={bt.expMonth ? bt.expMonth + "-01" : undefined} max={bt.expMonth ? monthEnd(bt.expMonth) : undefined} disabled={done} title={calc ? "Worked out from the shelf life of this product in past purchases. Compare it with the pack and correct it if it differs." : es === "missing" ? "Not found on the bill, and past purchases do not agree on a shelf life. Enter the date on the pack." : undefined} onChange={(e) => setBatch(i, bi, { exp: e.target.value, expSet: true, expMonth: undefined })} />
+                      <div className="pf"><span className="pk">Expiry Date{eAsk ? askMark(eAsk, exp, { expAsk: undefined }) : es ? <span className="ureview bad"><Icon n="alert" size={11} />{expWord || DATE_WORD[es]}</span> : calc ? <span className="pedit" style={{ whiteSpace: "nowrap" }}> · calculated, check pack</span> : ""}</span>
+                        <input type="date" className={"pdate" + (es || eAsk ? " need" : calc ? " calc" : "")} aria-label="Expiry Date" aria-invalid={!!es} value={exp} min={bt.expMonth ? bt.expMonth + "-01" : undefined} max={bt.expMonth ? monthEnd(bt.expMonth) : undefined} disabled={done} title={calc ? "Worked out from the shelf life of this product in past purchases. Compare it with the pack and correct it if it differs." : es === "missing" ? "Not found on the bill, and past purchases do not agree on a shelf life. Enter the date on the pack." : undefined} onChange={(e) => setBatch(i, bi, { exp: e.target.value, expSet: true, expMonth: undefined, expAsk: undefined })} />
                       </div>
                       <div className="pf"><span className="pk">Quantity / Mfg Date</span>
                         {qtyEditable
@@ -3353,7 +3359,7 @@ function SalesOrderStatus({ order, onClose }: { order: SalesOrder; onClose: () =
   );
 }
 
-type DraftItem = { src?: Item; name: string; hsn: string; qty: string; uom: string; price: string; rate: string; mfg: string; exp?: string; mfgMonth?: boolean; expMonth?: boolean; datesRead?: boolean; batches?: Item["batches"]; net?: string; match?: LineMatch; pactCode?: string; pactUnit?: string; count?: string };
+type DraftItem = { src?: Item; name: string; hsn: string; qty: string; uom: string; price: string; rate: string; mfg: string; exp?: string; mfgMonth?: boolean; expMonth?: boolean; datesRead?: boolean; mfgAsk?: string; expAsk?: string; batches?: Item["batches"]; net?: string; match?: LineMatch; pactCode?: string; pactUnit?: string; count?: string };
 // The PACT unit and quantity of a scanned line: the unit picked by hand, else worked out from the pack sizes.
 // The unit to count in when the bill gives only a weight: the one picked, else the product's single piece.
 function countUnit(it: { name?: string; uom: string; pactUnit?: string }, prod: { levels: LevelMap }) {
@@ -3480,7 +3486,7 @@ const inDashboardList = (bills: Bill[]): InDashboard[] => bills.filter((x) => !x
 /** Bill details may be corrected until something of the bill is in PACT. */
 const canEdit = (b: Bill) => !b.voided && !b.items.some((it) => it.uploaded);
 const isoDay = (full: string) => { const m = /^(\d{2})-(\w{3})-(\d{4})$/.exec(full || ""); return m && MONTH_NUM[m[2].toLowerCase()] ? `${m[3]}-${MONTH_NUM[m[2].toLowerCase()]}-${m[1]}` : ""; };
-const draftOf = (it: Item): DraftItem => ({ src: it, name: it.name, hsn: it.hsn || "", qty: String(it.qty), uom: it.uom, price: it.price == null ? "" : String(it.price), net: it.price == null ? String(it.net) : undefined, rate: String(parseFlexNum(it.taxRate)), mfg: it.mfg || "", exp: it.exp, mfgMonth: it.mfgMonth, expMonth: it.expMonth, datesRead: it.datesRead, batches: it.batches });
+const draftOf = (it: Item): DraftItem => ({ src: it, name: it.name, hsn: it.hsn || "", qty: String(it.qty), uom: it.uom, price: it.price == null ? "" : String(it.price), net: it.price == null ? String(it.net) : undefined, rate: String(parseFlexNum(it.taxRate)), mfg: it.mfg || "", exp: it.exp, mfgMonth: it.mfgMonth, expMonth: it.expMonth, datesRead: it.datesRead, mfgAsk: it.mfgAsk, expAsk: it.expAsk, batches: it.batches });
 /** An edited line keeps what was chosen for it (PACT product, pack, dates) as long as that still fits. */
 function keepChoices(now: Item, was: Item): Item {
   const x: Item = { ...was, ...now };
@@ -3489,6 +3495,7 @@ function keepChoices(now: Item, was: Item): Item {
   if (other) pick();
   if (other || now.uom !== was.uom) x.pactUnit = undefined;
   if (other || now.uom !== was.uom || now.qty !== was.qty) { x.pactQty = undefined; x.batches = x.batches?.map((k) => ({ ...k, qty: undefined })); }
+  x.mfgAsk = now.mfgAsk;   // answered in the form: not asked again
   if (now.mfg !== was.mfg) { x.mfg = now.mfg; x.datesFrom = undefined; if (x.exp && x.mfg && x.exp <= x.mfg) x.exp = x.expMonth = undefined; }
   return x;
 }
@@ -3729,7 +3736,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
         rate: it.rate == null || it.rate === "" ? String(history?.items?.[i]?.gst ?? "") : String(parseFlexNum(it.rate)),
         mfg: parseFlexDate(it.mfg),
         exp: parseFlexDate(it.exp) || undefined,
-        mfgMonth: it.mfgMonth || undefined, expMonth: it.expMonth || undefined, datesRead: true, batches: it.batches,
+        mfgMonth: it.mfgMonth || undefined, expMonth: it.expMonth || undefined, datesRead: true, mfgAsk: it.mfgAsk || undefined, expAsk: it.expAsk || undefined, batches: it.batches,
         net: it.net == null || it.net === "" ? undefined : String(parseFlexNum(it.net)),
       })));
     } else {
@@ -3803,7 +3810,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
       otherCharges: charges.filter((c) => c.label.trim() || num(c.amount)).map((c) => ({ label: c.label.trim(), amount: num(c.amount), ...(chargeGst(c) ? { gst: Math.round(chargeGst(c) * 100) / 100 } : {}) })),
       note: note.trim() || undefined,
       scanUrl: scanUrl || undefined,
-      items: keep(items.map((it) => { const l = line(it); return { name: it.name.trim(), hsn: it.hsn.trim(), qty: num(it.qty), uom: it.uom.trim() || "Nos", price: it.price === "" ? null : num(it.price), net: Math.round(l.net * 100) / 100, taxRate: `${num(it.rate)}%`, gst: Math.round(l.gst * 100) / 100, gross: Math.round(l.gross * 100) / 100, uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}), ...(it.exp ? { exp: it.exp } : {}), ...(it.mfgMonth != null ? { mfgMonth: it.mfgMonth } : {}), ...(it.expMonth ? { expMonth: true } : {}), ...(it.datesRead ? { datesRead: true } : {}), ...(it.batches ? { batches: it.batches } : {}), ...(it.pactCode && productByCode(it.pactCode) ? { pactCode: it.pactCode, pactProduct: productByCode(it.pactCode)!.name, pactUnit: draftPack(it, productByCode(it.pactCode)!)?.unit ?? "", ...(countUnit(it, productByCode(it.pactCode)!) && num(it.count || "") > 0 ? { pactQty: num(it.count || "") } : {}), ...(it.match?.auto && it.pactCode === it.match.code ? { autoPick: true } : {}) } : it.match ? { review: true } : {}) }; })),
+      items: keep(items.map((it) => { const l = line(it); return { name: it.name.trim(), hsn: it.hsn.trim(), qty: num(it.qty), uom: it.uom.trim() || "Nos", price: it.price === "" ? null : num(it.price), net: Math.round(l.net * 100) / 100, taxRate: `${num(it.rate)}%`, gst: Math.round(l.gst * 100) / 100, gross: Math.round(l.gross * 100) / 100, uploaded: false, ...(it.mfg ? { mfg: it.mfg } : {}), ...(it.exp ? { exp: it.exp } : {}), ...(it.mfgMonth != null ? { mfgMonth: it.mfgMonth } : {}), ...(it.expMonth ? { expMonth: true } : {}), ...(it.datesRead ? { datesRead: true } : {}), ...(it.mfgAsk ? { mfgAsk: it.mfgAsk } : {}), ...(it.expAsk ? { expAsk: it.expAsk } : {}), ...(it.batches ? { batches: it.batches } : {}), ...(it.pactCode && productByCode(it.pactCode) ? { pactCode: it.pactCode, pactProduct: productByCode(it.pactCode)!.name, pactUnit: draftPack(it, productByCode(it.pactCode)!)?.unit ?? "", ...(countUnit(it, productByCode(it.pactCode)!) && num(it.count || "") > 0 ? { pactQty: num(it.count || "") } : {}), ...(it.match?.auto && it.pactCode === it.match.code ? { autoPick: true } : {}) } : it.match ? { review: true } : {}) }; })),
       voided: false,
     };
   }
@@ -3960,7 +3967,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
                     <input value={it.rate} onChange={(e) => setItem(i, { rate: e.target.value })} inputMode="decimal" placeholder="%" style={{ boxSizing: "border-box", textAlign: "right" }} />
                     {it.batches
                       ? <span title={it.batches.map((x) => `${x.mfg || "?"} to ${x.exp || "?"}${x.qty ? `, ${x.qty} ${it.uom}` : ""}`).join("\n")} style={{ fontSize: 12, fontWeight: 700, alignSelf: "center" }}>{it.batches.length} batches read</span>
-                      : <input type="date" value={it.mfgMonth ? "" : it.mfg} title={it.mfgMonth ? `The bill gives only ${monthWord(it.mfg.slice(0, 7))}: pick the day` : undefined} onChange={(e) => setItem(i, { mfg: e.target.value, mfgMonth: false })} style={{ boxSizing: "border-box" }} />}
+                      : <input type="date" value={it.mfgMonth ? "" : it.mfg} title={it.mfgMonth ? `The bill gives only ${monthWord(it.mfg.slice(0, 7))}: pick the day` : it.mfgAsk ? `Not clear on the photo (${it.mfgAsk}): compare with the paper bill` : undefined} onChange={(e) => setItem(i, { mfg: e.target.value, mfgMonth: false, mfgAsk: undefined })} style={{ boxSizing: "border-box", ...(it.mfgAsk ? { borderColor: "#d92d20" } : {}) }} />}
                     <span className="benet">{inr(l.net)}</span>
                     <button className="bex" title="Remove line" onClick={() => delItem(i)} disabled={items.length === 1}><Icon n="x" size={13} /></button>
                   </div>

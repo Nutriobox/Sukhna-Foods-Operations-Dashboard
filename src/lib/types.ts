@@ -31,6 +31,8 @@ export type Item = {
   exp?: string;         // expiry date (YYYY-MM-DD) read from the bill
   mfgMonth?: boolean;   // the bill gives only the month of manufacture (mfg holds its first day; a person picks the day). false: a person gave the day
   expMonth?: boolean;   // the same for the expiry date (exp holds the last day of the month)
+  mfgAsk?: string;      // the manufactured date was read but not surely (what is on the paper): a person confirms it before posting
+  expAsk?: string;      // the same for the expiry date
   datesRead?: boolean;  // the dates were looked for on the photo (bills saved before 25/12/2026 are read once more)
   datesFrom?: string;   // PACT voucher or bill copy the dates were taken from
   batches?: { mfg: string; exp: string; qty?: number; mfgMonth?: boolean; expMonth?: boolean }[];   // several manufactured dates read for this line (qty in the bill's unit); mfg/exp are the first
