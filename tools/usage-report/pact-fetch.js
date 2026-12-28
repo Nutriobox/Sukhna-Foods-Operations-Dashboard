@@ -25,17 +25,22 @@ const ddmmyyyy = (iso) => { const [y, m, d] = iso.split('-'); return `${d}/${m}/
 function setup() {
   const cfg = loadConfig();
   const worker = cfg.pactWorkerDir || 'C:/Users/Admin/Documents/GitHub/Sukhna-Foods-Operations-Dashboard/pact-worker';
+  // On a server without the dashboard checkout: Playwright from this folder's own node_modules and an unchanged copy
+  // of the guard (cfg.playwrightDir / cfg.pactGuardFile). On the office PC both come from the checkout, as before.
+  const pwDir = cfg.playwrightDir || path.join(worker, 'node_modules', 'playwright');
   const env = {};
   for (const l of fs.readFileSync(cfg.envFile, 'utf8').split(/\r?\n/)) { const m = /^([A-Z_0-9]+)=(.*)$/.exec(l); if (m) env[m[1]] = m[2].trim(); }
   if (!env.PACT_URL) throw new Error('PACT_URL missing in the env file');
-  const { chromium } = require(path.join(worker, 'node_modules', 'playwright'));
-  const guard = require(path.join(worker, 'lib', 'pact-web-guard.js'));
+  const { chromium } = require(fs.existsSync(pwDir) ? pwDir : 'playwright');
+  const guard = require(cfg.pactGuardFile || path.join(worker, 'lib', 'pact-web-guard.js'));
   const url = env.PACT_URL.replace(/#.*$/, '').replace(/\/?$/, '/');
   return {
     cfg, chromium, guard, url, host: new URL(url).host,
     profileDir: cfg.pactProfileDir || path.join(cfg.stateDir, '..', 'chrome-profile'),
     reportId: String(cfg.pactReportId || '10283'), title: cfg.pactReportTitle || 'DASH Usage Vouchers Created',
     location: cfg.pactLocationName || 'Factory',
+    // server (owner 28 Dec): no window at all, so nothing ever takes the screen from PACT or a robot
+    headless: !!cfg.pactHeadless, channel: cfg.pactBrowserChannel === undefined ? 'chrome' : cfg.pactBrowserChannel,
   };
 }
 
@@ -60,8 +65,8 @@ function extraAllowed(req, s) {
 async function open(s, visible) {
   fs.mkdirSync(s.profileDir, { recursive: true });
   const context = await s.chromium.launchPersistentContext(s.profileDir, {
-    channel: 'chrome', headless: false, viewport: { width: 1440, height: 900 }, serviceWorkers: 'block', ignoreHTTPSErrors: true,
-    args: visible ? [] : ['--window-position=-4000,0'],                    // off-screen (a minimized window freezes its tab)
+    channel: s.channel || undefined, headless: !visible && s.headless, viewport: { width: 1440, height: 900 }, serviceWorkers: 'block', ignoreHTTPSErrors: true,
+    args: visible || s.headless ? [] : ['--window-position=-4000,0'],      // off-screen (a minimized window freezes its tab)
   });
   const state = { blocked: [], rows: null };
   await context.route('**/*', async (route) => {

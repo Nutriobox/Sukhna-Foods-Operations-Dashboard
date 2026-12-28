@@ -1,0 +1,6 @@
+{
+  "name": "sukhna-usage-report-server",
+  "private": true,
+  "description": "Daily Dashboard vs Direct PACT report, server copy (read-only add-on)",
+  "dependencies": { "playwright": "1.62.1" }
+}

@@ -568,3 +568,92 @@ test('slips and stickers printed through the Dashboard: first print and reprint 
   const c = await build.buildUsage({ reader: fakeReader(db2), date: DATE, cfg, fetched: null, nowMs: Date.parse(ist('12:10')) });
   assert.deepStrictEqual([c.prints.stickers.fg, c.prints.slips.wip.first], [{ first: 5, reprint: 4, unread: 0 }, 1]);
 });
+
+// ---------- server copy (owner 28 Dec: PACT server, 3 AM to 3 AM, no Claude) ----------
+const SERVER = { messageFormat: 'usage', windowStart: '03:00', windowEnd: '03:00', sendAt: '03:00', waitForDataMinutes: 180 };
+function serverRun(over = {}) {
+  const cfg = tokenCfg({ ...SERVER, ...over });
+  const st = stateLib.open(cfg.stateDir), db = world().at('noon'), wa = fakeWhatsApp(0);
+  const v = (doc, day, hhmmss, narr = '') => ({ doc, created: `${day}T${hhmmss}.000`, narr });
+  const asked = [];
+  const fetchVouchers = async (date, to) => {
+    asked.push(date);
+    const next = core.addDays(date, 1);
+    fs.writeFileSync(st.p('pact-vouchers', `${date}.json`), JSON.stringify({ date, to, fetchedAt: ist('03:05', next), vouchers: [
+      v('RFP-26-27/101', date, '07:10:00', 'Entered by AI - DASH-WIP-1'), v('RFP-26-27/102', date, '02:59:59'),   // before the window
+      v('RFP-26-27/103', next, '02:59:59'), v('RFP-26-27/104', next, '03:00:00'),                                // next day: in / out
+    ] }));
+    return 'ok';
+  };
+  return { cfg, st, db, wa, asked, fetchVouchers };
+}
+
+test('server: 3 AM to 3 AM, sent once after 3:00 next morning, no Unknown lines at the end', async () => {
+  const s = serverRun(), NEXT = '2026-12-26';
+  const go = (when) => tick({ cfg: s.cfg, state: s.st, reader: fakeReader(s.db), nowMs: Date.parse(ist(when, NEXT)), fetchImpl: s.wa, fetchVouchers: s.fetchVouchers });
+  assert.deepStrictEqual(await go('02:55'), []);
+  assert.deepStrictEqual(await go('03:06'), [`sent ${DATE}`, `cleanup ${DATE}`]);
+  const t = s.wa.sent[0].body.text.body;
+  assert.match(t, /Reporting Period: 25-Dec 3:00 AM - 26-Dec 3:00 AM/);
+  assert.match(t, /\*WIP\*\nDashboard: 1\nDirect PACT: 1\n/);                     // 101 robot + 103 (02:59:59 next day); 102 and 104 outside
+  assert.doesNotMatch(t, /Unknown Entries/);
+  assert.deepStrictEqual(await go('03:11'), []);
+  assert.strictEqual(s.wa.sent.length, 1);
+});
+
+test('server: no room on the machine = PACT is not opened, the report waits and goes out once there is room', async () => {
+  const s = serverRun(), NEXT = '2026-12-26';
+  let room = { ok: false, why: 'free memory 700 MB < 1200 MB' };
+  const go = (when) => tick({ cfg: s.cfg, state: s.st, reader: fakeReader(s.db), nowMs: Date.parse(ist(when, NEXT)), fetchImpl: s.wa, fetchVouchers: s.fetchVouchers, checkResources: async () => room });
+  assert.deepStrictEqual(await go('03:05'), [`waiting ${DATE}`]);
+  assert.deepStrictEqual(s.asked, []);                                              // PACT was not touched
+  assert.match(fs.readFileSync(s.st.p('run.log'), 'utf8'), /put off: free memory 700 MB/);
+  room = { ok: true };
+  assert.deepStrictEqual(await go('03:10'), [`sent ${DATE}`, `cleanup ${DATE}`]);
+  assert.deepStrictEqual(s.asked, [DATE]);
+});
+
+test('server: a day missed while the machine was off is built later, once; never frozen as Unavailable', async () => {
+  const s = serverRun({ catchUpDays: 2 });
+  const later = '2026-12-28';                                                       // 25 Dec (due 26 Dec 3 AM) and 26 Dec were missed
+  let fail = true;
+  const fv = async (d, to) => (fail ? 'PACT did not open' : s.fetchVouchers(d, to));
+  const go = (when) => tick({ cfg: s.cfg, state: s.st, reader: fakeReader(s.db), nowMs: Date.parse(ist(when, later)), fetchImpl: s.wa, fetchVouchers: fv });
+  const first = await go('10:00');
+  assert.ok(first.includes(`waiting ${DATE}`) && first.includes('waiting 2026-12-26') && first.includes('waiting 2026-12-27'), first.join('; '));   // PACT failed: wait, no Unavailable report
+  assert.strictEqual(s.wa.sent.length, 0);
+  fail = false;
+  const second = await go('10:05');
+  assert.ok(second.includes(`sent ${DATE}`) && second.includes('sent 2026-12-26') && second.includes('sent 2026-12-27'), second.join('; '));
+  assert.deepStrictEqual(s.wa.sent.map((m) => /Date: (\S+)/.exec(m.body.text.body)[1]), ['25-Dec-2026', '26-Dec-2026', '27-Dec-2026']);
+  assert.deepStrictEqual(await go('10:10'), []);                                    // each once
+  // the office PC default (catchUpDays 0) never goes back further than yesterday
+  const o = serverRun();
+  const done = await tick({ cfg: o.cfg, state: o.st, reader: fakeReader(o.db), nowMs: Date.parse(ist('10:00', later)), fetchImpl: o.wa, fetchVouchers: o.fetchVouchers });
+  assert.deepStrictEqual(done, ['sent 2026-12-27', 'cleanup 2026-12-27']);
+});
+
+test('server: the room check reads free memory and CPU, and says why it holds', async () => {
+  const { checkResources } = require('../run');
+  let n = 0;
+  const fakeOs = (freeMB, busy) => ({ freemem: () => freeMB * 1048576, cpus: () => [{ times: { user: (n += busy), idle: (n += 100 - busy) - 0, sys: 0, nice: 0, irq: 0 } }] });
+  const cfg = { minFreeMemoryMB: 1200, maxCpuPercent: 80 };
+  const a = await checkResources(cfg, fakeOs(4000, 10));
+  assert.strictEqual(a.ok, true);
+  const b = await checkResources(cfg, fakeOs(700, 10));
+  assert.deepStrictEqual([b.ok, /free memory 700 MB/.test(b.why)], [false, true]);
+  const c = await checkResources(cfg, { freemem: () => { throw new Error('no'); }, cpus: () => [] });
+  assert.strictEqual(c.ok, true);                                                   // never blocks the report on a measuring error
+});
+
+test('server bundle: program, unchanged PACT guard copy, package and install script; no secrets', () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'bundle-'));
+  require('child_process').execFileSync(process.execPath, [path.join(__dirname, '..', 'server', 'make-bundle.js'), out]);
+  for (const f of ['run.js', 'pact-fetch.js', 'package.json', 'install-server.ps1', 'config.example.json', 'lib/core.js', 'lib/pact-web-guard.js']) assert.ok(fs.existsSync(path.join(out, f)), f);
+  const orig = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'pact-worker', 'lib', 'pact-web-guard.js'));
+  assert.ok(orig.equals(fs.readFileSync(path.join(out, 'lib', 'pact-web-guard.js'))));
+  const all = fs.readdirSync(out, { recursive: true }).map((f) => path.join(out, f)).filter((f) => fs.statSync(f).isFile());
+  for (const f of all) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /SUPABASE_SERVICE_KEY\s*=\s*\S{20,}|eyJhbGci/, f);
+  const c = JSON.parse(fs.readFileSync(path.join(out, 'config.example.json'), 'utf8'));
+  assert.deepStrictEqual([c.windowStart, c.sendAt, c.pactHeadless, c.resourceCheck, c.send.mode], ['03:00', '03:00', true, true, 'off']);
+});

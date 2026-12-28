@@ -35,6 +35,12 @@ const DEFAULTS = {
   send: { mode: 'off' },
   messageFormat: 'short',               // 'usage' = Dashboard vs Direct PACT from PACT's voucher report; 'short' = per screen table; 'long' = full report
   pactReportId: '10283', pactReportTitle: 'DASH Usage Vouchers Created', pactLocationName: 'Factory',
+  // server settings (owner 28 Dec: run on the PACT server pact-windows-ls). Off by default: the office PC runs as before.
+  pactHeadless: false,                  // true = PACT is read with no browser window at all
+  pactBrowserChannel: 'chrome',         // 'chrome' | 'msedge' | '' (Playwright's own Chromium)
+  resourceCheck: false,                 // true = read PACT only when the server has room (below), else wait for the next pass
+  minFreeMemoryMB: 1200, maxCpuPercent: 80,
+  catchUpDays: 0,                       // also build up to this many older days that were never built (PC or server was off)
   areas: [                              // which devices belong to which area: names as on the Devices window
     { name: 'Cold Section', android: ['Cold Section'], laptop: ['Cold Section Screen'] },
     { name: 'Momo Area', android: ['Momo Area'], laptop: [] },
@@ -58,6 +64,18 @@ function readPactPrint(st, cfg) {
   for (const e of Object.values(st.ledger())) for (const id of e.pactPrintIds || []) used.add(id);
   pp.events = pp.events.filter((e) => !used.has(`${e.pc}#${e.record}`));   // a line already reported is never counted again
   return pp;
+}
+
+/** Is there room on this machine to open a browser for PACT? Free memory now and CPU over one second. Never throws. */
+async function checkResources(cfg, os = require('os')) {
+  try {
+    const freeMB = Math.round(os.freemem() / 1048576);
+    const sample = () => os.cpus().reduce((a, c) => { const t = Object.values(c.times).reduce((x, y) => x + y, 0); return { idle: a.idle + c.times.idle, total: a.total + t }; }, { idle: 0, total: 0 });
+    const a = sample(); await new Promise((r) => setTimeout(r, 1000)); const b = sample();
+    const cpu = b.total > a.total ? Math.round(100 * (1 - (b.idle - a.idle) / (b.total - a.total))) : 0;
+    const why = [freeMB < cfg.minFreeMemoryMB ? `free memory ${freeMB} MB < ${cfg.minFreeMemoryMB} MB` : '', cpu > cfg.maxCpuPercent ? `CPU ${cpu}% > ${cfg.maxCpuPercent}%` : ''].filter(Boolean).join(', ');
+    return { ok: !why, why, freeMB, cpu };
+  } catch (e) { return { ok: true, why: 'not measured: ' + String(e.message).slice(0, 80) }; }
 }
 
 /** Runs pact-fetch.js as its own program (its own Chrome profile and window); never throws. */
@@ -108,6 +126,14 @@ async function tick(opt = {}) {
     const nextDay = wy.sendAt >= core.atLocal(today, 0, cfg.timezoneOffsetMinutes);
     if (nextDay ? nowMs >= wy.sendAt : (led[y] && led[y].status !== 'sent' && led[y].status !== 'gave-up' && led[y].status !== 'held')) due.push(y);
     if (nowMs >= w.sendAt) due.push(today);
+    // older days that were never finished (the machine was off at the send time): built late, once, never frozen as Unavailable
+    const catchUp = new Set();
+    for (let k = cfg.catchUpDays || 0; k >= 1; k--) {                     // oldest first
+      const d = core.addDays(y, -k), e = led[d];
+      if (e && ['sent', 'held', 'gave-up', 'check'].includes(e.status)) continue;
+      if (nowMs >= core.windowOf(d, cfg).sendAt) catchUp.add(d);
+    }
+    due.unshift(...catchUp);
     for (const date of due) {
       let e = st.ledger()[date] || {};
       if (e.status === 'sent') { if (!e.cleaned) { cleanup(st, cfg, date, e); did.push(`cleanup ${date}`); } continue; }
@@ -128,16 +154,22 @@ async function tick(opt = {}) {
         const lastDay = core.localDate(wd.end - 1, cfg.timezoneOffsetMinutes);
         const isFresh = (f) => !!(f && f.date === date && (f.to || f.date) >= lastDay && Date.parse(f.fetchedAt) >= wd.end);
         if (!isFresh(fetched) && (opt.fetchVouchers || !opt.reader)) {
-          const res = opt.fetchVouchers ? await opt.fetchVouchers(date, lastDay) : fetchVouchers(date, lastDay);
-          st.log(`PACT voucher read for ${date}: ${res}`);
-          fetched = st.readJson(vf, null);
+          const room = opt.checkResources ? await opt.checkResources() : cfg.resourceCheck ? await checkResources(cfg) : { ok: true };
+          if (!room.ok) st.log(`PACT voucher read for ${date} put off: ${room.why} (tried again next pass)`);
+          else {
+            const res = opt.fetchVouchers ? await opt.fetchVouchers(date, lastDay) : fetchVouchers(date, lastDay);
+            st.log(`PACT voucher read for ${date}: ${res}`);
+            fetched = st.readJson(vf, null);
+          }
         }
         const u = await build.buildUsage({ reader, date, cfg, fetched, nowMs });
         rep.text = u.text; rep.complete = u.complete; rep.usage = u.usage;
         if (!u.complete) rep.status.sync = { ok: false, reason: 'PACT voucher data not read yet' };
       }
-      if (!rep.complete && nowMs < wd.sendAt + cfg.waitForDataMinutes * 60000) {
-        st.setLedger(date, { status: 'waiting', lastError: rep.status.sync.ok ? 'some data not readable yet' : rep.status.sync.reason });
+      // the wait for data counts from the first try, so a machine that was off at the send time still waits before "Unavailable"
+      const firstTry = Date.parse((st.ledger()[date] || {}).firstTryAt || '') || nowMs;
+      if (!rep.complete && (catchUp.has(date) || nowMs < Math.max(wd.sendAt, firstTry) + cfg.waitForDataMinutes * 60000)) {
+        st.setLedger(date, { status: 'waiting', firstTryAt: new Date(firstTry).toISOString(), lastError: rep.status.sync.ok ? 'some data not readable yet' : rep.status.sync.reason });
         st.log(`report ${date}: waiting for complete data (${rep.status.sync.reason || 'read errors'})`); did.push(`waiting ${date}`); continue;
       }
       // the text is frozen the first time it is ready, so every retry sends exactly the same report
@@ -277,4 +309,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(String((e && e.message) || e)); process.exit(1); });
-module.exports = { tick, loadConfig, DEFAULTS, cleanup };
+module.exports = { tick, loadConfig, DEFAULTS, cleanup, checkResources };

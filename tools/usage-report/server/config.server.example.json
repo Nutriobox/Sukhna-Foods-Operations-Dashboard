@@ -1,0 +1,21 @@
+{
+  "windowStart": "03:00",
+  "windowEnd": "03:00",
+  "sendAt": "03:00",
+  "waitForDataMinutes": 180,
+  "messageFormat": "usage",
+  "stateDir": "C:/SukhnaUsageReport/state",
+  "pactPrintDir": "C:/SukhnaUsageReport/state/pact-print",
+  "envFile": "C:/SukhnaUsageReport/secrets/report.env",
+  "pactWorkerDir": "C:/SukhnaUsageReport/app",
+  "playwrightDir": "C:/SukhnaUsageReport/app/node_modules/playwright",
+  "pactGuardFile": "C:/SukhnaUsageReport/app/lib/pact-web-guard.js",
+  "pactProfileDir": "C:/SukhnaUsageReport/browser-profile",
+  "pactHeadless": true,
+  "pactBrowserChannel": "msedge",
+  "resourceCheck": true,
+  "minFreeMemoryMB": 1200,
+  "maxCpuPercent": 80,
+  "catchUpDays": 2,
+  "send": { "mode": "off" }
+}
