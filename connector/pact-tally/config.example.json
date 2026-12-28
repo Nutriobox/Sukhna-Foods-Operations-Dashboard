@@ -3,6 +3,7 @@
   "token": "",
   "connectorId": "main",
   "tallyPort": 9000,
+  "menuPort": 5071,
   "companyName": "PACT Test Company",
   "companyGuid": "",
   "writeMode": "off",

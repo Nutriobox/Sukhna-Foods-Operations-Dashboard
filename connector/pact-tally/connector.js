@@ -1,8 +1,9 @@
 // PACT to Tally connector for the Windows PC that runs TallyPrime.   node connector.js   (Node 18+, no packages)
-// * calls the dashboard over HTTPS (outbound only); opens no port, accepts no connection
+// * calls the dashboard over HTTPS (outbound only)
+// * listens only on 127.0.0.1 for the PACT menu inside Tally on this same PC; browsers and other PCs are refused
 // * talks to TallyPrime only on this PC (127.0.0.1:<tallyPort>)
 // * does only the operations listed in OPS; no XML, file name or command ever comes from outside
-// * writes only when config.json says writeMode "test" and the company name contains TEST
+// * writes only when config.json AND the dashboard both allow it; "test" allows only a company whose name contains TEST
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), net = require('net');
 const C = require('./core.js');
@@ -52,9 +53,9 @@ const OPS = {
   vouchers: async p => { const c = await company(); return { companyGuid: c.guid, vouchers: await C.vouchers(send, cfg.companyName, String(p.from), String(p.to)), from: p.from, to: p.to }; },
   reference: async p => { const c = await company(); return { companyGuid: c.guid, reference: await C.reference(send, cfg.companyName, String(p.voucherType || 'Sales')) }; },
   reconcile: async p => { const c = await company(); if (c.guid !== p.companyGuid) return { outcome: 'unknown', message: 'Another company is open.' }; return C.reconcile(send, cfg.companyName, p.voucher); },
-  import_test: async (p, id) => {
+  import: async (p, id) => {
     if (journal[id]) { const c = await company(); if (c.guid !== p.companyGuid) return { outcome: 'unknown', message: 'Another company is open.' }; const r = await C.reconcile(send, cfg.companyName, p.voucher); return r.absent ? { outcome: 'unknown', message: 'It was sent earlier and is not in Tally. Check before trying again.' } : r; }
-    return C.importTest(send, cfg, p, { otherImporter, before: () => { journal[id] = { doc: p.voucher.docNo, at: new Date().toISOString() }; keep(); } });
+    return C.importOne(send, cfg, p, { otherImporter, before: () => { journal[id] = { doc: p.voucher.docNo, at: new Date().toISOString() }; keep(); } });
   }
 };
 async function run(cmd) {
@@ -69,9 +70,45 @@ async function run(cmd) {
 }
 async function deliver(id, result) { await call({ action: 'result', command: id, result }); journal[id].delivered = true; delete journal[id].result; keep(); }
 
+// ---- the menu inside Tally (PACTIntegration.tdl). Answers at once from memory: Tally cannot wait, it is also the one being read.
+const menu = { rows: [], history: [], approved: [], stop: '', at: '', from: '', to: '', busy: false, message: 'Not fetched yet. Choose Fetch from PACT first.' };
+const ist = d => new Date(d.getTime() + 5.5 * 3600000).toISOString().slice(0, 10);
+const clock = d => new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
+const WORDS = { ready: 'Ready to approve', review: 'Needs review', in_tally: 'Posted / in Tally', approved: 'Approved', sending: 'Sending', unclear: 'Check in Tally', failed: 'Failed' };
+async function menuFetch(from, to) {
+  if (menu.busy) return; menu.busy = true; menu.message = 'Fetching from PACT ...';
+  try { const j = await call({ action: 'list', from, to }); Object.assign(menu, { rows: j.rows, history: j.history, approved: j.approved, stop: j.stop, from, to, at: clock(new Date()), message: j.rows.length + ' invoice(s) from ' + from + ' to ' + to }); log('Tally menu: ' + menu.message); }
+  catch (e) { menu.message = 'Could not fetch: ' + ((e && e.message) || e); log('Tally menu: ' + menu.message); }
+  menu.busy = false;
+}
+const flat = r => ({ DocNO: r.id, DocDate: r.date, PartyName: r.party.name || '', PartyCode: r.party.code || '', Items: r.units.slice(0, 4).map(u => u.name + ' ' + u.qty + ' ' + u.unit).join('; ') + (r.units.length > 4 ? '; and ' + (r.units.length - 4) + ' more' : ''), Total: r.total, Status: WORDS[r.status] || r.status, Mapping: (r.mapping.party ? 'Party linked' : 'Party not linked') + ', items ' + r.mapping.items + '/' + r.mapping.of, Reason: r.note || r.issues.slice(0, 2).join('  ') + (r.issues.length > 2 ? '  (+' + (r.issues.length - 2) + ' more)' : ''), Voucher: (r.tally && r.tally.number) || (r.job && r.job.voucherNo) || '' });
+const MENU = {
+  '/tally/fetch': q => { const to = ist(new Date()), days = Math.min(31, Math.max(1, parseInt(q.get('days'), 10) || 31)); menuFetch(ist(new Date(Date.now() - (days - 1) * 86400000)), to); return [{ Message: 'Fetching started. Open Pending Invoices in a few seconds.' }]; },
+  '/tally/status': () => [{ Message: menu.message + (menu.at ? '   (fetched ' + menu.at + ')' : '') + (menu.stop ? '   ' + menu.stop : '') }],
+  '/tally/pending': () => menu.rows.filter(r => r.status !== 'in_tally').map(flat),
+  '/tally/all': () => menu.rows.map(flat),
+  '/tally/history': () => menu.history.map(h => ({ At: clock(h.at), Who: h.actor, What: h.event, DocNO: h.document_id, Status: h.status || '', Voucher: h.voucher_ref || '', Problem: h.error || '' })),
+  '/tally/approved': () => menu.approved.map(a => ({ DocNO: a.document_id, DocDate: a.invoice_date, PartyName: a.party, Total: a.total, By: a.approved_by })),
+  '/tally/post': q => { const user = String(q.get('user') || '').slice(0, 60);
+    call({ action: 'post_approved', user }).then(j => { log('Tally menu: post approved -> ' + (j.sent.map(x => x.doc + ' ' + x.message).join('; ') || 'nothing approved')); menu.message = j.sent.length ? j.sent.length + ' approved invoice(s) sent. See Import History.' : 'Nothing is approved and waiting.'; setTimeout(() => menuFetch(menu.from || ist(new Date(Date.now() - 30 * 86400000)), menu.to || ist(new Date())), 25000); }).catch(e => { menu.message = 'Not posted: ' + ((e && e.message) || e); log('Tally menu: ' + menu.message); });
+    return [{ Message: 'Posting started for the invoices approved on the dashboard. See Import History in about half a minute.' }]; }
+};
+function serveMenu() {
+  const mp = Number(cfg.menuPort) || 5071;
+  http.createServer((q, s) => {
+    const h = q.headers, host = String(h.host || '').toLowerCase();
+    // Tally sends none of these. A web page always does, so no page open on this PC can press these buttons.
+    const refuse = !['127.0.0.1:' + mp, 'localhost:' + mp].includes(host) || h.origin || h.referer || h['sec-fetch-site'] || h['sec-fetch-mode'] || h['x-forwarded-for'] || /mozilla/i.test(h['user-agent'] || '');
+    const u = new URL(q.url, 'http://127.0.0.1'), f = Object.prototype.hasOwnProperty.call(MENU, u.pathname) ? MENU[u.pathname] : null;
+    if (refuse || !f) { s.writeHead(refuse ? 403 : 404); return s.end(); }
+    q.resume(); let rows; try { rows = f(u.searchParams); } catch (e) { rows = [{ Message: 'Problem: ' + e.message }]; }
+    s.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); s.end(JSON.stringify({ ok: true, rows }));
+  }).on('error', e => { log('Tally menu link not started: ' + e.message); if (e.code === 'EADDRINUSE') { log('Another connector is already running on this PC. This one stops.'); process.exit(3); } }).listen(mp, '127.0.0.1');
+}
+
 async function turn() {
   const state = await C.check(send, want());
-  state.writeMode = cfg.writeMode === 'test' && !C.writeBlock(cfg, cfg.companyGuid) ? 'test' : 'off';
+  state.writeMode = C.writeBlock(cfg, cfg.companyGuid) ? 'off' : cfg.writeMode;
   state.otherImporter = await otherImporter();
   for (const id of Object.keys(journal)) if (!journal[id].delivered && journal[id].result) await deliver(id, journal[id].result);   // results that could not be sent before
   const j = await call({ action: 'poll', state });
@@ -88,17 +125,17 @@ async function selftest() {
       const m = await C.masters(send, cfg.companyName); say('ledgers', m.ledgers.map(x => x.name)); say('items', m.items); say('voucher types', m.voucherTypes.filter(x => x.parent === 'Sales' || x.name === 'Sales')); say('pattern', (await C.reference(send, cfg.companyName, 'Sales')).slice(-2));
       if (process.argv.includes('--post')) for (const v of readJson(path.join(DIR, 'test-vouchers.json'), [])) {
         const p = { companyGuid: cfg.companyGuid, voucher: v }, slow = v.loseReply ? async x => { const r = await send(x); if (x.includes('<TALLYREQUEST>Import Data')) throw new Error('reply thrown away on purpose'); return r; } : send;
-        say(v.docNo + ' first try', await C.importTest(slow, cfg, p, { otherImporter })); say(v.docNo + ' second try', await C.importTest(send, cfg, p, { otherImporter }));
+        say(v.docNo + ' first try', await C.importOne(slow, cfg, p, { otherImporter })); say(v.docNo + ' second try', await C.importOne(send, cfg, p, { otherImporter }));
         const f = await C.findDoc(send, cfg.companyName, 'sales', v.docNo); say(v.docNo + ' vouchers in Tally', { count: f.marked.length, amount: f.marked[0] && f.marked[0].amount, expected: v.total });
       }
-      say('wrong company blocked', (await C.importTest(send, Object.assign({}, cfg, { companyName: 'Some Other TEST Company' }), { companyGuid: cfg.companyGuid, voucher: readJson(path.join(DIR, 'test-vouchers.json'), [])[0] })).message);
+      say('wrong company blocked', (await C.importOne(send, Object.assign({}, cfg, { companyName: 'Some Other TEST Company' }), { companyGuid: cfg.companyGuid, voucher: readJson(path.join(DIR, 'test-vouchers.json'), [])[0] })).message);
     }
   } catch (e) { say('problem', String((e && e.stack) || e)); }
   fs.writeFileSync(path.join(DIR, 'selftest-report.txt'), out.join('\r\n'));
 }
 if (SELFTEST) selftest(); else (async () => {
-  log('PACT to Tally connector ' + VERSION + ' -> ' + backend.host + ', Tally 127.0.0.1:' + port + ', company "' + (cfg.companyName || 'not set') + '", writing: ' + (cfg.writeMode === 'test' ? 'TEST company only' : 'off'));
-  const once = process.argv.includes('--once'); let bad = 0;
+  log('PACT to Tally connector ' + VERSION + ' -> ' + backend.host + ', Tally 127.0.0.1:' + port + ', company "' + (cfg.companyName || 'not set') + '", writing: ' + (C.writeBlock(cfg, cfg.companyGuid) ? 'off' : cfg.writeMode));
+  const once = process.argv.includes('--once'); let bad = 0; if (!once) serveMenu();
   for (;;) {
     let more = false;
     try { more = await turn(); if (bad) log('Connected again.'); bad = 0; }

@@ -61,21 +61,34 @@ test("the page and its API need sign-in; only the connector route has its own ke
 const cfg = { writeMode: "test", companyName: "PACT Test Company", companyGuid: "guid-test-1" };
 const job = () => ({ companyGuid: "guid-test-1", voucher: go(post()).voucher });
 test("one voucher, once: posted, read back, and a repeat finds it instead of posting", async () => {
-  const T = mockTally(); let r = await C.importTest(T.send, cfg, job());
-  assert.equal(r.outcome, "verified", r.message); r = await C.importTest(T.send, cfg, job());
+  const T = mockTally(); let r = await C.importOne(T.send, cfg, job());
+  assert.equal(r.outcome, "verified", r.message); r = await C.importOne(T.send, cfg, job());
   assert.deepEqual([r.outcome, r.already, T.imports, T.vouchers.length, T.vouchers[0].amount], ["verified", true, 1, 1, "7560.00"]);
 });
+test("same unit keeps the quantity exactly; three parties give three vouchers, several items stay in one", async () => {
+  const c = ctx(); c.masters.items = ["Veg Momos", "Chicken Momos", "Paneer Momos"].map((name) => ({ name, unit: "Box", gst: 5 })); c.masters.ledgers.push(...["A", "B", "C"].map((x) => ({ name: "Party " + x, parent: "", gstin: "", state: "Haryana" })));
+  const box = (n, q) => ({ code: n, name: n + " Momos", qty: q, unit_name: "Box", base_qty: q * 1000, rate: 0.2, amount: q * 200, igsttax_amount: q * 10, cgsttax_amount: 0, sgsttax_amount: 0 });
+  for (const n of ["Veg", "Chicken", "Paneer"]) c.settings["item:" + n] = { tally: n + " Momos", basis: "pack", factor: 1, pactUnit: "Box" };
+  const T = mockTally(), want = [["A", [box("Veg", 3)]], ["B", [box("Chicken", 1)]], ["C", [box("Paneer", 1), box("Veg", 2)]]];
+  for (const [i, [p, items]] of want.entries()) { const id = "FSIV-TEST/26-27/" + (i + 1); c.settings["party:" + p] = { tally: "Party " + p };
+    const r = V.check(V.toInvoice({ voucher_no: id, received_at: "", token_ok: true, raw: { ...post().raw, voucher_no: id, party: { code: p, name: "Party " + p, gstin: "" }, items } }), c); assert.equal(r.status, "ready", why(r)); assert.deepEqual(r.voucher.lines.map((l) => [l.qty, l.unit]), items.map((x) => [x.qty, "Box"]));
+    assert.equal((await C.importOne(T.send, cfg, { companyGuid: "guid-test-1", voucher: r.voucher })).outcome, "verified"); }
+  assert.deepEqual(T.vouchers.map((v) => v.party), ["Party A", "Party B", "Party C"]);
+  c.settings["item:Veg"].factor = 12; assert.match(why(V.check(V.toInvoice(post({ party: { code: "A", name: "x", gstin: "" } }, [box("Veg", 3)])), c)), /quantity must stay the same/);
+  assert.match(why(V.check(V.toInvoice({ ...post(), voucher_no: "FSIV-TEST/26-27/9", raw: { ...post().raw, voucher_no: "FSIV-TEST/26-27/9" } }), ctx({ dest: { name: "Allsure", guid: "x" } }))), /only go into a TEST company/);
+  const live = { writeMode: "live", companyName: "Allsure Services", companyGuid: "L" }; assert.equal(C.writeBlock(live, "L", "FSIV-AF/26-27/1"), ""); assert.match(C.writeBlock(live, "L", "FSIV-TEST/26-27/1"), /made-up/); assert.match(C.writeBlock({ ...live, writeMode: "test" }, "L"), /word TEST/);
+});
 test("lost reply: read back, not sent again; not there = unknown, not failed", async () => {
-  let T = mockTally({ mode: "lost" }), r = await C.importTest(T.send, cfg, job()); assert.deepEqual([r.outcome, r.replyLost, T.vouchers.length], ["verified", true, 1]);
-  T = mockTally({ mode: "vanish" }); r = await C.importTest(T.send, cfg, job()); assert.deepEqual([r.outcome, T.imports], ["unknown", 1]);
-  T = mockTally({ mode: "refuse" }); r = await C.importTest(T.send, cfg, job()); assert.equal(r.outcome, "failed"); assert.match(r.message, /does not exist/);
+  let T = mockTally({ mode: "lost" }), r = await C.importOne(T.send, cfg, job()); assert.deepEqual([r.outcome, r.replyLost, T.vouchers.length], ["verified", true, 1]);
+  T = mockTally({ mode: "vanish" }); r = await C.importOne(T.send, cfg, job()); assert.deepEqual([r.outcome, T.imports], ["unknown", 1]);
+  T = mockTally({ mode: "refuse" }); r = await C.importOne(T.send, cfg, job()); assert.equal(r.outcome, "failed"); assert.match(r.message, /does not exist/);
 });
 test("wrong, ambiguous, live or closed company: nothing is sent", async () => {
   for (const [t, c, re] of [[{ companies: [{ name: "Allsure Services", guid: "live" }] }, cfg, /Wrong company/], [{ companies: [{ name: "PACT Test Company", guid: "copy" }] }, cfg, /id is different/], [{ companies: [{ name: "PACT Test Company", guid: "guid-test-1" }, { name: "PACT Test Company", guid: "b" }] }, cfg, /Two open companies/],
     [{ companies: [] }, cfg, /no company is open/], [{ mode: "closed" }, cfg, /not answering/], [{ companies: [{ name: "Allsure Services", guid: "guid-test-1" }] }, { ...cfg, companyName: "Allsure Services" }, /contains the word TEST/], [{}, { ...cfg, writeMode: "off" }, /switched off/], [{}, { ...cfg, companyGuid: "zzz" }, /another company/]]) {
-    const T = mockTally(t), r = await C.importTest(T.send, c, job()); assert.equal(r.outcome, "failed"); assert.match(r.message, re); assert.equal(T.imports, 0);
+    const T = mockTally(t), r = await C.importOne(T.send, c, job()); assert.equal(r.outcome, "failed"); assert.match(r.message, re); assert.equal(T.imports, 0);
   }
-  const T = mockTally(), r = await C.importTest(T.send, cfg, job(), { otherImporter: async () => true }); assert.match(r.message, /old PACT Import app/); assert.equal(T.imports, 0);
+  const T = mockTally(), r = await C.importOne(T.send, cfg, job(), { otherImporter: async () => true }); assert.match(r.message, /old PACT Import app/); assert.equal(T.imports, 0);
 });
 test("an unbalanced or odd voucher is refused on the PC too, and text cannot break out of the XML", () => {
   const v = job().voucher; assert.ok(C.voucherProblems({ ...v, total: 1 }).length && C.voucherProblems({ ...v, docNo: 'X" OR 1' }).length && C.voucherProblems({ ...v, register: "purchase" }).length);

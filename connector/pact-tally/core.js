@@ -185,20 +185,22 @@
   }
 
   /** The PC's own rules for writing. '' = allowed. They hold even if the dashboard is wrong. */
-  function writeBlock(cfg, companyGuid) {
-    if (cfg.writeMode !== 'test') return 'Posting is switched off on this PC (writeMode is not "test").';
-    if (!/\btest\b/i.test(cfg.companyName || '')) return 'Posting is allowed only into a company whose name contains the word TEST.';
+  function writeBlock(cfg, companyGuid, docNo) {
+    if (cfg.writeMode !== 'test' && cfg.writeMode !== 'live') return 'Posting is switched off on this PC (writeMode in config.json).';
+    const testCo = /\btest\b/i.test(cfg.companyName || '');
+    if (cfg.writeMode === 'test' && !testCo) return 'In test mode, posting is allowed only into a company whose name contains the word TEST.';
+    if (!testCo && /^(FSIV-TEST|MOCK-)/.test(docNo || '')) return 'A made-up test invoice can only go into a TEST company.';
     if (!cfg.companyGuid || cfg.companyGuid !== companyGuid) return 'This job is for another company.';
     return '';
   }
   /**
-   * One test voucher: check company -> look for it -> send once -> read it back. Never sends twice.
+   * One voucher: check company -> look for it -> send once -> read it back. Never sends twice.
    * hooks.before() runs just before the send (the connector writes its journal there); hooks.otherImporter() -> true blocks.
    */
-  async function importTest(send, cfg, params, hooks) {
+  async function importOne(send, cfg, params, hooks) {
     hooks = hooks || {};
     const v = params.voucher, stop = (m, extra) => Object.assign({ outcome: 'failed', message: m, sent: false }, extra || {});
-    const no = writeBlock(cfg, params.companyGuid); if (no) return stop(no);
+    const no = writeBlock(cfg, params.companyGuid, v && v.docNo); if (no) return stop(no);
     const bad = voucherProblems(v); if (bad.length) return stop(bad.join(' '));
     if (hooks.otherImporter && await hooks.otherImporter()) return stop('The old PACT Import app is running on this PC (port 5070). Close it first, so that only one program can post.');
     const c = await check(send, { name: cfg.companyName, guid: cfg.companyGuid, port: cfg.tallyPort });
@@ -218,5 +220,5 @@
     if (reply && reply.understood && !reply.created) return { outcome: 'failed', message: 'Tally refused it: ' + (reply.lines.join(' | ') || 'no reason given'), sent: true };
     return { outcome: 'unknown', message: 'Tally gave no clear answer' + (lost ? ' (' + lost + ')' : '') + ' and the voucher is not there yet. Check again before trying again.', sent: true };
   }
-  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, vouchers, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importTest };
+  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, vouchers, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importOne };
 });

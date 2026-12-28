@@ -3,15 +3,12 @@
  *
  * Env (Vercel, Preview / Production):
  *   AIFI_SUPABASE_URL, AIFI_SUPABASE_SERVICE_KEY   already set: the project PACT's webhook posts into (only read here)
- *   PACT_TALLY_CONNECTOR_TOKEN   secret shared with the Windows connector, 32+ characters
- *   PACT_TALLY_APPROVERS         optional: more emails that may approve (comma separated)
- *   PACT_TALLY_WRITE_MODE        "test" = one test voucher at a time into the TEST company below. Anything else = read-only.
- *   PACT_TALLY_TEST_COMPANY_GUID the only company a test voucher may go to
- * There is no setting that allows a live company.
+ * Everything else is one row in pact_tally_config (sql/pact_tally.sql): posting off / test / live, the one company allowed, approvers,
+ * and the sha-256 of the connector key. Posting also has to be switched on in config.json on the Tally PC: both sides must agree.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readToolsCookie, verifyToolsSession } from "@/lib/tools-session";
-import { check, fingerprintText, parseDate, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
+import { check, fingerprintText, mapping, parseDate, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
 
 const SB = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
 const FEED = () => ({ url: (process.env.AIFI_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.AIFI_SUPABASE_SERVICE_KEY || "" });
@@ -41,14 +38,14 @@ export async function audit(actor: string, event: string, extra: Record<string, 
 }
 
 // ---- who -------------------------------------------------------------------------------------------------
-/** Viewing = the existing dashboard email sign-in (dashboard_tool_emails). Approving = also an active "admin" in the existing production_people roles, or named in PACT_TALLY_APPROVERS. Read fresh each time. */
+/** Viewing = the existing dashboard email sign-in (dashboard_tool_emails). Approving = also an active "admin" in the existing production_people roles, or in pact_tally_config.approvers. Read fresh each time. */
 export async function who(req: Request): Promise<{ email: string; canApprove: boolean }> {
   const s = await verifyToolsSession(readToolsCookie(req.headers.get("cookie")));
   if (!s) throw new Fail(401, "Sign in to use this tool.");
   const e = encodeURIComponent(s.u);
   const mail = await db<{ is_active: boolean }[]>(`dashboard_tool_emails?select=is_active&email=eq.${e}`);
   if (!mail[0]?.is_active) throw new Fail(403, "This email is no longer allowed to open this tool.");
-  const extra = (process.env.PACT_TALLY_APPROVERS || "").toLowerCase().split(",").map((x) => x.trim()).filter(Boolean);
+  const extra = (await config().catch(() => null))?.approvers || [];
   if (extra.includes(s.u)) return { email: s.u, canApprove: true };
   const p = await db<{ role: string; is_active: boolean }[]>(`production_people?select=role,is_active&email=eq.${e}`).catch(() => []);
   return { email: s.u, canApprove: !!p[0] && p[0].is_active && p[0].role === "admin" };
@@ -58,10 +55,14 @@ export function sameOrigin(req: Request) {
   let h = ""; try { h = new URL(o).host; } catch { /* refused below */ }
   if (h !== (req.headers.get("x-forwarded-host") || req.headers.get("host"))) throw new Fail(403, "Refused: the request came from another site.");
 }
-export function connectorTokenOk(given: string | null): boolean | null {
-  const t = process.env.PACT_TALLY_CONNECTOR_TOKEN || ""; if (t.length < 32) return null;
-  const h = (x: string) => createHash("sha256").update(x).digest();
-  return !!given && timingSafeEqual(h(given), h(t));
+export type Config = { write_mode: "off" | "test" | "live"; company_guid: string | null; company_name: string | null; connector_key_hash: string | null; approvers: string[] };
+export async function config(): Promise<Config> {
+  return (await db<Config[]>("pact_tally_config?id=eq.1&select=*"))[0] || { write_mode: "off", company_guid: null, company_name: null, connector_key_hash: null, approvers: [] };
+}
+/** null = no key set up yet. */
+export async function connectorTokenOk(given: string | null): Promise<boolean | null> {
+  const want = (await config()).connector_key_hash || ""; if (!/^[0-9a-f]{64}$/.test(want)) return null;
+  return !!given && given.length >= 32 && timingSafeEqual(createHash("sha256").update(given).digest(), Buffer.from(want, "hex"));
 }
 
 // ---- PACT (read only) ------------------------------------------------------------------------------------
@@ -101,7 +102,13 @@ export async function fetchInvoices(from: string, to: string): Promise<Invoice[]
   for (let i = 0; i < ids.length; i += 40) all.push(...(await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=in.(${ids.slice(i, i + 40).map((x) => encodeURIComponent('"' + x.replace(/["\\]/g, "") + '"')).join(",")})&order=id.asc`)));
   return (await newest(all)).filter((x) => x.date >= from && x.date <= to).sort((a, b) => (a.date + a.documentId).localeCompare(b.date + b.documentId, undefined, { numeric: true }));
 }
+export const isSample = (id: string) => id.startsWith("FSIV-TEST/");
+const sample = (r: any) => toInvoice({ voucher_no: r.voucher_no, received_at: r.received_at, token_ok: true, raw: r.raw });
+export async function fetchSamples(from: string, to: string): Promise<Invoice[]> {
+  return (await db<any[]>("pact_tally_samples?select=*&order=id.asc&limit=200")).map(sample).filter((x) => x.date >= from && x.date <= to);
+}
 export async function fetchOne(id: string): Promise<Invoice | null> {
+  if (isSample(id)) { const r = (await db<any[]>(`pact_tally_samples?select=*&voucher_no=eq.${encodeURIComponent(id)}`))[0]; return r ? sample(r) : null; }
   const heads = await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=eq.${encodeURIComponent(id)}&order=id.asc`);
   return (await newest(heads))[0] || null;
 }
@@ -116,30 +123,32 @@ export async function postedList(): Promise<Posted> {
 }
 
 // ---- connector and Tally ---------------------------------------------------------------------------------
-export type Link = { status: "connected" | "offline" | "not_configured"; message: string; next?: string; seenAt: string | null; tally: any; masters: any; mastersAt: string | null; vouchers: any; vouchersAt: string | null; tables: boolean };
+export type Link = { status: "connected" | "offline" | "not_configured"; message: string; next?: string; seenAt: string | null; tally: any; masters: any; mastersAt: string | null; vouchers: any; vouchersAt: string | null; tables: boolean; cfg: Config | null };
 export async function link(): Promise<Link> {
   const none = { seenAt: null, tally: null, masters: null, mastersAt: null, vouchers: null, vouchersAt: null };
-  let row: any;
-  try { row = (await db<any[]>(`pact_tally_connector?id=eq.${CONNECTOR}&select=*`))[0]; }
-  catch (e) { return { status: "not_configured", message: (e as Error).message, next: "Run sql/pact_tally.sql once in the Supabase SQL editor of the dashboard project.", tables: false, ...none }; }
-  if ((process.env.PACT_TALLY_CONNECTOR_TOKEN || "").length < 32) return { status: "not_configured", message: "The connector key is not set on the server.", next: "Set PACT_TALLY_CONNECTOR_TOKEN in Vercel, and the same value in config.json on the Tally PC.", tables: true, ...none };
-  if (!row) return { status: "not_configured", message: "The Windows connector has never connected.", next: "On the Tally PC, fill in config.json and run start-connector.bat.", tables: true, ...none };
-  const base = { seenAt: row.seen_at, tally: row.state, masters: row.masters, mastersAt: row.masters_at, vouchers: row.vouchers, vouchersAt: row.vouchers_at, tables: true };
+  let row: any, cfg: Config;
+  try { cfg = await config(); row = (await db<any[]>(`pact_tally_connector?id=eq.${CONNECTOR}&select=*`))[0]; }
+  catch (e) { return { status: "not_configured", message: (e as Error).message, next: "Run sql/pact_tally.sql once in the Supabase SQL editor of the dashboard project.", tables: false, cfg: null, ...none }; }
+  if (!cfg.connector_key_hash) return { status: "not_configured", message: "The connector key is not set on the server.", next: "See connector/pact-tally/README.md, step 2.", tables: true, cfg, ...none };
+  if (!row) return { status: "not_configured", message: "The Windows connector has never connected.", next: "On the Tally PC, fill in config.json and run start-connector.bat.", tables: true, cfg, ...none };
+  const base = { seenAt: row.seen_at, tally: row.state, masters: row.masters, mastersAt: row.masters_at, vouchers: row.vouchers, vouchersAt: row.vouchers_at, tables: true, cfg };
   if (Date.now() - Date.parse(row.seen_at) > HEARTBEAT_MS) return { status: "offline", message: "The Windows connector is not answering.", next: "Switch on the Tally PC and run start-connector.bat.", ...base };
   return { status: "connected", message: "Connected", ...base };
 }
 export const destOf = (l: Link) => (l.status === "connected" && l.tally?.ok ? { name: String(l.tally.company.name), guid: String(l.tally.company.guid) } : null);
 /** Company of the last good reading: settings and history stay visible while the PC is off (never used for posting). */
 export const lastDest = (l: Link) => (l.tally?.ok ? { name: String(l.tally.company.name), guid: String(l.tally.company.guid) } : null);
-export const writeMode = () => (process.env.PACT_TALLY_WRITE_MODE === "test" ? "test" : "off");
-/** '' = a test voucher may be sent. */
+export const writeMode = (l: Link) => l.cfg?.write_mode || "off";
+/** '' = an approved invoice may be posted. */
 export function writeStop(l: Link): string {
-  if (writeMode() !== "test") return "Posting is switched off (dry run only).";
+  const m = writeMode(l);
+  if (m === "off") return "Posting is switched off (checking only).";
   if (l.status !== "connected") return `${l.message} ${l.next || ""}`.trim();
   if (!l.tally?.ok) return l.tally?.message || "Tally is not ready.";
-  const d = destOf(l)!, g = process.env.PACT_TALLY_TEST_COMPANY_GUID || "";
-  if (!g || d.guid !== g || !/\btest\b/i.test(d.name)) return "The open Tally company is not the configured TEST company. Posting is blocked.";
-  if (l.tally.writeMode !== "test") return "Posting is switched off on the Tally PC (writeMode in config.json).";
+  const d = destOf(l)!;
+  if (!l.cfg?.company_guid || d.guid !== l.cfg.company_guid || d.name !== l.cfg.company_name) return "The open Tally company is not the one allowed for posting. Posting is blocked.";
+  if (m === "test" && !/\btest\b/i.test(d.name)) return "Test mode allows only a TEST company. Posting is blocked.";
+  if (l.tally.writeMode !== m) return "Posting is not switched on in config.json on the Tally PC.";
   if (l.tally.otherImporter) return "The old PACT Import app is running on the Tally PC. Close it first.";
   return "";
 }
@@ -154,3 +163,42 @@ export async function context(l: Link, approver = ""): Promise<Ctx> {
 }
 export const fingerprint = (inv: Invoice, c: Checked, dest: { guid: string } | null) => createHash("sha256").update(fingerprintText(inv, c, dest)).digest("hex");
 export function evaluate(inv: Invoice, ctx: Ctx) { const c = check(inv, ctx); return { ...c, fingerprint: fingerprint(inv, c, ctx.dest) }; }
+
+export type Job = { id: string; document_id: string; status: string; fingerprint: string; approved_by: string; approved_at: string; tally_voucher_no: string | null; tally_master_id: string | null; error: string | null; dest_company: string; dest_company_guid: string; attempts: number; party: string; total: number; invoice_date: string };
+const JOB = "select=id,document_id,status,fingerprint,approved_by,approved_at,tally_voucher_no,tally_master_id,error,dest_company,dest_company_guid,attempts,party,total,invoice_date";
+export async function jobs(l: Link, ids: string[]): Promise<Map<string, Job>> {
+  const d = lastDest(l), out = new Map<string, Job>(); if (!d || !l.tables) return out;
+  for (let i = 0; i < ids.length; i += 40) for (const j of await db<Job[]>(`pact_tally_jobs?${JOB}&dest_company_guid=eq.${encodeURIComponent(d.guid)}&document_id=in.(${ids.slice(i, i + 40).map((x) => encodeURIComponent('"' + x.replace(/["\\]/g, "") + '"')).join(",")})`)) out.set(j.document_id, j);
+  return out;
+}
+/** Status shown = the job's, when there is one, else what the checks say. */
+export function shown(inv: Invoice, e: ReturnType<typeof evaluate>, j: Job | undefined, connected: boolean, S: Settings) {
+  let status: string = e.status, note = "";
+  if (j) {
+    if (j.status === "verified") status = "in_tally";
+    else if (["queued", "posting"].includes(j.status)) status = "sending";
+    else if (["unknown", "review"].includes(j.status)) { status = "unclear"; note = j.error || ""; }
+    else if (j.status === "approved" && (j.fingerprint === e.fingerprint || !connected)) status = "approved";
+    else if (j.status === "approved") note = "Changed after approval. Review it again.";
+    else { note = j.error || ""; if (j.status === "failed" && e.status === "ready") status = "failed"; }
+  }
+  return { id: inv.documentId, date: inv.date, party: inv.party, total: e.total, taxable: inv.taxable, lines: inv.lines.length, sourceLines: inv.sourceLines, status, note, issues: e.issues, fingerprint: e.fingerprint, mapping: mapping(inv, S),
+    items: inv.lines.slice(0, 3).map((x) => ({ name: x.name, qty: x.qty, unit: x.unit })),
+    job: j ? { id: j.id, status: j.status, by: j.approved_by, at: j.approved_at, voucherNo: j.tally_voucher_no, error: j.error } : null, tally: e.inTally ? { number: e.inTally.number, type: e.inTally.type, optional: e.inTally.optional } : null };
+}
+/** Post one approved invoice: everything is read and checked again first. Used by the page and by the Tally menu. */
+export async function submitJob(jobId: string, actor: string, l: Link): Promise<string> {
+  const j = (await db<Job[]>(`pact_tally_jobs?id=eq.${jobId}&${JOB}`))[0]; if (!j) throw new Fail(404, "Not found.");
+  const stop = writeStop(l); if (stop) throw new Fail(409, stop);
+  if (destOf(l)?.guid !== j.dest_company_guid) throw new Fail(409, "This was approved for another Tally company.");
+  if (j.status !== "approved") throw new Fail(409, j.status === "verified" ? "Already in Tally." : ["queued", "posting"].includes(j.status) ? "It is already on its way to Tally." : ["unknown", "review"].includes(j.status) ? "The last result is not clear. Check it in Tally first." : "Approve it again first.");
+  const inv = await fetchOne(j.document_id), ctx = await context(l, j.approved_by), e = inv && evaluate(inv, ctx);
+  if (!e || e.status !== "ready" || e.fingerprint !== j.fingerprint) {
+    await db(`pact_tally_jobs?id=eq.${j.id}&status=eq.approved`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "changed", error: "Changed after approval. Review it again.", updated_at: new Date().toISOString() }) });
+    await audit(actor, "approval ended", { document_id: j.document_id, dest_company: j.dest_company, job_id: j.id, status: "changed", error: e?.issues[0]?.message || "Changed after approval." });
+    throw new Fail(409, "The invoice or its links changed after approval. Review it again.");
+  }
+  const r = await rpc("pact_tally_submit", { p_job: j.id, p_actor: actor, p_fingerprint: j.fingerprint, p_params: {} });
+  if (!r.ok) throw new Fail(409, "It is already on its way to Tally.");
+  return r.job.status;
+}

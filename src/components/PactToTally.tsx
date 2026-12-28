@@ -11,7 +11,7 @@ const day = (d: string) => (d ? new Date(d + "T00:00:00Z").toLocaleDateString("e
 const when = (d?: string | null) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
 const today = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
 const CONN: Record<string, string> = { connected: "Connected", offline: "Offline", not_configured: "Not configured" };
-const LABEL: Record<string, string> = { ready: "Ready", review: "Needs review", in_tally: "Already in Tally", approved: "Approved", sending: "Sending", unclear: "Check in Tally" };
+const LABEL: Record<string, string> = { ready: "Ready", review: "Needs review", in_tally: "Posted / in Tally", approved: "Approved", failed: "Failed", sending: "Sending", unclear: "Check in Tally" };
 
 async function live(method: "GET" | "POST", path: string, body?: Any) {
   const r = await fetch("/api/pact-tally/" + path, { method, cache: "no-store", headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
@@ -21,12 +21,12 @@ async function live(method: "GET" | "POST", path: string, body?: Any) {
 
 export default function PactToTally() {
   const [demo, setDemo] = useState<boolean | null>(null), api = useRef<typeof live>(live);
-  const [st, setSt] = useState<Any>(null), [from, setFrom] = useState(""), [to, setTo] = useState(""), [data, setData] = useState<Any>(null);
+  const [reg, setReg] = useState("sales"), [st, setSt] = useState<Any>(null), [from, setFrom] = useState(""), [to, setTo] = useState(""), [data, setData] = useState<Any>(null);
   const [sel, setSel] = useState<Set<string>>(new Set()), [tab, setTab] = useState("all"), [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState("");
-  const [open, setOpen] = useState<string[] | null>(null), [setup, setSetup] = useState(false), [hist, setHist] = useState<string | null>(null);
+  const [open, setOpen] = useState<string[] | null>(null), [setup, setSetup] = useState(false), [hist, setHist] = useState<string | null>(null), [ask, setAsk] = useState<{ list: Any[]; retry: boolean } | null>(null);
 
   const status = useCallback(async () => { const s = await api.current("GET", "status"); setSt(s); return s; }, []);
-  const load = useCallback(async (f: string, t: string) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}&register=sales`); setData({ ...d, from: f, to: t }); setSel(new Set()); }, []);
+  const load = useCallback(async (f: string, t: string) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}&register=${reg}`); setData({ ...d, from: f, to: t }); setSel(new Set()); }, [reg]);
   const go = useCallback(async (name: string, fn: () => Promise<void>) => { setBusy(name); setErr(""); setMsg(""); try { await fn(); } catch (e) { setErr((e as Error).message); } setBusy(""); }, []);
   useEffect(() => {
     const d = new URLSearchParams(window.location.search).get("demo") === "1"; setDemo(d); if (d) api.current = makeDemo(rules) as Any;
@@ -46,7 +46,15 @@ export default function PactToTally() {
   const rows: Any[] = data?.rows || [], n = (s: string) => rows.filter((r) => r.status === s).length;
   const others = rows.length - n("ready") - n("in_tally");
   const list = useMemo(() => rows.filter((r) => tab === "all" || (tab === "review" ? !["ready", "in_tally"].includes(r.status) : r.status === tab)), [rows, tab]);
-  const picked = rows.filter((r) => sel.has(r.id)), ready = list.filter((r) => r.status === "ready");
+  const picked = rows.filter((r) => sel.has(r.id)), pickable = (r: Any) => ["ready", "approved"].includes(r.status), ready = list.filter(pickable), toApprove = picked.filter((r) => r.status === "ready"), toPost = picked.filter((r) => r.status === "approved"), failed = rows.filter((r) => r.status === "failed");
+  const company = st?.tally?.company?.name, can = !!st?.me.canApprove;
+  /** One after the other. Each one is checked again on the server, and a repeat can never make a second voucher. */
+  const postAll = (list0: Any[], retry: boolean) => { setAsk(null); return go("post", async () => {
+    const bad: string[] = []; let sent = 0;
+    for (const r of list0) { try { let job = r.job?.id; if (retry) { const a = await api.current("POST", "approve", { items: [{ id: r.id, fingerprint: r.fingerprint }] }); if (!a.results[0].ok) throw new Error(a.results[0].message); job = a.results[0].job || job; } await api.current("POST", "submit", { job, company }); sent++; } catch (e) { bad.push(`${r.id}: ${(e as Error).message}`); } }
+    for (let i = 0; i < 40 && sent; i++) { const d = await api.current("GET", `invoices?from=${data.from}&to=${data.to}&register=${reg}`); setData({ ...d, from: data.from, to: data.to }); if (!d.rows.some((x: Any) => x.status === "sending")) break; await new Promise((r) => setTimeout(r, 3000)); }
+    setSel(new Set()); if (sent) setMsg(`${sent} sent to ${company}. Only invoices read back from Tally show as Posted.`); if (bad.length) throw new Error("Not sent: " + bad.join(" | "));
+  }); };
   const toggle = (id: string) => setSel((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x; });
   if (demo === null) return null;
 
@@ -56,7 +64,7 @@ export default function PactToTally() {
       <header className="p2t-head"><div><h1>PACT to Tally</h1><p>Sales invoices from PACT: check them, approve them, then transfer them to TallyPrime.</p></div>
         {demo ? <a className="p2t-btn" href="/pact-to-tally">Leave demo</a> : <a className="p2t-btn" href="/pact-to-tally?demo=1">Open demo with sample data</a>}</header>
       {demo && <div className="p2t-demo" role="note"><b>DEMO.</b> These invoices, ledgers and results are made up. Nothing here comes from PACT or goes to Tally.</div>}
-      {!demo && st && <div className="p2t-note"><b>{st.writeStop ? "Read-only." : "Test posting is on."}</b> {st.writeStop || `One invoice at a time, only into ${st.tally.company?.name}.`}</div>}
+      {!demo && st && <div className="p2t-note"><b>{st.writeStop ? "Checking only." : st.writeMode === "live" ? "Posting is on." : "Posting is on for the TEST company."}</b> {st.writeStop || `Only approved invoices, only into ${st.tally.company?.name}.`}</div>}
 
       <section className="p2t-card"><div className="p2t-bar"><h2>Connection</h2><span className="p2t-gap" />
         <button className="p2t-btn" onClick={() => setSetup(true)} disabled={!st}>Ledgers and choices</button><button className="p2t-btn" onClick={() => setHist("")}>Import history</button>
@@ -69,23 +77,24 @@ export default function PactToTally() {
 
       <section className="p2t-card"><div className="p2t-bar">
         <label>From date<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label><label>To date<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
-        <label>Sales register<select defaultValue="sales"><option value="sales">Factory Sales Invoice</option></select></label>
+        <label>Sales register<select value={reg} onChange={(e) => { setReg(e.target.value); setData(null); if (e.target.value === "test") { setFrom("2026-12-01"); setTo("2026-12-02"); } }}><option value="sales">Factory Sales Invoice</option>{!demo && st?.writeMode === "test" && <option value="test">Test invoices (made up)</option>}</select></label>
         <button className="p2t-btn pri" onClick={fetchPact} disabled={!!busy || !from || !to}>{busy === "fetch" ? "Fetching…" : "Fetch from PACT"}</button></div>
         {err && <p className="p2t-err" role="alert">{err}</p>}{msg && <p className="p2t-ok" role="status">{msg}</p>}
         {data && <>
           <div className="p2t-tiles">{([["all", "Total invoices", rows.length], ["ready", "Ready", n("ready")], ["review", "Needs review", others], ["in_tally", "Already in Tally", n("in_tally")]] as [string, string, number][]).map(([k, t, v]) => <button key={k} className={tab === k ? "on" : ""} aria-pressed={tab === k} onClick={() => setTab(k)}><b>{v}</b>{t}</button>)}</div>
           {data.reconcile && <Reconcile r={data.reconcile} />}
           {!rows.length ? <p className="p2t-empty">PACT has sent no sales invoice for these dates.</p> :
-          <div className="p2t-scroll"><table><thead><tr><th><input type="checkbox" aria-label="Select all ready invoices" disabled={!ready.length} checked={!!ready.length && ready.every((r) => sel.has(r.id))} onChange={(e) => setSel(e.target.checked ? new Set(ready.map((r) => r.id)) : new Set())} /></th><th>Invoice</th><th>Date</th><th>Party</th><th className="r">Total</th><th>Status</th><th>Action</th></tr></thead>
-            <tbody>{list.map((r) => <tr key={r.id}><td><input type="checkbox" aria-label={"Select " + r.id} disabled={r.status !== "ready"} checked={sel.has(r.id)} onChange={() => toggle(r.id)} /></td>
-              <td className="nw"><b>{r.id}</b></td><td className="nw">{day(r.date)}</td><td>{r.party.name || "-"}</td><td className="r nw">{money(r.total)}</td>
+          <div className="p2t-scroll"><table><thead><tr><th><input type="checkbox" aria-label="Select all ready invoices" disabled={!ready.length} checked={!!ready.length && ready.every((r) => sel.has(r.id))} onChange={(e) => setSel(e.target.checked ? new Set(ready.map((r) => r.id)) : new Set())} /></th><th>Invoice</th><th>Date</th><th>Party</th><th>Items and quantity</th><th className="r">Total</th><th>Mapping</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>{list.map((r) => <tr key={r.id}><td><input type="checkbox" aria-label={"Select " + r.id} disabled={!pickable(r)} checked={sel.has(r.id)} onChange={() => toggle(r.id)} /></td>
+              <td className="nw"><b>{r.id}</b></td><td className="nw">{day(r.date)}</td><td>{r.party.name || "-"}</td><td className="p2t-items">{r.items.map((x: Any, k: number) => <div key={k}>{x.name}: <b>{x.qty.toLocaleString("en-IN")} {x.unit}</b></div>)}{r.lines > r.items.length && <button className="lnk" onClick={() => setOpen([r.id])}>and {r.lines - r.items.length} more</button>}</td><td className="r nw">{money(r.total)}</td><td className="nw"><span className={r.mapping.party ? "p2t-ok" : "p2t-err"}>Party {r.mapping.party ? "linked" : "not linked"}</span><br /><span className={r.mapping.items === r.mapping.of ? "p2t-ok" : "p2t-err"}>Items {r.mapping.items} of {r.mapping.of}</span></td>
               <td><span className={"p2t-st " + r.status}>{LABEL[r.status]}</span>{r.note && <div className="p2t-why">{r.note}</div>}{r.status === "in_tally" && (r.tally || r.job) && <div className="p2t-why ok">Voucher {r.tally?.number || r.job?.voucherNo || "-"}{r.tally?.optional ? " (optional)" : ""}</div>}
                 {r.status === "review" && <div className="p2t-why">{r.issues[0]?.message}{r.issues.length > 1 && <button className="lnk" onClick={() => setOpen([r.id])}>and {r.issues.length - 1} more</button>}</div>}</td>
               <td className="nw"><button className="lnk" onClick={() => setOpen([r.id])}>View</button>{r.issues.some((i: Any) => ["party", "item"].includes(i.action)) && <button className="lnk" onClick={() => setOpen([r.id])}>Map ledger</button>}<button className="lnk" onClick={() => setHist(r.id)}>Import history</button></td></tr>)}</tbody></table></div>}
-          <div className="p2t-foot"><span><b>{picked.length}</b> selected · <b>{money(picked.reduce((s, r) => s + r.total, 0))}</b></span><button className="p2t-btn pri" disabled={!picked.length || !st?.me.canApprove} title={st?.me.canApprove ? "" : "Approving needs an admin"} onClick={() => setOpen(picked.map((r) => r.id))}>Review &amp; approve</button></div>
+          <div className="p2t-foot"><span><b>{picked.length}</b> selected · <b>{money(picked.reduce((s, r) => s + r.total, 0))}</b></span><span className="p2t-gap" />{!!failed.length && <button className="p2t-btn" disabled={!can || !!busy || !!st?.writeStop} onClick={() => setAsk({ list: failed, retry: true })}>Retry failed entries ({failed.length})</button>}<button className="p2t-btn" disabled={!toApprove.length || !can || !!busy} title={can ? "" : "Approving needs an admin"} onClick={() => setOpen(toApprove.map((r) => r.id))}>Verify &amp; approve{toApprove.length ? ` (${toApprove.length})` : ""}</button><button className="p2t-btn pri" disabled={!toPost.length || !can || !!busy || !!st?.writeStop} title={st?.writeStop || ""} onClick={() => setAsk({ list: toPost, retry: false })}>{busy === "post" ? "Posting…" : `Post to Tally${toPost.length ? ` (${toPost.length})` : ""}`}</button></div>
           {st && !st.me.canApprove && <p className="p2t-small">Signed in as {st.me.email}. You can view; approving needs an admin.</p>}
         </>}
       </section>
+      {ask && <Box title={ask.retry ? "Retry failed entries" : "Post to Tally"} onClose={() => setAsk(null)}><p>{ask.list.length} approved invoice(s), total <b>{money(ask.list.reduce((s, r) => s + r.total, 0))}</b>, will be posted to <b>{company}</b>.</p><ul>{ask.list.map((r) => <li key={r.id}>{r.id} · {r.party.name} · {money(r.total)}</li>)}</ul>{ask.retry && <p className="p2t-small">Tally confirmed that these are not in it. Each one is checked again before it is sent.</p>}<div className="p2t-foot"><button className="p2t-btn" onClick={() => setAsk(null)}>Cancel</button><button className="p2t-btn pri" onClick={() => postAll(ask.list, ask.retry)}>Post {ask.list.length} to {company}</button></div></Box>}
       {open && <Review ids={open} api={api.current} st={st} onClose={(ch) => { setOpen(null); if (ch) go("again", again); }} />}
       {setup && st && <Setup api={api.current} st={st} reload={status} onClose={() => { setSetup(false); go("again", again); }} />}
       {hist !== null && <History id={hist} api={api.current} onClose={() => setHist(null)} />}
@@ -111,7 +120,7 @@ function Pick({ label, value, options, onSave, disabled }: { label: string; valu
 function Review({ ids, api, st, onClose }: { ids: string[]; api: typeof live; st: Any; onClose: (changed: boolean) => void }) {
   const [at, setAt] = useState(0), [d, setD] = useState<Any>(null), [err, setErr] = useState(""), [busy, setBusy] = useState(false), [seen, setSeen] = useState<Record<string, string>>({}), [res, setRes] = useState<Any[]>([]), [yes, setYes] = useState(false), changed = useRef(false);
   const id = ids[at], close = useCallback(() => onClose(changed.current), [onClose]);
-  const load = useCallback(async () => { const r = await api("GET", "invoice?id=" + encodeURIComponent(id)); setD(r); if (r.row.status === "ready") setSeen((s) => ({ ...s, [id]: r.row.fingerprint })); return r; }, [api, id]);
+  const load = useCallback(async () => { const r = await api("GET", "invoice?id=" + encodeURIComponent(id)); setD(r); if (["ready", "failed"].includes(r.row.status)) setSeen((s) => ({ ...s, [id]: r.row.fingerprint })); return r; }, [api, id]);
   useEffect(() => { setD(null); setErr(""); setYes(false); load().catch((e) => setErr(e.message)); }, [load]);
   const act = async (fn: () => Promise<void>) => { if (busy) return; setBusy(true); setErr(""); try { await fn(); changed.current = true; } catch (e) { setErr((e as Error).message); } setBusy(false); };
   const save = (key: string, value: Any) => act(async () => { await api("POST", "setting", { key, value }); await load(); });
@@ -135,16 +144,16 @@ function Review({ ids, api, st, onClose }: { ids: string[]; api: typeof live; st
       {d.xml && <details><summary>Tally XML (preview only, not sent)</summary><pre>{d.xml.replace(/></g, ">\n<")}</pre></details>}
       <div className="p2t-foot">
         {ids.length > 1 && <><button className="p2t-btn" disabled={!at} onClick={() => setAt(at - 1)}>Previous</button><button className="p2t-btn" disabled={at === ids.length - 1} onClick={() => setAt(at + 1)}>Next</button></>}<span className="p2t-gap" />
-        {d.row.status === "ready" && <button className="p2t-btn pri" disabled={!can || busy || !allSeen} title={allSeen ? "" : "Open every selected invoice first"} onClick={approve}>{allSeen ? (ids.length > 1 ? `Approve ${ids.length} invoices` : "Approve") : "Open every selected invoice first"}</button>}
-        {d.row.status === "approved" && (d.writeStop ? <span className="p2t-small">Approved by {d.row.job.by}. {d.writeStop}</span> : <><label className="p2t-chk"><input type="checkbox" checked={yes} onChange={(e) => setYes(e.target.checked)} />Send this one invoice to <b>{d.dest.name}</b></label><button className="p2t-btn pri" disabled={!yes || !can || busy} onClick={send}>{busy ? "Sending…" : "Send test voucher"}</button></>)}
+        {["ready", "failed"].includes(d.row.status) && <button className="p2t-btn pri" disabled={!can || busy || !allSeen} title={allSeen ? "" : "Open every selected invoice first"} onClick={approve}>{allSeen ? (ids.length > 1 ? `Approve ${ids.length} invoices` : "Approve") : "Open every selected invoice first"}</button>}
+        {d.row.status === "approved" && (d.writeStop ? <span className="p2t-small">Approved by {d.row.job.by}. {d.writeStop}</span> : <><label className="p2t-chk"><input type="checkbox" checked={yes} onChange={(e) => setYes(e.target.checked)} />Post this invoice to <b>{d.dest.name}</b></label><button className="p2t-btn pri" disabled={!yes || !can || busy} onClick={send}>{busy ? "Posting…" : "Post to Tally"}</button></>)}
         {d.row.status === "unclear" && <button className="p2t-btn pri" disabled={!can || busy} onClick={look}>{busy ? "Checking…" : "Check in Tally"}</button>}
       </div></>}
   </Box>;
 }
 function ItemPick({ l, M, disabled, onSave }: { l: Any; M: Any; disabled: boolean; onSave: (v: Any) => void }) {
-  const [t, setT] = useState(""), [f, setF] = useState(""), it = M?.items.find((x: Any) => x.name === t);
+  const [t, setT] = useState(""), [f, setF] = useState(""), [v, setV] = useState(false), it = M?.items.find((x: Any) => x.name === t), same = !!it && it.unit.trim().toLowerCase() === l.unit.trim().toLowerCase();
   return <div className="p2t-item"><input list="p2t-items" aria-label={"Tally item for " + l.name} placeholder="Tally item" disabled={disabled} value={t} onChange={(e) => setT(e.target.value)} /><datalist id="p2t-items">{(M?.items || []).map((x: Any) => <option key={x.name} value={x.name} />)}</datalist>
-    {it && <label>1 {l.unit} =<input type="number" min="0" step="any" value={f} onChange={(e) => setF(e.target.value)} />{it.unit}</label>}{it && <button className="p2t-btn" disabled={disabled || !(Number(f) > 0)} onClick={() => onSave({ tally: t, factor: Number(f), basis: "pack", pactUnit: l.unit })}>Save</button>}</div>;
+    {it && (same ? <span className="p2t-ok">Same unit: {l.qty} {l.unit} stays {l.qty} {it.unit}</span> : <><label>1 {l.unit} =<input type="number" min="0" step="any" value={f} onChange={(e) => setF(e.target.value)} />{it.unit}</label><label className="p2t-chk"><input type="checkbox" checked={v} onChange={(e) => setV(e.target.checked)} />I have checked this conversion</label></>)}{it && <button className="p2t-btn" disabled={disabled || (!same && (!(Number(f) > 0) || !v))} onClick={() => onSave({ tally: t, factor: same ? 1 : Number(f), basis: "pack", pactUnit: l.unit, verified: v })}>Save</button>}</div>;
 }
 function Setup({ api, st, reload, onClose }: { api: typeof live; st: Any; reload: () => Promise<Any>; onClose: () => void }) {
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false), S = st.settings, M = st.masters, off = !M || !st.me.canApprove || busy;

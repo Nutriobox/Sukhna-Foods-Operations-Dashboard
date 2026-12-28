@@ -108,9 +108,11 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   if (inv.timesSent > 1) notes.push(`PACT sent this invoice ${inv.timesSent} times. The latest copy is used.`);
   notes.push("PACT does not send an invoice total, so the total here is the sum of the lines and tax.");
 
+  if (inv.branch === "TEST" && ctx.dest && !/\btest\b/i.test(ctx.dest.name)) add("company", "This is a made-up test invoice. It can only go into a TEST company.");
   // ---- posted in PACT? (its own "Detail Factory Sales Invoices" list, read by the existing sync)
   const P = ctx.posted;
-  if (!P) add("posted", "PACT's posted invoice list could not be read, so posted / cancelled is not confirmed.");
+  if (inv.branch === "TEST") notes.push("Made-up test invoice, not from PACT.");
+  else if (!P) add("posted", "PACT's posted invoice list could not be read, so posted / cancelled is not confirmed.");
   else if (inv.date && (inv.date > P.to || inv.date < P.from)) add("posted", `PACT's posted invoice list is read only up to ${P.to}. Wait for the next sync.`);
   else {
     const q = P.docs.get(inv.documentId);
@@ -170,6 +172,7 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
     if (!m) { missing.push(l.name); }
     else if (M && !it) add("item", `Tally item "${m.tally}" does not exist any more.`, "item");
     else if (m.pactUnit && m.pactUnit !== l.unit) add("item", `${l.name}: linked for unit ${m.pactUnit}, but PACT sent ${l.unit}.`, "item");
+    else if (it && norm(it.unit) === norm(l.unit) && !(m.factor === 1 && m.basis === "pack")) add("item", `${l.name}: PACT and Tally both use ${l.unit}, so the quantity must stay the same. Link it again.`, "item");
     const tax = l.cgst + l.sgst + l.igst, pct = l.amount ? (tax / l.amount) * 100 : 0;
     if (it && l.amount) {
       if (it.gst === null || it.gst === undefined) add("tax", `Tally item "${it.name}" has no GST rate, so the tax on it cannot be checked.`);
@@ -213,6 +216,9 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   const voucher: Voucher = { register: "sales", docNo: inv.documentId, date: inv.date, voucherType: vt || "", number: numbering === "pact" ? inv.documentId : "", party: partySet || "", gstin: gOk ? g : "", state: st ? STATES[st] : "", entry, lines, ledgers, total, approvedBy: ctx.approver || "" };
   return { status: issues.length ? "review" : "ready", issues, notes, voucher, supply, roundOff, total, inTally: null };
 }
+
+/** Is every name on the invoice linked to Tally? */
+export function mapping(inv: Invoice, S: Settings) { return { party: !!S[partyKey(inv)], items: inv.lines.filter((l) => S[itemKey(l)]).length, of: inv.lines.length }; }
 
 /** What a person reviews. Any change in the invoice, the links or the company gives another text, so the approval ends. */
 export function fingerprintText(inv: Invoice, c: Checked, dest: { guid: string } | null): string {

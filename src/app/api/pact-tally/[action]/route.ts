@@ -1,41 +1,20 @@
 import core from "../../../../../connector/pact-tally/core.js";
-import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchInvoices, fetchOne, json, lastDest, link, postedList, rpc, sameOrigin, settings, who, writeMode, writeStop, type Link } from "@/lib/pactTally/server";
-import { itemKey, partyKey, ROLES, type Invoice } from "@/lib/pactTally/validate";
+import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchInvoices, fetchOne, fetchSamples, jobs, json, lastDest, link, postedList, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
+import { itemKey, partyKey, ROLES } from "@/lib/pactTally/validate";
 /**
  * /api/pact-tally/<action> : the PACT to Tally page. Every action checks the person again on the server.
  *   GET  status | invoices?from&to | invoice?id | history?id            anyone who may open the tool
  *   POST refresh {from,to}                                              ask the connector to read Tally again (reads only)
  *   POST setting {key,value} | approve {items} | submit {job} | reconcile {job}     approvers only
- * Nothing here writes to PACT. `submit` can only reach the configured TEST company, one voucher at a time.
+ * Nothing here writes to PACT. `submit` reaches only the one company set in pact_tally_config, and only for approved invoices.
  */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 const DAY = /^\d{4}-\d{2}-\d{2}$/, DOC = /^[A-Za-z0-9][A-Za-z0-9\/_\-. ]{0,59}$/, UUID = /^[0-9a-f-]{36}$/;
 const VOUCHERS_FRESH_MS = 30 * 60_000;
-type Job = { id: string; document_id: string; status: string; fingerprint: string; approved_by: string; approved_at: string; tally_voucher_no: string | null; tally_master_id: string | null; error: string | null; dest_company: string; attempts: number };
-const JOB = "select=id,document_id,status,fingerprint,approved_by,approved_at,tally_voucher_no,tally_master_id,error,dest_company,attempts";
 const shift = (d: string, n: number) => new Date(Date.parse(d + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
 
-async function jobs(l: Link, ids: string[]): Promise<Map<string, Job>> {
-  const d = lastDest(l), out = new Map<string, Job>(); if (!d || !l.tables) return out;
-  for (let i = 0; i < ids.length; i += 40) for (const j of await db<Job[]>(`pact_tally_jobs?${JOB}&dest_company_guid=eq.${encodeURIComponent(d.guid)}&document_id=in.(${ids.slice(i, i + 40).map((x) => encodeURIComponent('"' + x.replace(/["\\]/g, "") + '"')).join(",")})`)) out.set(j.document_id, j);
-  return out;
-}
-/** Status shown = the job's, when there is one, else what the checks say. */
-function shown(inv: Invoice, e: ReturnType<typeof evaluate>, j: Job | undefined, connected: boolean) {
-  let status: string = e.status, note = "";
-  if (j) {
-    const same = j.fingerprint === e.fingerprint;
-    if (j.status === "verified") status = "in_tally";
-    else if (["queued", "posting", "unknown", "review"].includes(j.status)) { status = j.status === "queued" || j.status === "posting" ? "sending" : "unclear"; note = j.error || ""; }
-    else if (j.status === "approved" && (same || !connected)) status = "approved";
-    else if (j.status === "approved") note = "Changed after approval. Review it again.";
-    else note = j.error || "";
-  }
-  return { id: inv.documentId, date: inv.date, party: inv.party, total: e.total, taxable: inv.taxable, lines: inv.lines.length, sourceLines: inv.sourceLines, status, note, issues: e.issues, fingerprint: e.fingerprint,
-    job: j ? { id: j.id, status: j.status, by: j.approved_by, at: j.approved_at, voucherNo: j.tally_voucher_no, error: j.error } : null, tally: e.inTally ? { number: e.inTally.number, type: e.inTally.type, optional: e.inTally.optional } : null };
-}
 const wrap = (fn: (req: Request, a: string) => Promise<Response>) => async (req: Request, c: { params: { action: string } }) => {
   try { return await fn(req, c.params.action); }
   catch (e) { if (!(e instanceof Fail)) console.error("pact-tally", c.params.action, e instanceof Error ? e.message : e); return json({ ok: false, error: e instanceof Fail ? e.message : "Something went wrong on the server. Nothing was sent to Tally." }, e instanceof Fail ? e.status : 500); }
@@ -55,17 +34,17 @@ export const GET = wrap(async (req, a) => {
         : { status: l.tally.ok ? "connected" : l.tally.code === "not_configured" ? "not_configured" : "offline", message: l.tally.message, company: l.tally.company, checkedAt: l.seenAt },
       masters: l.masters && l.masters.companyGuid === d?.guid ? { at: l.mastersAt, ledgers: l.masters.ledgers, items: l.masters.items, voucherTypes: l.masters.voucherTypes } : null,
       vouchersAt: l.vouchersAt, settings: await settings(d?.guid), roles: ROLES, reference: ref?.result?.reference || null, reading: open.some((x) => ["queued", "running"].includes(x.status) && Date.now() - Date.parse(x.created_at) < 300000), readError: lastRead?.result?.message || null,
-      writeMode: writeMode(), writeStop: writeStop(l) });
+      writeMode: writeMode(l), writeStop: writeStop(l) });
   }
   if (a === "invoices") {
     const from = q.get("from") || "", to = q.get("to") || "", reg = q.get("register") || "sales";
     if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Fail(400, "Choose a correct From and To date.");
-    if (reg !== "sales") throw new Fail(400, "Only the Factory Sales Invoice register is available.");
+    if (reg !== "sales" && reg !== "test") throw new Fail(400, "Only the Factory Sales Invoice register is available.");
     if (Date.parse(to) - Date.parse(from) > 31 * 86400000) throw new Fail(400, "Choose 31 days or less.");
-    const l = await link(), [list, ctx] = await Promise.all([fetchInvoices(from, to), context(l)]), js = await jobs(l, list.map((x) => x.documentId));
-    const rows = list.map((i) => shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest));
+    const l = await link(), [list, ctx] = await Promise.all([reg === "test" ? fetchSamples(from, to) : fetchInvoices(from, to), context(l)]), js = await jobs(l, list.map((x) => x.documentId));
+    const rows = list.map((i) => shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest, ctx.settings));
     // reconcile with PACT's own posted list, for the days that list covers
-    const P = ctx.posted, end = P && P.to < to ? P.to : to, covered = P ? list.filter((x) => x.date <= end) : [];
+    const P = reg === "test" ? null : ctx.posted, end = P && P.to < to ? P.to : to, covered = P ? list.filter((x) => x.date <= end) : [];
     const theirs = P ? [...P.docs].filter(([, d]) => d.date >= from && d.date <= end) : [], ours = new Set(list.map((x) => x.documentId));
     return json({ ok: true, rows, reconcile: P ? { upTo: end, invoices: covered.length, pactInvoices: theirs.length, lines: covered.reduce((s, x) => s + x.sourceLines, 0), pactLines: theirs.reduce((s, [, d]) => s + (d.items || 0), 0), missing: theirs.filter(([id]) => !ours.has(id)).map(([id]) => id).slice(0, 50), syncedAt: P.syncedAt } : null, total: list.reduce((s, x) => s + x.total, 0) });
   }
@@ -74,7 +53,7 @@ export const GET = wrap(async (req, a) => {
     const l = await link(), inv = await fetchOne(id); if (!inv) throw new Fail(404, "PACT has not sent this invoice.");
     const ctx = await context(l, me.email), e = evaluate(inv, ctx), j = (await jobs(l, [id])).get(id), S = ctx.settings;
     const bad = e.voucher ? core.voucherProblems(e.voucher) : ["-"];
-    return json({ ok: true, row: shown(inv, e, j, !!ctx.dest), invoice: { ...inv, partyKey: partyKey(inv), lines: inv.lines.map((x) => ({ ...x, key: itemKey(x), link: S[itemKey(x)] || null })) }, notes: e.notes, supply: e.supply, roundOff: e.roundOff, voucher: e.voucher, xml: bad.length ? null : core.voucherXml(e.voucher), dest: destOf(l) || lastDest(l), writeStop: writeStop(l) });
+    return json({ ok: true, row: shown(inv, e, j, !!ctx.dest, S), invoice: { ...inv, partyKey: partyKey(inv), lines: inv.lines.map((x) => ({ ...x, key: itemKey(x), link: S[itemKey(x)] || null })) }, notes: e.notes, supply: e.supply, roundOff: e.roundOff, voucher: e.voucher, xml: bad.length ? null : core.voucherXml(e.voucher), dest: destOf(l) || lastDest(l), writeStop: writeStop(l) });
   }
   if (a === "history") {
     const id = q.get("id") || ""; if (id && !DOC.test(id)) throw new Fail(400, "Bad invoice number.");
@@ -105,7 +84,10 @@ export const POST = wrap(async (req, a) => {
     else if (/^item:.{1,200}$/.test(key)) {
       const f = Number(v.factor); if (!M.items.some((x: any) => x.name === name)) throw new Fail(400, "Choose an item that exists in Tally.");
       if (!(f > 0) || f > 1e6 || !["pack", "base"].includes(v.basis)) throw new Fail(400, "Write how much one PACT unit is in the Tally unit.");
-      value = { tally: name, factor: f, basis: v.basis, pactUnit: String(v.pactUnit || "").slice(0, 40) };
+      const unit = String(v.pactUnit || "").slice(0, 40), same = unit.trim().toLowerCase() === String(M.items.find((x: any) => x.name === name).unit).trim().toLowerCase();
+      if (same && (f !== 1 || v.basis !== "pack")) throw new Fail(400, `PACT and Tally both use ${unit}, so 1 ${unit} must stay 1 ${unit}.`);
+      if (!same && v.verified !== true) throw new Fail(400, "The units are different. Confirm that you have checked the conversion.");
+      value = { tally: name, factor: f, basis: v.basis, pactUnit: unit, verified: same ? "same unit" : me.email };
     } else if (key === "choice:voucher_type") { if (!M.voucherTypes.some((x: any) => x.name === v.value)) throw new Fail(400, "Choose a voucher type that exists in Tally."); value = { value: v.value }; }
     else if (key === "choice:numbering" && ["pact", "tally"].includes(v.value)) value = { value: v.value };
     else if (key === "choice:round_off" && ["exact", "rupee"].includes(v.value)) value = { value: v.value };
@@ -135,21 +117,10 @@ export const POST = wrap(async (req, a) => {
   }
   if (a === "submit" || a === "reconcile") {
     if (!UUID.test(String(b.job || ""))) throw new Fail(400, "One invoice at a time.");
-    const j = (await db<any[]>(`pact_tally_jobs?id=eq.${b.job}&select=*`))[0]; if (!j) throw new Fail(404, "Not found.");
     const d = destOf(l); if (!d) throw new Fail(409, l.status === "connected" ? l.tally?.message || "Tally is not ready." : `${l.message} ${l.next || ""}`.trim());
-    if (d.guid !== j.dest_company_guid) throw new Fail(409, "This was approved for another Tally company.");
-    if (a === "reconcile") { const r = await rpc("pact_tally_reconcile", { p_job: j.id, p_actor: me.email, p_params: {} }); return json({ ok: true, already: !r.ok }); }
-    const stop = writeStop(l); if (stop) throw new Fail(409, stop);
+    if (a === "reconcile") { const r = await rpc("pact_tally_reconcile", { p_job: b.job, p_actor: me.email, p_params: {} }); return json({ ok: true, already: !r.ok }); }
     if (b.company !== d.name) throw new Fail(400, "Confirm the destination company first.");
-    if (j.status !== "approved") throw new Fail(409, j.status === "verified" ? "Already in Tally." : ["queued", "posting"].includes(j.status) ? "It is already on its way to Tally." : ["unknown", "review"].includes(j.status) ? "The last result is not clear. Check it in Tally first." : "Approve it again first.");
-    const inv = await fetchOne(j.document_id), ctx = await context(l, j.approved_by), e = inv && evaluate(inv, ctx);
-    if (!e || e.status !== "ready" || e.fingerprint !== j.fingerprint) {
-      await db(`pact_tally_jobs?id=eq.${j.id}&status=eq.approved`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "changed", error: "Changed after approval. Review it again.", updated_at: new Date().toISOString() }) });
-      await audit(me.email, "approval ended", { document_id: j.document_id, dest_company: j.dest_company, job_id: j.id, status: "changed", error: e?.issues[0]?.message || "Changed after approval." });
-      throw new Fail(409, "The invoice or its links changed after approval. Review it again.");
-    }
-    const r = await rpc("pact_tally_submit", { p_job: j.id, p_actor: me.email, p_fingerprint: j.fingerprint, p_params: {} });
-    return json({ ok: r.ok, status: r.job?.status, error: r.ok ? undefined : "It is already on its way to Tally." }, r.ok ? 200 : 409);
+    return json({ ok: true, status: await submitJob(b.job, me.email, l) });
   }
   throw new Fail(404, "Unknown action.");
 });

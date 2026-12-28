@@ -467,16 +467,16 @@ const INFO: Record<TileKey, Info> = {
   pactToTally: {
     title: "PACT to Tally",
     mode: "Manual",
-    schedule: "On demand · posting switched off",
+    schedule: "On demand · posting only after approval",
     users: "Accounts (email sign-in)",
-    tasks: ["Fetch sales", "Review and validate", "Approve", "Test voucher"],
+    tasks: ["Fetch sales", "Review and validate", "Approve", "Post to Tally"],
     about:
-      "Reads the sales invoices PACT sends, checks each one against Tally, and shows the exact Tally entry before anyone approves it. Posting to a live Tally company is not possible in this version.",
+      "Reads the sales invoices PACT sends, checks each one against Tally, and shows the exact Tally entry before anyone approves it. Nothing is posted without an approval, and only into the one Tally company that is allowed.",
     overview: [
       { stage: "Fetch from PACT", detail: "Posted sales invoices for the chosen dates. Nothing is written to PACT." },
       { stage: "Review and validate", detail: "Party, items, GST, totals and earlier Tally entries are checked. Problems are listed on the invoice." },
       { stage: "Approve", detail: "Only invoices with no open problem. A later change ends the approval." },
-      { stage: "Test voucher", detail: "One invoice at a time, only into the TEST company, and read back from Tally." },
+      { stage: "Post to Tally", detail: "One voucher per invoice, read back from Tally. Only then it shows as Posted." },
     ],
     notes: ["Ledgers and items are never created or guessed. A person links each name once."],
     tech: {
