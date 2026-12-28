@@ -37,6 +37,13 @@ test("a signed-in person of the dashboard tools, and the optional fixed list", a
   assert.equal(await ask("198.51.100.4", { cookie: "tools_session=eyJ1IjoieCIsImV4cCI6OTk5OTk5OTk5OX0.AAAA" }), false);
   process.env.BILL_LIBRARY_NETWORKS = "198.51.100.4"; assert.equal(await ask("198.51.100.4"), true); process.env.BILL_LIBRARY_NETWORKS = "";
 });
+test("the exception for one's own computer never opens the live address", async () => {
+  delete process.env.VERCEL;
+  assert.equal(await ask("198.51.100.4", { host: "localhost:3000" }), true);
+  assert.equal(await ask("198.51.100.4", { host: "opsdashboard.sukhnafoods.com" }), false);
+  process.env.VERCEL = "1";
+  assert.equal(await ask("198.51.100.4", { host: "localhost:3000" }), false);
+});
 test("when the list cannot be read the answer is no", async () => {
   srv.close(); srv.closeAllConnections();
   assert.equal(await ask("203.0.113.7"), false);
