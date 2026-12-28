@@ -111,6 +111,8 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   if (inv.branch === "TEST" && ctx.dest && !/\btest\b/i.test(ctx.dest.name)) add("company", "This is a made-up test invoice. It can only go into a TEST company.");
   // ---- posted in PACT? (its own "Detail Factory Sales Invoices" list, read by the existing sync)
   const P = ctx.posted;
+  const flat = inv.lines.filter((l) => l.rate === 1 && l.amount > 0);
+  if (flat.length) notes.push(`PACT's rate is exactly 1 for ${flat.length} item(s): ${flat.slice(0, 3).map((l) => l.name).join("; ")}. That can be a filler price. Compare it with the real price before approving.`);
   if (inv.branch === "TEST") notes.push("Made-up test invoice, not from PACT.");
   else if (!P) add("posted", "PACT's posted invoice list could not be read, so posted / cancelled is not confirmed.");
   else if (inv.date && (inv.date > P.to || inv.date < P.from)) add("posted", `PACT's posted invoice list is read only up to ${P.to}. Wait for the next sync.`);

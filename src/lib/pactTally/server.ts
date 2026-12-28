@@ -38,10 +38,10 @@ export async function audit(actor: string, event: string, extra: Record<string, 
 }
 
 // ---- who -------------------------------------------------------------------------------------------------
-/** Viewing is open (owner 2026-12-28). Without a sign-in a person can also link, approve and post, but ONLY while posting is limited to a TEST company; with a live company that needs the existing dashboard email sign-in (dashboard_tool_emails). Approving = also an active "admin" in the existing production_people roles, or in pact_tally_config.approvers. Read fresh each time. */
+/** Viewing is open (owner 2026-12-28). Linking, approving and posting always need the existing dashboard email sign-in (dashboard_tool_emails), for the TEST company too. Approving = also an active "admin" in the existing production_people roles, or in pact_tally_config.approvers. Read fresh each time. */
 export async function who(req: Request): Promise<{ email: string; canApprove: boolean; signedIn: boolean }> {
   const s = await verifyToolsSession(readToolsCookie(req.headers.get("cookie")));
-  if (!s) { const c = await config().catch(() => null); return { email: "no sign-in", canApprove: openTest(c), signedIn: false }; }
+  if (!s) return { email: "no sign-in", canApprove: false, signedIn: false };
   const e = encodeURIComponent(s.u);
   const mail = await db<{ is_active: boolean }[]>(`dashboard_tool_emails?select=is_active&email=eq.${e}`);
   if (!mail[0]?.is_active) throw new Fail(403, "This email is no longer allowed to open this tool.");
@@ -50,8 +50,6 @@ export async function who(req: Request): Promise<{ email: string; canApprove: bo
   const p = await db<{ role: string; is_active: boolean }[]>(`production_people?select=role,is_active&email=eq.${e}`).catch(() => []);
   return { email: s.u, canApprove: !!p[0] && p[0].is_active && p[0].role === "admin", signedIn: true };
 }
-/** Posting is limited to a TEST company. */
-export const openTest = (c: { write_mode: string; company_name: string | null } | null) => !!c && c.write_mode === "test" && /\btest\b/i.test(c.company_name || "");
 export function sameOrigin(req: Request) {
   const o = req.headers.get("origin"); if (!o) return;
   let h = ""; try { h = new URL(o).host; } catch { /* refused below */ }
@@ -104,13 +102,7 @@ export async function fetchInvoices(from: string, to: string): Promise<Invoice[]
   for (let i = 0; i < ids.length; i += 40) all.push(...(await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=in.(${ids.slice(i, i + 40).map((x) => encodeURIComponent('"' + x.replace(/["\\]/g, "") + '"')).join(",")})&order=id.asc`)));
   return (await newest(all)).filter((x) => x.date >= from && x.date <= to).sort((a, b) => (a.date + a.documentId).localeCompare(b.date + b.documentId, undefined, { numeric: true }));
 }
-export const isSample = (id: string) => id.startsWith("FSIV-TEST/");
-const sample = (r: any) => toInvoice({ voucher_no: r.voucher_no, received_at: r.received_at, token_ok: true, raw: r.raw });
-export async function fetchSamples(from: string, to: string): Promise<Invoice[]> {
-  return (await db<any[]>("pact_tally_samples?select=*&order=id.asc&limit=200")).map(sample).filter((x) => x.date >= from && x.date <= to);
-}
 export async function fetchOne(id: string): Promise<Invoice | null> {
-  if (isSample(id)) { const r = (await db<any[]>(`pact_tally_samples?select=*&voucher_no=eq.${encodeURIComponent(id)}`))[0]; return r ? sample(r) : null; }
   const heads = await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=eq.${encodeURIComponent(id)}&order=id.asc`);
   return (await newest(heads))[0] || null;
 }

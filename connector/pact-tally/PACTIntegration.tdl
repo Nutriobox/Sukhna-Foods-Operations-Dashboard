@@ -1,5 +1,5 @@
 ;; =====================================================================
-;;  PACT Integration for TallyPrime                         version 3.0
+;;  PACT Integration for TallyPrime                         version 3.1
 ;;  Sales invoices.  Gateway of Tally > PACT Integration
 ;;
 ;;  This menu only shows and asks. The checks, the links and the approval
@@ -7,6 +7,9 @@
 ;;  connector on this same PC, so there is one way in and no second copy.
 ;;  It reads HTTP JSON from the connector at 127.0.0.1 (this PC only).
 ;;  No password, key or web address of the server is in this file.
+;;
+;;  The menu is shown only in the one company named in PLCompany below (by
+;;  its unique id, not its name). In every other company it is hidden.
 ;;
 ;;  UDF numbers and the narration tag [PACT:sales:<doc no>] are those of
 ;;  AllsurePACTImport.tdl v1.2, so old entries are still recognised.
@@ -19,9 +22,16 @@
 
 [System: Formula]
     PLBase : "http://127.0.0.1:5071/tally/"
+    PLPage : "https://opsdashboard.sukhnafoods.com/pact-to-tally"
+    PLCompany : "6a2b9855-5b6f-46e7-94e5-a2f861248983"
+    PLIsCompany : $GUID:Company:##SVCurrentCompany = @@PLCompany
+    PLIsPact : (NOT $$IsEmpty:$PACTDocNo OR $Narration CONTAINS "[PACT:") AND NOT $IsCancelled
     PLUser : IF $$IsEmpty:$$CmpUserName THEN "no-login" ELSE $$CmpUserName
 
 [#Menu: Gateway of Tally]
+    Option : PL Gateway : @@PLIsCompany
+
+[!Menu: PL Gateway]
     Add : Item : Before : @@locQuit : PACT Integration : Menu : PL Main
 
 [Menu: PL Main]
@@ -31,6 +41,8 @@
     Item  : Verify Invoices         : Display : PL Verify
     Item  : Post Approved Invoices  : Display : PL Approved
     Item  : Import History          : Display : PL History
+    Item  : Register of Vouchers    : Display : PL Register
+    Item  : Open Dashboard Page     : Browse URL : @@PLPage
 
 ;; ---------------------------------------------------------------- source
 [Collection: PL Src]
@@ -349,3 +361,77 @@
 [Report: PL History]
     Form  : PL History
     Title : "PACT: Import History"
+
+;; ---------------------------------------------------------------- register: what is in Tally, read from Tally itself (look only)
+[Collection: PL C Register]
+    Type   : Voucher
+    Fetch  : Date, VoucherTypeName, VoucherNumber, PartyLedgerName, Amount, Narration, IsOptional, IsCancelled, PACTDocNo, PACTKind, PACTApprBy
+    Filter : PLIsPact
+    Sort   : Default : $Date, $VoucherNumber
+
+[Field: PL R Date]
+    Type   : Date
+    Set As : $Date
+    Width  : 11
+    Border : Thin Right
+
+[Field: PL R Doc]
+    Use    : PL Txt
+    Set As : $PACTDocNo
+    Width  : 24
+
+[Field: PL R Kind]
+    Use    : PL Txt
+    Set As : $PACTKind
+    Width  : 14
+
+[Field: PL R Vch]
+    Use    : PL Txt
+    Set As : $VoucherTypeName + " " + $VoucherNumber
+    Width  : 20
+
+[Field: PL R Pty]
+    Use    : PL Txt
+    Set As : $PartyLedgerName
+    Width  : 34
+
+[Field: PL R Amt]
+    Use    : Amount Field
+    Set As : IF $Amount < 0 THEN $Amount * -1 ELSE $Amount
+    Width  : 16
+    Border : Thin Right
+
+[Field: PL R By]
+    Use    : PL Txt
+    Set As : $PACTApprBy
+    Width  : 28
+
+[Line: PL Row R]
+    Field : PL R Date, PL R Doc, PL R Kind, PL R Vch, PL R Pty, PL R Amt, PL R By
+
+[Line: PL Head R]
+    Use    : PL Row R
+    Local  : Field : Default   : Type   : String
+    Local  : Field : Default   : Style  : Normal Bold
+    Local  : Field : PL R Date : Set As : "Date"
+    Local  : Field : PL R Doc  : Set As : "PACT Document"
+    Local  : Field : PL R Kind : Set As : "Register"
+    Local  : Field : PL R Vch  : Set As : "Tally voucher"
+    Local  : Field : PL R Pty  : Set As : "Party ledger"
+    Local  : Field : PL R Amt  : Set As : "Amount"
+    Local  : Field : PL R By   : Set As : "Approved by"
+    Border : Thin Top Bottom
+
+[Part: PL Body R]
+    Line   : PL Head R, PL Row R
+    Repeat : PL Row R : PL C Register
+    Scroll : Vertical
+
+[Form: PL Register]
+    Part   : PL Top, PL Body R
+    Width  : 100% Page
+    Height : 100% Page
+
+[Report: PL Register]
+    Form  : PL Register
+    Title : "PACT: Register of Vouchers in Tally"
