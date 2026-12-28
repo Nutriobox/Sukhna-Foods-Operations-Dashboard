@@ -191,7 +191,7 @@ export function shown(inv: Invoice, e: ReturnType<typeof evaluate>, j: Job | und
     else { note = j.error || ""; if (j.status === "failed" && e.status === "ready") status = "failed"; }
   }
   return { id: inv.documentId, date: inv.date, party: inv.party, total: e.total, taxable: inv.taxable, lines: inv.lines.length, sourceLines: inv.sourceLines, status, note, issues: e.issues, fingerprint: e.fingerprint, mapping: mapping(inv, S),
-    items: inv.lines.slice(0, 3).map((x) => ({ name: x.name, qty: x.qty, unit: x.unit })),
+    items: inv.lines.slice(0, 3).map((x) => ({ name: x.name, qty: x.qty, unit: x.unit })), more: inv.lines.slice(3).map((x) => x.name).join(" "),
     job: j ? { id: j.id, status: j.status, by: j.approved_by, at: j.approved_at, voucherNo: j.tally_voucher_no, error: j.error } : null, tally: e.inTally ? { number: e.inTally.number, type: e.inTally.type, optional: e.inTally.optional } : null };
 }
 /** Post one approved invoice: everything is read and checked again first. Used by the page and by the Tally menu. */

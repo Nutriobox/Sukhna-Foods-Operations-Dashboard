@@ -45,7 +45,7 @@ export const GET = wrap(async (req, a) => {
     const l = await link(), [list, ctx, old] = await Promise.all([reg === "demo" ? fetchSamples(from, to) : fetchInvoices(from, to), context(l), reg === "demo" ? [] : fetchPast(from, to)]), js = await jobs(l, list.map((x) => x.documentId));
     const has = new Set(list.map((x) => x.documentId)), past = old.filter((x) => !has.has(x.id));
     const rows: any[] = list.map((i) => shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest, ctx.settings));
-    for (const x of past) rows.push({ id: x.id, date: x.date, party: { name: x.party }, status: "past", total: null, lines: x.products, sourceLines: x.sourceLines, items: x.items.slice(0, 3), issues: [], note: "", mapping: null, job: null, tally: null, short: x.got !== x.sourceLines });
+    for (const x of past) rows.push({ id: x.id, date: x.date, party: { name: x.party }, status: "past", total: null, lines: x.products, sourceLines: x.sourceLines, items: x.items.slice(0, 3), more: x.items.slice(3).map((i) => i.name).join(" "), issues: [], note: "", mapping: null, job: null, tally: null, short: x.got !== x.sourceLines });
     rows.sort((a, b) => (b.date + b.id).localeCompare(a.date + a.id, undefined, { numeric: true }));   // newest first
     // reconcile with PACT's own posted list, for the days that list covers
     const P = reg === "demo" ? null : ctx.posted, istDay = (t: string) => new Date(Date.parse(t) + 5.5 * 3600000).toISOString().slice(0, 10),

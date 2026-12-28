@@ -74,7 +74,7 @@ export default function PactToTally() {
 
   const rows: Any[] = data?.rows || [], n = (s: string) => rows.filter((r) => r.status === s).length;
   const others = rows.length - n("ready") - n("in_tally") - n("past"), parties = useMemo(() => [...new Set((data?.rows || []).map((r: Any) => r.party.name || "-"))].sort() as string[], [data]);
-  const list = useMemo(() => { const w = find.trim().toLowerCase(); return rows.filter((r) => (tab === "all" || (tab === "review" ? !["ready", "in_tally", "past"].includes(r.status) : r.status === tab)) && (!who || (r.party.name || "-") === who) && (!w || (r.id + " " + r.party.name + " " + r.items.map((x: Any) => x.name).join(" ")).toLowerCase().includes(w))); }, [rows, tab, find, who]);
+  const list = useMemo(() => { const w = find.trim().toLowerCase(); return rows.filter((r) => (tab === "all" || (tab === "review" ? !["ready", "in_tally", "past"].includes(r.status) : r.status === tab)) && (!who || (r.party.name || "-") === who) && (!w || (r.id + " " + r.party.name + " " + r.items.map((x: Any) => x.name).join(" ") + " " + (r.more || "")).toLowerCase().includes(w))); }, [rows, tab, find, who]);
   const shownRows = list.slice(0, show);
   const picked = rows.filter((r) => sel.has(r.id)), pickable = (r: Any) => ["ready", "approved"].includes(r.status), ready = shownRows.filter(pickable), toApprove = picked.filter((r) => r.status === "ready"), toPost = picked.filter((r) => r.status === "approved"), failed = rows.filter((r) => r.status === "failed");
   const company = st?.tally?.company?.name, can = !!st?.me.canApprove;
