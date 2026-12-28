@@ -74,6 +74,11 @@ share link is in `BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE`. Google refuses a use
 5. **Deploy > New deployment** > gear > **Web app**. **Execute as: Me**, **Who has access: Anyone**. Copy the Web app URL.
 6. Set `GOOGLE_DRIVE_SCRIPT_URL=<Web app URL>` in `.env.local`.
 
+The same script also gives the **Online Bill Library** (Add a bill) its files: `list`, `recent`, `get`, `thumbs`. They only read, and
+only inside the bills folder. After changing `bill-folder.gs`: paste it, then **Deploy > Manage deployments > edit > New version**, so
+that the address stays the same. On Vercel the three settings `BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE`, `GOOGLE_DRIVE_SCRIPT_URL` and
+`INGEST_SECRET` are needed. The index is kept in the tables `bill_library_files` and `bill_library_state` (Supabase, server only).
+
 With `IS_INVOICE_QA_TEST_DATA=YES` the bills go to `QA_TESTING_DATA` inside that folder; with anything else to the folder itself.
 
 Use this or `drive/bill-drive.gs` for one folder, not both: each would save its own copy.

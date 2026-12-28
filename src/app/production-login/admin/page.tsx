@@ -12,7 +12,15 @@ type Person = { email: string; name: string | null; role: string; is_active: boo
 type Pass = { id: string; made_by: string; created_at: string; last_seen: string | null };
 type Screen = { id: string; name: string; kind: string; online: boolean; last_seen: string | null; passes: Pass[] };
 type LogRow = { at: string; mode: string | null; event: string; reason: string | null; path: string | null; method: string | null; action: string | null; who: string | null; ip: string | null; agent: string | null; device: string | null };
-type Data = { ok: boolean; me: string; mode: string; people: Person[]; screens: Screen[]; log: LogRow[]; message?: string; error?: string };
+type Allowed = { id: string; who: string; label: string; agent: string | null; ip: string | null; role: string; remember: boolean; authorized_at: string; last_seen: string | null; expires_at: string };
+type Data = { ok: boolean; me: string; mode: string; people: Person[]; screens: Screen[]; log: LogRow[]; devices: Allowed[] | null; message?: string; error?: string };
+/** "Chrome on Windows" from a browser's long name. */
+const browserOf = (ua: string | null) => {
+  const u = ua || "";
+  const b = /Edg\//.test(u) ? "Edge" : /Chrome\//.test(u) ? "Chrome" : /Firefox\//.test(u) ? "Firefox" : /Safari\//.test(u) ? "Safari" : "Browser";
+  const o = /Android/.test(u) ? "Android" : /iPhone|iPad/.test(u) ? "iPhone / iPad" : /Windows/.test(u) ? "Windows" : /Mac OS X/.test(u) ? "Mac" : /Linux/.test(u) ? "Linux" : "";
+  return o ? `${b} on ${o}` : b;
+};
 
 const ROLES = ["viewer", "operator", "supervisor", "admin"];
 const MODE_TEXT: Record<string, string> = {
@@ -61,7 +69,7 @@ export default function ProductionAdminPage() {
       <main style={wrap}>
         <h1 style={{ fontSize: 21 }}>Sukhna Production Tracking: access</h1>
         <p>{err || "Loading…"}</p>
-        {err ? <p><a href="/production-login?next=%2Fwip%2Findex.html">Sign in</a> with an admin email, then open this page again.</p> : null}
+        {err ? <p><a href="/production-login?admin=1&next=%2Fwip%2Findex.html">Sign in</a> with an admin email, then open this page again.</p> : null}
       </main>
     );
   }
@@ -72,6 +80,35 @@ export default function ProductionAdminPage() {
       <p style={{ color: "#55605a", fontSize: 14, margin: "4px 0 0" }}>Signed in as {d.me}. <a href="/wip/index.html">Open the page</a></p>
       <p style={{ background: d.mode === "on" ? "#eaf6ee" : "#fff7e6", padding: "10px 12px", borderRadius: 9, fontSize: 14 }}><b>Switch:</b> {MODE_TEXT[d.mode] || d.mode}</p>
       {msg ? <p role="status" style={{ color: "#0b5c2d", fontWeight: 600 }}>{msg}</p> : null}
+
+      <h2 style={h2}>Allowed devices (laptops and phones MIS gave a code to)</h2>
+      {d.devices === null ? (
+        <p style={{ fontSize: 13.5, color: "#b42318" }}>This list is not ready: its table has not been made in the database yet (sql/production_auth.sql).</p>
+      ) : d.devices.length === 0 ? (
+        <p style={{ fontSize: 13.5, color: "#55605a" }}>No device is allowed right now.</p>
+      ) : (
+        <table style={table}><tbody>
+          <tr><th style={td}>Who / device</th><th style={td}>Browser</th><th style={td}>Allowed</th><th style={td}>Last used</th><th style={td}>Until</th><th style={td}>May do</th><th style={td}></th></tr>
+          {d.devices.map((x) => (
+            <tr key={x.id}>
+              <td style={td}><b>{x.who}</b><br /><span style={{ color: "#55605a", fontSize: 12 }}>{x.label}</span></td>
+              <td style={td}>{browserOf(x.agent)}<br /><span style={{ color: "#55605a", fontSize: 11.5 }}>{x.ip}</span></td>
+              <td style={td}>{when(x.authorized_at)}</td>
+              <td style={td}>{when(x.last_seen)}</td>
+              <td style={td}>{when(x.expires_at)}<br /><span style={{ color: "#55605a", fontSize: 11.5 }}>{x.remember ? "remembered" : "this visit only"}</span></td>
+              <td style={td}>
+                <select style={inp} value={x.role} onChange={(e) => act({ action: "device_role", id: x.id, role: e.target.value }, "Saved. It reaches the device within 10 minutes.")}>
+                  {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
+                </select>
+              </td>
+              <td style={td}>
+                <button style={{ ...quiet, color: "#b42318" }} onClick={() => { if (window.confirm(`Revoke ${x.who} (${x.label})? That device must ask MIS for a new code.`)) act({ action: "revoke_device", id: x.id }, "Revoked. The device is out within 10 minutes."); }}>Revoke</button>
+              </td>
+            </tr>
+          ))}
+        </tbody></table>
+      )}
+      <p style={{ fontSize: 12.5, color: "#55605a" }}>A device gets on this list when someone asks for access on it and types the 6-digit code that was emailed to the MIS mailbox. A new device starts as operator.</p>
 
       <h2 style={h2}>People (email sign-in)</h2>
       <table style={table}><tbody>

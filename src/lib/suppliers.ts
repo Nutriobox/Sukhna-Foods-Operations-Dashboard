@@ -42,6 +42,19 @@ export function otherCompany(a: string, b: string, sameName = false): boolean {
   return x.length === 15 && y.length === 15 && x.slice(2, 12) !== y.slice(2, 12);
 }
 
+/** Suppliers seen in PACT's own vouchers that the exported list does not have yet. True when one was added. */
+export function addPactSuppliers(names: string[]): boolean {
+  const have = new Set(SUP.map((s) => squash(s.name)));
+  let added = false;
+  for (const n of names) {
+    const name = String(n || "").trim(), k = squash(name);
+    if (!k || have.has(k)) continue;
+    have.add(k); added = true;
+    SUP.push({ code: "", name, gstin: "", gstState: "", gstReg: "", city: "", addr: "", zip: "", phone: "", email: "" });
+  }
+  return added;
+}
+
 const BY_GST = new Map<string, Supplier>();
 for (const s of SUP) {
   const g = normGst(s.gstin);
@@ -63,6 +76,18 @@ const PRINTED_AS: [RegExp, string][] = [
   [/\bananda dairy\b/i, "09HPJPS6754A1ZF"], // "Anada Dairy" in PACT
 ];
 
+// The whole name without spaces, capitals, punctuation and legal words: "S.S. FOODS PVT LTD" and "SS Foods" are both "ssfoods".
+function squash(s: string): string {
+  return (s || "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !LEGAL.has(w)).join("");
+}
+// One letter different, missing or extra in a whole name ("Cosmos Ecofreinds" is two, and is not).
+function oneOff(a: string, b: string): boolean {
+  if (Math.min(a.length, b.length) < 9 || Math.abs(a.length - b.length) > 1 || /\d/.test(a + b)) return false;
+  let i = 0; while (i < a.length && a[i] === b[i]) i++;
+  const [x, y] = a.length >= b.length ? [a, b] : [b, a];
+  return x.slice(i + 1) === (x.length === y.length ? y.slice(i + 1) : y.slice(i));
+}
+
 export type SupplierMatch = { supplier: Supplier | null; by: "gst" | "name" | null; score: number };
 
 // Resolve a bill's vendor to a PACT supplier record. GSTIN wins; otherwise a
@@ -73,13 +98,16 @@ export function matchSupplier(gst: string, name: string): SupplierMatch {
   if (g && BY_GST.has(g)) return { supplier: BY_GST.get(g) as Supplier, by: "gst", score: 1 };
   const known = PRINTED_AS.find(([re]) => re.test(name || ""));
   if (known && BY_GST.has(known[1])) return { supplier: BY_GST.get(known[1]) as Supplier, by: "name", score: 1 };
-  const qt = tokens(name);
-  if (!qt.length) return { supplier: null, by: null, score: 0 };
+  const qt = tokens(name), whole = squash(name);
+  if (!whole) return { supplier: null, by: null, score: 0 };
   // The same name spaced differently: "COSMOS ECO FRIENDS" on the bill, "Cosmos Ecofriends" in PACT (bill 26/769, whose
   // GSTIN was also read one digit wrong). Only the whole name counts, and only when one supplier has it.
-  const whole = qt.join(""), same = whole.length >= 6 ? SUP.filter((s) => tokens(s.name).join("") === whole) : [];
+  const same = whole.length >= 6 ? SUP.filter((s) => squash(s.name) === whole) : [];
   if (same.length === 1) return { supplier: same[0], by: "name", score: 1 };
+  const near = SUP.filter((s) => oneOff(squash(s.name), whole));
+  if (!same.length && near.length === 1) return { supplier: near[0], by: "name", score: 0.95 };
   const qset = new Set(qt);
+  let tie = false;   // two suppliers fit equally well: a person picks
   let best: Supplier | null = null;
   let bestScore = 0;
   for (const s of SUP) {
@@ -88,12 +116,14 @@ export function matchSupplier(gst: string, name: string): SupplierMatch {
     const inter = st.filter((w) => qset.has(w)).length;
     if (!inter) continue;
     const score = inter / Math.max(qt.length, st.length);
+    if (score === bestScore) tie = true;
     if (score > bestScore) {
+      tie = false;
       bestScore = score;
       best = s;
     }
   }
-  if (best && bestScore >= 0.6) return { supplier: best, by: "name", score: bestScore };
+  if (best && bestScore >= 0.6 && !tie) return { supplier: best, by: "name", score: bestScore };
   return { supplier: null, by: null, score: bestScore };
 }
 

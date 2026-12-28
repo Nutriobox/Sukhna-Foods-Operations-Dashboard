@@ -1,0 +1,4 @@
+config.json
+journal.json*
+connector.log
+selftest-report.txt

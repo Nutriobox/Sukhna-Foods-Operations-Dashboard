@@ -14,16 +14,25 @@ export type Item = {
   pactCode?: string;    // PACT product code chosen with "Add bill" (names are not unique in PACT)
   pactQty?: number;     // quantity in pactUnit, counted by hand, when the bill gives only a weight
   autoPick?: boolean;   // product picked by the automatic check, not known from past purchases
+  confirmed?: boolean;  // a person picked or confirmed the product (remembered for this supplier, see confirmedPicks.ts)
+  pactSupplier?: string; // PACT supplier a person picked for this bill (kept on the first line)
   skip?: boolean;       // not a PACT item (a tool, a mug): the bill is posted without this line
   checksOff?: boolean;  // validation switched off for this bill by a person (kept on every line, see checksOff in validate.ts)
   billNoWas?: string;   // the bill number first read, when a person corrected it (kept on the first line)
   driveUrl?: string;    // the bill's copy in Google Drive (kept on the first line)
+  drivePages?: number;    // pages of the Google Drive file it was picked from: every page can be a bill of its own
+  driveLib?: boolean;     // the bill was picked from the Online Bill Library: its original is in Drive already, no second copy
+  pactFailed?: string;    // why the last posting did not go through (kept on the first line, cleared when posted)
+  drivePosted?: boolean; // that copy carries the "posted in PACT" mark
+  pactSaving?: string;  // when Save was pressed in PACT for this bill and no answer is known yet (kept on the first line)
   driveTest?: boolean;  // that copy is in the test folder
   review?: boolean;     // read from a scan and not found in the purchase history: pick the product before posting
   mfg?: string;         // manufactured date (YYYY-MM-DD) entered with "Add bill"
   exp?: string;         // expiry date (YYYY-MM-DD) read from the bill
   mfgMonth?: boolean;   // the bill gives only the month of manufacture (mfg holds its first day; a person picks the day). false: a person gave the day
   expMonth?: boolean;   // the same for the expiry date (exp holds the last day of the month)
+  mfgAsk?: string;      // the manufactured date was read but not surely (what is on the paper): a person confirms it before posting
+  expAsk?: string;      // the same for the expiry date
   datesRead?: boolean;  // the dates were looked for on the photo (bills saved before 25/12/2026 are read once more)
   datesFrom?: string;   // PACT voucher or bill copy the dates were taken from
   batches?: { mfg: string; exp: string; qty?: number; mfgMonth?: boolean; expMonth?: boolean }[];   // several manufactured dates read for this line (qty in the bill's unit); mfg/exp are the first

@@ -25,6 +25,7 @@ import {
 } from "@/lib/print-devices";
 import { USE_FILE, canChoose, choiceFits, cleanUse, isStickerRef, printerForJob, printerInPath, screenTells, type Choice, type Use } from "@/lib/printer-calibrate";
 import { readChoice } from "@/lib/printer-choice";
+import { doubleLabels, doubleOn, doubledPath, isSpFirstPrint } from "@/lib/sp-sticker-double";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
@@ -65,6 +66,23 @@ async function signedUrl(path: string): Promise<string | null> {
   if (!r.ok) return null;
   const j = (await r.json()) as { signedURL?: string };
   return j.signedURL ? `${SUPABASE_URL}/storage/v1${j.signedURL}` : null;
+}
+
+/** Secondary: two identical stickers per carton (owner 2026-12-28). The link of a copy of the job in which every
+ *  sticker prints twice; null = not readable this time (asked again, never printed single on a guess);
+ *  "" = this job is not doubled (sent as it is). */
+async function doubledUrl(j: Job): Promise<string | null> {
+  if (!doubleOn(process.env.SP_STICKER_DOUBLE) || !isSpFirstPrint(j)) return "";
+  const h = { apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}` };
+  const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${j.file_path}`, { headers: h, cache: "no-store" });
+  if (!r.ok) return null;
+  const d = doubleLabels(new Uint8Array(await r.arrayBuffer()));
+  if (!d) return "";
+  const path = doubledPath(j.file_path);
+  const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, { method: "POST",
+    headers: { ...h, "content-type": "application/octet-stream", "x-upsert": "true" }, body: d.out as unknown as BodyInit });
+  if (!up.ok) return null;
+  return signedUrl(path);
 }
 
 export async function GET(req: Request) {
@@ -123,7 +141,9 @@ export async function GET(req: Request) {
         const choice = await choiceFor(j);
         if (choice === undefined) continue;   // not readable this time: asked again, never printed on a guess
         if (choice && choice.device_id !== dev.id) { await moveJob(j, choice.device_id); continue; }
-        const url = await signedUrl(j.file_path);
+        const twice = await doubledUrl(j);
+        if (twice === null) continue;   // not readable this time: asked again in 5 s
+        const url = twice || (await signedUrl(j.file_path));
         if (!url) continue;
         await sb(`${REQUESTS}?id=eq.${j.id}&device_id=eq.${dev.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" },
           body: JSON.stringify({ status: "sending", attempts: j.attempts + 1, updated_at: now }) });

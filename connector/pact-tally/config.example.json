@@ -1,0 +1,11 @@
+{
+  "dashboardUrl": "https://opsdashboard.sukhnafoods.com",
+  "token": "",
+  "connectorId": "main",
+  "tallyPort": 9000,
+  "menuPort": 5071,
+  "companyName": "PACT Test Company",
+  "companyGuid": "",
+  "writeMode": "off",
+  "postAsOptional": false
+}

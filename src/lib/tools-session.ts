@@ -92,8 +92,11 @@ export function isToolsProtectedPath(path: string): boolean {
   if (path === "/salary" || path.startsWith("/salary/")) return true;
   const costingReport = path.match(/^\/api\/costing\/([^/?]+)$/);
   if (costingReport) return costingReport[1] !== "pm";
+  // /pact-to-tally is open for viewing since 2026-12-28 (owner). Its API decides by itself who may link, approve and post, and that
+  // always needs a sign-in: src/lib/pactTally/server.ts who().
   if (path === "/api/costing-overrides") return true;
   if (path === "/api/salary-data") return true;
+  // /api/bill-library (the private bill files in Google Drive) is guarded in the route itself, by the factory network: src/lib/billLibraryAccess.ts
   if (path === "/api/email-inbox") return true; // reads the scanner mailbox: never open to the internet
   return false;
 }

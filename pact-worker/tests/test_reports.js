@@ -296,3 +296,16 @@ test('dry store: PM Issue column holding other values stops the balance, not the
   assert.match(res.dry_error, /PMIssue/);
   assert.ok(!Object.keys(PFm.findRows({ Tables: [[row]], Columns: [cols] })[0]).includes('__extra_bad'));
 });
+
+test('guard: PACT Signout (GET Admin/GetAccessRights [6,GUID,"","","","",n]) only, 2026-12-28', () => {
+  const g = '71394285-818f-4455-ba83-5f77fbb2ebf1';
+  const p = (a) => req('GET', 'Admin/GetAccessRights?param=' + encodeURIComponent(JSON.stringify(a)));
+  assert.strictEqual(classify(p([6, g, '', '', '', '', 9]), HOST), 'login');
+  assert.strictEqual(classify(p([1, g, '', '', '', '', 9]), HOST), 'block');            // other access-rights codes
+  assert.strictEqual(classify(p(['6', g, '', '', '', '', 9]), HOST), 'block');
+  assert.strictEqual(classify(p([6, g, 'x', '', '', '', 9]), HOST), 'block');
+  assert.strictEqual(classify(p([6, 'not-a-guid', '', '', '', '', 9]), HOST), 'block');
+  assert.strictEqual(classify(p([6, g, '', '', '', '', 9, 1]), HOST), 'block');
+  assert.strictEqual(classify(req('GET', 'Admin/GetAccessRights'), HOST), 'block');
+  assert.strictEqual(classify(req('POST', 'Admin/GetAccessRights?param=' + encodeURIComponent(JSON.stringify([6, g, '', '', '', '', 9]))), HOST), 'block');
+});

@@ -15,7 +15,7 @@
 -- Nothing reads them until the dashboard code is live, and that code does nothing while PRODUCTION_AUTH_MODE
 -- is not set.
 --
--- Undo: drop table public.production_screen_seen, public.production_access_log, public.production_screen_passes,
+-- Undo: drop table public.production_devices, public.production_screen_seen, public.production_access_log, public.production_screen_passes,
 --                  public.production_screen_codes, public.production_login_codes, public.production_people;
 -- ============================================================================
 
@@ -104,3 +104,30 @@ revoke all on public.production_screen_seen from anon, authenticated;
 select (select count(*) from public.production_people)        as people,
        (select count(*) from public.production_screen_passes) as screen_passes,
        (select count(*) from public.production_access_log)    as log_rows;
+
+-- Laptops and phones MIS allowed with a code (owner 2026-12-26, "Restricted Access - Sukhna Production Tracking").
+-- One row per request for access. While the code is open the row holds only a keyed hash of it (never the code);
+-- with the right code the row becomes an allowed device (authorized_at) and the hash is removed. MIS revokes a
+-- device on the admin page (revoked_at). Open requests older than a day are deleted by the next request.
+create table if not exists public.production_devices (
+  id              uuid        primary key default gen_random_uuid(),
+  who             text        not null,                    -- the name typed when asking
+  label           text        not null,                    -- the device, as typed ("stores laptop")
+  agent           text,                                    -- browser (shortened)
+  ip              text,
+  role            text        not null default 'operator',
+  code_hash       text,                                    -- only while the code is open
+  code_expires_at timestamptz,
+  attempts        integer     not null default 0,
+  remember        boolean     not null default false,
+  created_at      timestamptz not null default now(),
+  authorized_at   timestamptz,
+  last_seen       timestamptz,
+  expires_at      timestamptz,
+  revoked_at      timestamptz,
+  revoked_by      text,
+  constraint production_devices_role_ck check (role in ('viewer', 'operator', 'supervisor', 'admin'))
+);
+create index if not exists production_devices_created_idx on public.production_devices (created_at desc);
+alter table public.production_devices enable row level security;
+revoke all on public.production_devices from anon, authenticated;

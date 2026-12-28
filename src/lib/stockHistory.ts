@@ -9,7 +9,8 @@ import { SERVICE_KEY, SUPABASE_URL, sb } from "./wip-entries";
 import { askDeepseek, deepseekKey, reviewLines } from "./autoReview";
 import { matchSupplier } from "./suppliers";
 import { nearInvoice } from "./purchaseInvoice";
-import { productByCode } from "./pact";
+import { CATALOG, productByCode } from "./pact";
+import { confirmedCode, exactProduct, type PastBill } from "./confirmedPicks";
 import { shelfLife, type PastLine, type ShelfLife } from "./shelfLife";
 import { BILL_NAMES, aliasOf, keyOf, knownVendor, matchLines, sameBillNo, tokens, type Alias, type BillLine, type HistoryRow, type LineMatch } from "./historyMatch";
 
@@ -103,6 +104,16 @@ export async function shelfLives(codes: string[]): Promise<Record<string, ShelfL
 
 let cache: { at: number; rows: HistoryRow[] } | null = null;
 
+/** The bills in the dashboard, for the products people confirmed on them. [] when they cannot be read. */
+async function pastBills(): Promise<PastBill[]> {
+  if (!SUPABASE_URL || !SERVICE_KEY) return [];
+  try {
+    const r = await sb("bills?select=id,vendor,vendor_gst,voided,items&order=id.desc&limit=1000");
+    return r.ok ? ((await r.json()) as (PastBill & { vendor_gst?: string })[]).map((x) => ({ ...x, vendorGst: x.vendor_gst || "" })) : [];
+  } catch { return []; }
+}
+const pactName = (x: PastBill) => x.items[0]?.pactSupplier || matchSupplier(x.vendorGst || "", x.vendor).supplier?.name || x.vendor;
+
 /** Vouchers of this supplier with this bill number, however old; null without a purchase history. A short number ("495") is used again and again: only near the bill date. */
 export async function postedBefore(bill: { vendor: string; vendorGst: string; invoice: string; date: string }) {
   const source = SUPABASE_URL && SERVICE_KEY ? supabaseSource : existsSync(FILE) ? localSource : null;
@@ -145,6 +156,15 @@ export async function billHistory(bill: { vendor: string; vendorGst: string; inv
       if (p && other) { items[i] = { ...m, suggestions: [p, other].map(({ code, name }) => ({ code, name })) }; twoFit.add(i); }
       else if (p) items[i] = { ...m, status: "matched", code: p.code, name: p.name };
     });
+    // Confirmed by a person on an earlier bill of this supplier, or exactly the name of one PACT item.
+    if (items.some((m, i) => m.status === "review" && bill.items[i].name)) {
+      const past = await pastBills();
+      items.forEach((m, i) => {
+        if (m.status !== "review" || !bill.items[i].name) return;
+        const p = productByCode(confirmedCode(past, { vendor: vendor || bill.vendor, vendorGst: bill.vendorGst }, bill.items[i].name, pactName) || "") || exactProduct(CATALOG, bill.items[i].name);
+        if (p?.code) { items[i] = { ...m, status: "matched", code: p.code, name: p.name }; twoFit.delete(i); }
+      });
+    }
     // What past purchases do not settle gets a second, automatic check. What that leaves open is for the operator.
     const key = deepseekKey();
     const open = items.map((m, i) => (m.status === "review" && bill.items[i].name && !twoFit.has(i) ? i : -1)).filter((i) => i >= 0);

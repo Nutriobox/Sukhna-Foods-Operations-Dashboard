@@ -190,7 +190,29 @@ t('lot window: SetQuickBatch only when open, only this job + date, max times', (
   assert.strictEqual(G.lotWindowAllows(ok, HOST, { ...w(), open: false }), false);
   assert.ok(G.lotWindowAllows(ok, HOST, w()));
   assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, 'OTHER JOB', '04/Dec/2026', '04/Dec/2026'])), HOST, w()), false);
-  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, '05/Dec/2026', '05/Dec/2026'])), HOST, w()), false);
+  // Owner 2026-12-28 (DASH-WIP-928): a challan entered 1..7 days after the job date -> PACT dates the lot with the entry day
+  assert.ok(G.lotWindowAllows(req('GET', u([0, 0, JOB, '05/Dec/2026', '05/Dec/2026'])), HOST, w()));
+  assert.ok(G.lotWindowAllows(req('GET', u([0, 0, JOB, '11/Dec/2026', '11/Dec/2026'])), HOST, w()));          // 7 days late
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, '12/Dec/2026', '12/Dec/2026'])), HOST, w()), false); // 8 days late
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, '03/Dec/2026', '03/Dec/2026'])), HOST, w()), false); // before the job date
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, '05/Dec/2026', '04/Dec/2026'])), HOST, w()), false); // 2nd date before the 1st
+  assert.ok(G.lotWindowAllows(req('GET', u([0, 0, JOB, '05/Dec/2026', '04/Dec/2027'])), HOST, w()));          // late entry + shelf life
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, 'OTHER JOB', '05/Dec/2026', '05/Dec/2026'])), HOST, w()), false);
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, 'xx', '05/Dec/2026'])), HOST, w()), false);
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, '32/Dec/2026', '32/Dec/2026'])), HOST, w()), false);
+  // the exact call blocked 2026-12-28 12:46-12:51 (job dated 27 Dec, entry 28 Dec)
+  const VP = 'Created by AI - VADA PAO (70 GMS/8 PCS PACK) 27-12-2026 6BATCH';
+  const vp = req('GET', u([0, 0, VP, '28/Dec/2026', '28/Dec/2026', 0, 0, 0, 51052, null, 0, 0, '']));
+  assert.ok(G.lotWindowAllows(vp, HOST, { open: true, max: 1, allowed: [], jobName: VP, date: W.pactDate('2026-12-27') }));
+  assert.strictEqual(G.lotEntryDayOk('27/Dec/2026', '03/Jan/2027'), true);    // across the year end, 7 days
+  assert.strictEqual(G.lotEntryDayOk('27/Dec/2026', '04/Jan/2027'), false);
+  // Owner 2026-12-17: an item with a shelf life sends its expiry as the 2nd date (DASH-WIP-412)
+  assert.ok(G.lotWindowAllows(req('GET', u([0, 0, JOB, '04/Dec/2026', '03/Dec/2027'])), HOST, w()));
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, '04/Dec/2026', '03/Dec/2026'])), HOST, w()), false); // before the date
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, '04/Dec/2026', '04/Dec/2030'])), HOST, w()), false); // > 400 days
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, '04/Dec/2026', 'xx'])), HOST, w()), false);
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, JOB, '04/Dec/2026', '31/Feb/2027'])), HOST, w()), false);
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, 0, 'OTHER JOB', '04/Dec/2026', '03/Dec/2027'])), HOST, w()), false);
   assert.strictEqual(G.lotWindowAllows(req('GET', u([5, 0, JOB, '04/Dec/2026', '04/Dec/2026'])), HOST, w()), false); // edit of an existing lot
   assert.strictEqual(G.lotWindowAllows(req('POST', u([0, 0, JOB, '04/Dec/2026', '04/Dec/2026']), '{}'), HOST, w()), false);
   const full = w(); full.allowed.push('a', 'b');
@@ -210,6 +232,7 @@ t('lot window (batch): Save & Add lot only with this lot no. shape, date and exp
   assert.strictEqual(G.lotWindowAllows(req('GET', u([0, true, '59', '04/Dec/2026', '11/Dec/2026'])), HOST, w()), false); // other expiry
   assert.strictEqual(G.lotWindowAllows(req('GET', u([0, true, "59'; drop", '04/Dec/2026', '10/Dec/2026'])), HOST, w()), false);
   assert.strictEqual(G.lotWindowAllows(req('GET', u([7, true, '59', '04/Dec/2026', '10/Dec/2026'])), HOST, w()), false); // edit of a lot
+  assert.strictEqual(G.lotWindowAllows(req('GET', u([0, true, '59', '05/Dec/2026', '10/Dec/2026'])), HOST, w()), false); // batch keeps the exact date
 });
 
 t('lot dialog label regex keeps its backslash', () => {

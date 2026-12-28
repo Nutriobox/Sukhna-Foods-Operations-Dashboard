@@ -1,0 +1,264 @@
+-- ============================================================================
+-- PACT to Tally: Sales invoices (page /pact-to-tally). Run once in the Supabase SQL editor of the dashboard project.
+-- Safe to re-run. ADDITIVE ONLY: seven new tables and their functions. No existing table, row or function is changed.
+--
+--   pact_tally_jobs       one row per source invoice AND destination company (unique key), from approval to result
+--   pact_tally_audit      append-only history: who, when, which invoice, which company, result, error
+--   pact_tally_settings   confirmed links (PACT party / item -> Tally name) and posting choices, per destination company
+--   pact_tally_connector  the Windows connector's last heartbeat, and the Tally masters it read
+--   pact_tally_config     one row: posting off / test / live, the one company allowed, hash of the connector key (never the key)
+--   pact_tally_samples    made-up invoices for testing (numbers FSIV-TEST/...); they can only go to a TEST company
+--   pact_tally_commands   the only things the connector can be asked to do (fixed list, no free text / XML)
+--
+-- RLS on, no policies, no grants to anon / authenticated -> only the service key (the dashboard's own API) can use them.
+-- Undo: drop table public.pact_tally_config, public.pact_tally_samples, public.pact_tally_commands, public.pact_tally_connector, public.pact_tally_settings,
+--                  public.pact_tally_audit, public.pact_tally_jobs cascade;
+--       drop function public.pact_tally_approve(jsonb), public.pact_tally_submit(uuid,text,text,jsonb),
+--                     public.pact_tally_next(text), public.pact_tally_finish(uuid,text,jsonb),
+--                     public.pact_tally_reconcile(uuid,text,jsonb);
+-- ============================================================================
+create table if not exists public.pact_tally_jobs (
+  id                uuid primary key default gen_random_uuid(),
+  source_company    text not null,
+  branch            text not null,
+  financial_year    text not null,
+  register          text not null,
+  document_id       text not null,
+  dest_company_guid text not null,
+  dest_company      text not null,
+  invoice_date      date not null,
+  party             text not null,
+  total             numeric not null,
+  fingerprint       text not null,          -- what was reviewed: source invoice + mapping + company
+  voucher           jsonb not null,         -- the proposed voucher (structured, never XML)
+  status            text not null default 'approved',
+  approved_by       text not null,
+  approved_at       timestamptz not null default now(),
+  submitted_by      text,
+  submitted_at      timestamptz,
+  attempts          integer not null default 0,
+  tally_guid        text,
+  tally_master_id   text,
+  tally_voucher_no  text,
+  error             text,
+  updated_at        timestamptz not null default now(),
+  constraint pact_tally_jobs_status_ck check (status in
+    ('approved','changed','queued','posting','verified','failed','unknown','review')),
+  constraint pact_tally_jobs_one_per_invoice unique
+    (source_company, branch, financial_year, register, document_id, dest_company_guid)
+);
+create table if not exists public.pact_tally_audit (
+  id           bigserial primary key,
+  at           timestamptz not null default now(),
+  actor        text not null,
+  event        text not null,
+  document_id  text,
+  dest_company text,
+  job_id       uuid,
+  status       text,
+  voucher_ref  text,
+  error        text,
+  detail       jsonb
+);
+create index if not exists pact_tally_audit_doc_idx on public.pact_tally_audit (document_id, id desc);
+create table if not exists public.pact_tally_settings (
+  dest_company_guid text not null,
+  key        text not null,                 -- party:<code> | item:<code> | role:<name> | choice:<name> | reference
+  value      jsonb not null,
+  updated_by text not null,
+  updated_at timestamptz not null default now(),
+  primary key (dest_company_guid, key)
+);
+create table if not exists public.pact_tally_connector (
+  id         text primary key,
+  seen_at    timestamptz not null default now(),
+  state      jsonb not null,
+  masters    jsonb,
+  masters_at timestamptz,
+  vouchers    jsonb,
+  vouchers_at timestamptz
+);
+create table if not exists public.pact_tally_commands (
+  id         uuid primary key default gen_random_uuid(),
+  op         text not null check (op in ('check','masters','vouchers','reference','import','reconcile')),
+  job_id     uuid references public.pact_tally_jobs(id),
+  params     jsonb not null default '{}'::jsonb,
+  status     text not null default 'queued' check (status in ('queued','running','done','failed','expired')),
+  asked_by   text not null,
+  created_at timestamptz not null default now(),
+  started_at timestamptz,
+  finished_at timestamptz,
+  result     jsonb
+);
+create index if not exists pact_tally_commands_open_idx on public.pact_tally_commands (status, created_at);
+-- one open import / reconcile per invoice, whatever is clicked
+create unique index if not exists pact_tally_commands_one_open on public.pact_tally_commands (job_id)
+  where job_id is not null and status in ('queued','running');
+
+create table if not exists public.pact_tally_config (
+  id                 integer primary key default 1 check (id = 1),
+  write_mode         text not null default 'off' check (write_mode in ('off','test','live')),
+  company_guid       text,                  -- the only Tally company a voucher may go to
+  company_name       text,
+  connector_key_hash text,                  -- sha-256 of the key in config.json on the Tally PC
+  approvers          text[] not null default '{}',
+  updated_at         timestamptz not null default now()
+);
+insert into public.pact_tally_config (id) values (1) on conflict (id) do nothing;
+create table if not exists public.pact_tally_samples (
+  id          bigserial primary key,
+  voucher_no  text not null unique check (voucher_no like 'FSIV-TEST/%'),
+  received_at timestamptz not null default now(),
+  raw         jsonb not null
+);
+alter table public.pact_tally_config enable row level security;
+alter table public.pact_tally_samples enable row level security;
+revoke all on public.pact_tally_config, public.pact_tally_samples from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname='anon') then
+    revoke all on public.pact_tally_config, public.pact_tally_samples from anon, authenticated;
+    grant all on public.pact_tally_config, public.pact_tally_samples to service_role;
+  end if;
+end $$;
+alter table public.pact_tally_jobs enable row level security;
+alter table public.pact_tally_audit enable row level security;
+alter table public.pact_tally_settings enable row level security;
+alter table public.pact_tally_connector enable row level security;
+alter table public.pact_tally_commands enable row level security;
+revoke all on public.pact_tally_jobs, public.pact_tally_audit, public.pact_tally_settings,
+              public.pact_tally_connector, public.pact_tally_commands from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname='anon') then
+    revoke all on public.pact_tally_jobs, public.pact_tally_audit, public.pact_tally_settings,
+      public.pact_tally_connector, public.pact_tally_commands from anon, authenticated;
+  end if;
+end $$;
+
+-- Approve: makes the one row, or re-approves it after a change / failure. Never touches one that is on its way or posted.
+create or replace function public.pact_tally_approve(p jsonb) returns jsonb language plpgsql set search_path = public as $$
+declare j pact_tally_jobs; ok boolean := false;
+begin
+  insert into pact_tally_jobs as t (source_company, branch, financial_year, register, document_id, dest_company_guid,
+      dest_company, invoice_date, party, total, fingerprint, voucher, approved_by)
+  values (p->>'source_company', p->>'branch', p->>'financial_year', p->>'register', p->>'document_id', p->>'dest_company_guid',
+      p->>'dest_company', (p->>'invoice_date')::date, p->>'party', (p->>'total')::numeric, p->>'fingerprint', p->'voucher', p->>'actor')
+  on conflict on constraint pact_tally_jobs_one_per_invoice do update
+    set fingerprint = excluded.fingerprint, voucher = excluded.voucher, party = excluded.party, total = excluded.total,
+        invoice_date = excluded.invoice_date, dest_company = excluded.dest_company, approved_by = excluded.approved_by,
+        approved_at = now(), status = 'approved', error = null, updated_at = now()
+    where t.status in ('approved','changed','failed')
+  returning * into j;
+  if j.id is not null then
+    ok := true;
+    insert into pact_tally_audit (actor, event, document_id, dest_company, job_id, status)
+      values (p->>'actor', 'approved', j.document_id, j.dest_company, j.id, j.status);
+  else
+    select * into j from pact_tally_jobs t where t.source_company = p->>'source_company' and t.branch = p->>'branch'
+      and t.financial_year = p->>'financial_year' and t.register = p->>'register' and t.document_id = p->>'document_id'
+      and t.dest_company_guid = p->>'dest_company_guid';
+  end if;
+  return jsonb_build_object('ok', ok, 'job', to_jsonb(j));
+end $$;
+
+-- Send: only one caller can move approved -> queued, so a double click makes one command.
+create or replace function public.pact_tally_submit(p_job uuid, p_actor text, p_fingerprint text, p_params jsonb)
+returns jsonb language plpgsql set search_path = public as $$
+declare j pact_tally_jobs; c uuid;
+begin
+  update pact_tally_jobs set status = 'queued', submitted_by = p_actor, submitted_at = now(), attempts = attempts + 1, updated_at = now()
+    where id = p_job and status = 'approved' and fingerprint = p_fingerprint returning * into j;
+  if j.id is null then
+    select * into j from pact_tally_jobs where id = p_job;
+    return jsonb_build_object('ok', false, 'job', to_jsonb(j));
+  end if;
+  insert into pact_tally_commands (op, job_id, params, asked_by)
+    values ('import', j.id, coalesce(p_params,'{}'::jsonb) || jsonb_build_object('voucher', j.voucher, 'companyGuid', j.dest_company_guid), p_actor)
+    returning id into c;
+  insert into pact_tally_audit (actor, event, document_id, dest_company, job_id, status)
+    values (p_actor, 'sent to connector', j.document_id, j.dest_company, j.id, 'queued');
+  return jsonb_build_object('ok', true, 'job', to_jsonb(j), 'command', c);
+end $$;
+
+-- The connector takes one command. An import that has waited over 5 minutes is dropped, not run late.
+-- A 'running' import is never handed out again: it goes to 'unknown' and must be reconciled first.
+create or replace function public.pact_tally_next(p_connector text) returns jsonb language plpgsql set search_path = public as $$
+declare c pact_tally_commands; x record;
+begin
+  for x in update pact_tally_commands set status = 'expired', finished_at = now()
+      where status = 'queued' and created_at < now() - interval '5 minutes' returning job_id, op loop
+    if x.op = 'import' then
+      update pact_tally_jobs set status = 'failed', error = 'The connector did not pick it up within 5 minutes. Nothing was sent to Tally.', updated_at = now()
+        where id = x.job_id and status = 'queued';
+      insert into pact_tally_audit (actor, event, document_id, dest_company, job_id, status, error)
+        select 'system', 'expired, not sent', document_id, dest_company, id, status, error from pact_tally_jobs where id = x.job_id;
+    end if;
+  end loop;
+  for x in update pact_tally_commands set status = 'failed', finished_at = now()
+      where status = 'running' and started_at < now() - interval '10 minutes' returning job_id, op loop
+    if x.op = 'import' then
+      update pact_tally_jobs set status = 'unknown', error = 'No result came back from the connector. Check Tally before trying again.', updated_at = now()
+        where id = x.job_id and status = 'posting';
+      insert into pact_tally_audit (actor, event, document_id, dest_company, job_id, status, error)
+        select 'system', 'result lost', document_id, dest_company, id, status, error from pact_tally_jobs where id = x.job_id;
+    end if;
+  end loop;
+  update pact_tally_commands set status = 'running', started_at = now()
+    where id = (select id from pact_tally_commands where status = 'queued' order by created_at limit 1 for update skip locked)
+    returning * into c;
+  if c.id is null then return null; end if;
+  if c.op = 'import' then
+    update pact_tally_jobs set status = 'posting', updated_at = now() where id = c.job_id and status = 'queued';
+  end if;
+  return jsonb_build_object('id', c.id, 'op', c.op, 'params', c.params);
+end $$;
+
+-- Result of a command. outcome (import / reconcile): verified | failed | unknown | review
+create or replace function public.pact_tally_finish(p_command uuid, p_connector text, p_result jsonb) returns jsonb
+language plpgsql set search_path = public as $$
+declare c pact_tally_commands; o text := p_result->>'outcome'; j pact_tally_jobs;
+begin
+  select * into c from pact_tally_commands where id = p_command for update;
+  if c.id is null then return jsonb_build_object('ok', false); end if;
+  if c.status = 'done' then return jsonb_build_object('ok', true, 'repeat', true); end if;  -- same result sent twice
+  update pact_tally_commands set status = 'done', finished_at = now(), result = p_result where id = c.id;
+  if c.op in ('import','reconcile') then
+    if o is null or o not in ('verified','failed','unknown','review') then o := 'unknown'; end if;
+    update pact_tally_jobs set status = o, tally_guid = coalesce(p_result#>>'{voucher,guid}', tally_guid),
+        tally_master_id = coalesce(p_result#>>'{voucher,masterId}', tally_master_id),
+        tally_voucher_no = coalesce(p_result#>>'{voucher,number}', tally_voucher_no),
+        error = case when o = 'verified' then null else left(coalesce(p_result->>'message','No reason given.'), 1000) end, updated_at = now()
+      where id = c.job_id and status in ('queued','posting','unknown','review','failed') returning * into j;
+    if j.id is not null then
+      insert into pact_tally_audit (actor, event, document_id, dest_company, job_id, status, voucher_ref, error, detail)
+        values (c.asked_by, case c.op when 'reconcile' then 'checked in Tally' else 'Tally result' end, j.document_id, j.dest_company,
+          j.id, j.status, j.tally_voucher_no, j.error, p_result - 'raw');
+    end if;
+  end if;
+  return jsonb_build_object('ok', true);
+end $$;
+
+-- Ask Tally whether a job with an unclear result is there. This never posts anything.
+create or replace function public.pact_tally_reconcile(p_job uuid, p_actor text, p_params jsonb) returns jsonb
+language plpgsql set search_path = public as $$
+declare j pact_tally_jobs; c uuid;
+begin
+  select * into j from pact_tally_jobs where id = p_job and status in ('unknown','review');
+  if j.id is null then return jsonb_build_object('ok', false); end if;
+  insert into pact_tally_commands (op, job_id, params, asked_by)
+    values ('reconcile', j.id, coalesce(p_params,'{}'::jsonb) || jsonb_build_object('voucher', j.voucher, 'companyGuid', j.dest_company_guid), p_actor)
+    on conflict do nothing returning id into c;
+  return jsonb_build_object('ok', c is not null, 'command', c);
+end $$;
+
+revoke all on function public.pact_tally_approve(jsonb), public.pact_tally_submit(uuid,text,text,jsonb), public.pact_tally_next(text),
+  public.pact_tally_finish(uuid,text,jsonb), public.pact_tally_reconcile(uuid,text,jsonb) from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname='service_role') then
+    grant all on public.pact_tally_jobs, public.pact_tally_audit, public.pact_tally_settings, public.pact_tally_connector, public.pact_tally_commands to service_role;
+    grant usage, select on sequence public.pact_tally_audit_id_seq to service_role;
+    grant execute on function public.pact_tally_approve(jsonb), public.pact_tally_submit(uuid,text,text,jsonb), public.pact_tally_next(text),
+      public.pact_tally_finish(uuid,text,jsonb), public.pact_tally_reconcile(uuid,text,jsonb) to service_role;
+    revoke all on function public.pact_tally_approve(jsonb), public.pact_tally_submit(uuid,text,text,jsonb), public.pact_tally_next(text),
+      public.pact_tally_finish(uuid,text,jsonb), public.pact_tally_reconcile(uuid,text,jsonb) from anon, authenticated;
+  end if;
+end $$;

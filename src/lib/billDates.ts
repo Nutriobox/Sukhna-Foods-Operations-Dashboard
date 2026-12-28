@@ -7,7 +7,7 @@
 export type ReadBatch = { mfg: string; exp: string; qty?: number; mfgMonth?: boolean; expMonth?: boolean };
 export type ReadDates = { mfg: string; exp: string; mfgMonth?: boolean /* only the month was printed */; expMonth?: boolean; batches?: ReadBatch[] };
 /** `read`: quantity in the bill's own unit, turned into the purchase unit when shown. `qty` counts once a person typed it. */
-export type BatchRow = { id: number; mfg: string; exp: string; expSet?: boolean; month?: string /* YYYY-MM printed without a day */; expMonth?: string; qty: number | ""; read?: number };
+export type BatchRow = { id: number; mfg: string; exp: string; expSet?: boolean; month?: string /* YYYY-MM printed without a day */; expMonth?: string; mfgAsk?: string /* read, but not surely: a person confirms it */; expAsk?: string; qty: number | ""; read?: number };
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const two = (n: number) => String(n).padStart(2, "0");
@@ -48,20 +48,22 @@ export function readDates(it: any): ReadDates {
 }
 
 const dmy = (d?: string) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || ""); return m ? `${m[3]}-${m[2]}-${m[1]}` : ""; };
-type Line = { qty: number; mfg?: string; exp?: string; mfgMonth?: boolean; expMonth?: boolean; batches?: ReadBatch[]; pactMfg?: string; pactExp?: string; pactBatches?: { mfg: string; exp: string; qty?: number }[] };
+type Line = { qty: number; mfg?: string; exp?: string; mfgMonth?: boolean; expMonth?: boolean; batches?: ReadBatch[]; mfgAsk?: string; expAsk?: string; pactMfg?: string; pactExp?: string; pactBatches?: { mfg: string; exp: string; qty?: number }[] };
 
 /** A date for the screen: a month without a day is blank, and the month is kept to ask for the day. */
 const shown = (mfg: string, exp: string, m?: boolean, e?: boolean) => ({ mfg: m ? "" : mfg, exp: e ? "" : exp, ...(m && mfg ? { month: mfg.slice(0, 7) } : {}), ...(e && exp ? { expMonth: exp.slice(0, 7) } : {}) });
+
+const asks = (it: { mfgAsk?: string; expAsk?: string }) => ({ ...(it.mfgAsk ? { mfgAsk: it.mfgAsk } : {}), ...(it.expAsk ? { expAsk: it.expAsk } : {}) });
 
 /** The rows of one line: what PACT saved, else what was read. `noteExp`: expiry found in the note of an older bill. */
 export function startBatches(it: Line, noteExp = ""): BatchRow[] {
   if (it.pactBatches && it.pactBatches.length > 1) return it.pactBatches.map((x, id) => ({ id, mfg: dmy(x.mfg), exp: dmy(x.exp), qty: x.qty ?? "" }));
   if (dmy(it.pactMfg)) return [{ id: 0, mfg: dmy(it.pactMfg), exp: dmy(it.pactExp), qty: 0 }];
   const bs = it.batches || [];
-  if (bs.length < 2) return [{ id: 0, ...shown(it.mfg || "", it.exp || noteExp, it.mfgMonth, it.expMonth), qty: 0 }];
+  if (bs.length < 2) return [{ id: 0, ...shown(it.mfg || "", it.exp || noteExp, it.mfgMonth, it.expMonth), ...asks(it), qty: 0 }];
   // One quantity missing: it is what is left of the line. More than one: they are typed in.
   const known = bs.reduce((a, x) => a + (x.qty || 0), 0), blanks = bs.filter((x) => !x.qty).length, rest = Math.round((it.qty - known) * 1e6) / 1e6;
-  return bs.map((x, id) => { const read = x.qty || (blanks === 1 && rest > 0 ? rest : undefined); return { id, ...shown(x.mfg, x.exp, x.mfgMonth ?? (it.mfgMonth && x.mfg.endsWith("-01")), x.expMonth), qty: "" as const, ...(read ? { read } : {}) }; });
+  return bs.map((x, id) => { const read = x.qty || (blanks === 1 && rest > 0 ? rest : undefined); return { id, ...shown(x.mfg, x.exp, x.mfgMonth ?? (it.mfgMonth && x.mfg.endsWith("-01")), x.expMonth), ...asks(it), qty: "" as const, ...(read ? { read } : {}) }; });
 }
 
 /** What is saved on the bill for the rows of a line as they stand now. `factor`: purchase units per unit of the bill. */
@@ -71,7 +73,7 @@ export function rowsToSave(rows: BatchRow[], factor: number | null) {
     mfgMonth: !x.mfg && !!x.month, expMonth: !x.exp && !!x.expMonth,
   });
   const qty = (x: BatchRow) => { const n = x.read ?? (factor && Number(x.qty) > 0 ? Math.round((Number(x.qty) / factor) * 1e6) / 1e6 : 0); return n > 0 ? { qty: n } : {}; };
-  return { ...one(rows[0]), batches: rows.length > 1 ? rows.map((x) => ({ ...one(x), ...qty(x) })) : undefined };
+  return { ...one(rows[0]), mfgAsk: rows.find((x) => x.mfgAsk)?.mfgAsk, expAsk: rows.find((x) => x.expAsk)?.expAsk, batches: rows.length > 1 ? rows.map((x) => ({ ...one(x), ...qty(x) })) : undefined };
 }
 
 const words = (s: unknown) => String(s ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -91,13 +93,13 @@ export function sameLine(ours: Named[], read: Named[]): number[] {
   return out;
 }
 
-type Kept = { mfg?: string; exp?: string; mfgMonth?: boolean; expMonth?: boolean; batches?: ReadBatch[] };
+type Kept = { mfg?: string; exp?: string; mfgMonth?: boolean; expMonth?: boolean; batches?: ReadBatch[]; mfgAsk?: string; expAsk?: string };
 /** The dates to add to a line: only what it does not have. A person's or an earlier date is never replaced. null: nothing new. */
 export function addDates(own: Kept, read: Kept): Kept | null {
   if (own.batches?.length) return null;
-  if (!own.mfg && read.mfg) return { mfg: read.mfg, mfgMonth: !!read.mfgMonth, ...(own.exp ? {} : { exp: read.exp || "", expMonth: !!read.expMonth }), ...(read.batches && read.batches.length > 1 && !own.exp ? { batches: read.batches } : {}) };
+  if (!own.mfg && read.mfg) return { mfg: read.mfg, mfgMonth: !!read.mfgMonth, ...(read.mfgAsk ? { mfgAsk: read.mfgAsk } : {}), ...(own.exp ? {} : { exp: read.exp || "", expMonth: !!read.expMonth, ...(read.expAsk ? { expAsk: read.expAsk } : {}) }), ...(read.batches && read.batches.length > 1 && !own.exp ? { batches: read.batches } : {}) };
   const out: Kept = {};
-  if (!own.exp && read.exp && (!read.mfg || !own.mfg || read.mfg === own.mfg)) { out.exp = read.exp; out.expMonth = !!read.expMonth; }
+  if (!own.exp && read.exp && (!read.mfg || !own.mfg || read.mfg === own.mfg)) { out.exp = read.exp; out.expMonth = !!read.expMonth; if (read.expAsk) out.expAsk = read.expAsk; }
   // Saved before months were marked: the 1st was filled in for "6/26".
   if (own.mfg && own.mfgMonth === undefined && read.mfgMonth && read.mfg === own.mfg) out.mfgMonth = true;
   return Object.keys(out).length ? out : null;

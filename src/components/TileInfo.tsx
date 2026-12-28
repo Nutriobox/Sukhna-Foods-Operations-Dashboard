@@ -15,7 +15,7 @@ type FlowNode = { stage: string; detail?: string; branches?: string[]; edge?: st
 type Mode = "Automated" | "Semi-automated" | "Manual";
 export type TileKey =
   | "stock" | "sales" | "dispatch" | "salesorder" | "costing"
-  | "consumption" | "salary" | "closing" | "dispatchReport" | "pmr" | "wip";
+  | "consumption" | "salary" | "closing" | "dispatchReport" | "pmr" | "wip" | "pactToTally";
 
 type Info = {
   title: string;
@@ -462,6 +462,35 @@ const INFO: Record<TileKey, Info> = {
       troubleshoot: [
         "B2B or NB rows missing for today: check the last-synced time and trigger that sync.",
       ],
+    },
+  },
+  pactToTally: {
+    title: "PACT to Tally",
+    mode: "Manual",
+    schedule: "On demand · posting only after approval",
+    users: "Accounts",
+    tasks: ["Fetch sales", "Review and validate", "Approve", "Post to Tally"],
+    about:
+      "Reads the sales invoices PACT sends, checks each one against Tally, and shows the exact Tally entry before anyone approves it. Nothing is posted without an approval, and only into the one Tally company that is allowed.",
+    overview: [
+      { stage: "Fetch from PACT", detail: "Posted sales invoices for the chosen dates. Nothing is written to PACT." },
+      { stage: "Review and validate", detail: "Party, items, GST, totals and earlier Tally entries are checked. Problems are listed on the invoice." },
+      { stage: "Approve", detail: "Only invoices with no open problem. A later change ends the approval." },
+      { stage: "Post to Tally", detail: "One voucher per invoice, read back from Tally. Only then it shows as Posted." },
+    ],
+    notes: ["Ledgers and items are never created or guessed. A person links each name once."],
+    tech: {
+      stack: "Next.js · Supabase · Windows connector (connector/pact-tally)",
+      nodes: [
+        { stage: "/api/pact-tally/*", detail: "Page actions, checked on the server for each person." },
+        { stage: "/api/pact-tally/connector", detail: "The Tally PC calls out to this over HTTPS with its own key." },
+      ],
+      data: [
+        { name: "pact_events", what: "PACT's stored sales invoice posts (read only)" },
+        { name: "pact_tally_jobs", what: "One row per invoice and Tally company" },
+        { name: "pact_tally_audit", what: "Who approved what, when, and the result" },
+      ],
+      troubleshoot: ["Offline: switch on the Tally PC and run `start-connector.bat`.", "Needs review: open the invoice, every reason is written there."],
     },
   },
 };

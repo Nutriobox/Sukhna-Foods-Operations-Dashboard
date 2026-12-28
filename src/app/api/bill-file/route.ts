@@ -1,7 +1,8 @@
 import path from "node:path";
 import { SUPABASE_URL, json } from "@/lib/wip-entries";
 import { billPath, storeBill } from "@/lib/billFiles";
-import { saveInDrive } from "@/lib/billDriveFolder";
+import { mayOpenBills } from "@/lib/billLibraryAccess";
+import { isQa, saveInDrive } from "@/lib/billDriveFolder";
 import { pdfOnePage } from "@/lib/scanSections";
 
 /**
@@ -21,7 +22,14 @@ function problem(e: unknown, root: string): string {
   return code === "ENOENT" || code === "EPERM" || code === "EACCES" || code === "EROFS" ? `Cannot write in ${root}. Check that the folder or drive exists and is not read-only.` : String((e as Error)?.message || e).slice(0, 200);
 }
 
+/** Is Google Drive set up here, and does it save in the test folder? No address or secret is given out. */
+export async function GET(req: Request) {
+  if (!(await mayOpenBills(req))) return json({ ok: true, drive: false, qa: false }); // a page on the factory internet saves the copy
+  return json({ ok: true, drive: !!(process.env.BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE || "").trim() && !!(process.env.GOOGLE_DRIVE_SCRIPT_URL || "").trim() && !!process.env.INGEST_SECRET, qa: isQa(process.env) });
+}
+
 export async function POST(req: Request) {
+  if (!(await mayOpenBills(req))) return json({ ok: false, reason: "network" });
   const root = (process.env.BILL_INVOICE_ROOT_LOCATION || "").trim();
   const toDrive = !!(process.env.BILL_INVOICE_ROOT_LOCATION_GOOGLE_DRIVE || "").trim();
   if (!root && process.env.VERCEL && !toDrive) return json({ ok: false, reason: "cloud" }); // no folders there: nothing to report

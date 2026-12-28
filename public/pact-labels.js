@@ -230,6 +230,100 @@
     return "<!doctype html><html><head><title>Labels " + s.w + " x " + s.h + " mm, " + s.across + " across</title><style>" + css + "</style></head><body>" + body + "</body></html>";
   }
 
+  /* The same rows as a PDF of exact millimetres, for Chrome's print box on a PC (owner 2026-12-28: a web page printed with
+   * Chrome's date, title, address and page number, on the printer's own paper size). A PDF has no browser header, footer
+   * or margins, whatever is ticked in the print box, and asks for no scaling. One page = one row of the roll. */
+  async function pdfOfRows(images, sheet) {
+    var s = sheet || labelSheet(), K = 72 / 25.4, W = paperOf(s).w * K, H = s.h * K, n2 = function (v) { return (Math.round(v * 1000) / 1000).toString(); };
+    var enc = new TextEncoder(), objs = [], pics = {}, zip = async function (u8) { return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer()); };
+    var add = function (head, data) { objs.push({ head: head, data: data || null }); return objs.length; };
+    add(""); add("");                                             /* 1 catalog, 2 pages: filled in below */
+    for (var i = 0; i < images.length; i++) {
+      if (pics[images[i]]) continue;                              /* stickers of one batch are the same picture: stored once */
+      var im = new Image(); im.src = images[i]; await im.decode();
+      var c = document.createElement("canvas"); c.width = im.naturalWidth; c.height = im.naturalHeight;
+      var g = c.getContext("2d", { willReadFrequently: true }); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0);
+      var px = g.getImageData(0, 0, c.width, c.height).data, gray = new Uint8Array(c.width * c.height);
+      for (var k = 0; k < gray.length; k++) gray[k] = Math.round(px[k * 4] * 0.299 + px[k * 4 + 1] * 0.587 + px[k * 4 + 2] * 0.114);
+      var z = await zip(gray);
+      pics[images[i]] = { id: add("<</Type/XObject/Subtype/Image/Width " + c.width + "/Height " + c.height + "/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/FlateDecode/Length " + z.length + ">>", z), w: c.width, h: c.height };
+    }
+    var kids = [], bw = (s.w - 2 * s.pad) * K, bh = (s.h - 2 * s.pad) * K;
+    for (var a = 0; a < images.length; a += s.across) {
+      var ops = "", res = "";
+      images.slice(a, a + s.across).forEach(function (src, col) {
+        var q = pics[src], f = Math.min(bw / q.w, bh / q.h), w = q.w * f, h = q.h * f, left = (col * (s.w + s.gap) + s.dx) * K, top = s.dy * K;
+        ops += "q " + n2(left) + " " + n2(H - top - s.h * K) + " " + n2(s.w * K) + " " + n2(s.h * K) + " re W n " + n2(w) + " 0 0 " + n2(h) + " " + n2(left + s.pad * K + (bw - w) / 2) + " " + n2(H - top - s.pad * K - (bh - h) / 2 - h) + " cm /P" + q.id + " Do Q\n";
+        res += "/P" + q.id + " " + q.id + " 0 R";
+      });
+      var body = enc.encode(ops), cid = add("<</Length " + body.length + ">>", body);
+      kids.push(add("<</Type/Page/Parent 2 0 R/MediaBox[0 0 " + n2(W) + " " + n2(H) + "]/Resources<</XObject<<" + res + ">>>>/Contents " + cid + " 0 R>>"));
+    }
+    objs[0].head = "<</Type/Catalog/Pages 2 0 R/ViewerPreferences<</PrintScaling/None/PickTrayByPDFSize true>>>>";
+    objs[1].head = "<</Type/Pages/Count " + kids.length + "/Kids[" + kids.map(function (x) { return x + " 0 R"; }).join(" ") + "]>>";
+    var out = [], at = 0, put = function (x) { var u = typeof x === "string" ? enc.encode(x) : x; out.push(u); at += u.length; }, xref = [];
+    put("%PDF-1.7\n");
+    objs.forEach(function (o, ix) { xref.push(at); put((ix + 1) + " 0 obj\n" + o.head + "\n"); if (o.data) { put("stream\n"); put(o.data); put("\nendstream\n"); } put("endobj\n"); });
+    var start = at;
+    put("xref\n0 " + (objs.length + 1) + "\n0000000000 65535 f \n" + xref.map(function (x) { return String(x).padStart(10, "0") + " 00000 n \n"; }).join("") + "trailer\n<</Size " + (objs.length + 1) + "/Root 1 0 R>>\nstartxref\n" + start + "\n%%EOF");
+    return new Blob(out, { type: "application/pdf" });
+  }
+
+  /* Opens the print box for rows of stickers. Stock Inward in Chrome on a PC: the PDF above. Elsewhere: the page as before. */
+  var lastPdf = "";
+  async function printRows(images, sheet) {
+    if (chromeOnly() && navigator.pdfViewerEnabled && typeof CompressionStream === "function") {
+      try {
+        var url = URL.createObjectURL(await pdfOfRows(images, sheet));
+        if (lastPdf) URL.revokeObjectURL(lastPdf);
+        lastPdf = url; printFrame(null, url); return;
+      } catch (e) { /* the page instead */ }
+    }
+    printFrame(labelsHtml(images, sheet), null);
+  }
+
+  /* Two stickers first (owner 2026-12-28, after 148 wrong rows): until a person has said that one row came out right on this
+   * PC with this roll, only the first row is printed and the rest waits for the answer. They are the bill's own stickers, so none
+   * is wasted or printed twice. Nothing here touches PACT. */
+  var ROW_OK_KEY = "si-label-row-ok";
+  function rowSign() { var s = labelSheet(); return ["across", "w", "h", "gap", "pad", "dx", "dy"].map(function (k) { return s[k]; }).join("x"); }
+  function rowOk() { try { return localStorage.getItem(ROW_OK_KEY) === rowSign(); } catch (e) { return false; } }
+  function setRowOk(on) { try { if (on) localStorage.setItem(ROW_OK_KEY, rowSign()); else localStorage.removeItem(ROW_OK_KEY); } catch (e) { /* asked again next time */ } }
+  function printerSteps() {
+    var s = labelSheet(), p = paperOf(s), size = p.w + " \u00d7 " + p.h + " mm";
+    return '<ol style="margin:6px 0 12px;padding-left:20px">' +
+      "<li><b>Windows</b>: Settings \u203a Bluetooth &amp; devices \u203a Printers \u203a the label printer \u203a Printing preferences. Paper / stock: width <b>" + p.w + " mm</b>, height <b>" + p.h + " mm</b>, gap between rows <b>3 mm</b>, orientation <b>Portrait</b>, no rotation. If the size is not in the list, press Label printer setup in Stock Inward and run add-label-paper.</li>" +
+      "<li><b>Chrome\u2019s print box</b>: Destination = the label printer. More settings \u203a Paper size = <b>" + size + "</b>, Scale = <b>Default</b> or Custom 100 (not Fit to paper), Pages per sheet 1. Chrome remembers it. Do not use \u201cPrint using system dialog\u201d.</li>" +
+      "<li>Moved a little to one side? Roll \u2699 \u203a Shift right / Shift down. Creeps a little more on every row? Calibrate the printer: hold its FEED button as in its manual, so it measures the gap again.</li></ol>";
+  }
+  function askRow(images, sheet) {
+    var old = document.getElementById("si-row-box"); if (old) old.remove();
+    var n = sheet.across, rest = images.slice(n), wrap = document.createElement("div"); wrap.id = "si-row-box";
+    wrap.style.cssText = "position:fixed;inset:0;background:rgba(16,24,40,.45);z-index:2147483000;display:flex;align-items:center;justify-content:center;font:14px/1.5 system-ui,Segoe UI,Arial,sans-serif;color:#101828";
+    var B = "padding:9px 14px;border-radius:8px;cursor:pointer;font:inherit;";
+    wrap.innerHTML = '<div role="dialog" aria-label="Check the first stickers" style="background:#fff;border-radius:12px;padding:20px 22px;width:min(560px,94vw);max-height:92vh;overflow:auto;box-shadow:0 20px 50px rgba(0,0,0,.3)">' +
+      '<b style="font-size:17px">Check the first ' + (n > 1 ? n + " stickers" : "sticker") + '</b>' +
+      '<p style="margin:8px 0 12px">Only the first row was sent to the print box. Look at it on the roll: is everything inside its own sticker, upright, with the whole QR code, and no date or web address? The other <b>' + rest.length + "</b> print after your answer. This is asked once on this PC for this roll.</p>" +
+      '<div data-a="steps" hidden style="border:1px solid #eaecf0;border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:13px"><b>Set this once on this PC, then print the row again</b>' + printerSteps() + "</div>" +
+      '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button data-a="stop" style="' + B + 'border:1px solid #d0d5dd;background:#fff">Stop here</button><button data-a="no" style="' + B + 'border:1px solid #d0d5dd;background:#fff">No, it is wrong</button>' +
+      '<button data-a="again" hidden style="' + B + 'border:1px solid #1E4221;color:#1E4221;background:#fff">Print the row again</button><button data-a="yes" style="' + B + 'border:0;background:#1E4221;color:#fff;font-weight:600">Yes, print the other ' + rest.length + "</button></div></div>";
+    document.body.appendChild(wrap);
+    wrap.addEventListener("click", function (e) {
+      var b = e.target.closest && e.target.closest("button[data-a]"); if (!b) return;
+      var a = b.dataset.a;
+      if (a === "stop") wrap.remove();
+      else if (a === "no") { wrap.querySelector('[data-a="steps"]').hidden = false; wrap.querySelector('[data-a="again"]').hidden = false; }
+      else if (a === "again") printRows(images.slice(0, n), sheet);
+      else if (a === "yes") { setRowOk(true); wrap.remove(); printRows(rest, sheet); }
+    });
+  }
+  /* All stickers of a voucher: the first row alone until this PC's row is approved, else everything. */
+  async function printStickers(images) {
+    var s = labelSheet();
+    if (chromeOnly() && images.length > s.across && !rowOk()) { await printRows(images.slice(0, s.across), s); askRow(images, s); return; }
+    await printRows(images, s);
+  }
+
   /* PACT's label PDF -> separate label pictures. The printed part of the page is found once (pages share
    * the layout) and only that part is drawn. Speed (owner 2026-12-19, 56 labels took ~60 s on the screens): each
    * page is drawn at about twice the printer's dots (was ~6x, then shrunk), and with onLabel the label canvases
@@ -579,7 +673,7 @@
     }
     speedMark("stickers made");
     if (noPrint()) return { labels: images.length, via: "box" };
-    printFrame(labelsHtml(images), null);
+    await printStickers(images);
     return { labels: images.length, via: "box" };
   }
   async function printPdf(url) { return (await printPdfEx(url)).labels; }
@@ -612,7 +706,8 @@
     }
     if (printVia().mode === "device") return printOnDevice(imgs, "TEST ROW");
     if (printVia().mode === "bridge") return printOnBridge(imgs, "TEST ROW");
-    printFrame(labelsHtml(imgs, s), null);
+    if (chromeOnly()) setRowOk(false);     /* a new test: the next bill asks again */
+    printRows(imgs, s);
     return Promise.resolve({ ok: true });
   }
 
@@ -635,7 +730,7 @@
       '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="box"> This computer\u2019s print box</label>' +
       '<label style="display:block;margin-top:4px"><input type="radio" name="si-via" value="bridge"> Office print program to bridge address <input data-a="ip" placeholder="192.168.1.179" style="width:130px;padding:5px 7px;border:1px solid #d0d5dd;border-radius:7px;font:inherit"></label>' +
       '<small data-a="vianote" style="color:#667085;display:block;margin-top:4px"></small></div>' +
-      '<ul style="margin:4px 0 12px;padding-left:18px;color:#667085;font-size:13px"><li>In the print box: the <b>label printer</b>, Margins <b>None</b>, Scale <b>100</b>, no headers and footers.</li><li>The printer\u2019s paper size must be the paper shown above, Portrait, no rotation (Label printer setup adds it).</li><li>If the print sits a little off the sticker, correct it with Shift right / Shift down.</li></ul>' +
+      '<ul style="margin:4px 0 12px;padding-left:18px;color:#667085;font-size:13px"><li>In the print box: the <b>label printer</b>, Paper size = the paper shown above' + (chromeOnly() ? ', Scale <b>Default</b> (not Fit to paper).' : ', Margins <b>None</b>, Scale <b>100</b>, no headers and footers.') + '</li><li>The printer\u2019s paper size must be the paper shown above, Portrait, no rotation (Label printer setup adds it).</li><li>If the print sits a little off the sticker, correct it with Shift right / Shift down.</li></ul>' +
       '<label style="display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:9px 11px;border:1px dashed #d0d5dd;border-radius:8px;font-size:13px;cursor:pointer"><input type="checkbox" data-a="noprint"> <span><b>Test speed, don\u2019t print</b> (this device only): Print labels runs PACT and makes the stickers, prints nothing, and shows how long each part took.</span></label>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button data-a="saveall"' + (chromeOnly() ? " hidden" : "") + ' style="padding:9px 14px;border:1px solid #1E4221;color:#1E4221;border-radius:8px;background:#fff;cursor:pointer" title="Roll and screen become the default on every computer and screen">Save for all screens</button><button data-a="test" style="padding:9px 14px;border:1px solid #d0d5dd;border-radius:8px;background:#fff;cursor:pointer">Print a test row</button><button data-a="ok" style="padding:9px 16px;border:0;border-radius:8px;background:#1E4221;color:#fff;font-weight:600;cursor:pointer">Done</button></div></div>';
     document.body.appendChild(wrap);
@@ -679,5 +774,5 @@
     });
   }
 
-  window.SukhnaPactLabels = { noPrint: noPrint, speedStart: speedStart, speedMark: speedMark, speedEnd: speedEnd, warm: function () { if (window.SukhnaPactPanel) window.SukhnaPactPanel.warm(); }, openWindow: openWindow, pactInPanel: pactInPanel, openPactPanel: openPactPanel, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, printerChoices: printerChoices, savePrinter: savePrinter, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, SHEET_PRESETS: SHEET_PRESETS };
+  window.SukhnaPactLabels = { noPrint: noPrint, speedStart: speedStart, speedMark: speedMark, speedEnd: speedEnd, warm: function () { if (window.SukhnaPactPanel) window.SukhnaPactPanel.warm(); }, openWindow: openWindow, pactInPanel: pactInPanel, openPactPanel: openPactPanel, runDocLabels: runDocLabels, printPdf: printPdf, printPdfEx: printPdfEx, printVia: printVia, savePrintVia: savePrintVia, loadServer: loadServer, saveServer: saveServer, printOnDevice: printOnDevice, printerChoices: printerChoices, savePrinter: savePrinter, login: login, labelSheet: labelSheet, saveLabelSheet: saveLabelSheet, sheetText: sheetText, openSheetSettings: openSheetSettings, printTestRow: printTestRow, pdfOfRows: pdfOfRows, SHEET_PRESETS: SHEET_PRESETS };
 })();
