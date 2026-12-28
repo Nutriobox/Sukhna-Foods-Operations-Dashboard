@@ -50,6 +50,16 @@ const LOGIN = {
   'GET PactRequestToken/DecryptString': () => true,
   'GET Admin/CheckLicense': () => true,
   'GET Admin/InitLoginSession': () => true,
+  // Owner approved 2026-12-28 ("Yes, add logout"): PACT's own Signout, so a reader gives its licence seat
+  // back instead of holding it until PACT times the session out ("Login sessions not available").
+  // Captured that day from the Signout link: GET Admin/GetAccessRights?param=[6,"<login GUID>","","","","",9].
+  // Only this exact shape is allowed: code 6, a GUID, four empty strings, one whole number.
+  'GET Admin/GetAccessRights': (r) => {
+    let a; try { a = JSON.parse(q(r.url(), 'param') || ''); } catch { return false; }
+    return Array.isArray(a) && a.length === 7 && a[0] === 6
+      && typeof a[1] === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(a[1])
+      && a.slice(2, 6).every((x) => x === '') && Number.isInteger(a[6]);
+  },
 };
 
 // READ: request carries only ids/filters, response is lookup data (inspected).

@@ -31,6 +31,11 @@ const RCPT_DAYS = Number(process.env.RCPT_DAYS || 9);
 const RETURN_DAYS = Number(process.env.RETURN_DAYS || 31);
 const DAYS = { process_flow: PFR_DAYS, mat_return: RETURN_DAYS };
 const WAIT_MS = Number(process.env.REPORT_WAIT_MS || 240000);
+// 2026-12-28 (owner: "fix the PACT read timeout with in 15 second"): almost every failed read died in the PACT
+// login, waiting 45 s for the home screen after Select. A good login reaches it in about 2 s (4 of 4 timed that
+// day), so wait 15 s, then load the login page again and log in once more (up to 3 tries).
+const LOGIN_WAIT_MS = Number(process.env.REPORT_LOGIN_WAIT_MS || 15000);
+const LOGIN_TRIES = Number(process.env.REPORT_LOGIN_TRIES || 3);
 const log = (...a) => console.error(...a);
 const body = (req) => { try { return JSON.parse(req.postData() || '{}'); } catch { return {}; } };
 
@@ -75,6 +80,58 @@ async function closeGuardDialogs(sess, waitMs = 5000) {
 }
 
 // Open one report from the list, set the date range, run it, and return the parsed RPT022 body.
+// Same steps as J.login (user name + password, Select, home ribbon, close the guard's dialogs, home tiles),
+// with a 15 s wait per try instead of one 45 s wait. Nothing is typed or clicked beyond the login form.
+async function loginFast(sess, kind) {
+  if (sess.shared || sess.profileDir) return J.login(sess);
+  const { page } = sess;
+  const url = process.env.PACT_URL;
+  const user = process.env.PACT_USER;
+  const pass = process.env.PACT_PASSWORD || process.env.PACT_PASS;
+  if (!url || !user || !pass) throw new Error('PACT_URL / PACT_USER / PACT_PASSWORD must be set in the env file');
+  const loginUrl = url.includes('#') ? url : url.replace(/\/?$/, '/#/login');
+  let home = false;
+  const onRes = (r) => { if (/\/api\/Common\/GetRibbonViewWeb/i.test(r.url()) && r.status() === 200) home = true; };
+  page.on('response', onRes);
+  try {
+    for (let t = 1; t <= LOGIN_TRIES; t++) {
+      home = false;
+      if (t > 1) await page.goto('about:blank').catch(() => {});
+      await page.goto(loginUrl, { waitUntil: 'domcontentloaded' });
+      await page.getByRole('textbox', { name: 'Enter User Name' }).fill(user);
+      await page.getByRole('textbox', { name: 'Password' }).fill(pass);
+      await page.getByRole('button', { name: 'Select' }).click();
+      const t0 = Date.now();
+      while (!home && Date.now() - t0 < LOGIN_WAIT_MS) await page.waitForTimeout(250);
+      if (home) {
+        if (t > 1) log(`  ${kind}: PACT login ok on try ${t}`);
+        await J.closeBlockedCallErrors(sess);
+        await page.getByRole('link', { name: 'Production Material Request', exact: true }).filter({ visible: true }).first().waitFor({ state: 'visible' });
+        return;
+      }
+      const seen = ((await page.evaluate(() => document.body.innerText).catch(() => '')) || '').replace(/\s+/g, ' ').split(user).join('<user>').slice(0, 300);
+      log(`  ${kind}: PACT login try ${t}: no home screen in ${LOGIN_WAIT_MS / 1000}s; screen: ${JSON.stringify(seen)}`);
+    }
+    throw new Error(`PACT login: no home screen after ${LOGIN_TRIES} tries (${LOGIN_WAIT_MS / 1000}s each)`);
+  } finally { page.off('response', onRes); }
+}
+
+// Owner 2026-12-28 ("Yes, add logout"): press PACT's own Signout before the browser closes, so this login's
+// licence seat is free again. Never fails a read: any problem here is only logged.
+async function signOut(sess, kind) {
+  const { page } = sess;
+  try {
+    const link = page.getByText('Signout', { exact: true }).filter({ visible: true }).first();
+    if (!(await link.count())) { log(`  ${kind}: sign-out skipped (no Signout on screen)`); return; }
+    const before = sess.guard.blocked.length;
+    const done = page.waitForResponse((r) => /\/api\/Admin\/GetAccessRights/i.test(r.url()), { timeout: 8000 }).then((r) => r.status()).catch(() => null);
+    await link.click({ timeout: 5000 });
+    const status = await done;
+    const blocked = sess.guard.blocked.slice(before).map((b) => b.method + ' ' + b.path);
+    log(`  ${kind}: signed out of PACT (${status === null ? 'no answer' : 'answer ' + status}${blocked.length ? '; guard blocked ' + blocked.join(', ') : ''})`);
+  } catch (e) { log(`  ${kind}: sign-out failed: ` + String(e && e.message ? e.message : e).split('\n')[0].slice(0, 120)); }
+}
+
 async function readReport(sess, kind, fromIso, toIso) {
   const { page } = sess;
   const spec = R.REPORTS[kind];
@@ -165,7 +222,7 @@ async function readOne(kind, from, to, outDir) {
       let b = ''; try { const j = JSON.parse(r.postData() || '{}'); b = j.QueryCode ? ' QC=' + j.QueryCode + ' p1=' + String(j.p1 || '').slice(0, 20) + ' p2=' + String(j.p2 || '').slice(0, 20) : ''; } catch {}
       log('  failed ' + r.method() + ' ' + p + (qs ? ' ?' + decodeURIComponent(qs).slice(0, 200) : '') + b);
     });
-    await J.login(sess);
+    await loginFast(sess, kind);
     const t = Date.now();
     try {
       const payload = await readReport(sess, kind, from, to);
@@ -212,6 +269,7 @@ async function readOne(kind, from, to, outDir) {
       return { rep: { ok: false, id: R.REPORTS[kind].id, from, to, error }, sess };
     }
   } finally {
+    await signOut(sess, kind);
     await J.closeSession(sess, { failed }).catch(() => {});
   }
 }
