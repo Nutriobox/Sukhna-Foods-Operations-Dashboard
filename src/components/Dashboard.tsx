@@ -14,7 +14,7 @@ import { billOfVoucher, billsWithoutVoucher, photoName, photoOf, photoPage, vouc
 import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, setCatalog, fromLiveMaster, catalogVersion, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
 import { chargeGstRate } from "@/lib/charges";
 import { vendorGstin } from "@/lib/buyer";
-import type { LibEntry } from "@/lib/billLibrary";
+import { sameInvoice, type LibEntry } from "@/lib/billLibrary";
 import { repeatBill, sameBill } from "@/lib/sameBill";
 import { convFactor, lineFactor, needsCount, pactPack, type LevelMap } from "@/lib/units";
 import { inr, inrShort } from "@/lib/format";
@@ -24,7 +24,7 @@ import { DUPLICATE_NOTE, isEmailBill } from "@/lib/emailBill";
 import { batchParts } from "@/lib/siBatches";
 import { SI_CHECKS, SI_ALWAYS, setChecksOff, checkOn, stampSeen, stampsOn } from "@/lib/siChecks";
 import { Icon } from "./icons";
-import BillLibrary from "./BillLibrary";
+import BillLibrary, { readRecords, vendorOf } from "./BillLibrary";
 import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
@@ -268,6 +268,49 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       }
       if (!error) storeBillFile({ ...nb, id });
     } catch { ping("Added on this device (couldn't reach Supabase)."); }
+  }
+
+  /**
+   * A bill from the Online Bill Library (owner 2026-12-28): added only after the database was asked whether it is there, and
+   * the page changes only after the database has it. Two people at the same moment: the database takes a Drive file (and
+   * page) once, index bills_library_scan_once. Returns what went wrong, or "".
+   */
+  async function addLibraryBill(nb: Bill): Promise<string> {
+    if (!supabase) return "The database is not connected, so the bill was not added.";
+    const there = "is in the dashboard already, so it was not added again.";
+    let recs;
+    try { recs = await readRecords(); } catch { return "The dashboard's records could not be checked, so the bill was not added. Check the internet and press it again."; }
+    if (recs.some((x) => x.scanUrl && x.scanUrl === nb.scanUrl)) { fetchNewBills(); return `This file ${there}`; }
+    const same = sameInvoice({ ...nb, id: -1 }, recs, vendorOf);
+    if (same) { fetchNewBills(); return `Invoice ${same.invoice} of ${same.vendor} (${same.dateFull}) ${there}`; }
+    let id = recs.reduce((m, x) => Math.max(m, x.id), 0) + 1;
+    for (let i = 0; i < 6; i++) {
+      let error: { code?: string; message?: string } | null;
+      try { ({ error } = await supabase.from("bills").insert(billToRow({ ...nb, id }))); } catch (e) { error = { message: String(e) }; }
+      if (!error) break;
+      if (error.code === "23505" && /bills_library_scan_once/.test(error.message || "")) { fetchNewBills(); return "This bill is in the dashboard: it was added a moment ago, here or on another computer. It was not added a second time. Close this window to see it."; }
+      if (error.code === "23505") {   // only the bill's running number was taken meanwhile
+        const { data } = await supabase.from("bills").select("id").order("id", { ascending: false }).limit(1);
+        id = (data?.[0]?.id ?? id) + 1;
+        if (i === 5) return "The bill was not added: the database is busy. Press it again.";
+        continue;
+      }
+      // No clear answer: it may be saved. Looked up, never simply sent again.
+      try {
+        let now: Awaited<ReturnType<typeof readRecords>> | null = null;
+        for (let n = 0; !now && n < 4; n++) { if (n) await new Promise((z) => setTimeout(z, 1500)); now = await readRecords().catch(() => null); }
+        if (!now) throw new Error("not known");
+        const got = now.find((x) => x.scanUrl === nb.scanUrl);
+        if (!got) return `The bill was not added${error.code ? ": " + error.message : " (no answer from the database)"}. Press it again.`;
+        id = got.id; break;
+      } catch { return "No answer from the database, so it is not known whether the bill was added. Go back to the library: it shows Added to Dashboard when it was."; }
+    }
+    const done = { ...nb, id };
+    setBills((prev) => (prev.some((b) => b.id === id) ? prev : [done, ...prev]));
+    setFilter("all"); setSearch("");
+    ping(`Bill added — ${nb.vendor} · ${nb.invoice}.`);
+    storeBillFile(done);
+    return "";
   }
 
   // A copy of the added bill's scan in BILL_INVOICE_ROOT_LOCATION, and in Google Drive when that is set up: financial year / vendor / month / date_invoice.
@@ -831,7 +874,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {pactListOpen && <PactSiListView bills={bills} onClose={() => setPactListOpen(false)} />}
       {editId != null && bills.some((x) => x.id === editId) && <BillEntry key={editId} edit={bills.find((x) => x.id === editId)} nextId={editId} onAttach={async () => ""} onClose={() => setEditId(null)} onSave={() => {}} onEdit={saveEdit}
         existing={inDashboardList(bills.filter((x) => x.id !== editId))} />}
-      <AddBillFlow opener={openAdd} bills={bills} onOpenBill={(id) => { setSiPage("inbox"); setEditId(id); }} onAttach={attachScan} onOpen={() => startTransition(() => setSiPage((p) => (p === "home" ? "inbox" : p)))} onInbox={() => setSiPage("inbox")} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />
+      <AddBillFlow opener={openAdd} bills={bills} onSaveLibrary={addLibraryBill} onOpenBill={(id) => { setSiPage("inbox"); setEditId(id); }} onAttach={attachScan} onOpen={() => startTransition(() => setSiPage((p) => (p === "home" ? "inbox" : p)))} onInbox={() => setSiPage("inbox")} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
       {/* Manual sales order entry */}
@@ -3473,7 +3516,7 @@ function DriveTick({ b, save, small }: { small?: boolean; b: Bill; save: (b: Bil
 // Owner 2026-12-24 ("Add bill takes too much time"): these windows keep their own state, so opening or closing one does
 // not draw the bill list (130+ rows) again. The list is drawn behind the form a moment after it opens (owner
 // 2026-12-25: "show the bills"), so the form itself still opens at once.
-function AddBillFlow({ opener, bills, onAttach, onOpen, onInbox, onSave, onOpenBill }: { onOpenBill: (id: number) => void; opener: React.MutableRefObject<(m: "choose" | "upload" | "add") => void>; bills: Bill[]; onAttach: (b: InDashboard, url: string) => Promise<string>; onOpen: () => void; onInbox: () => void; onSave: (b: Bill, openPact?: boolean) => void }) {
+function AddBillFlow({ opener, bills, onAttach, onOpen, onInbox, onSave, onSaveLibrary, onOpenBill }: { onSaveLibrary: (b: Bill) => Promise<string>; onOpenBill: (id: number) => void; opener: React.MutableRefObject<(m: "choose" | "upload" | "add") => void>; bills: Bill[]; onAttach: (b: InDashboard, url: string) => Promise<string>; onOpen: () => void; onInbox: () => void; onSave: (b: Bill, openPact?: boolean) => void }) {
   const [choice, setChoice] = useState(false);
   const [mode, setMode] = useState<false | "upload" | "add">(false);
   const changed = useRef(false);
@@ -3505,13 +3548,13 @@ function AddBillFlow({ opener, bills, onAttach, onOpen, onInbox, onSave, onOpenB
       {mode && <BillEntry startMode={mode === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1}
         onAttach={(b, url) => { changed.current = true; return onAttach(b, url); }}
         existing={inDashboardList(bills)}
-        library={bills} onOpenBill={(id) => { setMode(false); onOpenBill(id); }} onClose={close}
+        onSaveLibrary={async (b) => { const problem = await onSaveLibrary(b); if (!problem) changed.current = true; return problem; }} library={bills} onOpenBill={(id) => { setMode(false); onOpenBill(id); }} onClose={close}
         onSave={(nb, openPact, keepOpen) => { changed.current = true; onSave(nb, openPact); if (!keepOpen) close(); }} />}
     </>
   );
 }
 
-function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing = [], library = [], onOpenBill, startMode = "pdf" }: { library?: Bill[]; onOpenBill?: (id: number) => void; edit?: Bill; onEdit?: (b: Bill) => Promise<string>; onAttach: (b: InDashboard, url: string) => Promise<string>; startMode?: "pdf" | "add"; nextId: number; onClose: () => void; onSave: (b: Bill, openPact?: boolean, keepOpen?: boolean) => void; existing?: InDashboard[] }) {
+function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing = [], library = [], onOpenBill, onSaveLibrary, startMode = "pdf" }: { onSaveLibrary?: (b: Bill) => Promise<string>; library?: Bill[]; onOpenBill?: (id: number) => void; edit?: Bill; onEdit?: (b: Bill) => Promise<string>; onAttach: (b: InDashboard, url: string) => Promise<string>; startMode?: "pdf" | "add"; nextId: number; onClose: () => void; onSave: (b: Bill, openPact?: boolean, keepOpen?: boolean) => void; existing?: InDashboard[] }) {
   const [vendor, setVendor] = useState(edit?.vendor || "");
   const [vendorGst, setVendorGst] = useState(edit?.vendorGst || "");
   const [invoice, setInvoice] = useState(edit?.invoice || "");
@@ -3545,6 +3588,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
   }, []);   // eslint-disable-line react-hooks/exhaustive-deps
   // The file in Google Drive this bill was picked from (Online Bill Library): it is not saved there a second time.
   const [fromDrive, setFromDrive] = useState("");
+  const [fromLibrary, setFromLibrary] = useState(false);
   // Stamps on the uploaded photo, checked as soon as the bill is read (the result is reused by the inbox).
   const [scanStamp, setScanStamp] = useState<(StampCheck & { url: string }) | null>(null);
   const [attaching, setAttaching] = useState(false);
@@ -3574,7 +3618,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
   }
   // lib: a bill picked from the library. Its scan in the dashboard is used again; a file only in Drive is kept once, under its Drive id.
   async function handleScan(file: File, lib?: LibEntry) {
-    setFromDrive(lib?.fileId && !lib.test ? lib.fileId : "");
+    setFromDrive(lib?.fileId && !lib.test ? lib.fileId : ""); setFromLibrary(!!lib);
     setErr(""); setBusy(true); setScanName(file.name); setScanFile(file);
     if (scanRead) { applyExtract({}); setScanRead(false); } // the previous file's bill must not stay on screen
     setScanUrl(""); setScanBody(null); setScanPage(1); setScanPages(1); setAddedPages([]);
@@ -3765,7 +3809,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
   }
 
   /** A bill picked from Google Drive says so on its first line: its original is there already. */
-  const picked = (b: Bill): Bill => (!fromDrive || !b.items.length ? b : { ...b, items: b.items.map((x, i) => (i ? x : { ...x, driveUrl: `https://drive.google.com/file/d/${fromDrive}/view`, driveLib: true, drivePosted: true })) });
+  const picked = (b: Bill): Bill => (!fromLibrary || !b.items.length ? b : { ...b, items: b.items.map((x, i) => (i ? x : { ...x, ...(scanPages > 1 ? { drivePages: scanPages } : {}), ...(fromDrive ? { driveUrl: `https://drive.google.com/file/d/${fromDrive}/view`, driveLib: true, drivePosted: true } : {}) })) });
   const preview = build();
   const check = validate(preview);
   const sameText = (p?: string, q?: string) => !!p?.trim() && p.trim().toLowerCase() === q?.trim().toLowerCase();
@@ -3799,6 +3843,18 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
     if (edit && onEdit) {
       setSaving(true);
       onEdit(build()).then((problem) => { setSaving(false); if (problem) setErr(problem); else onClose(); });
+      return;
+    }
+    if (fromLibrary && onSaveLibrary) {   // back in the library afterwards, where the bill now says "Added to Dashboard"
+      if (saving) return;
+      if (!scanUrl) { setErr("The scan could not be saved, so the bill was not added. Pick it from the library again."); return; }
+      setSaving(true);
+      onSaveLibrary(picked(build())).then((problem) => {
+        setSaving(false);
+        if (problem) { setErr(problem); return; }
+        if (nextPage && scanBody) { setAddedPages((p) => [...p, scanPage]); readScan(scanBody, nextPage); return; }
+        applyExtract({}); setScanRead(false); setScanFile(null); setScanUrl(""); setScanName(""); setScanBody(null); setScanPage(1); setScanPages(1); setAddedPages([]); setFromDrive(""); setFromLibrary(false); setMode("library");
+      });
       return;
     }
     if (nextPage && scanBody) {
@@ -3992,7 +4048,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
           </span>}
           <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
             <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>{locked ? "Close" : "Cancel"}</button>
-            {!locked && <button className="btn btn-primary" style={{ padding: "10px 15px" }} onClick={submit} disabled={busy || saving || pageAdded}><Icon n={edit ? "check" : "plus"} size={14} />{edit ? (saving ? "Saving…" : "Save changes") : pageAdded ? "This page is already added" : nextPage ? `Add & read page ${nextPage}` : "Add bill to dashboard"}</button>}
+            {!locked && <button className="btn btn-primary" style={{ padding: "10px 15px" }} onClick={submit} disabled={busy || saving || pageAdded}><Icon n={edit ? "check" : "plus"} size={14} />{edit ? (saving ? "Saving…" : "Save changes") : saving ? "Adding…" : pageAdded ? "This page is already added" : nextPage ? `Add & read page ${nextPage}` : "Add bill to dashboard"}</button>}
           </div>
           {!busy && !locked && toReview > 0 && <div className="pstatus err" style={{ flexBasis: "100%", marginTop: 2 }}><Icon n="alert" size={16} />{toReview} product{toReview > 1 ? "s" : ""} could not be matched automatically. Pick {toReview > 1 ? "them" : "it"} above, or add the bill now and pick later; it can&rsquo;t be posted to PACT until then.</div>}
           {err && <div className="pstatus err" style={{ flexBasis: "100%", marginTop: 2 }}><Icon n="alert" size={16} />{err}</div>}

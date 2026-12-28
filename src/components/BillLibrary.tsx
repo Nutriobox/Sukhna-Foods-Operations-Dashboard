@@ -3,13 +3,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Bill } from "@/lib/types";
-import { buildLibrary, filterLibrary, fyOf, dayIST, NO_FILTER, STATUSES, type LibEntry, type LibFile, type LibFilter } from "@/lib/billLibrary";
+import { buildLibrary, filterLibrary, fyOf, dayIST, NO_FILTER, STATUSES, type LibEntry, type LibFile, type LibFilter, type Rec } from "@/lib/billLibrary";
 import { cleared } from "@/lib/validate";
+import { rowToBill } from "@/lib/data";
+import { supabase } from "@/lib/supabaseClient";
+import { matchSupplier } from "@/lib/suppliers";
 import { inr } from "@/lib/format";
 import { Icon } from "./icons";
 import DateRange from "./DateRange";
 
 const PER_PAGE = 24;
+const CHECK_MS = 10000;   // how often the dashboard's records are asked again, so that other computers show the same
+export const vendorOf = (v: string, gst?: string) => matchSupplier(gst || "", v).supplier?.name || v;
 const MONTHS = ["April", "May", "June", "July", "August", "September", "October", "November", "December", "January", "February", "March"];
 const monthNo = (i: number) => String(((i + 3) % 12) + 1).padStart(2, "0");
 const day = (d: string) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(d + "T00:00:00").toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "");
@@ -19,6 +24,18 @@ const MIME = { PDF: "application/pdf", JPG: "image/jpeg", PNG: "image/png", WEBP
 let FILES: LibFile[] = [];
 let VIEW: "grid" | "list" = "grid";
 const THUMBS = new Map<string, string>();
+
+/** Every bill record of the dashboard, a few columns only. Throws when it cannot be read: then nobody can say what is there. */
+export async function readRecords(): Promise<Rec[]> {
+  if (!supabase) return [];
+  const out: Rec[] = [];
+  for (let at = 0; ; at += 1000) {
+    const { data, error } = await supabase.from("bills").select("id,vendor,vendor_gst,invoice,date_full,scan_url").order("id").range(at, at + 999);
+    if (error || !data) throw new Error("The dashboard's records could not be checked.");
+    data.forEach((x) => out.push({ id: x.id, vendor: x.vendor || "", vendorGst: x.vendor_gst || "", invoice: x.invoice || "", dateFull: x.date_full || "", scanUrl: x.scan_url || "" }));
+    if (data.length < 1000) return out;
+  }
+}
 
 /** A small picture of a photo kept in the dashboard's own store; the original is not loaded for it. */
 const smallScan = (e: LibEntry) => { const u = (e.scanUrl || "").split("#")[0]; return !u || /\.pdf$/i.test(u) || !u.includes("/storage/v1/object/public/") ? "" : u.replace("/storage/v1/object/public/", "/storage/v1/render/image/public/") + "?width=360&quality=50&resize=contain"; };
@@ -86,7 +103,33 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
     return () => { on.current = false; clearInterval(t); window.removeEventListener("focus", back); };
   }, [sync]);
 
-  const all = useMemo(() => buildLibrary(files, bills, cleared), [files, bills]);
+  // What is in the dashboard: asked from the database itself on opening, every few seconds and before each adding, so a bill
+  // added on another computer shows here without a refresh. Bills this page has not loaded are fetched.
+  const [checked, setChecked] = useState<"no" | "yes" | "failed">("no");
+  const [extra, setExtra] = useState<Bill[]>([]);
+  const known = useRef(bills); known.current = bills;
+  const check = useCallback(async (): Promise<Bill[] | null> => {
+    try {
+      const recs = await readRecords(), have = new Set(known.current.map((b) => b.id)), miss = recs.filter((x) => !have.has(x.id)).map((x) => x.id);
+      const more: Bill[] = [];
+      for (let i = 0; supabase && i < miss.length; i += 200) {
+        const { data, error } = await supabase.from("bills").select("*").in("id", miss.slice(i, i + 200));
+        if (error || !data) throw new Error("not read");
+        more.push(...data.map(rowToBill));
+      }
+      if (on.current) { setExtra(more); setChecked("yes"); }
+      return [...known.current, ...more];
+    } catch { if (on.current) setChecked("failed"); return null; }
+  }, []);
+  useEffect(() => {
+    check();
+    const t = setInterval(() => { if (!document.hidden) check(); }, CHECK_MS), back = () => { check(); };
+    window.addEventListener("focus", back);
+    return () => { clearInterval(t); window.removeEventListener("focus", back); };
+  }, [check]);
+  const records = useMemo(() => { const have = new Set(bills.map((b) => b.id)); return [...bills, ...extra.filter((b) => !have.has(b.id))]; }, [bills, extra]);
+
+  const all = useMemo(() => buildLibrary(files, records, cleared, vendorOf), [files, records]);
   const shown = useMemo(() => filterLibrary(all, f), [all, f]);
   const years = useMemo(() => Array.from(new Set(all.map((e) => fyOf(e.date || dayIST(e.added))).filter(Boolean))).sort().reverse(), [all]);
   const types = useMemo(() => Array.from(new Set(all.map((e) => e.ext))).sort(), [all]);
@@ -118,17 +161,28 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
     } catch (x) { setErr(fail(x)); }
     setGetting("");
   }
-  async function pick(e: LibEntry, have?: File) {
+  async function pick(e: LibEntry, have?: File, looked = false) {
     setErr(""); setGetting("p" + e.key);
-    try { const file = have || (await original(e)); setOpen(null); onPick(file, e); } catch (x) { setErr(fail(x)); setOpen(null); }
+    try {
+      const fresh = await check();   // added on another computer a moment ago?
+      if (!fresh) throw new Error("The dashboard's records could not be checked, so nothing was added. Check the internet and press Refresh.");
+      const now = buildLibrary(files, fresh, cleared, vendorOf).find((x) => x.key === e.key);
+      if (now?.saved) throw new Error(`${now.vendor} · ${now.invoice} is in the dashboard already. It was not added again.`);
+      if (now?.maybe && !looked) { setGetting(""); preview(now); return; }
+      const file = have || (await original(e)); setOpen(null); onPick(file, e);
+    } catch (x) { setErr(fail(x)); setOpen(null); }
     setGetting("");
   }
 
   const busy = !!getting || !!disabled;
-  // "Add to Dashboard" (owner 2026-12-28): a bill the dashboard has already is opened as it is saved, never entered a second time;
-  // a posted one opens locked. Only a file without a bill, or one that was voided, is read into a new form.
-  const add = (e: LibEntry, file?: File) => { if (e.billId && e.status !== "Rejected") { setOpen(null); onOpenBill(e.billId); } else pick(e, file); };
-  const main = (e: LibEntry, file?: File) => <button type="button" className="btn btn-primary" disabled={busy} title="Opens the bill form with this bill's details and its photo. Nothing is posted to PACT" onClick={() => add(e, file)}><Icon n="plus" size={13} />{getting === "p" + e.key ? "Opening…" : "Add to Dashboard"}</button>;
+  // One button per bill (owner 2026-12-28): green to add a Drive file that has no record, "Added" and locked for every bill
+  // the dashboard has, whatever its status, and amber when it may be there already: a person compares first.
+  const main = (e: LibEntry, file?: File, inPreview = false) => e.saved
+    ? <button type="button" className="btn bl-added" disabled title="This bill is in the dashboard"><Icon n="check" size={13} />Added to Dashboard</button>
+    : checked !== "yes" ? <button type="button" className="btn btn-ghost" disabled title={checked === "no" ? "" : "The dashboard's records could not be read, so it is not known whether this bill is there. Press Refresh"}><Icon n={checked === "no" ? "refresh" : "alert"} size={13} />{checked === "no" ? "Checking…" : "Not checked"}</button>
+    : e.maybe && !inPreview ? <button type="button" className="btn bl-maybe" disabled={busy} title={e.maybe.text} onClick={() => preview(e)}><Icon n="alert" size={13} />Review match</button>
+    : <>{e.maybe && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => { setOpen(null); onOpenBill(e.maybe!.billId); }}><Icon n="arrowRight" size={13} />Open the saved bill</button>}
+        <button type="button" className="btn btn-primary" disabled={busy} title="Reads this bill into the form. Check it, then it is added" onClick={() => pick(e, file, inPreview)}><Icon n="plus" size={13} />{getting === "p" + e.key ? "Adding…" : e.maybe ? "Not the same: Add to Dashboard" : "Add to Dashboard"}</button></>;
   const acts = (e: LibEntry) => <div className="bl-acts">{main(e)}
     <button type="button" className="btn btn-ghost" disabled={busy} title="Preview" aria-label={"Preview " + e.name} onClick={() => preview(e)}><Icon n="eye" size={14} /></button>
     <button type="button" className="btn btn-ghost" disabled={busy} title="Download" aria-label={"Download " + e.name} onClick={() => download(e)}><Icon n={getting === "d" + e.key ? "refresh" : "download"} size={14} /></button></div>;
@@ -145,7 +199,7 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
       <div className="bl-bar">
         <span className="bl-q"><Icon n="search" size={14} /><input value={f.q} onChange={(e) => set({ q: e.target.value })} placeholder="Search vendor, invoice number or file name" aria-label="Search bills" /></span>
         <span className="bl-tg">{(["grid", "list"] as const).map((v) => <button type="button" key={v} className={view === v ? "on" : ""} aria-pressed={view === v} onClick={() => { VIEW = v; setView(v); }}><Icon n={v} size={14} />{v === "grid" ? "Grid" : "List"}</button>)}</span>
-        <button type="button" className="btn btn-ghost" disabled={syncing} onClick={() => sync(true)}><Icon n="refresh" size={13} />{syncing ? "Checking…" : "Refresh"}</button>
+        <button type="button" className="btn btn-ghost" disabled={syncing} onClick={() => { check(); sync(true); }}><Icon n="refresh" size={13} />{syncing ? "Checking…" : "Refresh"}</button>
       </div>
       <div className="bl-fil">
         <select value={f.status} onChange={(e) => set({ status: e.target.value })} aria-label="Posting status"><option value="">All statuses</option>{STATUSES.map((s) => <option key={s}>{s}</option>)}</select>
@@ -164,9 +218,9 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
               <div className="bl-r bl-m" title={place(e)}><span>{day(e.date) || "No bill date"}</span><span>Added {day(dayIST(e.added)) || "–"}</span></div>{acts(e)}</div></div>)}</div>
         : <div className="bl-tb"><table><thead><tr><th></th><th>Vendor</th><th>Invoice</th><th>Bill date</th><th className="r">Amount</th><th>Type</th><th>Added</th><th>Status</th><th></th></tr></thead>
             <tbody>{now.map((e) => <tr key={e.key}><td>{thumb(e)}</td><td><b>{e.vendor || "Not read yet"}</b><small title={place(e)}>{e.name}</small></td><td>{e.invoice || "–"}</td><td>{day(e.date) || "–"}</td><td className="r tnum">{money(e)}</td><td>{e.ext}</td><td>{day(dayIST(e.added)) || "–"}</td><td>{chip(e)}</td><td>{acts(e)}</td></tr>)}</tbody></table></div>}
-      <div className="bl-foot"><span>{shown.length ? `${at * PER_PAGE + 1}–${Math.min(shown.length, (at + 1) * PER_PAGE)} of ${shown.length} bills` : "0 bills"}{drive === "ok" && note ? " · " + note : drive === "outside" ? " · Bills only in Google Drive show on the factory internet" : drive === "off" ? " · Google Drive is not connected yet" : ""}</span>
+      <div className="bl-foot"><span>{shown.length ? `${at * PER_PAGE + 1}–${Math.min(shown.length, (at + 1) * PER_PAGE)} of ${shown.length} bills` : "0 bills"}{checked === "failed" ? " · Dashboard records could not be checked" : drive === "ok" && note ? " · " + note : drive === "outside" ? " · Bills only in Google Drive show on the factory internet" : drive === "off" ? " · Google Drive is not connected yet" : ""}</span>
         <span className="bl-pg"><button type="button" className="mini" disabled={at === 0} onClick={() => setPage(at - 1)}>Previous</button>Page {at + 1} of {pages}<button type="button" className="mini" disabled={at >= pages - 1} onClick={() => setPage(at + 1)}>Next</button></span></div>
-      {open && createPortal(<Preview o={open} onClose={() => setOpen(null)}>{main(open.e, open.file)}<button type="button" className="btn btn-ghost" disabled={busy || !open.file} onClick={() => download(open.e, open.file)}><Icon n="download" size={14} />Download</button></Preview>, document.body)}
+      {open && createPortal(<Preview o={open} onClose={() => setOpen(null)}>{main(open.e, open.file, true)}<button type="button" className="btn btn-ghost" disabled={busy || !open.file} onClick={() => download(open.e, open.file)}><Icon n="download" size={14} />Download</button></Preview>, document.body)}
     </div>
   );
 }
@@ -179,7 +233,7 @@ function Preview({ o, onClose, children }: { o: { e: LibEntry; file?: File; prob
   const page = /#page=(\d+)/.exec(o.e.fileId ? "" : o.e.scanUrl || "")?.[1] || 1;
   return (
     <div className="bl-pv" role="dialog" aria-label={"Preview of " + o.e.name}>
-      <div className="bl-pvh"><Icon n={o.e.ext === "PDF" ? "file" : "image"} size={15} /><b>{[o.e.vendor, o.e.invoice].filter(Boolean).join(" · ") || o.e.name}</b>{o.e.status !== "Posted to PACT" && <><span className={"bl-st s" + STATUSES.indexOf(o.e.status)}>{o.e.status}</span><small>{o.e.why}</small></>}<span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>{children}<button type="button" className="btn btn-ghost" aria-label="Close preview" onClick={onClose}><Icon n="x" size={15} /></button></span></div>
+      <div className="bl-pvh"><Icon n={o.e.ext === "PDF" ? "file" : "image"} size={15} /><b>{[o.e.vendor, o.e.invoice].filter(Boolean).join(" · ") || o.e.name}</b>{o.e.maybe && !o.e.saved && <small className="bl-may">{o.e.maybe.text}</small>}{!o.e.maybe && o.e.status !== "Posted to PACT" && <><span className={"bl-st s" + STATUSES.indexOf(o.e.status)}>{o.e.status}</span><small>{o.e.why}</small></>}<span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>{children}<button type="button" className="btn btn-ghost" aria-label="Close preview" onClick={onClose}><Icon n="x" size={15} /></button></span></div>
       {o.problem ? <div className="mailbox-e" style={{ justifyContent: "center", padding: 60 }}>{o.problem}</div>
         : !url ? <div className="mailbox-e" style={{ justifyContent: "center", padding: 60 }}><span className="bespin" />Opening the original…</div>
         : o.file?.type === "application/pdf" ? <iframe src={url + "#page=" + page + "&view=FitH&navpanes=0"} title={"Preview of " + o.e.name} />
