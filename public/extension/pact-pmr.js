@@ -224,15 +224,35 @@
         return !firstCol || (e.closest('.suggestions__item') || e.parentElement).querySelector('.suggestions__list-name') === e;
       });
     };
+    // the first column of each entry of the open list (for the unit list: the units PACT has for this product)
+    var firstNames = function () {
+      var out = [];
+      sugs().forEach(function (e) {
+        if ((e.closest('.suggestions__item') || e.parentElement).querySelector('.suggestions__list-name') !== e) return;
+        var x = (e.innerText || '').trim(); if (x && out.indexOf(x) < 0) out.push(x);
+      });
+      return out;
+    };
+    var offered = [], same = 0;
     for (var t = 0; t < 5; t++) {
       if (t) { keyEv(ed, 'keydown', 'Escape'); await sleep(250); if (reopen) ed = await reopen(); }
       ed.focus(); ed.click(); setVal(ed, text); ed.dispatchEvent(new KeyboardEvent('keyup', { key: text.slice(-1), bubbles: true }));
       var h = await until(match, 3500, 'x').catch(function () { return null; });
       if (h) h = await settled(match, h);
       if (h) { h.click(); await sleep(300); return; }
+      // 28-12-2026 (#74, Lucknowi gravy): the unit list was open with "Nos" only and the robot went on asking for "Gms" for
+      // seven minutes. A list that has come three times running with the same other entries is PACT's answer (the first
+      // drawing can still be the list of the line before).
+      var now = firstNames();
+      same = now.length && now.join('|') === offered.join('|') ? same + 1 : 0;
+      if (firstCol && same >= 2) break;
+      offered = now;
     }
     var seen = sugs().map(function (e) { return e.innerText.trim(); }).filter(Boolean).slice(0, 8).join(', ');
-    fail('PACT: ' + what + ' is not in PACT\'s list' + (seen ? ' (it shows: ' + seen + ')' : ' (the list did not open)'));
+    var err = new Error('PACT: ' + what + ' is not in PACT\'s list' + (seen ? ' (it shows: ' + seen + ')' : ' (the list did not open)'));
+    err.offered = firstNames();      // what PACT's list held instead
+    err.listed = !!firstCol && !!seen;   // unit list: PACT answered, the unit is not there (asking again does not help)
+    throw err;
   };
   // Pick, leave the box, and read the line: an empty cell means PACT did not take the choice, so pick again.
   var pickCell = async function (i, col, text, what, firstCol) {
@@ -248,6 +268,21 @@
       if (t >= 3) fail('PACT: ' + what + ' was not kept on Output line ' + (i + 1));
       step('Job: ' + what + ' again (PACT did not keep it)');
       await sleep(500 * (t + 1));
+    }
+  };
+  // Owner 28-12-2026: "every product unit is not gram - it need to fetch from master". The unit list of an Output line holds
+  // the units PACT's Product Master has for that product. The BOM list's unit is asked first; when PACT does not have it for
+  // the product and offers exactly one unit, that unit is taken (as PACT itself fills it for staff). -> the unit on the line
+  var pickUnit = async function (i, want) {
+    try { await pickCell(i, 6, want, 'unit ' + want, true); return want; }
+    catch (e) {
+      if (!e || !e.offered || e.offered.length !== 1 || norm(e.offered[0]) === norm(want)) throw e;
+      var unit = e.offered[0];
+      step('Job: unit ' + unit + ' from PACT\'s Product Master (the BOM list says ' + want + ')');
+      if (document.activeElement) keyEv(document.activeElement, 'keydown', 'Escape');
+      await sleep(300);
+      await pickCell(i, 6, unit, 'unit ' + unit, true);
+      return unit;
     }
   };
   var outText = async function (i, col, text) {
@@ -355,13 +390,13 @@
                 await pickCell(i, 2, 'Stage ' + o.stage, 'Stage ' + o.stage);
                 await pickCell(i, 3, o.code, 'product ' + o.code);
                 await outText(i, 4, String(outSize));
-                await pickCell(i, 6, o.uom, 'unit ' + o.uom, true);
+                o.unitSet = await pickUnit(i, o.uom);
                 await outSelect(i, 5, /^BOM$/);
                 await outText(i, 7, 'AI');
                 await outSelect(i, 8, /In.?Progress/i);
                 break;
               } catch (e) {
-                if (again >= 1) throw e;
+                if (again >= 1 || (e && e.listed)) throw e;
                 step('Job: Output Stage ' + o.stage + ' again (' + String(e.message).replace(/^PACT: /, '') + ')');
                 if (document.activeElement) keyEv(document.activeElement, 'keydown', 'Escape');
                 await sleep(1200);
@@ -370,19 +405,19 @@
           }
           outs.forEach(function (o, k) {
             var tx = [1, 2, 3, 4, 5, 6].map(function (c) { var x = outCell(k, c); return x ? (x.innerText || '').trim() : ''; });
-            if (!tx[0] || norm(tx[1]) !== 'stage ' + o.stage || !tx[2] || Math.abs(numOf(tx[3]) - outSize) > 0.001 || tx[4] !== 'BOM' || norm(tx[5]) !== norm(o.uom)) fail('Output line ' + (k + 1) + ' shows ' + tx.join(' / '));
+            if (!tx[0] || norm(tx[1]) !== 'stage ' + o.stage || !tx[2] || Math.abs(numOf(tx[3]) - outSize) > 0.001 || tx[4] !== 'BOM' || norm(tx[5]) !== norm(o.unitSet || o.uom)) fail('Output line ' + (k + 1) + ' shows ' + tx.join(' / '));
           });
           if (norm(q('#Name').value) !== norm(jobName) || norm(q('#IsGroup').value) !== norm(job.folder) || Math.abs(numOf(q('#ccAlpha50').value) - batches) > 0.001) fail('the job page does not show what was typed');
           if (!shownCode()) fail('PACT shows no proper job number (A00....)');
           break;
         } catch (e) {
-          if (form >= 2) throw e;
+          if (form >= 2 || (e && e.listed)) { await closeForms(); await closeTab('Add Jobs').catch(function () { /* reported below */ }); throw e; }
           step('Job: opening the form again (' + String(e.message).replace(/^PACT: /, '').slice(0, 80) + ')');
           await closeForms(); await closeTab('Add Jobs').catch(function () { /* next try reports it */ });
           await sleep(1500);
         }
       }
-      if (job.dryRun) { await closeTab('Add Jobs'); return { ok: true, dryRun: true, madeFolder: made, ms: Date.now() - t0 }; }
+      if (job.dryRun) { await closeTab('Add Jobs'); return { ok: true, dryRun: true, madeFolder: made, units: job.outputs.map(function (o) { return o.code + ' ' + (o.unitSet || o.uom); }), ms: Date.now() - t0 }; }
       step('Job: saving');
       saidSaved = null;
       realClick(headerBtn(/^Save$/));
@@ -391,7 +426,8 @@
       if (!saidSaved) fail('PACT says: ' + toast().slice(0, 250));
       var jobNo = saidSaved;   // the number PACT really gave (staff make jobs at the same time)
       await closeTab('Add Jobs');
-      return { ok: true, jobNo: jobNo, folder: job.folder, madeFolder: made, ms: Date.now() - t0 };
+      var units = job.outputs.filter(function (o) { return o.unitSet && norm(o.unitSet) !== norm(o.uom); }).map(function (o) { return o.code + ' ' + o.unitSet + ' (BOM list: ' + o.uom + ')'; });
+      return { ok: true, jobNo: jobNo, folder: job.folder, madeFolder: made, units: units, ms: Date.now() - t0 };
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e), ms: Date.now() - t0 };
     }
