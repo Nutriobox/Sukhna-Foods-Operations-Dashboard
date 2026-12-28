@@ -183,7 +183,7 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
     const it = m ? M?.items.find((x) => x.name === m.tally) : undefined;
     if (!m) { missing.push(l.name); }
     else if (M && !it) add("item", `Tally item "${m.tally}" does not exist any more.`, "item");
-    else if (m.pactUnit && m.pactUnit !== l.unit) add("item", `${l.name}: linked for unit ${m.pactUnit}, but PACT sent ${l.unit}.`, "item");
+    else if (m.pactUnit && norm(m.pactUnit) !== norm(l.unit)) add("item", `${l.name}: linked for unit ${m.pactUnit}, but PACT sent ${l.unit}.`, "item");
     else if (it && norm(it.unit) === norm(l.unit) && !(m.factor === 1 && m.basis === "pack")) add("item", `${l.name}: PACT and Tally both use ${l.unit}, so the quantity must stay the same. Link it again.`, "item");
     const tax = l.cgst + l.sgst + l.igst, pct = l.amount ? (tax / l.amount) * 100 : 0;
     if (it && l.amount) {

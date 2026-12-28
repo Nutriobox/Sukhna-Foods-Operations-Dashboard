@@ -101,6 +101,10 @@ test("a test exception lets one invoice through, only in test mode and only for 
   const T = mockTally(), live = await C.importOne(T.send, { writeMode: "live", companyName: "Allsure", companyGuid: "guid-test-1" }, { companyGuid: "guid-test-1", voucher: v }); assert.match(live.message, /only go into a TEST company/); assert.equal(T.imports, 0);
   assert.notDeepEqual(C.voucherProblems({ ...v, lines: v.lines.map(({ free, ...l }) => l) }), []);
 });
+test("Carton and carton are the same unit; Box and Carton are not", () => {
+  assert.equal(go(post({}, [item({ unit_name: "carton" })]), ctx({ posted: { ...ctx().posted, docs: new Map([["FSIV-AF/26-27/900", { party: "Biryani", date: "2026-12-07", items: 1 }]]) } })).status, "ready");
+  assert.match(why(go(post({}, [item({ unit_name: "Box" })]))), /linked for unit Carton, but PACT sent Box/);
+});
 test("read-back compares every item, not only the total", () => {
   const v = { party: "P", date: "2026-12-31", total: 100, voucherType: "Sales", entry: "inventory", lines: [{ item: "A", qty: 2, unit: "Carton", amount: 100 }, { item: "B", qty: 3, unit: "Carton", amount: 0 }] }, f = { party: "P", date: "2026-12-31", amount: 100, type: "Sales" };
   const A = { item: "A", qty: 2, unit: "Carton", amount: 100 }, B = { item: "B", qty: 3, unit: "Carton", amount: 0 };
