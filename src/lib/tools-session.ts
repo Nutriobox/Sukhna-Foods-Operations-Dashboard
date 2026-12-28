@@ -94,6 +94,7 @@ export function isToolsProtectedPath(path: string): boolean {
   if (costingReport) return costingReport[1] !== "pm";
   if (path === "/api/costing-overrides") return true;
   if (path === "/api/salary-data") return true;
+  if (path === "/api/bill-library") return true; // the private bill files in Google Drive
   if (path === "/api/email-inbox") return true; // reads the scanner mailbox: never open to the internet
   return false;
 }
