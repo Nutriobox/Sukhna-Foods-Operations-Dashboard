@@ -1,0 +1,85 @@
+// node --test tests/pact-tally.test.mjs      (a stand-in for Tally is used: see tests/helpers/mock-tally.mjs)
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import * as V from "../src/lib/pactTally/validate.ts";
+import { makeDemo } from "../src/lib/pactTally/demo.ts";
+import { mockTally } from "./helpers/mock-tally.mjs";
+import { isToolsProtectedPath } from "../src/lib/tools-session.ts";
+const C = createRequire(import.meta.url)("../connector/pact-tally/core.js");
+
+const item = (o = {}) => ({ code: "FG1", name: "Kebab", hsn: "2106", qty: 1, unit_name: "Carton", base_qty: 9600, rate: 0.25, amount: 2400, igsttax_amount: 120, cgsttax_amount: 0, sgsttax_amount: 0, batch_no: "B1", ...o });
+const post = (o = {}, items = [item(), item(), item({ batch_no: "B2" })]) => ({ voucher_no: "FSIV-AF/26-27/900", received_at: "2026-12-07T10:00:00Z", token_ok: true, times: 1, raw: { voucher_no: "FSIV-AF/26-27/900", voucher_date: "2026-12-07", company: "Factory", party: { code: "77", name: "Biryani", gstin: "06AAWCS0314E2ZG" }, warehouse: "W", items, ...o } });
+const ctx = (o = {}) => ({ companyState: "09", dest: { name: "PACT Test Company", guid: "guid-test-1" }, vouchers: [], vouchersFrom: "2026-11-01", vouchersTo: "2026-12-31",
+  posted: { from: "2026-04-01", to: "2026-12-24", syncedAt: "", docs: new Map([["FSIV-AF/26-27/900", { party: "Biryani", date: "2026-12-07", items: 3 }]]) },
+  masters: { ledgers: ["Party HR", "Sale Interstate", "Sales Intrastate", "IGST OUTPUT", "CGST OUTPUT", "SGST OUTPUT", "Round Off"].map((name) => ({ name, parent: "", gstin: "", state: name === "Party HR" ? "Haryana" : "" })), items: [{ name: "Tally Kebab", unit: "Kg", gst: 5 }], voucherTypes: [{ name: "Sales", parent: "Sales", numbering: "" }], units: ["Kg"] },
+  settings: { "party:77": { tally: "Party HR" }, "item:FG1": { tally: "Tally Kebab", basis: "pack", factor: 9.6, pactUnit: "Carton" }, "role:sales_inter": { tally: "Sale Interstate" }, "role:sales_intra": { tally: "Sales Intrastate" }, "role:igst": { tally: "IGST OUTPUT" }, "role:cgst": { tally: "CGST OUTPUT" }, "role:sgst": { tally: "SGST OUTPUT" }, "choice:voucher_type": { value: "Sales" }, "choice:numbering": { value: "pact" }, "choice:round_off": { value: "exact" }, reference: { entry: "inventory", type: "Sales" } }, approver: "a@b.co", ...o });
+const go = (p, c = ctx()) => V.check(V.toInvoice(p), c);
+const why = (r) => r.issues.map((i) => i.message).join(" | ");
+
+test("carton lines are grouped into one invoice and the totals are kept", () => {
+  const i = V.toInvoice(post());
+  assert.deepEqual([i.lines.length, i.sourceLines, i.lines[0].qty, i.taxable, i.igst, i.total, i.branch, i.financialYear], [1, 3, 3, 7200, 360, 7560, "AF", "26-27"]);
+});
+test("a complete invoice is Ready and its voucher balances", () => {
+  const r = go(post()); assert.equal(r.status, "ready", why(r));
+  assert.deepEqual([r.voucher.lines[0].qty, r.voucher.lines[0].unit, r.voucher.total], [28.8, "Kg", 7560]);
+  assert.deepEqual(C.voucherProblems(r.voucher), []);
+});
+test("each problem is written on the invoice, and nothing is guessed", () => {
+  const bad = (p, c, re) => { const r = go(p, c); assert.equal(r.status, "review"); assert.match(why(r), re); };
+  const S = (k) => { const c = ctx(); delete c.settings[k]; return c; };
+  bad(post(), S("party:77"), /"Biryani" is not linked to a Tally ledger/); bad(post(), S("item:FG1"), /1 item\(s\) not linked.*Kebab/);
+  bad(post(), S("role:igst"), /IGST output ledger is not chosen/); bad(post(), S("choice:numbering"), /numbering is not chosen/); bad(post(), S("reference"), /confirmed as the pattern/);
+  { const c = ctx(); c.masters.voucherTypes[0].numbering = "Default"; bad(post(), c, /gives its own numbers/); c.settings["choice:numbering"].value = "tally"; assert.equal(go(post(), c).status, "ready"); }
+  bad(post(), ctx({ dest: null }), /No Tally company is connected/);
+  bad(post({}, [item({ rate: 0, amount: 0, igsttax_amount: 0 })]), ctx(), /every line is 0/); bad(post({}, [item({ amount: 9999 })]), ctx(), /not rate x quantity/);
+  bad(post({}, [item({ igsttax_amount: 0 })]), ctx(), /PACT GST is 0%, Tally item has 5%/); bad(post({}, [item({ igsttax_amount: 0, cgsttax_amount: 60, sgsttax_amount: 60 })]), ctx(), /Other-state customer/);
+  bad({ ...post(), token_ok: false }, ctx(), /old key/); bad(post({ party: { code: "77", name: "Biryani", gstin: "09AANCA9064A12P" } }), ctx(), /not a valid GSTIN/);
+  bad(post(), ctx({ posted: null }), /not confirmed/); bad(post(), ctx({ posted: { ...ctx().posted, docs: new Map() } }), /Not in PACT's posted invoice list/); bad(post({ voucher_date: "2025-12-07" }), ctx(), /not in financial year/);
+  bad(post(), ctx({ vouchers: null }), /not been checked/);
+});
+test("old entries are recognised by narration tag or PACTDocNo, regular or optional", () => {
+  const v = { guid: "g", date: "2026-12-07", type: "Sales", number: "5", party: "Party HR", amount: 7560, optional: true, cancelled: false, tagRegister: "sales", tagDoc: "FSIV-AF/26-27/900", udfDoc: "", udfKind: "" };
+  assert.equal(go(post(), ctx({ vouchers: [v] })).status, "in_tally");
+  assert.equal(go(post(), ctx({ vouchers: [{ ...v, tagDoc: "", tagRegister: "", udfDoc: "FSIV-AF/26-27/900", udfKind: "Sales" }] })).status, "in_tally");
+  assert.match(why(go(post(), ctx({ vouchers: [{ ...v, amount: 1 }] }))), /but different: amount/);
+  assert.match(why(go(post(), ctx({ vouchers: [v, { ...v, guid: "h" }] }))), /2 vouchers in Tally/);
+  assert.match(why(go(post(), ctx({ vouchers: [{ ...v, tagDoc: "", tagRegister: "" }] }))), /May be a duplicate/);
+});
+test("a change in the invoice, a link or the company ends the approval; a plain re-send does not", () => {
+  const d = { guid: "guid-test-1" }, f = (p, c = ctx(), x = d) => { const i = V.toInvoice(p); return V.fingerprintText(i, V.check(i, c), x); }, base = f(post());
+  assert.equal(f({ ...post(), times: 9, received_at: "2026-12-09T00:00:00Z" }), base);
+  const c2 = ctx(); c2.settings["item:FG1"].factor = 5;
+  for (const other of [f(post({}, [item(), item()])), f(post(), c2), f(post(), ctx(), { guid: "other" })]) assert.notEqual(other, base);
+});
+test("rupee round-off only when chosen", () => { const c = ctx(); c.settings["choice:round_off"].value = "rupee"; c.settings["role:round_off"] = { tally: "Round Off" }; const r = go(post({}, [item({ rate: 0.2503, amount: 2402.88, igsttax_amount: 120.14 })]), c); assert.equal(r.total, 2523); assert.equal(r.roundOff, -0.02); assert.deepEqual(C.voucherProblems(r.voucher), []); });
+test("day/month dates are read; nonsense is refused", () => { assert.equal(V.parseDate("27/10/2026"), "2026-10-27"); for (const x of ["31/02/2026", "Oct 5", "", null]) assert.equal(V.parseDate(x), ""); });
+test("the page and its API need sign-in; only the connector route has its own key", () => { for (const p of ["/pact-to-tally", "/api/pact-tally/status", "/api/pact-tally/submit"]) assert.ok(isToolsProtectedPath(p)); assert.ok(!isToolsProtectedPath("/api/pact-tally/connector")); });
+
+// ---- the part that runs on the Tally PC
+const cfg = { writeMode: "test", companyName: "PACT Test Company", companyGuid: "guid-test-1" };
+const job = () => ({ companyGuid: "guid-test-1", voucher: go(post()).voucher });
+test("one voucher, once: posted, read back, and a repeat finds it instead of posting", async () => {
+  const T = mockTally(); let r = await C.importTest(T.send, cfg, job());
+  assert.equal(r.outcome, "verified", r.message); r = await C.importTest(T.send, cfg, job());
+  assert.deepEqual([r.outcome, r.already, T.imports, T.vouchers.length, T.vouchers[0].amount], ["verified", true, 1, 1, "7560.00"]);
+});
+test("lost reply: read back, not sent again; not there = unknown, not failed", async () => {
+  let T = mockTally({ mode: "lost" }), r = await C.importTest(T.send, cfg, job()); assert.deepEqual([r.outcome, r.replyLost, T.vouchers.length], ["verified", true, 1]);
+  T = mockTally({ mode: "vanish" }); r = await C.importTest(T.send, cfg, job()); assert.deepEqual([r.outcome, T.imports], ["unknown", 1]);
+  T = mockTally({ mode: "refuse" }); r = await C.importTest(T.send, cfg, job()); assert.equal(r.outcome, "failed"); assert.match(r.message, /does not exist/);
+});
+test("wrong, ambiguous, live or closed company: nothing is sent", async () => {
+  for (const [t, c, re] of [[{ companies: [{ name: "Allsure Services", guid: "live" }] }, cfg, /Wrong company/], [{ companies: [{ name: "PACT Test Company", guid: "copy" }] }, cfg, /id is different/], [{ companies: [{ name: "PACT Test Company", guid: "guid-test-1" }, { name: "PACT Test Company", guid: "b" }] }, cfg, /Two open companies/],
+    [{ companies: [] }, cfg, /no company is open/], [{ mode: "closed" }, cfg, /not answering/], [{ companies: [{ name: "Allsure Services", guid: "guid-test-1" }] }, { ...cfg, companyName: "Allsure Services" }, /contains the word TEST/], [{}, { ...cfg, writeMode: "off" }, /switched off/], [{}, { ...cfg, companyGuid: "zzz" }, /another company/]]) {
+    const T = mockTally(t), r = await C.importTest(T.send, c, job()); assert.equal(r.outcome, "failed"); assert.match(r.message, re); assert.equal(T.imports, 0);
+  }
+  const T = mockTally(), r = await C.importTest(T.send, cfg, job(), { otherImporter: async () => true }); assert.match(r.message, /old PACT Import app/); assert.equal(T.imports, 0);
+});
+test("an unbalanced or odd voucher is refused on the PC too, and text cannot break out of the XML", () => {
+  const v = job().voucher; assert.ok(C.voucherProblems({ ...v, total: 1 }).length && C.voucherProblems({ ...v, docNo: 'X" OR 1' }).length && C.voucherProblems({ ...v, register: "purchase" }).length);
+  assert.ok(!C.voucherXml({ ...v, party: "A</PARTYNAME><VOUCHER>" }).includes("</PARTYNAME><VOUCHER>"));
+  const xml = C.voucherXml(v); assert.match(xml, /<NARRATION>\[PACT:sales:FSIV-AF\/26-27\/900\]<\/NARRATION>/); for (const u of ["PACTDOCNO", "PACTKIND", "PACTAPPRBY"]) assert.ok(xml.includes("<UDF:" + u));
+});
+test("demo mode runs the real checks on made-up invoices", async () => { const api = makeDemo(V); const d = await api("GET", "invoices?from=2026-12-07&to=2026-12-09"); assert.deepEqual(d.rows.map((r) => r.status), ["ready", "ready", "review", "review", "in_tally"]); });

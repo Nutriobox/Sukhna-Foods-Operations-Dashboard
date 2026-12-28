@@ -1,0 +1,222 @@
+// PACT to Tally: everything that talks to TallyPrime (local XML port). No packages, no file or network code here:
+// the caller gives `send(xml)`. Used by connector.js on the Windows PC, by the dashboard for the voucher preview
+// (voucherXml only) and by the tests.
+//
+// Voucher shape, UDF names and the [PACT:<register>:<doc no>] narration tag are the ones of the earlier
+// "Allsure PACT -> Tally Import" app and AllsurePACTImport.tdl v1.2, so old and new entries are seen as the same.
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.PactTallyCore = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+  const r2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+  const norm = s => String(s == null ? '' : s).toLowerCase().replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+  const esc = s => String(s == null ? '' : s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+  const unesc = s => String(s).replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&#(\d+);/g, (a, n) => (+n < 32 ? '' : String.fromCharCode(+n))).replace(/&amp;/g, '&');
+  const num = v => { const n = parseFloat(String(v == null ? '' : v).replace(/,/g, '').replace(/[^\d.\-]/g, '')); return isFinite(n) ? n : 0; };
+  const tagOf = (register, docNo) => '[PACT:' + register + ':' + docNo + ']';
+  const DOC_RE = /^[A-Za-z0-9][A-Za-z0-9\/_\-. ]{0,59}$/;         // the only document numbers ever put into a Tally filter
+
+  // ------------------------------------------------------------------ reading Tally
+  function collection(id, type, fetch, filter, company) {
+    return '<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>' + id + '</ID></HEADER><BODY><DESC>' +
+      '<STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>' + (company ? '<SVCURRENTCOMPANY>' + esc(company) + '</SVCURRENTCOMPANY>' : '') + '</STATICVARIABLES>' +
+      '<TDL><TDLMESSAGE><COLLECTION NAME="' + id + '" ISMODIFY="No"><TYPE>' + type + '</TYPE><FETCH>' + fetch + '</FETCH>' + (filter ? '<FILTER>' + id + 'F</FILTER>' : '') + '</COLLECTION>' +
+      (filter ? '<SYSTEM TYPE="Formulae" NAME="' + id + 'F">' + esc(filter) + '</SYSTEM>' : '') + '</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>';
+  }
+  const blocks = (x, t) => String(x || '').match(new RegExp('<' + t + ' [^>]*>[\\s\\S]*?</' + t + '>', 'g')) || [];
+  const tg = (b, t) => { const m = new RegExp('<' + t + '(?: [^>]*)?>([^<]*)</' + t + '>').exec(b); return m ? unesc(m[1]).trim() : ''; };
+  const nameOf = b => unesc((/ NAME="([^"]*)"/.exec(b) || [])[1] || '');
+  function gstOf(b) {                                              // the item's own GST rate; null = not set on the item
+    let rate = null, m; const re = /<GSTRATEDUTYHEAD>([^<]*)<\/GSTRATEDUTYHEAD>[\s\S]*?<\/RATEDETAILS\.LIST>/g;
+    while ((m = re.exec(b))) if (/^(igst|integrated tax)$/i.test(m[1].trim()) && /<GSTRATE>/.test(m[0])) rate = num(tg(m[0], 'GSTRATE'));
+    if (rate === null && /<TAXABILITY[^>]*>\s*(Exempt|Nil Rated)/i.test(b)) rate = 0;
+    return rate;
+  }
+  const isoDate = d => (/^\d{8}$/.test(d) ? d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6) : '');
+
+  /** Is Tally answering, and is exactly the configured company open? want = {name, guid}. Never throws. */
+  async function check(send, want) {
+    let x;
+    try { x = await send(collection('PTCmp', 'Company', 'Name, GUID, StartingFrom, EndingAt, BooksFrom, StateName')); }
+    catch (e) { return { ok: false, code: 'tally_closed', message: 'TallyPrime is not answering. Open TallyPrime and the company (F1 > Settings > Connectivity: port ' + (want.port || 9000) + ').', open: [] }; }
+    const open = blocks(x, 'COMPANY').map(b => ({ name: nameOf(b) || tg(b, 'NAME'), guid: tg(b, 'GUID'), from: isoDate(tg(b, 'STARTINGFROM')),
+      to: isoDate(tg(b, 'ENDINGAT')), booksFrom: isoDate(tg(b, 'BOOKSFROM')), state: tg(b, 'STATENAME') })).filter(c => c.name);
+    const base = { ok: false, open: open.map(c => ({ name: c.name, guid: c.guid })) };
+    if (!open.length) return Object.assign(base, { code: 'no_company', message: 'TallyPrime is open but no company is open in it.' });
+    if (!want.name) return Object.assign(base, { code: 'not_configured', message: 'Set companyName and companyGuid in config.json. Open now: ' + open.map(c => c.name + ' = ' + c.guid).join(' | ') });
+    const same = open.filter(c => c.name === want.name);
+    if (!same.length) return Object.assign(base, { code: 'wrong_company', message: 'Wrong company: "' + want.name + '" is not open in Tally. Open now: ' + open.map(c => c.name).join(' | ') });
+    if (same.length > 1) return Object.assign(base, { code: 'ambiguous_company', message: 'Two open companies are called "' + want.name + '". Close the one that is not meant.' });
+    const c = same[0];
+    if (!want.guid) return Object.assign(base, { code: 'not_configured', message: 'Set companyGuid in config.json. "' + c.name + '" is ' + c.guid });
+    if (!c.guid || c.guid !== want.guid) return Object.assign(base, { code: 'wrong_company', message: 'The open company "' + c.name + '" is not the configured one (its id is different).' });
+    return { ok: true, code: 'connected', message: 'Connected', company: c, open: base.open };
+  }
+
+  /** Names only (plus unit / GST / state): what the page needs to check a mapping. */
+  async function masters(send, company) {
+    const q = async (id, t, f) => blocks(await send(collection(id, t, f, '', company)), t.toUpperCase());
+    const L = await q('PTLed', 'Ledger', 'Name, Parent, PartyGSTIN, LedGSTRegDetails.GSTIN, LedStateName');
+    const I = await q('PTItm', 'StockItem', 'Name, Parent, BaseUnits, GSTDetails');
+    const V = await q('PTVt', 'VoucherType', 'Name, Parent, NumberingMethod');
+    const U = await q('PTUn', 'Unit', 'Name');
+    return {
+      ledgers: L.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), gstin: (tg(b, 'PARTYGSTIN') || tg(b, 'GSTIN')).toUpperCase(), state: tg(b, 'LEDSTATENAME') })),
+      items: I.map(b => ({ name: nameOf(b), unit: tg(b, 'BASEUNITS'), gst: gstOf(b) })),
+      voucherTypes: V.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), numbering: tg(b, 'NUMBERINGMETHOD') })),
+      units: U.map(nameOf)
+    };
+  }
+
+  const VFETCH = 'Date, GUID, MasterId, VoucherTypeName, VoucherNumber, Reference, PartyLedgerName, Amount, Narration, IsOptional, IsCancelled, PACTDocNo, PACTKind, PACTApprBy';
+  function readVoucher(b) {
+    const narr = tg(b, 'NARRATION'), m = /\[PACT:([a-z_]+):([^\]]+)\]/.exec(narr);
+    return { guid: tg(b, 'GUID'), masterId: tg(b, 'MASTERID'), date: isoDate(tg(b, 'DATE')), type: tg(b, 'VOUCHERTYPENAME'), number: tg(b, 'VOUCHERNUMBER'),
+      party: tg(b, 'PARTYLEDGERNAME'), amount: r2(Math.abs(num(tg(b, 'AMOUNT')))), optional: tg(b, 'ISOPTIONAL') === 'Yes', cancelled: tg(b, 'ISCANCELLED') === 'Yes',
+      tagRegister: m ? m[1] : '', tagDoc: m ? m[2] : '', udfDoc: tg(b, 'UDF:PACTDOCNO') || tg(b, 'PACTDOCNO'), udfKind: tg(b, 'UDF:PACTKIND') || tg(b, 'PACTKIND') };
+  }
+  const tdlDate = d => { const [y, m, dd] = d.split('-'); return +dd + '-' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m - 1] + '-' + y; };
+  /** Vouchers of a period that could be PACT sales: marked ones, and every sales-side voucher for the same-party / same-amount check. */
+  async function vouchers(send, company, from, to) {
+    if (!/^\d{4}-\d\d-\d\d$/.test(from) || !/^\d{4}-\d\d-\d\d$/.test(to)) throw new Error('Bad period.');
+    const x = await send(collection('PTVch', 'Voucher', VFETCH, '$Date >= $$Date:"' + tdlDate(from) + '" AND $Date <= $$Date:"' + tdlDate(to) + '"', company));
+    return blocks(x, 'VOUCHER').map(readVoucher);
+  }
+  /** Every voucher (any date, regular or optional) carrying this PACT number: narration tag, UDF, or the same voucher number. */
+  async function findDoc(send, company, register, docNo) {
+    if (!DOC_RE.test(docNo)) throw new Error('This document number cannot be searched in Tally.');
+    const got = new Map();
+    for (const f of ['$Narration CONTAINS "' + tagOf(register, docNo) + '"', '$PACTDocNo = "' + docNo + '"', '$VoucherNumber = "' + docNo + '"'])
+      for (const b of blocks(await send(collection('PTFnd', 'Voucher', VFETCH, f, company)), 'VOUCHER')) { const v = readVoucher(b); got.set(v.guid || v.masterId, v); }
+    const all = [...got.values()];
+    const marked = all.filter(v => (v.tagDoc === docNo && v.tagRegister === register) || (v.udfDoc === docNo && (!v.udfKind || norm(v.udfKind) === 'sales')));
+    return { marked: marked.filter(v => !v.cancelled), cancelled: marked.filter(v => v.cancelled), sameNumber: all.filter(v => !marked.includes(v) && v.number === docNo && !v.cancelled) };
+  }
+  /** Known Sales vouchers of this company, to compare how they are entered (item invoice or accounts only). */
+  async function reference(send, company, voucherType) {
+    const x = await send(collection('PTRef', 'Voucher', 'Date, VoucherTypeName, VoucherNumber, PartyLedgerName, Amount, Narration, IsInvoice, PersistedView, PACTDocNo, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Amount, AllInventoryEntries.AccountingAllocations.LedgerName',
+      '$VoucherTypeName = "' + String(voucherType).replace(/["\\]/g, '') + '" AND NOT $IsCancelled', company));
+    return blocks(x, 'VOUCHER').slice(-5).map(b => {
+      const inv = (b.match(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<STOCKITEMNAME/g) || []).length;
+      return Object.assign(readVoucher(b), { entry: inv ? 'inventory' : 'accounting', items: inv,
+        ledgers: [...new Set([...b.matchAll(/<LEDGERNAME[^>]*>([^<]+)<\/LEDGERNAME>/g)].map(m => unesc(m[1]).trim()))] });
+    });
+  }
+
+  // ------------------------------------------------------------------ the voucher
+  // Tally sign rule: debit = negative + ISDEEMEDPOSITIVE Yes, credit = positive + No.  Sales: party Dr, everything else Cr.
+  const amt = n => r2(n).toFixed(2);
+  const udf = (n, v) => (v ? '<UDF:' + n.toUpperCase() + '.LIST DESC="`' + n + '`" ISLIST="YES" TYPE="String"><UDF:' + n.toUpperCase() + ' DESC="`' + n + '`">' + esc(v) + '</UDF:' + n.toUpperCase() + '></UDF:' + n.toUpperCase() + '.LIST>' : '');
+  /** Problems that make a voucher impossible to post. Checked again on the PC, whatever the dashboard said. */
+  function voucherProblems(v) {
+    const p = [];
+    if (!v || typeof v !== 'object') return ['No voucher.'];
+    if (v.register !== 'sales') p.push('Only the sales register is allowed.');
+    if (!DOC_RE.test(String(v.docNo || ''))) p.push('Bad PACT document number.');
+    if (!/^\d{4}-\d\d-\d\d$/.test(String(v.date || ''))) p.push('Bad date.');
+    for (const k of ['party', 'voucherType', 'approvedBy']) if (!v[k]) p.push('Missing ' + k + '.');
+    if (v.entry !== 'inventory' && v.entry !== 'accounting') p.push('Entry type is not decided.');
+    const lines = v.lines || [], leds = v.ledgers || [];
+    if (!lines.length) p.push('No lines.');
+    for (const l of lines) if (!l.ledger || !(l.amount > 0) || (v.entry === 'inventory' && (!l.item || !(l.qty > 0) || !l.unit))) { p.push('A line is not complete.'); break; }
+    const cr = r2(lines.reduce((s, l) => s + (+l.amount || 0), 0) + leds.reduce((s, l) => s + (+l.amount || 0), 0));
+    if (!(v.total > 0) || Math.abs(cr - v.total) > 0.005) p.push('Debit and credit do not match (' + amt(v.total) + ' / ' + amt(cr) + ').');
+    return p;
+  }
+  function voucherXml(v, opt) {
+    opt = opt || {};
+    const d = v.date.replace(/-/g, ''), x = [], inv = v.entry === 'inventory', view = inv ? 'Invoice Voucher View' : 'Accounting Voucher View';
+    x.push('<VOUCHER VCHTYPE="' + esc(v.voucherType) + '" ACTION="Create" OBJVIEW="' + view + '"><DATE>' + d + '</DATE><EFFECTIVEDATE>' + d + '</EFFECTIVEDATE>');
+    x.push('<VOUCHERTYPENAME>' + esc(v.voucherType) + '</VOUCHERTYPENAME>' + (v.number ? '<VOUCHERNUMBER>' + esc(v.number) + '</VOUCHERNUMBER>' : '') + '<REFERENCE>' + esc(v.docNo) + '</REFERENCE>');
+    x.push('<PARTYLEDGERNAME>' + esc(v.party) + '</PARTYLEDGERNAME><PARTYNAME>' + esc(v.party) + '</PARTYNAME><BASICBASEPARTYNAME>' + esc(v.party) + '</BASICBASEPARTYNAME>');
+    if (v.gstin) x.push('<PARTYGSTIN>' + esc(v.gstin) + '</PARTYGSTIN>');
+    if (v.state) x.push('<STATENAME>' + esc(v.state) + '</STATENAME><PLACEOFSUPPLY>' + esc(v.state) + '</PLACEOFSUPPLY>');
+    x.push('<NARRATION>' + esc(tagOf(v.register, v.docNo)) + '</NARRATION><PERSISTEDVIEW>' + view + '</PERSISTEDVIEW>');
+    x.push(inv ? '<VCHENTRYMODE>Item Invoice</VCHENTRYMODE><ISINVOICE>Yes</ISINVOICE>' : '<ISINVOICE>No</ISINVOICE>');
+    if (opt.optional) x.push('<ISOPTIONAL>Yes</ISOPTIONAL>');
+    const L = inv ? 'LEDGERENTRIES.LIST' : 'ALLLEDGERENTRIES.LIST';
+    x.push('<' + L + '><LEDGERNAME>' + esc(v.party) + '</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>' + amt(-v.total) + '</AMOUNT>' +
+      '<BILLALLOCATIONS.LIST><NAME>' + esc(v.docNo) + '</NAME><BILLTYPE>New Ref</BILLTYPE><AMOUNT>' + amt(-v.total) + '</AMOUNT></BILLALLOCATIONS.LIST></' + L + '>');
+    if (!inv) {
+      const by = new Map(); for (const l of v.lines) by.set(l.ledger, r2((by.get(l.ledger) || 0) + l.amount));
+      for (const [n, a] of by) x.push('<' + L + '><LEDGERNAME>' + esc(n) + '</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>' + amt(a) + '</AMOUNT></' + L + '>');
+    }
+    for (const l of v.ledgers || []) x.push('<' + L + '><LEDGERNAME>' + esc(l.ledger) + '</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>' + amt(l.amount) + '</AMOUNT></' + L + '>');
+    if (inv) for (const l of v.lines) {
+      const q = ' ' + Math.round(l.qty * 10000) / 10000 + ' ' + esc(l.unit), a = amt(l.amount);
+      x.push('<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>' + esc(l.item) + '</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><RATE>' + Math.round(l.amount / l.qty * 1e6) / 1e6 + '/' + esc(l.unit) + '</RATE>' +
+        '<AMOUNT>' + a + '</AMOUNT><ACTUALQTY>' + q + '</ACTUALQTY><BILLEDQTY>' + q + '</BILLEDQTY>' +
+        '<ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>' + esc(l.ledger) + '</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>' + a + '</AMOUNT></ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST>');
+    }
+    x.push(udf('PACTDocNo', v.docNo) + udf('PACTKind', 'Sales') + udf('PACTApprBy', v.approvedBy) + '</VOUCHER>');
+    return x.join('');
+  }
+  const envelope = (inner, company) => '<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME>' +
+    '<STATICVARIABLES><SVCURRENTCOMPANY>' + esc(company) + '</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA><TALLYMESSAGE xmlns:UDF="TallyUDF">' + inner + '</TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>';
+  function importReply(xml) {
+    const g = t => +(new RegExp('<' + t + '>\\s*(\\d+)').exec(xml || '') || [])[1] || 0;
+    return { created: g('CREATED'), errors: g('ERRORS') + g('EXCEPTIONS'), understood: /<CREATED>/.test(xml || ''),
+      lines: [...String(xml || '').matchAll(/<LINEERROR>([^<]*)<\/LINEERROR>/g)].map(m => unesc(m[1]).trim()) };
+  }
+
+  /** Does the voucher in Tally say the same as the invoice? '' = yes. */
+  function differs(f, v) {
+    const d = [];
+    if (norm(f.party) !== norm(v.party)) d.push('party ' + f.party);
+    if (f.date !== v.date) d.push('date ' + f.date);
+    if (Math.abs(f.amount - v.total) > 0.005) d.push('amount ' + amt(f.amount));
+    if (norm(f.type) !== norm(v.voucherType)) d.push('voucher type ' + f.type);
+    return d.join(', ');
+  }
+  /** Look only. -> {outcome: verified | failed (= not in Tally) | review, ...} */
+  async function reconcile(send, company, v) {
+    const f = await findDoc(send, company, v.register, v.docNo);
+    if (f.marked.length > 1) return { outcome: 'review', message: f.marked.length + ' vouchers in Tally carry ' + v.docNo + '. Remove the extra one by hand after checking.', count: f.marked.length };
+    if (f.marked.length === 1) {
+      const d = differs(f.marked[0], v);
+      return d ? { outcome: 'review', message: 'Tally has ' + v.docNo + ' but it is different: ' + d + '.', voucher: f.marked[0], count: 1 } : { outcome: 'verified', message: 'Found in Tally and matching.', voucher: f.marked[0], count: 1 };
+    }
+    if (f.sameNumber.length) return { outcome: 'review', message: 'Tally already has a voucher with number ' + v.docNo + ' that is not marked as from PACT.', voucher: f.sameNumber[0], count: 0 };
+    if (f.cancelled.length) return { outcome: 'review', message: v.docNo + ' was posted before and then cancelled in Tally. A person must decide.', voucher: f.cancelled[0], count: 0 };
+    return { outcome: 'failed', message: 'Not in Tally.', count: 0, absent: true };
+  }
+
+  /** The PC's own rules for writing. '' = allowed. They hold even if the dashboard is wrong. */
+  function writeBlock(cfg, companyGuid) {
+    if (cfg.writeMode !== 'test') return 'Posting is switched off on this PC (writeMode is not "test").';
+    if (!/\btest\b/i.test(cfg.companyName || '')) return 'Posting is allowed only into a company whose name contains the word TEST.';
+    if (!cfg.companyGuid || cfg.companyGuid !== companyGuid) return 'This job is for another company.';
+    return '';
+  }
+  /**
+   * One test voucher: check company -> look for it -> send once -> read it back. Never sends twice.
+   * hooks.before() runs just before the send (the connector writes its journal there); hooks.otherImporter() -> true blocks.
+   */
+  async function importTest(send, cfg, params, hooks) {
+    hooks = hooks || {};
+    const v = params.voucher, stop = (m, extra) => Object.assign({ outcome: 'failed', message: m, sent: false }, extra || {});
+    const no = writeBlock(cfg, params.companyGuid); if (no) return stop(no);
+    const bad = voucherProblems(v); if (bad.length) return stop(bad.join(' '));
+    if (hooks.otherImporter && await hooks.otherImporter()) return stop('The old PACT Import app is running on this PC (port 5070). Close it first, so that only one program can post.');
+    const c = await check(send, { name: cfg.companyName, guid: cfg.companyGuid, port: cfg.tallyPort });
+    if (!c.ok) return stop(c.message);
+    if (c.company.booksFrom && v.date < c.company.booksFrom) return stop('The invoice date is before the books of this company begin.');
+    const pre = await reconcile(send, cfg.companyName, v);
+    if (!pre.absent) return Object.assign(pre, { sent: false, already: true });
+    if (hooks.before) await hooks.before();
+    let reply = null, lost = '';
+    try { reply = importReply(await send(envelope(voucherXml(v, { optional: !!cfg.postAsOptional }), cfg.companyName))); }
+    catch (e) { lost = String((e && e.message) || e); }
+    // whatever Tally answered, only what can be read back counts
+    let post;
+    try { post = await reconcile(send, cfg.companyName, v); }
+    catch (e) { return { outcome: 'unknown', message: 'The voucher was sent but Tally could not be read afterwards (' + String((e && e.message) || e) + '). Check Tally before trying again.', sent: true }; }
+    if (!post.absent) return Object.assign(post, { sent: true, replyLost: !!lost });
+    if (reply && reply.understood && !reply.created) return { outcome: 'failed', message: 'Tally refused it: ' + (reply.lines.join(' | ') || 'no reason given'), sent: true };
+    return { outcome: 'unknown', message: 'Tally gave no clear answer' + (lost ? ' (' + lost + ')' : '') + ' and the voucher is not there yet. Check again before trying again.', sent: true };
+  }
+  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, vouchers, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importTest };
+});

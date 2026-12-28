@@ -1,0 +1,113 @@
+[
+ {
+  "loseReply": false,
+  "register": "sales",
+  "docNo": "MOCK-AF/26-27/7001",
+  "date": "2026-12-02",
+  "voucherType": "Sales",
+  "number": "MOCK-AF/26-27/7001",
+  "party": "Test Customer HR",
+  "gstin": "",
+  "state": "Haryana",
+  "entry": "inventory",
+  "lines": [
+   {
+    "item": "Test Kebab",
+    "qty": 3,
+    "unit": "Pcs",
+    "amount": 300.0,
+    "ledger": "Sale Interstate"
+   },
+   {
+    "item": "Test Momos",
+    "qty": 2,
+    "unit": "Pcs",
+    "amount": 150.5,
+    "ledger": "Sale Interstate"
+   }
+  ],
+  "ledgers": [
+   {
+    "ledger": "IGST OUTPUT",
+    "amount": 22.53,
+    "role": "IGST"
+   }
+  ],
+  "total": 473.03,
+  "approvedBy": "self-test"
+ },
+ {
+  "loseReply": true,
+  "register": "sales",
+  "docNo": "MOCK-AF/26-27/7002",
+  "date": "2026-12-02",
+  "voucherType": "Sales",
+  "number": "MOCK-AF/26-27/7002",
+  "party": "Test Customer HR",
+  "gstin": "",
+  "state": "Haryana",
+  "entry": "inventory",
+  "lines": [
+   {
+    "item": "Test Kebab",
+    "qty": 5,
+    "unit": "Pcs",
+    "amount": 500.0,
+    "ledger": "Sale Interstate"
+   },
+   {
+    "item": "Test Momos",
+    "qty": 2,
+    "unit": "Pcs",
+    "amount": 150.5,
+    "ledger": "Sale Interstate"
+   }
+  ],
+  "ledgers": [
+   {
+    "ledger": "IGST OUTPUT",
+    "amount": 32.52,
+    "role": "IGST"
+   }
+  ],
+  "total": 683.02,
+  "approvedBy": "self-test"
+ },
+ {
+  "loseReply": false,
+  "register": "sales",
+  "docNo": "MOCK-AF/26-27/7003",
+  "date": "2026-12-02",
+  "voucherType": "Sales",
+  "number": "MOCK-AF/26-27/7003",
+  "party": "Test Customer HR",
+  "gstin": "",
+  "state": "Haryana",
+  "entry": "inventory",
+  "lines": [
+   {
+    "item": "Test Kebab",
+    "qty": 10,
+    "unit": "Pcs",
+    "amount": 1000.0,
+    "ledger": "Sale Interstate"
+   },
+   {
+    "item": "Test Momos",
+    "qty": 2,
+    "unit": "Pcs",
+    "amount": 150.5,
+    "ledger": "Sale Interstate"
+   }
+  ],
+  "ledgers": [
+   {
+    "ledger": "IGST OUTPUT",
+    "amount": 57.53,
+    "role": "IGST"
+   }
+  ],
+  "total": 1208.03,
+  "approvedBy": "self-test"
+ }
+]

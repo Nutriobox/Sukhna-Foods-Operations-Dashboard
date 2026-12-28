@@ -1,0 +1,221 @@
+/**
+ * PACT to Tally, Sales: from the stored PACT posts to invoices, and every check before an invoice may be approved.
+ * Pure (no network, no database) so tests/pact-tally.test.mjs can run every rule.
+ *
+ * What PACT sends for FACTORY_SALE_INVOICE (read from the stored posts, Dec 2026): one line per carton with qty, unit_name,
+ * base_qty (grams), rate PER BASE UNIT, amount = rate x base_qty (before tax) and cgst / sgst / igst amounts.
+ * It does NOT send: an invoice total, discount, round-off, a posted / cancelled status, or an id other than voucher_no.
+ * Nothing missing is ever filled in by guessing: it becomes a written reason on the invoice.
+ */
+export type Line = { code: string; name: string; hsn: string; unit: string; qty: number; baseQty: number; rate: number; amount: number; cgst: number; sgst: number; igst: number; cartons: number; batches: number };
+export type Invoice = {
+  documentId: string; branch: string; financialYear: string; company: string; register: "sales"; date: string; rawDate: string;
+  party: { code: string; name: string; gstin: string }; warehouse: string; lines: Line[]; sourceLines: number;
+  taxable: number; cgst: number; sgst: number; igst: number; total: number;
+  receivedAt: string; timesSent: number; authentic: boolean; badRows: string[]; amountErrors: string[];
+};
+export type Issue = { code: string; message: string; action?: "party" | "item" | "role" | "choice" | "reference" };
+export type Masters = { ledgers: { name: string; parent: string; gstin: string; state: string }[]; items: { name: string; unit: string; gst: number | null }[]; voucherTypes: { name: string; parent: string; numbering: string }[]; units: string[] };
+export type TallyVoucher = { guid: string; masterId: string; date: string; type: string; number: string; party: string; amount: number; optional: boolean; cancelled: boolean; tagRegister: string; tagDoc: string; udfDoc: string; udfKind: string };
+export type Settings = Record<string, any>;
+export type Posted = { docs: Map<string, { party: string; date: string; items: number }>; from: string; to: string; syncedAt: string } | null;
+export type Ctx = { masters: Masters | null; settings: Settings; vouchers: TallyVoucher[] | null; vouchersFrom?: string; vouchersTo?: string; posted: Posted; dest: { name: string; guid: string } | null; companyState: string; approver?: string };
+export type Voucher = { register: "sales"; docNo: string; date: string; voucherType: string; number: string; party: string; gstin: string; state: string; entry: "inventory" | "accounting"; lines: { item: string; qty: number; unit: string; amount: number; ledger: string }[]; ledgers: { ledger: string; amount: number; role: string }[]; total: number; approvedBy: string };
+export type Status = "ready" | "review" | "in_tally";
+export type Checked = { status: Status; issues: Issue[]; notes: string[]; voucher: Voucher | null; supply: "intra" | "inter" | ""; roundOff: number; total: number; inTally: TallyVoucher | null };
+
+const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+const num = (v: unknown) => { const n = Number(String(v ?? "").replace(/,/g, "")); return Number.isFinite(n) ? n : 0; };
+const txt = (v: unknown) => { const s = String(v ?? "").replace(/\s+/g, " ").trim(); return s === "-" ? "" : s; };
+const norm = (s: string) => txt(s).toLowerCase();
+const money = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+export const STATES: Record<string, string> = { "01": "Jammu & Kashmir", "02": "Himachal Pradesh", "03": "Punjab", "04": "Chandigarh", "05": "Uttarakhand", "06": "Haryana", "07": "Delhi", "08": "Rajasthan", "09": "Uttar Pradesh", "10": "Bihar", "11": "Sikkim", "12": "Arunachal Pradesh", "13": "Nagaland", "14": "Manipur", "15": "Mizoram", "16": "Tripura", "17": "Meghalaya", "18": "Assam", "19": "West Bengal", "20": "Jharkhand", "21": "Odisha", "22": "Chhattisgarh", "23": "Madhya Pradesh", "24": "Gujarat", "26": "Dadra & Nagar Haveli and Daman & Diu", "27": "Maharashtra", "29": "Karnataka", "30": "Goa", "31": "Lakshadweep", "32": "Kerala", "33": "Tamil Nadu", "34": "Puducherry", "35": "Andaman & Nicobar Islands", "36": "Telangana", "37": "Andhra Pradesh", "38": "Ladakh" };
+
+/** GSTIN format and its check digit. */
+export function gstinOk(g: string): boolean {
+  if (!/^\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/.test(g)) return false;
+  const A = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"; let s = 0;
+  for (let i = 0; i < 14; i++) { const p = A.indexOf(g[i]) * (i % 2 ? 2 : 1); s += Math.floor(p / 36) + (p % 36); }
+  return A[(36 - (s % 36)) % 36] === g[14];
+}
+
+/** PACT sends "2026-12-07" and, once so far, "27/10/2026" (day first). Anything else is refused. */
+export function parseDate(v: unknown): string {
+  const s = txt(v); let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s); let y = "", mo = "", d = "";
+  if (m) [, y, mo, d] = m; else if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s))) { d = m[1].padStart(2, "0"); mo = m[2].padStart(2, "0"); y = m[3]; } else return "";
+  const t = new Date(`${y}-${mo}-${d}T00:00:00Z`);
+  return Number.isFinite(t.getTime()) && t.toISOString().slice(0, 10) === `${y}-${mo}-${d}` ? `${y}-${mo}-${d}` : "";
+}
+export function financialYear(iso: string): string {
+  const y = Number(iso.slice(0, 4)), a = Number(iso.slice(5, 7)) >= 4 ? y : y - 1;
+  return `${String(a).slice(2)}-${String(a + 1).slice(2)}`;
+}
+/** "FSIV-AF/26-27/1388" -> branch AF, year 26-27. */
+export function readDocId(id: string): { branch: string; fy: string } {
+  const m = /^FSIV-([A-Z0-9]+)\/(\d{2}-\d{2})\/\d+$/.exec(id);
+  return m ? { branch: m[1], fy: m[2] } : { branch: "", fy: "" };
+}
+
+export type Post = { voucher_no: string; received_at: string; token_ok: boolean; raw: any; times?: number };
+/** One stored post -> one invoice, its carton lines grouped by item, unit and rate. */
+export function toInvoice(p: Post): Invoice {
+  const raw = p.raw || {}, id = txt(raw.voucher_no || p.voucher_no), doc = readDocId(id);
+  const by = new Map<string, Line & { b: Set<string> }>(), badRows: string[] = [], amountErrors: string[] = [];
+  const items: any[] = Array.isArray(raw.items) ? raw.items : [];
+  let taxable = 0, cgst = 0, sgst = 0, igst = 0;
+  items.forEach((it, i) => {
+    const name = txt(it?.name), code = txt(it?.code), qty = num(it?.qty), baseQty = num(it?.base_qty), rate = num(it?.rate), amount = num(it?.amount);
+    if (!name || !(qty > 0)) badRows.push(`line ${i + 1}${name ? " " + name : ""}: ${!name ? "no product name" : "quantity is 0"}`);
+    if (Math.abs(rate * baseQty - amount) > Math.max(0.05, amount * 0.001)) amountErrors.push(`line ${i + 1} ${name}`);
+    const k = [code, name, txt(it?.unit_name), rate, qty ? baseQty / qty : 0].join("\u0001");
+    let g = by.get(k);
+    if (!g) by.set(k, (g = { code, name, hsn: txt(it?.hsn), unit: txt(it?.unit_name), qty: 0, baseQty: 0, rate, amount: 0, cgst: 0, sgst: 0, igst: 0, cartons: 0, batches: 0, b: new Set() }));
+    g.qty += qty; g.baseQty += baseQty; g.amount += amount; g.cgst += num(it?.cgsttax_amount); g.sgst += num(it?.sgsttax_amount); g.igst += num(it?.igsttax_amount); g.cartons++; g.b.add(txt(it?.batch_no));
+  });
+  const lines = [...by.values()].map(({ b, ...l }) => ({ ...l, qty: Math.round(l.qty * 1e4) / 1e4, amount: r2(l.amount), cgst: r2(l.cgst), sgst: r2(l.sgst), igst: r2(l.igst), batches: b.size }));
+  for (const l of lines) { taxable += l.amount; cgst += l.cgst; sgst += l.sgst; igst += l.igst; }
+  const date = parseDate(raw.voucher_date);
+  return { documentId: id, branch: doc.branch, financialYear: doc.fy, company: txt(raw.company), register: "sales", date, rawDate: txt(raw.voucher_date),
+    party: { code: txt(raw.party?.code), name: txt(raw.party?.name), gstin: txt(raw.party?.gstin).toUpperCase() }, warehouse: txt(raw.warehouse), lines, sourceLines: items.length,
+    taxable: r2(taxable), cgst: r2(cgst), sgst: r2(sgst), igst: r2(igst), total: r2(taxable + cgst + sgst + igst),
+    receivedAt: p.received_at, timesSent: p.times || 1, authentic: p.token_ok === true, badRows, amountErrors };
+}
+
+export const partyKey = (i: Invoice) => "party:" + (i.party.code || norm(i.party.name));
+export const itemKey = (l: Line) => "item:" + (l.code || norm(l.name));
+/** Ledger roles and choices a person has to confirm once per Tally company. */
+export const ROLES: Record<string, string> = { sales_intra: "Sales ledger, same state", sales_inter: "Sales ledger, other state", cgst: "CGST output ledger", sgst: "SGST output ledger", igst: "IGST output ledger", round_off: "Round-off ledger" };
+
+/** Every check. `ready` only when nothing at all is open. */
+export function check(inv: Invoice, ctx: Ctx): Checked {
+  const issues: Issue[] = [], notes: string[] = [], S = ctx.settings || {}, M = ctx.masters;
+  const add = (code: string, message: string, action?: Issue["action"]) => { if (!issues.some((x) => x.message === message)) issues.push(action ? { code, message, action } : { code, message }); };
+  const led = (n: string) => M?.ledgers.find((l) => l.name === n);
+
+  // ---- the source document
+  if (!inv.authentic) add("source", "PACT sent this only with the old key, so it is not a verified copy. Ask PACT to send it again.");
+  if (!inv.branch || !inv.financialYear) add("source", `Invoice number "${inv.documentId}" is not in the usual form FSIV-<branch>/<year>/<number>.`);
+  if (!inv.date) add("date", `Invoice date "${inv.rawDate}" could not be read.`);
+  else if (inv.financialYear && financialYear(inv.date) !== inv.financialYear) add("date", `Date ${inv.date} is not in financial year ${inv.financialYear} of the invoice number.`);
+  if (/^\d{1,2}\//.test(inv.rawDate)) notes.push(`PACT sent the date as ${inv.rawDate}; read as day/month/year.`);
+  if (!inv.sourceLines) add("lines", "PACT sent no item lines.");
+  if (inv.badRows.length) add("lines", `${inv.badRows.length} line(s) not complete: ${inv.badRows.slice(0, 3).join("; ")}`);
+  if (inv.amountErrors.length) add("amount", `Amount is not rate x quantity on ${inv.amountErrors.length} line(s): ${inv.amountErrors.slice(0, 3).join("; ")}`);
+  const zero = inv.lines.filter((l) => !l.amount);
+  if (inv.sourceLines && zero.length === inv.lines.length) add("amount", "PACT sent no price: every line is 0.");
+  else if (zero.length) add("amount", `${zero.length} item(s) have no price in PACT: ${zero.slice(0, 3).map((l) => l.name).join("; ")}`);
+  if (inv.timesSent > 1) notes.push(`PACT sent this invoice ${inv.timesSent} times. The latest copy is used.`);
+  notes.push("PACT does not send an invoice total, so the total here is the sum of the lines and tax.");
+
+  // ---- posted in PACT? (its own "Detail Factory Sales Invoices" list, read by the existing sync)
+  const P = ctx.posted;
+  if (!P) add("posted", "PACT's posted invoice list could not be read, so posted / cancelled is not confirmed.");
+  else if (inv.date && (inv.date > P.to || inv.date < P.from)) add("posted", `PACT's posted invoice list is read only up to ${P.to}. Wait for the next sync.`);
+  else {
+    const q = P.docs.get(inv.documentId);
+    if (!q) add("posted", "Not in PACT's posted invoice list (cancelled, deleted or not posted).");
+    else {
+      if (q.items !== inv.sourceLines) add("posted", `PACT's list has ${q.items} lines, this copy has ${inv.sourceLines}.`);
+      if (q.date !== inv.date) add("posted", `PACT's list has the date ${q.date}.`);
+      if (norm(q.party) !== norm(inv.party.name)) add("posted", `PACT's list has the customer "${q.party}".`);
+    }
+  }
+
+  // ---- place of supply and tax
+  const g = inv.party.gstin, gOk = !!g && gstinOk(g);
+  if (g && !gOk) add("gstin", `Customer GSTIN ${g} is not a valid GSTIN. Correct it in PACT.`);
+  const partySet = S[partyKey(inv)]?.tally as string | undefined, partyLed = partySet ? led(partySet) : undefined;
+  const stName = partyLed?.state || "", st = gOk ? g.slice(0, 2) : Object.keys(STATES).find((k) => norm(STATES[k]) === norm(stName)) || "";
+  const supply: Checked["supply"] = !st ? "" : st === ctx.companyState ? "intra" : "inter";
+  if (!st) add("tax", "The customer's state is not known (no valid GSTIN in PACT, no state on the linked Tally ledger), so the GST type cannot be checked.");
+  const cs = inv.cgst + inv.sgst;
+  if (cs && inv.igst) add("tax", "PACT charged both IGST and CGST / SGST.");
+  if (supply === "intra" && inv.igst) add("tax", `Same-state customer (${STATES[st]}) but PACT charged IGST.`);
+  if (supply === "inter" && cs) add("tax", `Other-state customer (${STATES[st]}) but PACT charged CGST / SGST.`);
+  if (Math.abs(inv.cgst - inv.sgst) > 0.05) add("tax", `CGST ${money(inv.cgst)} and SGST ${money(inv.sgst)} are not equal.`);
+
+  // ---- links to Tally, all confirmed by a person
+  if (!ctx.dest) add("company", "No Tally company is connected.");
+  if (!M) add("masters", "Tally ledgers and items have not been read yet.");
+  if (!partySet) add("party", `Customer "${inv.party.name}" is not linked to a Tally ledger.`, "party");
+  else if (M && !partyLed) add("party", `Tally ledger "${partySet}" does not exist any more.`, "party");
+  else if (gOk && partyLed?.gstin && partyLed.gstin !== g) add("party", `GSTIN in PACT ${g} is not the one on the Tally ledger ${partyLed.gstin}.`, "party");
+  const role = (r: string) => {
+    const n = S["role:" + r]?.tally as string | undefined;
+    if (!n) add("ledger", `${ROLES[r]} is not chosen.`, "role"); else if (M && !led(n)) add("ledger", `Tally ledger "${n}" (${ROLES[r]}) does not exist.`, "role");
+    return n || "";
+  };
+  const salesLed = supply ? role(supply === "intra" ? "sales_intra" : "sales_inter") : "";
+  const ledgers: Voucher["ledgers"] = [];
+  if (inv.cgst) ledgers.push({ ledger: role("cgst"), amount: inv.cgst, role: "CGST" });
+  if (inv.sgst) ledgers.push({ ledger: role("sgst"), amount: inv.sgst, role: "SGST" });
+  if (inv.igst) ledgers.push({ ledger: role("igst"), amount: inv.igst, role: "IGST" });
+
+  const ref = S.reference, entry: "inventory" | "accounting" = ref?.entry === "accounting" ? "accounting" : "inventory";
+  if (!ref?.entry) add("reference", "No correct Sales voucher from this Tally company has been confirmed as the pattern yet.", "reference");
+  const vt = S["choice:voucher_type"]?.value as string | undefined, numbering = S["choice:numbering"]?.value as string | undefined, rounding = S["choice:round_off"]?.value as string | undefined;
+  if (!vt) add("choice", "The Tally voucher type for sales is not chosen.", "choice");
+  else if (M && !M.voucherTypes.some((v) => v.name === vt)) add("choice", `Voucher type "${vt}" is not in Tally.`, "choice");
+  else if (ref?.type && ref.type !== vt) add("reference", `The confirmed pattern is a "${ref.type}" voucher, not "${vt}".`, "reference");
+  if (!numbering) add("choice", "Voucher numbering is not chosen (PACT number or Tally's own).", "choice");
+  const vtNo = M?.voucherTypes.find((v) => v.name === vt)?.numbering || "";
+  if (numbering === "pact" && vtNo && !/manual/i.test(vtNo)) add("choice", `Tally's "${vt}" voucher type gives its own numbers, so the PACT number would not be kept. Choose Tally numbering, or a voucher type with manual numbering.`, "choice");
+  if (!rounding) add("choice", "Round-off is not chosen (exact paise, or to the rupee as in Tally).", "choice");
+
+  const lines: Voucher["lines"] = [], missing: string[] = [];
+  for (const l of inv.lines) {
+    const m = S[itemKey(l)] as { tally: string; basis: "pack" | "base"; factor: number; pactUnit?: string } | undefined;
+    const it = m ? M?.items.find((x) => x.name === m.tally) : undefined;
+    if (!m) { missing.push(l.name); }
+    else if (M && !it) add("item", `Tally item "${m.tally}" does not exist any more.`, "item");
+    else if (m.pactUnit && m.pactUnit !== l.unit) add("item", `${l.name}: linked for unit ${m.pactUnit}, but PACT sent ${l.unit}.`, "item");
+    const tax = l.cgst + l.sgst + l.igst, pct = l.amount ? (tax / l.amount) * 100 : 0;
+    if (it && l.amount) {
+      if (it.gst === null || it.gst === undefined) add("tax", `Tally item "${it.name}" has no GST rate, so the tax on it cannot be checked.`);
+      else if (Math.abs((l.amount * it.gst) / 100 - tax) > Math.max(0.05, 0.01 * l.cartons)) add("tax", `${l.name}: PACT GST is ${Math.round(pct * 100) / 100}%, Tally item has ${it.gst}%.`);
+    }
+    lines.push({ item: m?.tally || "", qty: m ? Math.round((m.basis === "base" ? l.baseQty : l.qty) * m.factor * 1e4) / 1e4 : 0, unit: it?.unit || "", amount: l.amount, ledger: salesLed });
+  }
+  if (missing.length) add("item", `${missing.length} item(s) not linked to a Tally item: ${missing.slice(0, 3).join("; ")}${missing.length > 3 ? " ..." : ""}`, "item");
+
+  let total = inv.total, roundOff = 0;
+  if (rounding === "rupee") { roundOff = r2(Math.round(total) - total); if (roundOff) { ledgers.push({ ledger: role("round_off"), amount: roundOff, role: "Round off" }); total = r2(total + roundOff); } }
+  if (rounding === "exact" && total % 1) notes.push("PACT sends no round-off; the total is posted with paise.");
+  if (total > 0) {
+    const cr = r2(lines.reduce((s, l) => s + l.amount, 0) + ledgers.reduce((s, l) => s + l.amount, 0));
+    if (Math.abs(cr - total) > 0.005) add("balance", `Debit ${money(total)} and credit ${money(cr)} do not match.`);
+  }
+
+  // ---- already in Tally?  regular and optional; PACT number in the narration tag or in the PACTDocNo field
+  let inTally: TallyVoucher | null = null;
+  if (!ctx.vouchers) add("existing", "Tally has not been checked for this invoice yet.");
+  else if (inv.date && ((ctx.vouchersFrom || "9999") > inv.date || (ctx.vouchersTo || "") < inv.date)) add("existing", "Tally has not been checked for this date yet.");
+  else {
+    const hits = ctx.vouchers.filter((v) => (v.tagDoc === inv.documentId && v.tagRegister === "sales") || (v.udfDoc === inv.documentId && (!v.udfKind || norm(v.udfKind) === "sales")));
+    const live = hits.filter((v) => !v.cancelled);
+    if (live.length > 1) add("existing", `${live.length} vouchers in Tally carry this PACT number.`);
+    else if (live.length === 1) {
+      inTally = live[0]; const v = live[0], d: string[] = [];
+      if (v.date !== inv.date) d.push(`date ${v.date}`);
+      if (Math.abs(v.amount - total) > 0.005) d.push(`amount ${money(v.amount)}, now ${money(total)}`);
+      if (partySet && norm(v.party) !== norm(partySet)) d.push(`party ${v.party}`);
+      if (d.length) { add("existing", `Already in Tally (${v.type} ${v.number}${v.optional ? ", optional" : ""}) but different: ${d.join("; ")}.`); inTally = null; }
+    } else if (hits.length) add("existing", "This invoice was posted before and then cancelled in Tally.");
+    else {
+      const num1 = ctx.vouchers.find((v) => !v.cancelled && v.number === inv.documentId);
+      if (num1) add("existing", `Tally already has ${num1.type} ${num1.number} without a PACT mark.`);
+      const twin = partySet && inv.total ? ctx.vouchers.find((v) => !v.cancelled && !v.tagDoc && !v.udfDoc && norm(v.party) === norm(partySet) && v.date === inv.date && Math.abs(v.amount - total) < 1) : undefined;
+      if (twin && twin !== num1) add("existing", `May be a duplicate: Tally has ${twin.type} ${twin.number} for the same party, date and amount.`);
+    }
+  }
+  if (inTally) return { status: "in_tally", issues: [], notes, voucher: null, supply, roundOff, total, inTally };
+  const voucher: Voucher = { register: "sales", docNo: inv.documentId, date: inv.date, voucherType: vt || "", number: numbering === "pact" ? inv.documentId : "", party: partySet || "", gstin: gOk ? g : "", state: st ? STATES[st] : "", entry, lines, ledgers, total, approvedBy: ctx.approver || "" };
+  return { status: issues.length ? "review" : "ready", issues, notes, voucher, supply, roundOff, total, inTally: null };
+}
+
+/** What a person reviews. Any change in the invoice, the links or the company gives another text, so the approval ends. */
+export function fingerprintText(inv: Invoice, c: Checked, dest: { guid: string } | null): string {
+  const { receivedAt, timesSent, ...src } = inv; const v = c.voucher ? { ...c.voucher, approvedBy: "" } : null;
+  return JSON.stringify([dest?.guid || "", src, v]);
+}

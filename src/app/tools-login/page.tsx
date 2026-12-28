@@ -80,7 +80,7 @@ export default function ToolsLoginPage() {
       <div style={card}>
         <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: 1, color: "#e8731f", textTransform: "uppercase" }}>Sukhna Foods</div>
         <h1 style={{ fontSize: 20, margin: "6px 0 4px", color: "#111113" }}>Verify to continue</h1>
-        <p style={{ fontSize: 13, color: "#666", margin: 0 }}>Factory Costing and Salary Structure need an email code.</p>
+        <p style={{ fontSize: 13, color: "#666", margin: 0 }}>Factory Costing, Salary Structure and PACT to Tally need an email code.</p>
 
         {step === "email" ? (
           <form onSubmit={sendEmail}>

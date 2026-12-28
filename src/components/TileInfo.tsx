@@ -467,23 +467,30 @@ const INFO: Record<TileKey, Info> = {
   pactToTally: {
     title: "PACT to Tally",
     mode: "Manual",
-    schedule: "In development · not connected yet",
-    users: "Accounts",
-    tasks: ["Fetch sales", "Review and validate", "Approve", "Transfer to TallyPrime"],
+    schedule: "On demand · posting switched off",
+    users: "Accounts (email sign-in)",
+    tasks: ["Fetch sales", "Review and validate", "Approve", "Test voucher"],
     about:
-      "This module will bring sales invoices from PACT ERP into TallyPrime after they are checked and approved. Only the page exists today: it does not read PACT and does not post anything to Tally.",
+      "Reads the sales invoices PACT sends, checks each one against Tally, and shows the exact Tally entry before anyone approves it. Posting to a live Tally company is not possible in this version.",
     overview: [
-      { stage: "Fetch from PACT", detail: "Sales invoices for the chosen dates. (planned)" },
-      { stage: "Review and validate", detail: "Party, items, GST and totals are checked. (planned)" },
-      { stage: "Approve", detail: "Only approved invoices can move on. (planned)" },
-      { stage: "Transfer to TallyPrime", detail: "One voucher per invoice, never posted twice. (planned)" },
+      { stage: "Fetch from PACT", detail: "Posted sales invoices for the chosen dates. Nothing is written to PACT." },
+      { stage: "Review and validate", detail: "Party, items, GST, totals and earlier Tally entries are checked. Problems are listed on the invoice." },
+      { stage: "Approve", detail: "Only invoices with no open problem. A later change ends the approval." },
+      { stage: "Test voucher", detail: "One invoice at a time, only into the TEST company, and read back from Tally." },
     ],
-    notes: ["Not live yet: opening this module changes nothing in PACT or Tally."],
+    notes: ["Ledgers and items are never created or guessed. A person links each name once."],
     tech: {
-      stack: "Next.js page (src/app/pact-to-tally)",
-      nodes: [{ stage: "/pact-to-tally", detail: "Page with the module heading only. No API, table or job is used yet." }],
-      data: [{ name: "none", what: "No data is read or saved yet" }],
-      troubleshoot: ["The page shows only a heading: that is expected until the next phase."],
+      stack: "Next.js · Supabase · Windows connector (connector/pact-tally)",
+      nodes: [
+        { stage: "/api/pact-tally/*", detail: "Page actions, checked on the server for each person." },
+        { stage: "/api/pact-tally/connector", detail: "The Tally PC calls out to this over HTTPS with its own key." },
+      ],
+      data: [
+        { name: "pact_events", what: "PACT's stored sales invoice posts (read only)" },
+        { name: "pact_tally_jobs", what: "One row per invoice and Tally company" },
+        { name: "pact_tally_audit", what: "Who approved what, when, and the result" },
+      ],
+      troubleshoot: ["Offline: switch on the Tally PC and run `start-connector.bat`.", "Needs review: open the invoice, every reason is written there."],
     },
   },
 };
