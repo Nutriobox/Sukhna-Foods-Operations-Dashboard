@@ -63,7 +63,7 @@ function doPost(e) {
   var out;
   try {
     var q = JSON.parse(e.postData.contents), secret = secret_();
-    out = !secret || q.secret !== secret ? { ok: false, error: 'The secret does not match the one in the Drive script.' } : q.action === 'arrange' ? { ok: true, moved: arrange() } : saveBill_(q);
+    out = !secret || q.secret !== secret ? { ok: false, error: 'The secret does not match the one in the Drive script.' } : q.action === 'arrange' ? { ok: true, moved: arrange() } : Object.prototype.hasOwnProperty.call(READ, q.action) ? READ[q.action](q) : saveBill_(q);
   } catch (err) { out = { ok: false, error: String(err.message || err) }; }
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -91,6 +91,64 @@ function saveBill_(q) {
     }
     return { ok: false, error: 'There are already 99 files for this bill.' };
   } finally { lock.releaseLock(); }
+}
+
+// ---------------------------------------------------------------- Online Bill Library: reading only, nothing in Drive is changed
+var READ = { list: listBills_, recent: recentBills_, get: getBill_, thumbs: thumbs_ };
+var KINDS = /^(application\/pdf|image\/(jpeg|png|webp))$/;
+
+function meta_(f, path) { return { id: f.getId(), name: f.getName(), path: path, mime: f.getMimeType(), size: f.getSize(), created: f.getDateCreated().toISOString(), modified: f.getLastUpdated().toISOString() }; }
+
+/** The folder path of a file below root ("FY 2026-27/Vendor/December"), or null when it is not in there. */
+function pathIn_(item, root, seen) {
+  var up = item.getParents();
+  while (up.hasNext()) {
+    var d = up.next(), id = d.getId();
+    if (id === root) return '';
+    if (!(id in seen)) { var above = pathIn_(d, root, seen); seen[id] = above === null ? null : (above ? above + '/' : '') + d.getName(); }
+    if (seen[id] !== null) return seen[id];
+  }
+  return null;
+}
+
+/** Goes through the folders for about 20 seconds; todo = the folders still to do, given back in the next call. */
+function listBills_(q) {
+  var end = Date.now() + 20000, todo = q.todo || [[q.folder, '']], files = [];
+  while (todo.length && Date.now() < end) {
+    var at = todo.shift(), dir;
+    try { dir = DriveApp.getFolderById(at[0]); } catch (e) { continue; } // deleted meanwhile
+    var sub = dir.getFolders(), it = dir.getFiles();
+    while (sub.hasNext()) { var d = sub.next(); todo.push([d.getId(), (at[1] ? at[1] + '/' : '') + d.getName()]); }
+    while (it.hasNext()) { var f = it.next(); if (KINDS.test(f.getMimeType())) files.push(meta_(f, at[1])); }
+  }
+  return { ok: true, files: files, todo: todo };
+}
+
+/** Files changed since a moment, found by search: quick, whatever the size of the folder. */
+function recentBills_(q) {
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$/.test(q.since)) return { ok: false, error: 'bad request' };
+  var it = DriveApp.searchFiles('modifiedDate > "' + q.since + '" and trashed = false and (mimeType = "application/pdf" or mimeType contains "image/")'), files = [], seen = {}, end = Date.now() + 15000;
+  while (it.hasNext() && files.length < 200 && Date.now() < end) {
+    var f = it.next(); if (!KINDS.test(f.getMimeType())) continue;
+    var p = pathIn_(f, q.folder, seen); if (p !== null) files.push(meta_(f, p));
+  }
+  return { ok: true, files: files };
+}
+
+function getBill_(q) {
+  var f = DriveApp.getFileById(q.id);
+  if (f.isTrashed() || !KINDS.test(f.getMimeType()) || pathIn_(f, q.folder, {}) === null) return { ok: false, error: 'This file is not in the bills folder.' };
+  if (f.getSize() > 20 * 1024 * 1024) return { ok: false, error: 'This file is larger than 20 MB. Open it in Google Drive.' };
+  return { ok: true, name: f.getName(), type: f.getMimeType(), data: Utilities.base64Encode(f.getBlob().getBytes()) };
+}
+
+function thumbs_(q) {
+  var out = {}, seen = {}, end = Date.now() + 20000;
+  (q.ids || []).slice(0, 30).forEach(function (id) {
+    if (Date.now() > end) return;
+    try { var f = DriveApp.getFileById(id), b = pathIn_(f, q.folder, seen) === null ? null : f.getThumbnail(); out[id] = b ? 'data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes()) : ''; } catch (e) { out[id] = ''; }
+  });
+  return { ok: true, thumbs: out };
 }
 
 function secret_() { return PropertiesService.getScriptProperties().getProperty('INGEST_SECRET') || LOCAL_SECRET; }

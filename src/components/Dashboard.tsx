@@ -14,6 +14,7 @@ import { billOfVoucher, billsWithoutVoucher, photoName, photoOf, photoPage, vouc
 import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, setCatalog, fromLiveMaster, catalogVersion, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
 import { chargeGstRate } from "@/lib/charges";
 import { vendorGstin } from "@/lib/buyer";
+import type { LibEntry } from "@/lib/billLibrary";
 import { repeatBill, sameBill } from "@/lib/sameBill";
 import { convFactor, lineFactor, needsCount, pactPack, type LevelMap } from "@/lib/units";
 import { inr, inrShort } from "@/lib/format";
@@ -23,6 +24,7 @@ import { DUPLICATE_NOTE, isEmailBill } from "@/lib/emailBill";
 import { batchParts } from "@/lib/siBatches";
 import { SI_CHECKS, SI_ALWAYS, setChecksOff, checkOn, stampSeen, stampsOn } from "@/lib/siChecks";
 import { Icon } from "./icons";
+import BillLibrary from "./BillLibrary";
 import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
 import PRICE_CHART from "@/lib/price-chart.json";
@@ -271,6 +273,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   // A copy of the added bill's scan in BILL_INVOICE_ROOT_LOCATION, and in Google Drive when that is set up: financial year / vendor / month / date_invoice.
   // Returns what went wrong in Google Drive, or "". done = the words the message starts with.
   async function storeBillFile(b: Bill, done = "Bill added.", quiet = false): Promise<string> {
+    if (b.items[0]?.driveLib) return "";   // picked from the Online Bill Library: the original is in Google Drive already
     const d = /^(\d{2})-(\w{3})-(\d{4})$/.exec(b.dateFull || "");
     const month = d ? MONTHS.indexOf(d[2]) + 1 : 0;
     if (!b.scanUrl || !d || !month) return !b.scanUrl ? "This bill has no photo or PDF to save." : "The bill has no date, so its folder is not known. Correct it with Edit.";
@@ -827,7 +830,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {pactListOpen && <PactSiListView bills={bills} onClose={() => setPactListOpen(false)} />}
       {editId != null && bills.some((x) => x.id === editId) && <BillEntry key={editId} edit={bills.find((x) => x.id === editId)} nextId={editId} onAttach={async () => ""} onClose={() => setEditId(null)} onSave={() => {}} onEdit={saveEdit}
         existing={inDashboardList(bills.filter((x) => x.id !== editId))} />}
-      <AddBillFlow opener={openAdd} bills={bills} onAttach={attachScan} onOpen={() => startTransition(() => setSiPage((p) => (p === "home" ? "inbox" : p)))} onInbox={() => setSiPage("inbox")} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />
+      <AddBillFlow opener={openAdd} bills={bills} onOpenBill={(id) => { setSiPage("inbox"); setModalId(id); }} onAttach={attachScan} onOpen={() => startTransition(() => setSiPage((p) => (p === "home" ? "inbox" : p)))} onInbox={() => setSiPage("inbox")} onSave={(nb, openPact) => { addBill(nb); if (openPact) setPactId(nb.id); }} />
       {flowOpen && <PactFlowDoc onClose={() => setFlowOpen(false)} />}
 
       {/* Manual sales order entry */}
@@ -1656,7 +1659,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string; qty?: number }[] | null | undefined, labels?: "printed" | "failed") {
     const byLine = new Map((batches || []).map((x) => [Number(x.line), x]));
     // Marked as posted at once and in one save: closing the page now must not leave it looking unposted.
-    const patches: Record<number, Partial<Item>> = Object.fromEntries(b.items.map((_, i) => [i, { uploaded: true, ...(i ? {} : { pactSaving: undefined }) }]));
+    const patches: Record<number, Partial<Item>> = Object.fromEntries(b.items.map((_, i) => [i, { uploaded: true, ...(i ? {} : { pactSaving: undefined, pactFailed: undefined }) }]));
     try {
       let line = 0;   // PACT numbers only the lines it was given
       b.items.forEach((it, i) => { if (it.skip) return;
@@ -1708,6 +1711,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     }
     if (fin.unsure) { markUnsure(true); setPushErr(`PACT did not confirm this bill (after ${took}), so it may or may not be saved. ${fin.error || ""}. Search bill ${b.invoice} in PACT's Stock Inward list before you post it again.`); return; }
     setPushErr(`Not posted (after ${took}): ${fin.error || "PACT stopped"}`);
+    patchFresh(b.id, { pactFailed: String(fin.error || "PACT stopped").slice(0, 200) });   // shown as Failed in the Online Bill Library
   }
 
   return (
@@ -3344,72 +3348,6 @@ function parseFlexDate(raw: unknown): string {
   return "";
 }
 
-type MailFile = { message: string; file: number; name: string; type: string; size: number; date: number };
-// "Fetch Email": the scanner's recent mails (api/email-inbox). Picking one hands its file to the form, as if uploaded.
-let MAIL_BOX = "";
-let MAIL_LIST: MailFile[] | null = null; // the last list, shown at once while the mailbox is checked again
-function EmailPicker({ scans, open, onPick }: { scans: string[]; open: string; onPick: (file: File, mail: MailFile) => void }) {
-  const [files, setFiles] = useState<MailFile[] | null>(MAIL_LIST);
-  const [checking, setChecking] = useState(true);
-  const [err, setErr] = useState("");
-  const [getting, setGetting] = useState("");
-  const [signIn, setSignIn] = useState(false);   // on the live site the mailbox is read only after the email-code sign-in
-  async function load() {
-    setErr(""); setChecking(true);
-    try {
-      const res = await fetch("/api/email-inbox");
-      setSignIn(res.status === 401);
-      if (res.status === 401) return;
-      const d = await res.json();
-      if (d.ok) { MAIL_BOX = d.mailbox || ""; MAIL_LIST = d.files; setFiles(d.files); }
-      else setErr(d.reason === "not_configured" ? "The mailbox isn’t connected yet. Put its 16-letter Google app password after GMAIL_APP_PASSWORD= in .env.local, save, and press Check again." : d.error || "Could not read the mailbox.");
-    } catch { setErr("Could not read the mailbox. Check the connection and try again."); }
-    finally { setChecking(false); }
-  }
-  // New scans show up by themselves: checked on opening, then every minute while the window is in view.
-  useEffect(() => {
-    load();
-    const t = setInterval(() => { if (!document.hidden) load(); }, 60000);
-    return () => clearInterval(t);
-  }, []);
-  async function pick(m: MailFile) {
-    setErr(""); setGetting(m.message + m.file);
-    try {
-      const r = await fetch(`/api/email-inbox?message=${m.message}&file=${m.file}&name=${encodeURIComponent(m.name)}`);
-      if (r.status === 401) { setSignIn(true); setGetting(""); return; }
-      if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || "HTTP " + r.status);
-      onPick(new File([await r.blob()], m.name, { type: m.type }), m);
-    } catch (e) { setErr("Could not fetch " + m.name + ": " + String((e as Error).message || e)); setGetting(""); }
-  }
-  const added = (m: MailFile) => {
-    const safe = m.name.replace(/[^a-zA-Z0-9._-]/g, "_"); // the name handleScan stores it under
-    return scans.some((u) => { const n = u.split("#")[0]; return n.endsWith("_" + safe) || n.includes("/email_" + m.message + "_"); });
-  };
-  return (
-    <div className="mailbox">
-      <div className="mailbox-h"><b>Bills from the scanner{MAIL_BOX ? " in " + MAIL_BOX : ""}, last 30 days</b><button type="button" className="beadd" disabled={checking} onClick={load}><Icon n="refresh" size={13} />{checking && files ? "Checking for new…" : "Check again"}</button></div>
-      {err && <div className="behist review" style={{ margin: "0 0 8px" }}><Icon n="alert" size={14} /><span className="behist-t">{err}</span></div>}
-      {signIn && <div className="behist review" style={{ margin: "0 0 8px" }}><Icon n="alert" size={14} /><span className="behist-t">Sign in with your email code to read the scanner mailbox. It lasts 12 hours on this PC.</span><a className="beadd" href="/tools-login?next=/" style={{ textDecoration: "none" }}>Sign in</a></div>}
-      {!files && checking && <div className="mailbox-e"><span className="bespin" />Checking the mailbox…</div>}
-      {files && files.length === 0 && <div className="mailbox-e">No PDF or image from the scanner in the last 30 days.</div>}
-      {files && files.length > 0 && !open && <div className="mailbox-t">Click a file to see the bill and fill the form from it.</div>}
-      {files && files.length > 0 && (
-        <div className="mailbox-l">
-          {files.map((m) => (
-            <button type="button" key={m.message + m.file} disabled={!!getting} onClick={() => pick(m)}>
-              <Icon n={m.type === "application/pdf" ? "file" : "image"} size={16} />
-              <span className="mailbox-n">{m.name}</span>
-              {open === m.name && <span className="mailbox-a">Open below</span>}
-              {added(m) && <span className="mailbox-a"><Icon n="check" size={12} />Already added</span>}
-              <span className="mailbox-d">{getting === m.message + m.file ? "Fetching…" : new Date(m.date).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // The uploaded or emailed file itself, above the fields read from it. Shown from the browser's own copy, so it is there while the bill is still being read.
 // A file for /api/extract-bill, with large photos made smaller.
 async function fileToPayload(file: File): Promise<{ fileBase64: string; mimeType: string }> {
@@ -3534,7 +3472,7 @@ function DriveTick({ b, save, small }: { small?: boolean; b: Bill; save: (b: Bil
 // Owner 2026-12-24 ("Add bill takes too much time"): these windows keep their own state, so opening or closing one does
 // not draw the bill list (130+ rows) again. The list is drawn behind the form a moment after it opens (owner
 // 2026-12-25: "show the bills"), so the form itself still opens at once.
-function AddBillFlow({ opener, bills, onAttach, onOpen, onInbox, onSave }: { opener: React.MutableRefObject<(m: "choose" | "upload" | "add") => void>; bills: Bill[]; onAttach: (b: InDashboard, url: string) => Promise<string>; onOpen: () => void; onInbox: () => void; onSave: (b: Bill, openPact?: boolean) => void }) {
+function AddBillFlow({ opener, bills, onAttach, onOpen, onInbox, onSave, onOpenBill }: { onOpenBill: (id: number) => void; opener: React.MutableRefObject<(m: "choose" | "upload" | "add") => void>; bills: Bill[]; onAttach: (b: InDashboard, url: string) => Promise<string>; onOpen: () => void; onInbox: () => void; onSave: (b: Bill, openPact?: boolean) => void }) {
   const [choice, setChoice] = useState(false);
   const [mode, setMode] = useState<false | "upload" | "add">(false);
   const changed = useRef(false);
@@ -3566,13 +3504,13 @@ function AddBillFlow({ opener, bills, onAttach, onOpen, onInbox, onSave }: { ope
       {mode && <BillEntry startMode={mode === "add" ? "add" : "pdf"} nextId={(bills.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1}
         onAttach={(b, url) => { changed.current = true; return onAttach(b, url); }}
         existing={inDashboardList(bills)}
-        scans={bills.map((x) => x.scanUrl || "")} onClose={close}
+        library={bills} onOpenBill={(id) => { setMode(false); onOpenBill(id); }} onClose={close}
         onSave={(nb, openPact, keepOpen) => { changed.current = true; onSave(nb, openPact); if (!keepOpen) close(); }} />}
     </>
   );
 }
 
-function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing = [], scans = [], startMode = "pdf" }: { edit?: Bill; onEdit?: (b: Bill) => Promise<string>; onAttach: (b: InDashboard, url: string) => Promise<string>; scans?: string[]; startMode?: "pdf" | "add"; nextId: number; onClose: () => void; onSave: (b: Bill, openPact?: boolean, keepOpen?: boolean) => void; existing?: InDashboard[] }) {
+function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing = [], library = [], onOpenBill, startMode = "pdf" }: { library?: Bill[]; onOpenBill?: (id: number) => void; edit?: Bill; onEdit?: (b: Bill) => Promise<string>; onAttach: (b: InDashboard, url: string) => Promise<string>; startMode?: "pdf" | "add"; nextId: number; onClose: () => void; onSave: (b: Bill, openPact?: boolean, keepOpen?: boolean) => void; existing?: InDashboard[] }) {
   const [vendor, setVendor] = useState(edit?.vendor || "");
   const [vendorGst, setVendorGst] = useState(edit?.vendorGst || "");
   const [invoice, setInvoice] = useState(edit?.invoice || "");
@@ -3590,7 +3528,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
     return Math.abs(sum - edit.grandTotal) > 1 ? { taxable: null, gstTotal: null, grandTotal: edit.grandTotal } : null;
   });
   const [err, setErr] = useState("");
-  const [mode, setMode] = useState<"pdf" | "manual" | "add" | "email">(edit ? "manual" : startMode);
+  const [mode, setMode] = useState<"pdf" | "manual" | "add" | "library">(edit ? "manual" : startMode);
   const [scanUrl, setScanUrl] = useState(edit?.scanUrl || "");
   const [scanName, setScanName] = useState("");
   const [scanFile, setScanFile] = useState<File | null>(null);
@@ -3603,18 +3541,8 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
     fetch(u.split("#")[0]).then((r) => (r.ok ? r.blob() : null)).then((f) => { if (on && f) setScanFile(new File([f], u.split("#")[0].split("/").pop() || "bill", { type: f.type })); }).catch(() => {});
     return () => { on = false; };
   }, []);   // eslint-disable-line react-hooks/exhaustive-deps
-  // Every fetched email bill is also copied into the Google Drive folders. A problem there never holds up the form.
-  const [drive, setDrive] = useState<{ mail: MailFile; folders?: { name: string; url: string; added: boolean }[]; problem?: string } | null>(null);
-  async function saveToDrive(mail: MailFile) {
-    setDrive({ mail });
-    let done: { folders?: { name: string; url: string; added: boolean }[]; problem?: string };
-    try {
-      const d = await (await fetch("/api/email-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message: mail.message, file: mail.file, name: mail.name }) })).json();
-      if (d.reason === "not_configured") { setDrive((now) => (now?.mail === mail ? null : now)); return; } // this copy is optional: drive/bill-drive.gs files the bills by date
-      done = d.ok ? { folders: d.folders } : { problem: d.error || "Google Drive did not answer." };
-    } catch { done = { problem: "Could not reach Google Drive." }; }
-    setDrive((now) => (now?.mail === mail ? { mail, ...done } : now)); // another bill may have been opened meanwhile
-  }
+  // The file in Google Drive this bill was picked from (Online Bill Library): it is not saved there a second time.
+  const [fromDrive, setFromDrive] = useState("");
   // Stamps on the uploaded photo, checked as soon as the bill is read (the result is reused by the inbox).
   const [scanStamp, setScanStamp] = useState<(StampCheck & { url: string }) | null>(null);
   const [attaching, setAttaching] = useState(false);
@@ -3639,19 +3567,24 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
 
   async function onScan(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    if (file) { setDrive(null); await handleScan(file); }
+    if (file) await handleScan(file);
     if (fileRef.current) fileRef.current.value = "";
   }
-  async function handleScan(file: File) {
+  // lib: a bill picked from the library. Its scan in the dashboard is used again; a file only in Drive is kept once, under its Drive id.
+  async function handleScan(file: File, lib?: LibEntry) {
+    setFromDrive(lib?.fileId && !lib.test ? lib.fileId : "");
     setErr(""); setBusy(true); setScanName(file.name); setScanFile(file);
     if (scanRead) { applyExtract({}); setScanRead(false); } // the previous file's bill must not stay on screen
     setScanUrl(""); setScanBody(null); setScanPage(1); setScanPages(1); setAddedPages([]);
     try {
       let extractBody: Record<string, string> | null = null;
       let storageNote = "";
-      if (supabase) {
+      if (lib?.scanUrl && !lib.scanUrl.includes("#")) {
+        setScanUrl(lib.scanUrl);
+        extractBody = { fileUrl: lib.scanUrl };
+      } else if (supabase) {
         const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-        const path = `bills/${Date.now()}_${safe}`;
+        const path = lib?.fileId ? `bills/drive_${lib.fileId}.${lib.ext.toLowerCase()}` : `bills/${Date.now()}_${safe}`;
         const up = await supabase.storage.from("scans").upload(path, file, { upsert: true, contentType: file.type || undefined });
         if (up.error) {
           storageNote = "Scan wasn't saved to Supabase (" + up.error.message + "), ";
@@ -3800,8 +3733,8 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
   const keep = (list: Item[]): Item[] => {
     if (!edit) return list;
     const f = edit.items[0], was = f?.billNoWas || edit.invoice;
-    const all = list.map((x, i) => ({ ...(items[i].src ? keepChoices({ ...x, mfg: x.mfg }, items[i].src!) : x), checksOff: f?.checksOff, billNoWas: undefined, driveUrl: undefined, driveTest: undefined, drivePosted: undefined, pactSaving: undefined }));
-    return all.map((x, i) => (i ? x : { ...x, billNoWas: was !== invoice.trim() ? was : undefined, driveUrl: f?.driveUrl, driveTest: f?.driveTest, drivePosted: f?.drivePosted, pactSaving: f?.pactSaving }));
+    const all = list.map((x, i) => ({ ...(items[i].src ? keepChoices({ ...x, mfg: x.mfg }, items[i].src!) : x), checksOff: f?.checksOff, billNoWas: undefined, driveUrl: undefined, driveTest: undefined, drivePosted: undefined, driveLib: undefined, pactSaving: undefined, pactFailed: undefined }));
+    return all.map((x, i) => (i ? x : { ...x, billNoWas: was !== invoice.trim() ? was : undefined, driveUrl: f?.driveUrl, driveTest: f?.driveTest, drivePosted: f?.drivePosted, driveLib: f?.driveLib, pactSaving: f?.pactSaving }));
   };
   function build(): Bill {
     const d = dateStr ? new Date(dateStr + "T00:00:00") : null;
@@ -3829,6 +3762,8 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
     };
   }
 
+  /** A bill picked from Google Drive says so on its first line: its original is there already. */
+  const picked = (b: Bill): Bill => (!fromDrive || !b.items.length ? b : { ...b, items: b.items.map((x, i) => (i ? x : { ...x, driveUrl: `https://drive.google.com/file/d/${fromDrive}/view`, driveLib: true, drivePosted: true })) });
   const preview = build();
   const check = validate(preview);
   const sameText = (p?: string, q?: string) => !!p?.trim() && p.trim().toLowerCase() === q?.trim().toLowerCase();
@@ -3850,7 +3785,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
   const pageAdded = scanPages > 1 && addedPages.includes(scanPage);
   const pageList = Array.from({ length: scanPages }, (_, i) => i + 1);
   const nextPage = scanPages > 1 ? pageList.find((p) => p > scanPage && !addedPages.includes(p)) ?? pageList.find((p) => p !== scanPage && !addedPages.includes(p)) : undefined;
-  if (mode === "add") return <AddBill nextId={nextId} existing={existing} onClose={onClose} onSave={onSave} onUpload={() => setMode("pdf")} onEmail={() => setMode("email")} />;
+  if (mode === "add") return <AddBill nextId={nextId} existing={existing} onClose={onClose} onSave={onSave} onUpload={() => setMode("pdf")} onLibrary={() => setMode("library")} />;
 
   function submit() {
     if (!vendor.trim()) { setErr("Enter the vendor name."); return; }
@@ -3864,17 +3799,17 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
       return;
     }
     if (nextPage && scanBody) {
-      onSave(build(), false, true);
+      onSave(picked(build()), false, true);
       setAddedPages((p) => [...p, scanPage]);
       readScan(scanBody, nextPage);
       return;
     }
-    onSave(build());
+    onSave(picked(build()));
   }
 
   return (
     <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget && !edit && !busy && !scanFile && !vendor && !invoice && !items.some((it) => it.name)) onClose(); }}>
-      <div className={"pmodal" + (scanFile ? " beside" : "")} style={scanFile ? undefined : { maxWidth: 1180 }}>
+      <div className={"pmodal" + (scanFile && mode !== "library" ? " beside" : "")} style={scanFile && mode !== "library" ? undefined : { maxWidth: 1180 }}>
         <div className="phead">
           <span className="pbadge" style={{ background: "#0284c7", boxShadow: "0 6px 16px rgba(2,132,199,.35)" }}><Icon n="upload" size={15} /></span>
           <div className="pttl">
@@ -3884,14 +3819,15 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
           <button className="mclose" onClick={onClose}><Icon n="x" size={16} /></button>
         </div>
         <div className="pbody">
-          {scanFile && <BillPreview file={scanFile} page={scanPage} />}
+          {scanFile && mode !== "library" && <BillPreview file={scanFile} page={scanPage} />}
           <div className="bedata">
           {!edit && <div className="bemodes">
-            <button className={"bemode" + (mode === "pdf" ? " active" : "")} onClick={() => setMode("pdf")}><Icon n="upload" size={14} />Upload bill (PDF / image)</button>
-            <button className={"bemode" + (mode === "email" ? " active" : "")} disabled={busy} onClick={() => setMode("email")}><Icon n="mail" size={14} />Fetch Email (PDF / image)</button>
-            <button className="bemode" onClick={() => setMode("add")}><Icon n="plus" size={14} />Add bill (type the items)</button>
+            <button className={"bemode" + (mode === "pdf" ? " active" : "")} onClick={() => setMode("pdf")}><Icon n="upload" size={14} />Upload Bill (PDF / Image)</button>
+            <button className={"bemode" + (mode === "library" ? " active" : "")} disabled={busy} onClick={() => setMode("library")}><Icon n="folder" size={14} />Online Bill Library</button>
+            <button className="bemode" onClick={() => setMode("add")}><Icon n="plus" size={14} />Add Bill Manually</button>
            </div>}
-          {mode === "email" && <EmailPicker scans={scans} open={scanRead && !busy ? scanName : ""} onPick={(file, mail) => { setMode("pdf"); handleScan(file); saveToDrive(mail); }} />}
+          {mode === "library" && <BillLibrary bills={library} disabled={busy} onPick={(file, e) => { setMode("pdf"); handleScan(file, e); }} onOpenBill={(id) => onOpenBill?.(id)} />}
+          {mode !== "library" && <>
           {mode === "pdf" && (
             <div className={"bedrop" + (busy ? " busy" : "") + (scanUrl && !busy ? " done" : "")} onClick={() => { if (!busy) fileRef.current?.click(); }}>
               <input ref={fileRef} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp" style={{ display: "none" }} onChange={onScan} />
@@ -3903,9 +3839,6 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
                 <><Icon n="upload" size={26} /><b>Click to upload the scanned bill</b><small>PDF, JPG or PNG. It&rsquo;s read automatically, saved with the bill, and runs the same checks.</small></>
               )}
             </div>
-          )}
-          {mode === "email" && !busy && scanRead && (
-            <div className="behist" style={{ margin: "14px 0 0" }}><Icon n="file" size={14} /><span className="behist-t">The bill below is from <b>{scanName}</b>{scanPages > 1 ? `, page ${scanPage} of ${scanPages}` : ""}. To see another bill, click its file in the list above.</span></div>
           )}
           {mode !== "manual" && scanPages > 1 && scanBody && (
             <div style={{ margin: "14px 0 4px" }}>
@@ -3931,12 +3864,6 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
           {posted.length > 0 && (
             <div className="behist review" style={{ margin: "14px 0 0" }}><Icon n="alert" size={14} /><span className="behist-t">{postedSame ? "A voucher with the same products and quantities is already in PACT, under a different bill number: " : `Invoice ${invoice} from this vendor is already in PACT: `}{posted.slice(0, 4).map((p) => p.docNo + (p.date ? " (" + p.date.split("-").reverse().join("/") + ")" : "")).join(", ")}{posted.length > 4 ? ` and ${posted.length - 4} more` : ""}. Adding it again may post it twice.</span>
               {nextPage && !pageAdded && scanBody && <button className="btn btn-ghost" style={{ padding: "7px 12px" }} disabled={busy} onClick={() => readScan(scanBody, nextPage)}>Skip to page {nextPage}</button>}</div>
-          )}
-          {drive && (
-            <div className={"behist" + (drive.problem ? " review" : "")} style={{ margin: "14px 0 0" }}><Icon n={drive.problem ? "alert" : drive.folders ? "checkCircle" : "refresh"} size={14} /><span className="behist-t">{drive.problem ? "Not saved to Google Drive: " + drive.problem
-              : !drive.folders ? "Saving to Google Drive…"
-              : <>{drive.folders.some((f) => f.added) ? "Saved in Google Drive: " : "Already in Google Drive: "}{drive.folders.map((f, i) => <span key={f.name}>{i > 0 && " and "}<a href={f.url} target="_blank" rel="noreferrer" style={{ color: "inherit", fontWeight: 700 }}>{f.name}</a></span>)}</>}</span>
-              {drive.problem && <button type="button" className="behist-s" onClick={() => saveToDrive({ ...drive.mail })}>Try again</button>}</div>
           )}
           <div className="beform">
             <div className="besec">Bill details</div>
@@ -4040,9 +3967,10 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
 
             <label className="befield full"><span>Note (optional)</span><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Anything to flag for review" /></label>
           </div>
+          </>}
           </div>
         </div>
-        <div className="pfoot" style={{ flexWrap: "wrap", gap: 10 }}>
+        {mode !== "library" && <div className="pfoot" style={{ flexWrap: "wrap", gap: 10 }}>
           <span className={"pstatus " + (check.status === "OK" && !totalMismatch && !blank && !noStamp ? "ok" : "err")}>
             <Icon n={check.status === "OK" && !totalMismatch && !blank && !noStamp ? "checkCircle" : "alert"} size={16} />
             {blank
@@ -4061,7 +3989,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
           </div>
           {!busy && toReview > 0 && <div className="pstatus err" style={{ flexBasis: "100%", marginTop: 2 }}><Icon n="alert" size={16} />{toReview} product{toReview > 1 ? "s" : ""} could not be matched automatically. Pick {toReview > 1 ? "them" : "it"} above, or add the bill now and pick later; it can&rsquo;t be posted to PACT until then.</div>}
           {err && <div className="pstatus err" style={{ flexBasis: "100%", marginTop: 2 }}><Icon n="alert" size={16} />{err}</div>}
-        </div>
+        </div>}
       </div>
     </div>
   );
@@ -4072,7 +4000,7 @@ function BillEntry({ edit, onEdit, nextId, onClose, onSave, onAttach, existing =
 // unit come from the PACT supplier / product master, so nothing has to be
 // matched later; the bill joins the inbox and opens Upload to PACT ready to post.
 type AddRow = { product: string; level: string; qty: string; price: string; rate: string; mfg: string };
-function AddBill({ nextId, existing, onClose, onSave, onUpload, onEmail }: { onEmail: () => void; nextId: number; existing: InDashboard[]; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; onUpload: () => void }) {
+function AddBill({ nextId, existing, onClose, onSave, onUpload, onLibrary }: { onLibrary: () => void; nextId: number; existing: InDashboard[]; onClose: () => void; onSave: (b: Bill, openPact?: boolean) => void; onUpload: () => void }) {
   const today = new Date().toISOString().slice(0, 10);
   const [sup, setSup] = useState("");
   const [billNo, setBillNo] = useState("");
@@ -4151,9 +4079,9 @@ function AddBill({ nextId, existing, onClose, onSave, onUpload, onEmail }: { onE
         </div>
         <div className="pbody">
           <div className="bemodes">
-            <button className="bemode" onClick={onUpload}><Icon n="upload" size={14} />Upload bill (PDF / image)</button>
-            <button className="bemode" onClick={onEmail}><Icon n="mail" size={14} />Fetch Email (PDF / image)</button>
-            <button className="bemode active"><Icon n="plus" size={14} />Add bill (type the items)</button>
+            <button className="bemode" onClick={onUpload}><Icon n="upload" size={14} />Upload Bill (PDF / Image)</button>
+            <button className="bemode" onClick={onLibrary}><Icon n="folder" size={14} />Online Bill Library</button>
+            <button className="bemode active"><Icon n="plus" size={14} />Add Bill Manually</button>
           </div>
           <div className="beform">
             <div className="besec">Bill details</div>

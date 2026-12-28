@@ -20,6 +20,8 @@ export type Item = {
   checksOff?: boolean;  // validation switched off for this bill by a person (kept on every line, see checksOff in validate.ts)
   billNoWas?: string;   // the bill number first read, when a person corrected it (kept on the first line)
   driveUrl?: string;    // the bill's copy in Google Drive (kept on the first line)
+  driveLib?: boolean;     // the bill was picked from the Online Bill Library: its original is in Drive already, no second copy
+  pactFailed?: string;    // why the last posting did not go through (kept on the first line, cleared when posted)
   drivePosted?: boolean; // that copy carries the "posted in PACT" mark
   pactSaving?: string;  // when Save was pressed in PACT for this bill and no answer is known yet (kept on the first line)
   driveTest?: boolean;  // that copy is in the test folder
