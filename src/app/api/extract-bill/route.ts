@@ -551,9 +551,9 @@ export async function POST(req: Request) {
     "    // price = effective UNIT price before GST (if there is a line discount, net / qty; null ONLY for lump-sum charges with no unit rate).\n" +
     "    // rate = TOTAL GST % as a plain number (0 for NIL/exempt, 5, 12, 18, 28, etc.). Check the item table, per-line tax columns, AND the bottom HSN/SAC summary table.\n" +
     "    //        If CGST % and SGST % (or UTGST %) are listed separately, SUM them (e.g. 2.5 + 2.5 -> 5, 9 + 9 -> 18).\n" +
-    "    // mfg = manufacturing / packing date of THIS item (MFG, MFD, Mfg Dt, PKD), printed or handwritten, copied exactly as written (e.g. \"5/12/26\"; do not convert or complete it); else \"\".\n" +
+    "    // mfg = manufacturing / packing date of THIS item (MFG, MFD, Mfg Dt, PKD), printed or handwritten, copied exactly as written (do not convert or complete it); else \"\".\n" +
     "    // exp = expiry date of THIS item (EXP, Use By, Best Before when it is a date), printed or handwritten, same format, else \"\".\n" +
-    "    //       Two dates written together for an item (e.g. 14/10/26-13/10/28) are mfg and exp. Numbered dates (1., 2., 3., or the number in a circle) belong to the lines with those serial numbers.\n" +
+    "    //       Two dates written together for an item are mfg and exp. Numbered dates (1., 2., 3., or the number in a circle) belong to the lines with those serial numbers.\n" +
     "    //       NEVER use the invoice, order, delivery, e-way bill, due, acknowledgement, gate or store stamp date as mfg or exp. NEVER guess or calculate a date: no date for the item -> \"\".\n" +
     "    // batches = [] normally. ONLY when ONE line has two or more manufacturing batches with different dates: one entry per batch, with its own mfg, exp and qty (in the unit of the line; null if not given). mfg and exp of the line are then those of the first batch.\n" +
     "    // batch = batch/lot number if printed or handwritten, else \"\".\n" +

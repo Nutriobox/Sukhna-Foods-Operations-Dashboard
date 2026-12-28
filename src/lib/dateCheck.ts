@@ -1,7 +1,7 @@
 /**
  * MFG and EXP dates are read more than once (owner 2026-12-28: "11/1226" became November and 5/12/26 became February on
  * PACT voucher 3000, from one reading that nothing compared). Each reading copies the dates as they are written, with the
- * number written beside them; the conversion is done here, day first. A date is only taken as sure when the readings agree
+ * number written beside them (the prompt holds no example dates: they came back as answers); the conversion is done here, day first. A date is only taken as sure when the readings agree
  * and it makes sense; else it carries `mfgAsk` / `expAsk` (what is on the paper) and a person confirms it before posting.
  * Nothing is made up: a date no reading found stays blank. Test: tests/date-check.test.mjs
  */
@@ -10,8 +10,8 @@ import { readDates } from "./billDates";
 export const DATES_PROMPT =
   "This is a photo of an Indian purchase bill. Find every manufacturing date and expiry date on the WHOLE page: printed in or under the item table, and HANDWRITTEN " +
   "anywhere (bottom of the page, margins, between lines, beside stamps). Labels: MFG, MFR, MFD, Mfg Dt, PKD, Manufacturing Date; EXP, Expiry Date, Use By, Best Before.\n" +
-  "Copy each date character by character, exactly as it is written, digits and slashes, for example \"11/1226\", \"5/12/26\", \"04-09-2027\", \"Aug 27\". " +
-  "Do not correct, complete, convert or reorder it. Look at each handwritten digit by itself: 1, 2 and 7 are easily confused, and two digits are often written close together (12 is not 2 and not 11).\n" +
+  "Copy each date character by character, exactly as it is written: every digit, and only the slashes, dashes or dots that are really there. When a separator is missing, leave it missing. " +
+  "Do not correct, complete, convert or reorder it. Look at each handwritten digit by itself: digits of similar shape are easily confused, and two digits are often written close together.\n" +
   "A number in a circle, or at the start of a group (1, 2, 3, 4), is the serial number (S No.) of the item in the table that the dates below or beside it belong to.\n" +
   "Do NOT copy the invoice, order, due, e-way bill, acknowledgement, digital signature, gate stamp or store stamp dates.\n" +
   'Return ONLY JSON: {"dates":[{"no": string (serial number written beside the dates, else the S No. of the table row they are printed in, else ""), "item": string (product name written or printed beside the dates, else ""), "mfg": string, "exp": string, "qty": number|null (quantity written for this batch)}]}. ' +
