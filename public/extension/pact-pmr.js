@@ -16,6 +16,16 @@
   if (window.sukhnaPmrJob) return;
   var sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
   var vis = function (e) { return !!e && e.getBoundingClientRect().width > 0; };
+  // Chrome does not run CSS transitions in a page it is not drawing (another tab in front, a PACT window covered by
+  // another window). PACT opens its lists with one (visibility comes after a fade), so there a list stayed invisible
+  // for good and read as empty: "batch N is not in PACT's Batch Allocation list", waits for Link Info that ran out
+  // (measured on the owner's Chrome, 28-12-2026: 16 names in the list, visibility hidden, 2 transitions standing
+  // still). While the page is hidden its transitions are finished at once; a page in front is left alone.
+  var finishAnims = function () {
+    if (!document.hidden || !document.getAnimations) return;
+    try { document.getAnimations().forEach(function (x) { try { x.finish(); } catch (e) { /* endless: stays */ } }); } catch (e) { /* */ }
+  };
+  setInterval(finishAnims, 100);
   var norm = function (s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().toLowerCase(); };
   var step = function (t) { try { window.postMessage({ sukhnaPactStep: { text: t } }, '*'); } catch (e) { /* */ } };
   var fail = function (m) { throw new Error(m); };
@@ -24,7 +34,7 @@
   var until = async function (f, ms, what) {
     var spent = 0, last = Date.now();
     for (;;) {
-      var v = f(); if (v) return v;
+      finishAnims(); var v = f(); if (v) return v;
       // The clock of a wait. Until 26-12-2026 it stood still while the tab was not in front, so a wait that is MEANT to
       // run out ("is this job already in PACT?" = 6 s without a row) never ended there: run #73 sat on job 4 for 9
       // minutes until the owner brought the tab back. Now it also runs in the background, at a quarter of the speed
@@ -113,7 +123,7 @@
     return h && h.isConnected ? h : null;
   };
   var pick = async function (text, ms) {
-    var w = norm(text), match = function () { return sugs().find(function (e) { return norm(e.innerText) === w; }); };
+    var w = norm(text), match = function () { return sugs().find(function (e) { return norm(e.innerText || e.textContent) === w; }); };
     var h = await until(match, ms || 8000, '"' + text + '" in PACT\'s list');
     h = (await settled(match, h)) || (await until(match, 3000, '"' + text + '" in PACT\'s list'));
     h.click(); await sleep(150);
@@ -718,7 +728,7 @@
         // PACT's own batch names are not all "Batch N": 13 is "Batch 13." and there are "21." and "batch =23" (23-12: posting
         // stopped at batch 13). Pick the name whose number is this batch; the name column only (the code column has numbers too).
         var baMatch = function () {
-          return sugs().find(function (e) { return (e.closest('.suggestions__item') || e.parentElement).querySelector('.suggestions__list-name') === e && batchNoOf(e.innerText) === Number(p.batchNo); });
+          return sugs().find(function (e) { return (e.closest('.suggestions__item') || e.parentElement).querySelector('.suggestions__list-name') === e && batchNoOf(e.innerText || e.textContent) === Number(p.batchNo); });
         };
         var bh = null;
         for (var bt of [wantBa, String(p.batchNo)]) {
