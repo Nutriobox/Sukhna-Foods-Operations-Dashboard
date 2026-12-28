@@ -66,8 +66,12 @@ async function laneBoot() {
   awakeOn(); bar.style.cursor = 'pointer'; bar.addEventListener('click', () => { awakeOn(); setTimeout(() => { send({ t: document.hidden && !fast() ? 'hidden' : 'shown' }); paint(); }, 400); });
   const paint = () => { const s = Math.round((Date.now() - t0) / 1000); bar.textContent = '🔒 ' + name + ' · ' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + ' · ' + last + (!w || fast() || EMB ? '' : '  ·  CLICK THIS BAR ONCE so this window keeps working when it is covered'); };
   const say = (t) => { last = t; paint(); try { $('wait').textContent = name + ' · ' + t; } catch (e) { /* gone */ } try { if (w && w.__isPanel) w.__panelStep(t); } catch (e) { /* closed */ } };   // the bar below, and the status card of this window
-  let tick = 0; const beat = () => { paint(); fit(); send({ t: 'beat', txt: last }); tick = setTimeout(beat, 1000); }; tick = setTimeout(beat, 1000);   // a chain, not an interval: every wait is timed where the window is then (in front or covered)   // txt: shown on the main PMR page, one line a window
+  let hb = 0, tb = 0;   // seconds of the PMR in hand: covered (not drawn by Chrome) / all, sent with its number
+  let tick = 0; const beat = () => { tb++; if (document.hidden) hb++; paint(); fit(); send({ t: 'beat', txt: last }); tick = setTimeout(beat, 1000); }; tick = setTimeout(beat, 1000);   // a chain, not an interval: every wait is timed where the window is then (in front or covered)   // txt: shown on the main PMR page, one line a window
   const fit = () => { try { const box = (document.querySelector('[data-pact-panel]') || {}).firstChild; if (!box) return; const sc = Math.min(innerWidth / PACT_W, (innerHeight - 34) / PACT_H); box.style.inset = 'auto'; box.style.left = '0'; box.style.top = '0'; box.style.width = PACT_W + 'px'; box.style.height = PACT_H + 'px'; box.style.borderRadius = '0'; box.style.transformOrigin = '0 0'; box.style.transform = 'scale(' + sc + ')'; } catch (e) { /* stand-in panel */ } };
+  // Chrome does not run CSS transitions in a window it does not draw; PACT's lists and boxes open with one and stayed
+  // invisible there (28-12-2026). While this window is covered they are finished at once, from PACT's sign-in on.
+  setInterval(() => { if (!document.hidden || !w) return; try { w.document.getAnimations().forEach((x) => { try { x.finish(); } catch (e) { /* endless */ } }); } catch (e) { /* PACT is loading */ } }, 150);
   const end = () => { if (ended) return; ended = true; clearTimeout(tick); send({ t: 'end' }); setTimeout(() => { try { window.close(); } catch (e) { /* stays */ } }, 1200); };
   window.addEventListener('pagehide', () => { if (!ended) { send({ t: 'error', i: -1, msg: 'the window was closed' }); send({ t: 'end' }); } });
   window.addEventListener('resize', fit);
@@ -147,10 +151,10 @@ async function laneBoot() {
         const ja = await ask({ t: 'job', i, jobNo: jr.jobNo, ms: jr.ms || 0 }).catch(() => null); if (!ja || !ja.ok) { stop = true; break; }
         work.jobNo[b.bomCode] = jr.jobNo; say('Job ' + jr.jobNo + ' made · ' + b.bomName);
       }
-      cur = (i + 1) + '/' + work.items.length + ' · Job ' + work.jobNo[b.bomCode] + ' · ' + b.bomName + ' batch ' + b.batchNo + ' · '; say(cur + 'starting');   // Job No and, once PACT gives it, PMR No (owner 25-12-2026)
+      hb = 0; tb = 0; cur = (i + 1) + '/' + work.items.length + ' · Job ' + work.jobNo[b.bomCode] + ' · ' + b.bomName + ' batch ' + b.batchNo + ' · '; say(cur + 'starting');   // Job No and, once PACT gives it, PMR No (owner 25-12-2026)
       const r = await Promise.race([w.sukhnaPmrPost({ jobNo: work.jobNo[b.bomCode], docName: b.docName, batchNo: b.batchNo, batchQty: b.batchQty || 1, docDate: work.docDate, lines: b.lines || [], dryRun: !!work.dry,
         beforePost: async (no) => { if (no) { cur += no + ' · '; say(cur + 'posting'); } const a = await ask({ t: 'before', i, no }); if (!a.ok) throw new Error(a.error || 'the number could not be saved'); } }), gone]);
-      if (r && r.ok) { skipRun = 0; say(r.pmrNo + ' posted · Job ' + work.jobNo[b.bomCode] + ' · ' + b.bomName + ' batch ' + b.batchNo); const a = await ask({ t: 'posted', i, pmrNo: r.pmrNo, ms: r.ms || 0 }).catch(() => null); if (!a || !a.ok) stop = true; continue; }
+      if (r && r.ok) { skipRun = 0; say(r.pmrNo + ' posted · Job ' + work.jobNo[b.bomCode] + ' · ' + b.bomName + ' batch ' + b.batchNo); const a = await ask({ t: 'posted', i, pmrNo: r.pmrNo, ms: r.ms || 0, tm: r.t || null, hid: hb + '/' + tb }).catch(() => null); if (!a || !a.ok) stop = true; continue; }
       if (r && r.unsure === false && !work.dry) {   // not posted (the robot stopped before Post): told to the PMR page, and on with the next product
         const ra = await ask({ t: 'refused', i, msg: String(r.error || 'PACT refused it') }).catch(() => null);
         if (ra && ra.ok && ++skipRun < 3) { skipBom[b.bomCode] = 1; say('NOT posted · ' + b.bomName + ' batch ' + b.batchNo + ' · going on with the next product'); continue; }
