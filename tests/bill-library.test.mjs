@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { buildLibrary, filterLibrary, readPath, statusOf, fyOf, NO_FILTER } from "../src/lib/billLibrary.ts";
+import { clickDay, monthGrid, QUICK, buildLibrary, filterLibrary, readPath, statusOf, fyOf, NO_FILTER } from "../src/lib/billLibrary.ts";
 
 const item = (o = {}) => ({ name: "Salt", uploaded: false, ...o });
 const bill = (id, o = {}, it = {}) => ({ id, vendor: "SS Foods", invoice: "A/" + id, dateFull: "10-Dec-2026", grandTotal: 100, voided: false, scanUrl: `https://x/storage/v1/object/public/scans/bills/179828963050${id}_a.jpg`, addedAt: `2026-12-1${id % 10}T00:00:00Z`, items: [item(it)], ...o });
@@ -51,6 +51,19 @@ test("search and filters, latest first", () => {
   assert.deepEqual(n({ q: "wiser" }), [2]); assert.deepEqual(n({ q: "WF26-27-1592" }), [2]);
   assert.deepEqual(n({ month: "04" }), [2]); assert.deepEqual(n({ from: "2026-12-01", to: "2026-12-31" }), [3, 1]);
   assert.deepEqual(n({ status: "Rejected" }), [3]); assert.deepEqual(n({ type: "PDF" }), []); assert.deepEqual(n({ fy: "2026-27" }), [3, 2, 1]);
+});
+
+test("one date range: quick picks, two clicks in either order, both days included", () => {
+  const q = Object.fromEntries(QUICK.map(([n, f]) => [n, f("2027-01-03")]));
+  assert.deepEqual(q, { Today: { from: "2027-01-03", to: "2027-01-03" }, Yesterday: { from: "2027-01-02", to: "2027-01-02" }, "Last 7 Days": { from: "2026-12-28", to: "2027-01-03" }, "This Month": { from: "2027-01-01", to: "2027-01-03" } });
+  const none = { from: "", to: "" }, one = clickDay(none, "2026-12-10");
+  assert.deepEqual(one, { from: "2026-12-10", to: "" });
+  assert.deepEqual(clickDay(one, "2026-12-01"), { from: "2026-12-01", to: "2026-12-10" });
+  assert.deepEqual(clickDay(one, "2026-12-10"), { from: "2026-12-10", to: "2026-12-10" });
+  assert.deepEqual(clickDay({ from: "2026-12-01", to: "2026-12-10" }, "2026-12-05"), { from: "2026-12-05", to: "" });
+  const g = monthGrid(2026, 11); assert.equal(g.length % 7, 0); assert.equal(g[1], "2026-12-01"); assert.equal(g.filter(Boolean).length, 31);
+  const l = buildLibrary([], [bill(1, { dateFull: "01-Dec-2026" }), bill(2, { dateFull: "28-Dec-2026" }), bill(3, { dateFull: "29-Dec-2026" })], ok);
+  assert.deepEqual(filterLibrary(l, { ...NO_FILTER, from: "2026-12-01", to: "2026-12-28" }).map((e) => e.billId), [2, 1]);
 });
 
 // ---- the Google script itself, on a small pretend Drive

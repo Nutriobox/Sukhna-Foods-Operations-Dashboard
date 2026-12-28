@@ -7,6 +7,7 @@ import { buildLibrary, filterLibrary, fyOf, dayIST, NO_FILTER, STATUSES, type Li
 import { cleared } from "@/lib/validate";
 import { inr } from "@/lib/format";
 import { Icon } from "./icons";
+import DateRange from "./DateRange";
 
 const PER_PAGE = 24;
 const MONTHS = ["April", "May", "June", "July", "August", "September", "October", "November", "December", "January", "February", "March"];
@@ -146,16 +147,14 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
 
   const waiting = (access?.devices || []).filter((d) => !d.approved).length;
   const busy = !!getting || !!disabled;
-  const canPick = (e: LibEntry) => e.status !== "Posted to PACT" && !(e.billId && !e.open && e.status === "Unknown");
-  const main = (e: LibEntry, file?: File) => e.open && e.billId
-    ? <button type="button" className="btn btn-primary" disabled={busy} title="This bill is in the dashboard already: open it there, so that it is not entered twice" onClick={() => { setOpen(null); onOpenBill(e.billId!); }}><Icon n="arrowRight" size={13} />Open bill</button>
-    : canPick(e)
-      ? <button type="button" className="btn btn-primary" disabled={busy} title="Reads this bill and fills the form from it" onClick={() => pick(e, file)}><Icon n="check" size={13} />{getting === "p" + e.key ? "Opening…" : "Select Bill"}</button>
-      : <button type="button" className="btn btn-ghost" disabled title={e.why}><Icon n="lock" size={13} />{e.status === "Posted to PACT" ? "Already posted" : "Not available"}</button>;
+  // "Add to Dashboard" (owner 2026-12-28): a bill the dashboard has already is opened as it is saved, never entered a second time;
+  // a posted one opens locked. Only a file without a bill, or one that was voided, is read into a new form.
+  const add = (e: LibEntry, file?: File) => { if (e.billId && e.status !== "Rejected") { setOpen(null); onOpenBill(e.billId); } else pick(e, file); };
+  const main = (e: LibEntry, file?: File) => <button type="button" className="btn btn-primary" disabled={busy} title="Opens the bill form with this bill's details and its photo. Nothing is posted to PACT" onClick={() => add(e, file)}><Icon n="plus" size={13} />{getting === "p" + e.key ? "Opening…" : "Add to Dashboard"}</button>;
   const acts = (e: LibEntry) => <div className="bl-acts">{main(e)}
     <button type="button" className="btn btn-ghost" disabled={busy} title="Preview" aria-label={"Preview " + e.name} onClick={() => preview(e)}><Icon n="eye" size={14} /></button>
     <button type="button" className="btn btn-ghost" disabled={busy} title="Download" aria-label={"Download " + e.name} onClick={() => download(e)}><Icon n={getting === "d" + e.key ? "refresh" : "download"} size={14} /></button></div>;
-  const chip = (e: LibEntry) => <span className={"bl-st s" + STATUSES.indexOf(e.status)} title={e.why}>{e.status}</span>;
+  const chip = (e: LibEntry) => e.status !== "Posted to PACT" && <span className={"bl-st s" + STATUSES.indexOf(e.status)} title={e.why}>{e.status}</span>;
   const thumb = (e: LibEntry) => { const s = smallScan(e) || (e.fileId ? THUMBS.get(e.fileId) : ""); return <button type="button" className="bl-th" disabled={busy} aria-label={"Preview " + e.name} onClick={() => preview(e)}>
     <Icon n={e.ext === "PDF" ? "file" : "image"} size={26} />
     {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -176,8 +175,7 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
         <select value={f.type} onChange={(e) => set({ type: e.target.value })} aria-label="File type"><option value="">All file types</option>{types.map((s) => <option key={s}>{s}</option>)}</select>
         <select value={f.fy} onChange={(e) => set({ fy: e.target.value })} aria-label="Financial year"><option value="">All years</option>{years.map((s) => <option key={s} value={s}>FY {s}</option>)}</select>
         <select value={f.month} onChange={(e) => set({ month: e.target.value })} aria-label="Month"><option value="">All months</option>{MONTHS.map((m, i) => <option key={m} value={monthNo(i)}>{m}</option>)}</select>
-        <label>From <input type="date" value={f.from} max={f.to || undefined} onChange={(e) => set({ from: e.target.value })} /></label>
-        <label>To <input type="date" value={f.to} min={f.from || undefined} onChange={(e) => set({ to: e.target.value })} /></label>
+        <DateRange value={{ from: f.from, to: f.to }} onChange={(r) => set(r)} />
         {filtered && <button type="button" className="mini" onClick={() => set(NO_FILTER)}>Clear</button>}
       </div>
       {drive === "signin" && access && (access.state === "pending"
@@ -212,7 +210,7 @@ function Preview({ o, onClose, children }: { o: { e: LibEntry; file?: File; prob
   const page = /#page=(\d+)/.exec(o.e.fileId ? "" : o.e.scanUrl || "")?.[1] || 1;
   return (
     <div className="bl-pv" role="dialog" aria-label={"Preview of " + o.e.name}>
-      <div className="bl-pvh"><Icon n={o.e.ext === "PDF" ? "file" : "image"} size={15} /><b>{[o.e.vendor, o.e.invoice].filter(Boolean).join(" · ") || o.e.name}</b><span className={"bl-st s" + STATUSES.indexOf(o.e.status)}>{o.e.status}</span><small>{o.e.why}</small><span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>{children}<button type="button" className="btn btn-ghost" aria-label="Close preview" onClick={onClose}><Icon n="x" size={15} /></button></span></div>
+      <div className="bl-pvh"><Icon n={o.e.ext === "PDF" ? "file" : "image"} size={15} /><b>{[o.e.vendor, o.e.invoice].filter(Boolean).join(" · ") || o.e.name}</b>{o.e.status !== "Posted to PACT" && <><span className={"bl-st s" + STATUSES.indexOf(o.e.status)}>{o.e.status}</span><small>{o.e.why}</small></>}<span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>{children}<button type="button" className="btn btn-ghost" aria-label="Close preview" onClick={onClose}><Icon n="x" size={15} /></button></span></div>
       {o.problem ? <div className="mailbox-e" style={{ justifyContent: "center", padding: 60 }}>{o.problem}</div>
         : !url ? <div className="mailbox-e" style={{ justifyContent: "center", padding: 60 }}><span className="bespin" />Opening the original…</div>
         : o.file?.type === "application/pdf" ? <iframe src={url + "#page=" + page + "&view=FitH&navpanes=0"} title={"Preview of " + o.e.name} />
