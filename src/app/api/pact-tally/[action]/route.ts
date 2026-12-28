@@ -1,11 +1,11 @@
 import core from "../../../../../connector/pact-tally/core.js";
-import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchInvoices, fetchOne, fetchSamples, jobs, json, lastDest, link, postedList, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
+import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchInvoices, fetchOne, jobs, json, lastDest, link, postedList, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
 import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
 /**
  * /api/pact-tally/<action> : the PACT to Tally page. Every action checks the person again on the server.
  *   GET  status | invoices?from&to | invoice?id | history?id            open
  *   POST refresh {from,to}                                              ask the connector to read Tally again (reads only)
- *   POST setting {key,value} | approve {items} | submit {job} | reconcile {job}     approvers; without a sign-in only while posting is limited to the TEST company
+ *   POST setting {key,value} | approve {items} | submit {job} | reconcile {job}     approvers only, signed in
  * Nothing here writes to PACT. `submit` reaches only the one company set in pact_tally_config, and only for approved invoices.
  */
 export const runtime = "nodejs";
@@ -39,12 +39,12 @@ export const GET = wrap(async (req, a) => {
   if (a === "invoices") {
     const from = q.get("from") || "", to = q.get("to") || "", reg = q.get("register") || "sales";
     if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Fail(400, "Choose a correct From and To date.");
-    if (reg !== "sales" && reg !== "test") throw new Fail(400, "Only the Factory Sales Invoice register is available.");
+    if (reg !== "sales") throw new Fail(400, "Only the Factory Sales Invoice register is available.");
     if (Date.parse(to) - Date.parse(from) > 31 * 86400000) throw new Fail(400, "Choose 31 days or less.");
-    const l = await link(), [list, ctx] = await Promise.all([reg === "test" ? fetchSamples(from, to) : fetchInvoices(from, to), context(l)]), js = await jobs(l, list.map((x) => x.documentId));
+    const l = await link(), [list, ctx] = await Promise.all([fetchInvoices(from, to), context(l)]), js = await jobs(l, list.map((x) => x.documentId));
     const rows = list.map((i) => shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest, ctx.settings));
     // reconcile with PACT's own posted list, for the days that list covers
-    const P = reg === "test" ? null : ctx.posted, end = P && P.to < to ? P.to : to, covered = P ? list.filter((x) => x.date <= end) : [];
+    const P = ctx.posted, end = P && P.to < to ? P.to : to, covered = P ? list.filter((x) => x.date <= end) : [];
     const theirs = P ? [...P.docs].filter(([, d]) => d.date >= from && d.date <= end) : [], ours = new Set(list.map((x) => x.documentId));
     return json({ ok: true, rows, reconcile: P ? { upTo: end, invoices: covered.length, pactInvoices: theirs.length, lines: covered.reduce((s, x) => s + x.sourceLines, 0), pactLines: theirs.reduce((s, [, d]) => s + (d.items || 0), 0), missing: theirs.filter(([id]) => !ours.has(id)).map(([id]) => id).slice(0, 50), syncedAt: P.syncedAt } : null, total: list.reduce((s, x) => s + x.total, 0) });
   }

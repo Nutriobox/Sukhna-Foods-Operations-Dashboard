@@ -14,20 +14,24 @@ const CONN: Record<string, string> = { connected: "Connected", offline: "Offline
 const LABEL: Record<string, string> = { ready: "Ready", review: "Needs review", in_tally: "Posted / in Tally", approved: "Approved", failed: "Failed", sending: "Sending", unclear: "Check in Tally" };
 
 async function live(method: "GET" | "POST", path: string, body?: Any) {
-  const r = await fetch("/api/pact-tally/" + path, { method, cache: "no-store", headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
+  // Every request ends: without a limit one lost answer would leave the page on "Testing..." for ever.
+  const r = await fetch("/api/pact-tally/" + path, { method, cache: "no-store", signal: AbortSignal.timeout(path.startsWith("invoices") ? 60000 : 30000), headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined })
+    .catch((e) => { throw new Error(e?.name === "TimeoutError" ? "The dashboard server did not answer in time. Try again." : "The dashboard server could not be reached. Check the internet connection."); });
   if (r.status === 401) { window.location.href = "/tools-login?next=/pact-to-tally"; throw new Error("Sign in to use this tool."); }
   const j = await r.json().catch(() => ({})); if (!r.ok || j.ok === false) throw new Error(j.error || "The server did not answer correctly."); return j;
 }
 
 export default function PactToTally() {
   const [demo, setDemo] = useState<boolean | null>(null), api = useRef<typeof live>(live);
-  const [reg, setReg] = useState("sales"), [st, setSt] = useState<Any>(null), [from, setFrom] = useState(""), [to, setTo] = useState(""), [data, setData] = useState<Any>(null);
+  const [st, setSt] = useState<Any>(null), [from, setFrom] = useState(""), [to, setTo] = useState(""), [data, setData] = useState<Any>(null);
   const [sel, setSel] = useState<Set<string>>(new Set()), [tab, setTab] = useState("all"), [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState("");
   const [open, setOpen] = useState<string[] | null>(null), [setup, setSetup] = useState(false), [hist, setHist] = useState<string | null>(null), [ask, setAsk] = useState<{ list: Any[]; retry: boolean } | null>(null);
 
   const status = useCallback(async () => { const s = await api.current("GET", "status"); setSt(s); return s; }, []);
-  const load = useCallback(async (f: string, t: string) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}&register=${reg}`); setData({ ...d, from: f, to: t }); setSel(new Set()); }, [reg]);
-  const go = useCallback(async (name: string, fn: () => Promise<void>) => { setBusy(name); setErr(""); setMsg(""); try { await fn(); } catch (e) { setErr((e as Error).message); } setBusy(""); }, []);
+  const load = useCallback(async (f: string, t: string) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}`); setData({ ...d, from: f, to: t }); setSel(new Set()); }, []);
+  const run = useRef(0);
+  /** One action at a time on screen. A newer action takes over: `mine()` tells an older one that it may not touch the page any more. */
+  const go = useCallback(async (name: string, fn: (mine: () => boolean) => Promise<void>) => { const id = ++run.current, mine = () => run.current === id; setBusy(name); setErr(""); setMsg(""); try { await fn(mine); } catch (e) { if (mine()) setErr((e as Error).message); } finally { if (mine()) setBusy(""); } }, []);
   useEffect(() => {
     const d = new URLSearchParams(window.location.search).get("demo") === "1"; setDemo(d); if (d) api.current = makeDemo(rules) as Any;
     setFrom(d ? "2026-12-07" : today()); setTo(d ? "2026-12-09" : today()); go("status", async () => { await status(); });
@@ -36,11 +40,21 @@ export default function PactToTally() {
   /** Ask the connector to read Tally again and wait for it (reads only). */
   const readTally = async (f: string, t: string, masters: boolean) => {
     const a = Date.now(); await api.current("POST", "refresh", { from: f, to: t, masters }); if (demo) return status();
-    let s: Any; for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 3000)); s = await status(); if (!s.reading && Date.parse(s.vouchersAt || 0) > a - 120000) return s; if (!s.reading && i > 2) break; }
-    throw new Error(s?.readError || "Tally has not answered yet. Try again in a minute.");
+    let s: Any; while (Date.now() - a < 75000) { await new Promise((r) => setTimeout(r, 3000)); s = await status(); if (!s.reading && Date.parse(s.vouchersAt || 0) > a - 120000) return s; if (s.connector.status !== "connected") throw new Error(`${s.connector.message} ${s.connector.next || ""}`.trim()); if (!s.reading && Date.now() - a > 10000) break; }
+    throw new Error(s?.readError || "Tally did not answer within 75 seconds. See that TallyPrime is open and no question is waiting on its screen, then try again.");
   };
-  const test = () => go("test", async () => { const s = await status(); if (s.connector.status === "connected" && s.tally.status === "connected") { await readTally(from, to, true); if (data) await load(data.from, data.to); setMsg("Tally was read again."); } });
-  const fetchPact = () => go("fetch", async () => { await load(from, to); if (st?.tally?.status === "connected" && !demo) { await readTally(from, to, !st.masters); await load(from, to); } });
+  const test = () => go("test", async (mine) => {
+    const s = await status(), bad = [["PACT", s.pact], ["Windows connector", s.connector], ["TallyPrime", s.tally]].filter(([, x]: Any) => x.status !== "connected").map(([t, x]: Any) => `${t}: ${x.message}${x.next ? " " + x.next : ""}`);
+    if (bad.length) throw new Error("Connection test finished with a problem. " + bad.join(" | "));
+    await readTally(from, to, true); if (!mine()) return;
+    if (data) await load(data.from, data.to);
+    if (mine()) setMsg(`Connection test passed: PACT, connector and Tally (${s.tally.company?.name}) all answered.` + (data ? "" : " This does not load invoices. Press Fetch from PACT for that."));
+  });
+  const fetchPact = () => go("fetch", async (mine) => {
+    await load(from, to); if (demo) return; const s = await status(); if (!mine()) return;
+    if (s.connector.status !== "connected" || s.tally.status !== "connected") throw new Error("The invoices are from PACT, but Tally could not be checked: " + (s.connector.status !== "connected" ? `${s.connector.message} ${s.connector.next || ""}` : s.tally.message).trim());
+    setBusy("check"); await readTally(from, to, !s.masters); if (mine()) await load(from, to);
+  });
   const again = async () => { await status(); if (data) await load(data.from, data.to); };
 
   const rows: Any[] = data?.rows || [], n = (s: string) => rows.filter((r) => r.status === s).length;
@@ -52,7 +66,7 @@ export default function PactToTally() {
   const postAll = (list0: Any[], retry: boolean) => { setAsk(null); return go("post", async () => {
     const bad: string[] = []; let sent = 0;
     for (const r of list0) { try { let job = r.job?.id; if (retry) { const a = await api.current("POST", "approve", { items: [{ id: r.id, fingerprint: r.fingerprint }] }); if (!a.results[0].ok) throw new Error(a.results[0].message); job = a.results[0].job || job; } await api.current("POST", "submit", { job, company }); sent++; } catch (e) { bad.push(`${r.id}: ${(e as Error).message}`); } }
-    for (let i = 0; i < 40 && sent; i++) { const d = await api.current("GET", `invoices?from=${data.from}&to=${data.to}&register=${reg}`); setData({ ...d, from: data.from, to: data.to }); if (!d.rows.some((x: Any) => x.status === "sending")) break; await new Promise((r) => setTimeout(r, 3000)); }
+    for (let i = 0; i < 40 && sent; i++) { const d = await api.current("GET", `invoices?from=${data.from}&to=${data.to}`); setData({ ...d, from: data.from, to: data.to }); if (!d.rows.some((x: Any) => x.status === "sending")) break; await new Promise((r) => setTimeout(r, 3000)); }
     setSel(new Set()); if (sent) setMsg(`${sent} sent to ${company}. Only invoices read back from Tally show as Posted.`); if (bad.length) throw new Error("Not sent: " + bad.join(" | "));
   }); };
   const toggle = (id: string) => setSel((s) => { const x = new Set(s); if (x.has(id)) x.delete(id); else x.add(id); return x; });
@@ -77,13 +91,14 @@ export default function PactToTally() {
 
       <section className="p2t-card"><div className="p2t-bar">
         <label>From date<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label><label>To date<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
-        <label>Sales register<select value={reg} onChange={(e) => { setReg(e.target.value); setData(null); if (e.target.value === "test") { setFrom("2026-12-01"); setTo("2026-12-02"); } }}><option value="sales">Factory Sales Invoice</option>{!demo && st?.writeMode === "test" && <option value="test">Test invoices (made up)</option>}</select></label>
-        <button className="p2t-btn pri" onClick={fetchPact} disabled={!!busy || !from || !to}>{busy === "fetch" ? "Fetching…" : "Fetch from PACT"}</button></div>
+        <label>Sales register<select defaultValue="sales"><option value="sales">Factory Sales Invoice</option></select></label>
+        <button className="p2t-btn pri" onClick={fetchPact} disabled={["fetch", "check", "post"].includes(busy) || !from || !to}>{busy === "fetch" ? "Fetching…" : busy === "check" ? "Checking Tally…" : "Fetch from PACT"}</button></div>
         {err && <p className="p2t-err" role="alert">{err}</p>}{msg && <p className="p2t-ok" role="status">{msg}</p>}
+        {!data && !err && <p className="p2t-empty">{busy === "fetch" ? "Reading the invoices from PACT. A full month can take a few seconds." : "No invoices are loaded yet. Choose the dates and press Fetch from PACT. The dates are invoice dates, not the day PACT sent them."}</p>}
         {data && <>
           <div className="p2t-tiles">{([["all", "Total invoices", rows.length], ["ready", "Ready", n("ready")], ["review", "Needs review", others], ["in_tally", "Already in Tally", n("in_tally")]] as [string, string, number][]).map(([k, t, v]) => <button key={k} className={tab === k ? "on" : ""} aria-pressed={tab === k} onClick={() => setTab(k)}><b>{v}</b>{t}</button>)}</div>
           {data.reconcile && <Reconcile r={data.reconcile} />}
-          {!rows.length ? <p className="p2t-empty">PACT has sent no sales invoice for these dates.</p> :
+          {!rows.length ? <p className="p2t-empty">PACT has sent no sales invoice dated {day(data.from)}{data.to !== data.from ? ` to ${day(data.to)}` : ""}. Try a longer period.</p> :
           <div className="p2t-scroll"><table><thead><tr><th><input type="checkbox" aria-label="Select all ready invoices" disabled={!ready.length} checked={!!ready.length && ready.every((r) => sel.has(r.id))} onChange={(e) => setSel(e.target.checked ? new Set(ready.map((r) => r.id)) : new Set())} /></th><th>Invoice</th><th>Date</th><th>Party</th><th>Items and quantity</th><th className="r">Total</th><th>Mapping</th><th>Status</th><th>Action</th></tr></thead>
             <tbody>{list.map((r) => <tr key={r.id}><td><input type="checkbox" aria-label={"Select " + r.id} disabled={!pickable(r)} checked={sel.has(r.id)} onChange={() => toggle(r.id)} /></td>
               <td className="nw"><b>{r.id}</b></td><td className="nw">{day(r.date)}</td><td>{r.party.name || "-"}</td><td className="p2t-items">{r.items.map((x: Any, k: number) => <div key={k}>{x.name}: <b>{x.qty.toLocaleString("en-IN")} {x.unit}</b></div>)}{r.lines > r.items.length && <button className="lnk" onClick={() => setOpen([r.id])}>and {r.lines - r.items.length} more</button>}</td><td className="r nw">{money(r.total)}</td><td className="nw"><span className={r.mapping.party ? "p2t-ok" : "p2t-err"}>Party {r.mapping.party ? "linked" : "not linked"}</span><br /><span className={r.mapping.items === r.mapping.of ? "p2t-ok" : "p2t-err"}>Items {r.mapping.items} of {r.mapping.of}</span></td>
@@ -91,7 +106,7 @@ export default function PactToTally() {
                 {r.status === "review" && <div className="p2t-why">{r.issues[0]?.message}{r.issues.length > 1 && <button className="lnk" onClick={() => setOpen([r.id])}>and {r.issues.length - 1} more</button>}</div>}</td>
               <td className="nw"><button className="lnk" onClick={() => setOpen([r.id])}>View</button>{r.issues.some((i: Any) => ["party", "item"].includes(i.action)) && <button className="lnk" onClick={() => setOpen([r.id])}>Map ledger</button>}<button className="lnk" onClick={() => setHist(r.id)}>Import history</button></td></tr>)}</tbody></table></div>}
           <div className="p2t-foot"><span><b>{picked.length}</b> selected · <b>{money(picked.reduce((s, r) => s + r.total, 0))}</b></span><span className="p2t-gap" />{!!failed.length && <button className="p2t-btn" disabled={!can || !!busy || !!st?.writeStop} onClick={() => setAsk({ list: failed, retry: true })}>Retry failed entries ({failed.length})</button>}<button className="p2t-btn" disabled={!toApprove.length || !can || !!busy} title={can ? "" : "Approving needs an admin"} onClick={() => setOpen(toApprove.map((r) => r.id))}>Verify &amp; approve{toApprove.length ? ` (${toApprove.length})` : ""}</button><button className="p2t-btn pri" disabled={!toPost.length || !can || !!busy || !!st?.writeStop} title={st?.writeStop || ""} onClick={() => setAsk({ list: toPost, retry: false })}>{busy === "post" ? "Posting…" : `Post to Tally${toPost.length ? ` (${toPost.length})` : ""}`}</button></div>
-          {st && !st.me.canApprove && <p className="p2t-small">{st.me.signedIn ? `Signed in as ${st.me.email}. You can view; approving needs an admin.` : <>You can view. To approve or post, <a href="/tools-login?next=/pact-to-tally">sign in</a>.</>}</p>}
+          {st && !st.me.canApprove && <p className="p2t-small">{st.me.signedIn ? `Signed in as ${st.me.email}. You can view; approving needs an admin.` : <>Anyone can view. To link, approve or post, an approver must <a href="/tools-login?next=/pact-to-tally">sign in</a>.</>}</p>}
         </>}
       </section>
       {ask && <Box title={ask.retry ? "Retry failed entries" : "Post to Tally"} onClose={() => setAsk(null)}><p>{ask.list.length} approved invoice(s), total <b>{money(ask.list.reduce((s, r) => s + r.total, 0))}</b>, will be posted to <b>{company}</b>.</p><ul>{ask.list.map((r) => <li key={r.id}>{r.id} · {r.party.name} · {money(r.total)}</li>)}</ul>{ask.retry && <p className="p2t-small">Tally confirmed that these are not in it. Each one is checked again before it is sent.</p>}<div className="p2t-foot"><button className="p2t-btn" onClick={() => setAsk(null)}>Cancel</button><button className="p2t-btn pri" onClick={() => postAll(ask.list, ask.retry)}>Post {ask.list.length} to {company}</button></div></Box>}
@@ -159,7 +174,7 @@ function Setup({ api, st, reload, onClose }: { api: typeof live; st: Any; reload
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false), S = st.settings, M = st.masters, off = !M || !st.me.canApprove || busy;
   const save = async (key: string, value: Any) => { setBusy(true); setErr(""); try { await api("POST", "setting", { key, value }); await reload(); } catch (e) { setErr((e as Error).message); } setBusy(false); };
   const leds = (M?.ledgers || []).map((l: Any) => l.name);
-  return <Box title="Ledgers and choices" onClose={onClose}>{err && <p className="p2t-err">{err}</p>}{!M && <p className="p2t-err">Tally has not been read yet. Connect the Tally PC, then press Test connection.</p>}{!st.me.canApprove && <p className="p2t-small">Only an admin can change these.</p>}
+  return <Box title="Ledgers and choices" onClose={onClose}>{err && <p className="p2t-err">{err}</p>}{!M && <p className="p2t-err">Tally has not been read yet. Connect the Tally PC, then press Test connection.</p>}{!st.me.canApprove && <p className="p2t-small">{st.me.signedIn ? "Only an admin can change these." : <>To change these, <a href="/tools-login?next=/pact-to-tally">sign in</a> as an approver.</>}</p>}
     <p className="p2t-small">Saved for the Tally company that is open. Nothing is chosen for you, and nothing is created in Tally.</p>
     {Object.entries(st.roles as Record<string, string>).map(([k, t]) => <Pick key={k} label={t} value={S["role:" + k]?.tally} options={leds} disabled={off} onSave={(v) => save("role:" + k, { tally: v })} />)}
     <Pick label="Tally voucher type" value={S["choice:voucher_type"]?.value} options={(M?.voucherTypes || []).map((v: Any) => v.name)} disabled={off} onSave={(v) => save("choice:voucher_type", { value: v })} />
