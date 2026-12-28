@@ -19,7 +19,8 @@ export const NETWORK_HOURS = 72;
 export const addressOf = (req: Request) => ipKey((req.headers.get("x-forwarded-for") || "").split(",")[0]);
 
 export async function mayOpenBills(req: Request): Promise<boolean> {
-  if (!process.env.VERCEL) return true;   // the copy on a person's own computer
+  // The copy on a person's own computer. By the address too: a missing hosting setting must never open the live site.
+  if (!process.env.VERCEL && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.get("host") || "")) return true;
   if (await verifyToolsSession(readToolsCookie(req.headers.get("cookie")))) return true;
   const ip = addressOf(req);
   if (!ip) return false;
