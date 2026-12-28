@@ -37,6 +37,11 @@ test("readings that do not agree are asked about; one reading alone is never tak
   assert.deepEqual(settle([null, null], ""), { iso: "", month: false, ask: "" });
   assert.equal(settle([{ iso: "", month: false, fixed: false, raw: "1?/2" }], "").ask, 'written "1?/2"');
 });
+test("handwritten dates that agree: one question for the line; printed ones: none", () => {
+  const go = (hand) => { const it = [{ name: "Oil", mfg: "2026-12-05", exp: "2027-09-04" }], d = [{ no: "", item: "", mfg: "5/12/26", exp: "4/9/27", ...(hand ? { hand } : {}) }]; checkDates(it, [d, d], "2026-12-28"); return [it[0].mfgAsk, it[0].expAsk]; };
+  assert.deepEqual(go(true), ["handwritten, check both dates", undefined]);
+  assert.deepEqual(go(false), [undefined, undefined]);
+});
 test("impossible dates are asked about", () => {
   const it = [{ name: "Oil", mfg: "2026-12-30", exp: "2026-12-01" }], d = [{ no: "", item: "", mfg: "30/12/26", exp: "1/12/26" }];
   checkDates(it, [d, d], "2026-12-28");
