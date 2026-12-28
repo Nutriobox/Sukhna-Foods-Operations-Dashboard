@@ -227,18 +227,47 @@ function postWindowAllows(req, host, win) {
 // record with GET Inventory/SetQuickBatch?param=[0,0,"<JOB NAME>","04/Dec/2026","04/Dec/2026",...]
 // as soon as the BOM line is added. Allowed ONLY while the robot is armed (win set by wip_post.js),
 // only for this challan's exact PACT job name and date, at most win.max times. Pure, tested.
+const PACT_MON = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+/** '04/Dec/2026' -> UTC ms, or NaN. Pure, tested. */
+function pactDay(t) {
+  const m = /^(\d{2})\/([A-Z][a-z]{2})\/(\d{4})$/.exec(String(t || ''));
+  if (!m || !(m[2] in PACT_MON)) return NaN;
+  const d = Date.UTC(+m[3], PACT_MON[m[2]], +m[1]);
+  return new Date(d).getUTCDate() === +m[1] ? d : NaN;
+}
+/** Lot window 'job' shape: 2nd date = the production date, or an expiry 1..400 days after it. Pure, tested. */
+function lotExpiryOk(date, second) {
+  if (second === date) return true;
+  const a = pactDay(date), b = pactDay(second);
+  return Number.isFinite(a) && Number.isFinite(b) && b > a && b - a <= 400 * 86400000;
+}
+/** Lot window 'job' shape: 1st date = the production date, or the entry day 1..LOT_LATE_DAYS after it. Pure, tested.
+ *  Owner 2026-12-28 (Vada Pao 27-12-2026 job, DASH-WIP-928): PACT dates a new job lot with the day the
+ *  WIP entry is made (28/Dec), so a challan entered a day late was blocked. Never before the job date. */
+const LOT_LATE_DAYS = 7;
+function lotEntryDayOk(date, first) {
+  if (first === date) return true;
+  const a = pactDay(date), b = pactDay(first);
+  return Number.isFinite(a) && Number.isFinite(b) && b > a && b - a <= LOT_LATE_DAYS * 86400000;
+}
+
 function lotWindowAllows(req, host, win) {
   if (!win || !win.open || (win.allowed || []).length >= (win.max || 0)) return false;
   if (req.method().toUpperCase() !== 'GET') return false;
   let u; try { u = new URL(req.url()); } catch { return false; }
   if (!host || u.host !== host || apiPath(req.url()) !== 'Inventory/SetQuickBatch') return false;
   let a; try { a = JSON.parse(u.searchParams.get('param') || ''); } catch { return false; }
-  if (!Array.isArray(a) || a[0] !== 0 || a[3] !== win.date) return false;
+  if (!Array.isArray(a) || a[0] !== 0) return false;
   // Two shapes, both from the owner's hand entry recorded 2026-12-04 (RFP 26-27/10129):
   //  'job'   at Link Info Ok:  [0,0,"<job name>","04/Dec/2026","04/Dec/2026",...]
   //  'batch' at Save & Add:    [0,true,"59","04/Dec/2026","10/Dec/2026",...]  (lot no. + mfg + expiry)
-  if ((win.kind || 'job') === 'job') return a[1] === 0 && a[2] === win.jobName && a[4] === win.date && !WRITE_SQL.test(String(a[2]));
-  if (win.kind === 'batch') return a[1] === true && typeof a[2] === 'string' && /^\d{1,7}$/.test(a[2]) && a[4] === win.exp;
+  // Owner 2026-12-17 (Chilli Paneer Momos WP0085, DASH-WIP-412/414/418): an item with a shelf life in
+  // PACT sends its expiry as the 2nd date (17/Dec/2026, 16/Dec/2027). Allowed: the same day, or a later
+  // day within 400 days. Job name stays exact.
+  // Owner 2026-12-28: the 1st date may be the entry day, 1..7 days after the production date (lotEntryDayOk);
+  // the 2nd date is then checked against that 1st date. The 'batch' shape keeps the exact production date.
+  if ((win.kind || 'job') === 'job') return a[1] === 0 && a[2] === win.jobName && lotEntryDayOk(win.date, a[3]) && lotExpiryOk(a[3], a[4]) && !WRITE_SQL.test(String(a[2]));
+  if (win.kind === 'batch') return a[3] === win.date && a[1] === true && typeof a[2] === 'string' && /^\d{1,7}$/.test(a[2]) && a[4] === win.exp;
   return false;
 }
 
@@ -280,4 +309,4 @@ async function installGuard(context, { log = console.log, host, allowWrites = fa
   return state;
 }
 
-module.exports = { installGuard, classify, apiPath, postWindowAllows, lotWindowAllows, LOGIN, READ, REPORT_IDS, PROFILES };
+module.exports = { installGuard, classify, apiPath, postWindowAllows, lotWindowAllows, lotExpiryOk, lotEntryDayOk, LOGIN, READ, REPORT_IDS, PROFILES };
