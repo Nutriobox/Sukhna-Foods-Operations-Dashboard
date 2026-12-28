@@ -23,9 +23,12 @@ const THUMBS = new Map<string, string>();
 const smallScan = (e: LibEntry) => { const u = (e.scanUrl || "").split("#")[0]; return !u || /\.pdf$/i.test(u) || !u.includes("/storage/v1/object/public/") ? "" : u.replace("/storage/v1/object/public/", "/storage/v1/render/image/public/") + "?width=360&quality=50&resize=contain"; };
 
 class SignIn extends Error {}
+type Dev = { id: string; name: string; code: string; agent: string | null; approved: string | null; seen: string | null };
+type Access = { state: "approved" | "pending" | "none"; name?: string; code?: string; admin: string; devices?: Dev[] };
+const machine = (a: string | null) => (/iPhone|iPad/.test(a || "") ? "iPhone / iPad" : /Android/.test(a || "") ? "Android" : /Windows/.test(a || "") ? "Windows PC" : /Mac OS/.test(a || "") ? "Mac" : "Device");
 async function ask(q: string, init?: RequestInit) {
   const r = await fetch("/api/bill-library" + q, init);
-  if (r.status === 401) throw new SignIn("Sign in to open files from Google Drive.");
+  if (r.status === 401) throw new SignIn("This device is not approved yet to open files from Google Drive.");
   return r;
 }
 /** The original: from Google Drive when it is there, else the dashboard's own scan. */
@@ -52,7 +55,19 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
   const [getting, setGetting] = useState("");
   const [err, setErr] = useState("");
   const [open, setOpen] = useState<{ e: LibEntry; file?: File; problem?: string } | null>(null);
+  const [access, setAccess] = useState<Access | null>(null);
+  const [me, setMe] = useState("");
+  const [showDev, setShowDev] = useState(false);
   const on = useRef(true), running = useRef(false);
+
+  const look = useCallback(async () => {
+    try { const d = await (await fetch("/api/bill-library/access", { cache: "no-store" })).json(); if (d.ok && on.current) setAccess(d); return d.ok ? (d as Access) : null; } catch { return null; }
+  }, []);
+  async function change(body: Record<string, string>) {
+    setErr("");
+    try { const d = await (await fetch("/api/bill-library/access", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json(); if (!d.ok) setErr(d.error || "Not done. Try again."); } catch { setErr("No answer. Check the internet and try again."); }
+    await look();
+  }
 
   const sync = useCallback(async (full: boolean) => {
     if (running.current) return;
@@ -79,11 +94,17 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
   }, []);
   // On opening, every 2 minutes while it is in view, and when coming back from the sign-in.
   useEffect(() => {
-    on.current = true; sync(false);
-    const t = setInterval(() => { if (!document.hidden) sync(false); }, 120000), back = () => sync(false);
+    on.current = true; look(); sync(false);
+    const t = setInterval(() => { if (!document.hidden) sync(false); }, 120000), back = () => { look(); sync(false); };
     window.addEventListener("focus", back);
     return () => { on.current = false; clearInterval(t); window.removeEventListener("focus", back); };
-  }, [sync]);
+  }, [sync, look]);
+  // Waiting for the admin: the bills appear by themselves a few seconds after the approval.
+  useEffect(() => {
+    if (access?.state !== "pending" || drive !== "signin") return;
+    const t = setInterval(async () => { if (!document.hidden && (await look())?.state === "approved") sync(false); }, 6000);
+    return () => clearInterval(t);
+  }, [access?.state, drive, look, sync]);
 
   const all = useMemo(() => buildLibrary(files, bills, cleared), [files, bills]);
   const shown = useMemo(() => filterLibrary(all, f), [all, f]);
@@ -123,6 +144,7 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
     setGetting("");
   }
 
+  const waiting = (access?.devices || []).filter((d) => !d.approved).length;
   const busy = !!getting || !!disabled;
   const canPick = (e: LibEntry) => e.status !== "Posted to PACT" && !(e.billId && !e.open && e.status === "Unknown");
   const main = (e: LibEntry, file?: File) => e.open && e.billId
@@ -147,6 +169,7 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
         <span className="bl-q"><Icon n="search" size={14} /><input value={f.q} onChange={(e) => set({ q: e.target.value })} placeholder="Search vendor, invoice number or file name" aria-label="Search bills" /></span>
         <span className="bl-tg">{(["grid", "list"] as const).map((v) => <button type="button" key={v} className={view === v ? "on" : ""} aria-pressed={view === v} onClick={() => { VIEW = v; setView(v); }}><Icon n={v} size={14} />{v === "grid" ? "Grid" : "List"}</button>)}</span>
         <button type="button" className="btn btn-ghost" disabled={syncing} onClick={() => sync(true)}><Icon n="refresh" size={13} />{syncing ? "Checking…" : "Refresh"}</button>
+        {access?.admin && <button type="button" className="btn btn-ghost" aria-expanded={showDev} onClick={() => { look(); setShowDev(!showDev); }}><Icon n="lock" size={13} />Devices{waiting ? ` (${waiting} waiting)` : ""}</button>}
       </div>
       <div className="bl-fil">
         <select value={f.status} onChange={(e) => set({ status: e.target.value })} aria-label="Posting status"><option value="">All statuses</option>{STATUSES.map((s) => <option key={s}>{s}</option>)}</select>
@@ -157,7 +180,13 @@ export default function BillLibrary({ bills, disabled, onPick, onOpenBill }: { b
         <label>To <input type="date" value={f.to} min={f.from || undefined} onChange={(e) => set({ to: e.target.value })} /></label>
         {filtered && <button type="button" className="mini" onClick={() => set(NO_FILTER)}>Clear</button>}
       </div>
-      {drive === "signin" && <div className="behist review" style={{ margin: "0 0 10px" }}><Icon n="lock" size={14} /><span className="behist-t">Sign in with your email code to see the files in Google Drive. It lasts 12 hours on this PC. Until then only the dashboard&rsquo;s own bills are shown.</span><a className="beadd" href="/tools-login?next=/" target="_blank" rel="noreferrer" style={{ textDecoration: "none", margin: 0 }}>Sign in</a></div>}
+      {drive === "signin" && access && (access.state === "pending"
+        ? <div className="behist review" style={{ margin: "0 0 10px" }}><Icon n="lock" size={14} /><span className="behist-t">Waiting for approval: <b>{access.name}</b>, device number <b>{access.code}</b>. The Google Drive bills open here by themselves once the admin approves. This is needed only once on this device.</span></div>
+        : <form className="behist review" style={{ margin: "0 0 10px" }} onSubmit={(e) => { e.preventDefault(); change({ action: "request", name: me }); }}><Icon n="lock" size={14} /><span className="behist-t">Google Drive bills open only on approved devices. Enter your name once; the admin approves this device.</span>
+            <input className="bl-me" value={me} maxLength={60} onChange={(e) => setMe(e.target.value)} placeholder="Your name" aria-label="Your name" /><button type="submit" className="btn btn-primary" disabled={me.trim().length < 2}>Ask for approval</button><a className="bl-adm" href="/tools-login?next=/" target="_blank" rel="noreferrer">Admin</a></form>)}
+      {showDev && access?.admin && <div className="bl-dev"><b>Devices that may open the Google Drive bills</b>{!access.devices?.length && <span className="bl-m">No device has asked yet.</span>}
+        {access.devices?.map((d) => <div key={d.id}><span><b>{d.name}</b> · {machine(d.agent)} · number {d.code}</span><span className="bl-m">{d.approved ? "Approved " + day(dayIST(d.approved)) + (d.seen ? " · last used " + day(dayIST(d.seen)) : "") : "Waiting. Approve only if the person shows you this number"}</span>
+          {!d.approved && <button type="button" className="btn btn-primary" onClick={() => change({ action: "approve", id: d.id })}>Approve</button>}<button type="button" className="btn btn-ghost" onClick={() => change({ action: "remove", id: d.id })}>Remove</button></div>)}</div>}
       {drive === "off" && <div className="behist review" style={{ margin: "0 0 10px" }}><Icon n="alert" size={14} /><span className="behist-t">Google Drive is not connected on this website yet (INGEST_SECRET is missing in Vercel). The dashboard&rsquo;s own bills are shown.</span></div>}
       {drive === "error" && <div className="behist review" style={{ margin: "0 0 10px" }}><Icon n="alert" size={14} /><span className="behist-t">Google Drive could not be checked: {note} The bills known so far are shown.</span></div>}
       {err && <div className="behist review" style={{ margin: "0 0 10px" }}><Icon n="alert" size={14} /><span className="behist-t">{err}</span></div>}
