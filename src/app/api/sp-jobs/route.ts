@@ -20,6 +20,8 @@ import { bsLines, insideFgLot, type SpFgLot } from "@/lib/sp-fg-lot";
 import { cartonBoms, cartonPlan } from "@/lib/sp-carton-bom";
 import { postedFgFor, postedLot, type FgDone } from "@/lib/auto-sync";
 import { configured, fgLotInputs, json, rest, serve, sinceIso } from "@/lib/sp-store";
+import { pickFor } from "@/lib/sp-fg-map";
+import { readFgMap } from "@/lib/sp-fg-map-store";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -44,7 +46,7 @@ async function postedFg(): Promise<FgDone[]> {
 export async function GET() {
   if (!configured()) return json({ ok: true, source: "error", error: "not_connected" });
   try {
-    const [{ snaps, codes, report_synced_at, note }, lotIn, posted] = await Promise.all([serve(), fgLotInputs(), postedFg()]);
+    const [{ snaps, codes, report_synced_at, note }, lotIn, posted, fgMap] = await Promise.all([serve(), fgLotInputs(), postedFg(), readFgMap()]);
     if (!snaps.length) return json({ ok: true, source: "empty", last_synced: report_synced_at });
     // last_synced = when PACT's report was last saved (the last PACT read), like the shared list.
     const newestSnap = snaps.map((s) => String(s.synced_at || "")).sort().pop() || null;
@@ -54,8 +56,10 @@ export async function GET() {
     // posted (PACT's document number and quantity saved, same date + batch + product words), is "FG passed" at
     // once. No lot and no product code are made up: both still come from PACT's own reports.
     const fgLotOf = lotIn ? (job: string, batch: number) => {
-      const lot = insideFgLot(job, batch, lotIn.fg, stock);
-      if (lot.status !== "no_fg") return lot;
+      // Owner 2026-12-28: an FG receipt chosen by hand for this carton job + batch comes first (the lot is still PACT's)
+      const pick = pickFor(fgMap, job, batch);
+      const lot = insideFgLot(job, batch, lotIn.fg, stock, pick);
+      if (lot.status !== "no_fg" || pick) return lot;
       const p = postedFgFor(job, batch, posted);
       return p ? postedLot(p) : lot;
     } : undefined;

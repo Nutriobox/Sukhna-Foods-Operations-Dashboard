@@ -32,6 +32,8 @@ export type SpFgLot = {
   fg_name: string | null;
   fgrn: string[];
   lots: { batch: string; qty: number; units: string; mfg: string; exp: string; warehouses: { name: string; qty: number }[] }[];
+  /** the FG receipt was chosen by hand on the Secondary page (owner 2026-12-28); the lot is still PACT's own */
+  manual?: { fg_job: string; fg_batch: number };
 };
 
 const DATE_IN_NAME = /(\d{2})-(\d{2})-(\d{4})/;
@@ -70,19 +72,26 @@ export function bsLines(data: unknown): BsLine[] {
  * Carton job + batch -> its inside FG lot(s). Never guesses: no date / no or several FG products / no stock
  * line -> a status that says so and no lot. Several lots of the same product -> all are listed ("many").
  */
-export function insideFgLot(cartonJob: string, batch: number, fgRows: FgReceiptRow[], stock: BsLine[]): SpFgLot {
+export function insideFgLot(cartonJob: string, batch: number, fgRows: FgReceiptRow[], stock: BsLine[], pick?: { fg_job: string; fg_batch: number } | null): SpFgLot {
+  const lot = insideFgLotOf(cartonJob, batch, fgRows, stock, pick || null);
+  return pick ? { ...lot, manual: { fg_job: pick.fg_job, fg_batch: pick.fg_batch } } : lot;
+}
+function insideFgLotOf(cartonJob: string, batch: number, fgRows: FgReceiptRow[], stock: BsLine[], pick: { fg_job: string; fg_batch: number } | null): SpFgLot {
   const empty = { fg_code: null, fg_name: null, fgrn: [] as string[], lots: [] as SpFgLot["lots"] };
   const m = String(cartonJob || "").match(DATE_IN_NAME);
-  if (!m) return { status: "no_date", note: "no date (dd-mm-yyyy) in the job name", ...empty };
-  const date = m[0];
+  if (!m && !pick) return { status: "no_date", note: "no date (dd-mm-yyyy) in the job name", ...empty };
+  const date = m ? m[0] : "";
   const key = words(cartonJob).slice(0, 3).join(" ");
+  const one = (t: unknown) => String(t ?? "").trim().replace(/\s+/g, " ");
+  // chosen by hand: exactly that FG receipt (job + batch), whatever its name looks like; never a carton job
   const hits = (fgRows || []).filter((r) => {
     const name = String(r.job_name || "");
+    if (pick) return one(name) === one(pick.fg_job) && Number(r.batch_no || 0) === Number(pick.fg_batch) && !CARTON_OR_SECOND.test(name);
     return name.includes(date) && Number(r.batch_no || 0) === Number(batch) && !CARTON_OR_SECOND.test(name)
       && words(name).slice(0, 3).join(" ") === key;
   });
   const codes = Array.from(new Set(hits.map((h) => up(h.product_code)).filter(Boolean))).sort();
-  if (codes.length === 0) return { status: "no_fg", note: `no FG receipt of ${date}, batch ${batch} for "${key}"`, ...empty };
+  if (codes.length === 0) return { status: "no_fg", note: pick ? `the FG receipt chosen by hand (${pick.fg_job}, batch ${pick.fg_batch}) is not in PACT's FG receipts` : `no FG receipt of ${date}, batch ${batch} for "${key}"`, ...empty };
   if (codes.length > 1) return { status: "many_fg", note: `more than one FG product: ${codes.join(", ")}`, ...empty };
   const code = codes[0];
   const fgrn = Array.from(new Set(hits.flatMap((h) => (h.entries || []).map((e) => up(e.doc))).filter(Boolean))).sort();

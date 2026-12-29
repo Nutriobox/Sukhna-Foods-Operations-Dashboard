@@ -1337,7 +1337,8 @@
   function spFgLotCell(b){
     var L = b && b.sp_fg_lot, esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); };
     if (!L) return '<span class="lmuted">&mdash;</span>';
-    if (!L.lots || !L.lots.length) return '<span class="lmuted" title="' + esc(L.note) + '">No FG lot' + (L.fg_code ? ' &middot; ' + esc(L.fg_code) : '') + '</span><div class="lnote">' + esc(L.note) + '</div>';
+    var pick = spFgPickBtn(b, L);
+    if (!L.lots || !L.lots.length) return '<span class="lmuted" title="' + esc(L.note) + '">No FG lot' + (L.fg_code ? ' &middot; ' + esc(L.fg_code) : '') + '</span><div class="lnote">' + esc(L.note) + '</div>' + pick;
     var q = function(n){ return Number(n || 0).toLocaleString('en-IN', {maximumFractionDigits: 3}); };
     var rows = L.lots.map(function(x){
       var wh = (x.warehouses || []).map(function(w){ return esc(w.name) + ' ' + q(w.qty); }).join(' &middot; ');
@@ -1345,7 +1346,69 @@
         + '<div class="lnote">' + wh + (x.exp ? ' &middot; Exp ' + esc(x.exp.split('-').reverse().join('/')) : '') + '</div></div>';
     }).join('');
     return '<div class="lhead">' + esc(L.fg_code) + ' ' + esc(L.fg_name || '') + '</div>' + rows
-      + (L.status === 'many' ? '<div class="lwarn">' + esc(L.note) + '</div>' : '');
+      + (L.status === 'many' ? '<div class="lwarn">' + esc(L.note) + '</div>' : '') + pick;
+  }
+  /* Secondary Packing only (owner 2026-12-28, "manual mapping of fg if it is not autofetch"): when the FG receipt of the
+     packs inside a carton job is not found by the job names, staff choose it from PACT's FG receipts (/api/sp-fg-map,
+     src/lib/sp-fg-map.ts). Only the receipt is chosen; the Batch No still comes from PACT. Shown only when nothing was
+     found, or when a receipt was already chosen by hand. WIP and FG never reach this. */
+  var spFgPick = [], spFgPickIdx = {};
+  function spFgPickBtn(b, L){
+    if (WK !== 'sp' || !b || !L || !(L.manual || L.status === 'no_fg' || L.status === 'many_fg')) return '';
+    var bn = parseInt(String(b.batch || '').replace(/\D+/g, ''), 10) || 1, key = b.name + '|' + bn, i = spFgPickIdx[key];
+    if (i === undefined) i = spFgPickIdx[key] = spFgPick.length;
+    spFgPick[i] = { job: b.name, batch: bn };
+    var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); };
+    return '<div class="lnote" style="margin-top:4px">' + (L.manual ? 'FG chosen by hand: ' + esc(L.manual.fg_job) + ' &middot; Batch ' + esc(L.manual.fg_batch) + ' ' : '')
+      + '<button type="button" class="qbtn" onclick="spFgPickOpen(' + i + ')" title="Choose the FG receipt of the packs inside this carton from PACT\'s FG receipts. Nothing is posted.">' + (L.manual ? 'Change' : 'Choose FG batch') + '</button></div>';
+  }
+  function spFgPickOpen(i){
+    var x = spFgPick[i]; if (!x || wipLockBusy) return;
+    var esc = function(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); };
+    var q = function(n){ return Number(n || 0).toLocaleString('en-IN', {maximumFractionDigits: 3}); };
+    fetch('/api/sp-fg-map?job=' + encodeURIComponent(x.job) + '&batch=' + x.batch, { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        var el = document.getElementById('fgPrSet'); if (el) el.remove();
+        el = document.createElement('div'); el.id = 'fgPrSet';
+        var list = (d && d.ok && d.candidates) || [], cur = d && d.current;
+        var rows = list.map(function(c, k){
+          var on = cur && cur.fg_job === c.fg_job && Number(cur.fg_batch) === Number(c.fg_batch);
+          return '<label style="display:flex;gap:8px;align-items:flex-start;font-weight:400;margin:0;padding:7px 4px;border-top:1px solid #e6ece8">'
+            + '<input type="radio" name="sfp" value="' + k + '"' + (on ? ' checked' : '') + ' style="width:auto;margin-top:3px">'
+            + '<span><b>' + esc(c.fg_job) + '</b> &middot; Batch ' + esc(c.fg_batch)
+            + '<br><span style="color:#5b6660">' + esc(c.product_code) + ' ' + esc(c.product_name) + ' &middot; ' + esc((c.fgrn || []).join(', ') || 'no FGRN') + ' &middot; ' + q(c.qty)
+            + (c.same_date ? '' : ' &middot; <b style="color:#b54708">another date</b>') + (c.same_batch ? '' : ' &middot; <b style="color:#b54708">another batch</b>') + '</span></span></label>';
+        }).join('');
+        el.innerHTML = '<div class="box"><h3 style="margin:0 0 4px">Choose FG batch</h3>'
+          + '<div class="hint">' + esc(x.job) + ' &middot; Batch ' + x.batch
+          + '<br>Choose the FG receipt of the packs inside this carton. The Batch No is taken from PACT for that receipt. Nothing is posted.</div>'
+          + (d && d.ok ? (rows ? '<div style="margin-top:8px;max-height:52vh;overflow:auto">' + rows + '</div>' : '<div class="lwarn" style="margin-top:10px">PACT has no FG receipt of a product with a name like this. Post the FG entry first, or press Sync from PACT.</div>')
+            : '<div class="lwarn" style="margin-top:10px">The FG receipts could not be read. Close and try again.</div>')
+          + '<div id="sfp-err" style="color:#b91c1c;margin-top:8px"></div>'
+          + '<div style="margin-top:12px">' + (rows ? '<button type="button" class="btn prim" id="sfp-go">Save</button> ' : '')
+          + (cur ? '<button type="button" class="btn" id="sfp-clear">Back to automatic</button> ' : '')
+          + '<button type="button" class="btn" onclick="document.getElementById(\'fgPrSet\').remove()">Cancel</button></div></div>';
+        document.body.appendChild(el);
+        var send = function(body){
+          var err = document.getElementById('sfp-err'); err.textContent = '';
+          fetch('/api/sp-fg-map', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+            .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+            .then(function(o){
+              if (!(o && o.ok)){ err.textContent = ({ not_found: 'PACT\'s FG receipts do not show this one any more. Press Sync from PACT and try again.',
+                many_products: 'That FG job and batch has more than one product. Choose another.' })[o && o.error] || 'Not saved. Try again.'; return; }
+              var box = document.getElementById('fgPrSet'); if (box) box.remove();
+              if (wipJobMode && wipCurrentDate){ var date = wipCurrentDate; wipGroups = []; delete wipServer[date]; wipRenderJobBatches(date); }
+            });
+        };
+        var go = document.getElementById('sfp-go'), clr = document.getElementById('sfp-clear');
+        if (go) go.onclick = function(){
+          var r = el.querySelector('input[name=sfp]:checked'), c = r ? list[Number(r.value)] : null;
+          if (!c){ document.getElementById('sfp-err').textContent = 'Choose one FG receipt.'; return; }
+          send({ job: x.job, batch: x.batch, fg_job: c.fg_job, fg_batch: c.fg_batch, by: ((typeof fgDevice === 'function' && fgDevice()) || {}).name || '' });
+        };
+        if (clr) clr.onclick = function(){ send({ job: x.job, batch: x.batch, clear: true }); };
+      });
   }
   /* Secondary Packing only (owner 2026-12-19): cartons the passed FG entry allows, by PACT's BOM (src/lib/sp-carton-bom.ts).
      Owner 2026-12-23: the Challan is limited by the FG lot stock / FG per carton (not by Ideal Packing), and the sum is shown. */
