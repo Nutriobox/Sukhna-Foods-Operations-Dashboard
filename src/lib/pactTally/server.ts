@@ -214,6 +214,10 @@ export async function pullState(reg: string) {
   const j = (await db<any[]>(`pact_jobs?select=id,status,created_at,updated_at&invoice=eq.${encodeURIComponent("sync:" + s)}&order=created_at.desc&limit=1`))[0];
   return j ? { id: j.id as string, status: j.status as string, at: j.created_at as string, done: ["done", "failed"].includes(j.status) } : null;
 }
+/** When PACT's own list was last read without a problem. */
+export async function lastPull(reg: string): Promise<string | null> {
+  const s = LISTS[reg]; return s ? (await db<any[]>(`pact_jobs?select=updated_at&invoice=eq.${encodeURIComponent("sync:" + s)}&status=eq.done&order=created_at.desc&limit=1`))[0]?.updated_at || null : null;
+}
 export async function pull(reg: string) {
   const s = LISTS[reg]; if (!s) return null;
   const j = await pullState(reg), age = j ? Date.now() - Date.parse(j.at) : Infinity;

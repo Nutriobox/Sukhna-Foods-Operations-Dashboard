@@ -1,5 +1,5 @@
 import core from "../../../../../connector/pact-tally/core.js";
-import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, feedDocs, fetchDoc, fetchInvoices, fetchInward, fetchOne, fetchOutward, fetchPast, fetchSamples, jobs, json, lastDest, lastReceived, link, postedList, pull, pullState, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, type Doc } from "@/lib/pactTally/server";
+import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, feedDocs, fetchDoc, fetchInvoices, fetchInward, fetchOne, fetchOutward, fetchPast, fetchSamples, jobs, json, lastDest, lastPull, lastReceived, link, postedList, pull, pullState, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, type Doc } from "@/lib/pactTally/server";
 import { compare, isReg, REGISTERS, regOf, type Reg } from "@/lib/pactTally/registers";
 import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
 /**
@@ -33,9 +33,9 @@ async function otherRegister(reg: Reg, from: string, to: string) {
     return { rows: newestFirst(rows), sources };
   }
   if (reg === "outward") {
-    const r = await fetchOutward(from, to), row = (x: any, o: object) => ({ type: def.one, party: { name: x.party, code: "", gstin: "" }, status: "view", total: null, issues: [], note: "", mapping: null, job: null, tally: null, id: x.id, date: x.date, items: x.items.slice(0, 3), more: x.items.slice(3).map((i: any) => i.name).join(" "), ...o });
+    const [r, read] = await Promise.all([fetchOutward(from, to), lastPull("outward")]), row = (x: any, o: object) => ({ type: def.one, party: { name: x.party, code: "", gstin: "" }, status: "view", total: null, issues: [], note: "", mapping: null, job: null, tally: null, id: x.id, date: x.date, items: x.items.slice(0, 3), more: x.items.slice(3).map((i: any) => i.name).join(" "), ...o });
     const rows = [...r.rep.docs.map((x) => row(x, { lines: x.products, sourceLines: x.lines })), ...r.newer.map((x) => row(x, { lines: x.items.length, sourceLines: null, cut: x.items.length > 3 }))];
-    const sources: Source[] = [{ how: "list", at: r.rep.last, text: `PACT's outward report. PACT has no live API for it, so Fetch reads the report again (about 1 minute).${r.rep.first && from < r.rep.first ? ` It is kept here from ${r.rep.first}, so older vouchers are missing.` : ""}`, warn: !!r.rep.first && from < r.rep.first }, { how: "feed", at: r.last, text: "Last voucher sent by PACT." }];
+    const sources: Source[] = [{ how: "list", at: read || r.rep.last, text: `PACT's outward report. PACT has no live API for it, so Fetch reads the report again (about 1 minute).${r.rep.first && from < r.rep.first ? ` It is kept here from ${r.rep.first.split("-").reverse().join("-")}, so older vouchers are missing.` : ""}`, warn: !!r.rep.first && from < r.rep.first }, { how: "feed", at: r.last, text: "Last voucher sent by PACT." }];
     return { rows: newestFirst(rows), sources };
   }
   const docs = def.events.length ? await feedDocs(reg, from, to) : [], last = def.events.length ? await lastReceived(reg) : null;
