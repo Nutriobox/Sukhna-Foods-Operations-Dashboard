@@ -44,8 +44,9 @@ export function readReport(text: string): LiveDoc[] {
   let j: any; try { j = JSON.parse(body); } catch { throw new Error("PACT's answer could not be read."); }
   const d = j?.ReportData; if (!d) throw new Error("PACT's answer has no report.");
   if (typeof d.Message === "string") { if (/data not found/i.test(d.Message)) return []; throw new Error("PACT refused the report."); }
-  // { Message: { "<report name>": [rows] } }; one voucher may come as a single object
-  const rows: any[] = Object.values(d.Message || {}).flat().filter((x: any) => x && typeof x === "object" && "DocNO" in x);
+  // Message is { "<report name>": { Row: [vouchers] } }; a single voucher can come as one object instead of a list
+  const rows: any[] = [], walk = (x: any) => { if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === "object") { if ("DocNO" in x) rows.push(x); else Object.values(x).forEach(walk); } };
+  walk(d.Message);
   if (!rows.length) throw new Error("PACT's answer has no rows.");
   const by = new Map<string, LiveDoc>(), t = (v: unknown) => { const s = String(v ?? "").trim(); return s === "-" ? "" : s; };
   for (const r of rows) { const id = t(r.DocNO); if (id) by.set(id, { id, date: usDate(r.DocDate), billNo: t(r.BillNo), billDate: usDate(r.BillDate), gstin: t(r.GSTNo).toUpperCase() }); }

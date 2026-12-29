@@ -133,8 +133,8 @@ const R = await import("../src/lib/pactTally/registers.ts");
 const xml = (o) => `<?xml version="1.0"?><string xmlns="x">${JSON.stringify(o).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</string>`;
 test("PACT's report API: rows, no data, and a refusal are three different answers", () => {
   const row = (n, d) => ({ DocNO: "STI-26-27/" + n, DocDate: d, BillNo: "A&B", BillDate: "", GSTNo: "09x" });
-  assert.deepEqual(R.readReport(xml({ ReportData: { Status: "Success", Message: { StockInwardAPI: [row(1, "12/29/2026 12:00:00 AM"), row(1, "12/29/2026 12:00:00 AM")] } } })), [{ id: "STI-26-27/1", date: "2026-12-29", billNo: "A&B", billDate: "", gstin: "09X" }]);
-  assert.equal(R.readReport(xml({ ReportData: { Message: { StockInwardAPI: row(2, "") } } })).length, 1);
+  assert.deepEqual(R.readReport(xml({ ReportData: { Status: "Success", Message: { StockInwardAPI: { Row: [row(1, "12/29/2026 12:00:00 AM"), row(1, "12/29/2026 12:00:00 AM")] } } } })), [{ id: "STI-26-27/1", date: "2026-12-29", billNo: "A&B", billDate: "", gstin: "09X" }]);
+  assert.equal(R.readReport(xml({ ReportData: { Message: { StockInwardAPI: { Row: row(2, "") } } } })).length, 1);
   assert.deepEqual(R.readReport(xml({ ReportData: { Status: "Failed", Message: "Data not found" } })), []);
   for (const bad of ["<html>down</html>", xml({}), xml({ ReportData: { Status: "Failed", Message: "Invalid" } }), xml({ ReportData: { Message: {} } })]) assert.throws(() => R.readReport(bad));
 });
