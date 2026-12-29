@@ -346,7 +346,7 @@ export async function POST(req: Request) {
       if (what === "stickers") {
         const count = Number(body.count);
         const layout = typeof body.layout === "string" && RECEIPT_LAYOUTS.includes(body.layout) ? body.layout : "FG Label";
-        if (!Number.isInteger(count) || count < 1 || count > 500) return json({ ok: false, error: "bad_count" }, 400);
+        if (!Number.isInteger(count) || count < 1) return json({ ok: false, error: "bad_count" }, 400);   // owner 2026-12-29: no upper limit
         Object.assign(reqDoc, { count, layout, small: body.small === true });
         // owner 2026-12-26: a sticker reprint needs the code mailed to MIS (reprint-otp.ts). Stickers only, never the
         // slip; nothing happens here while the STICKER_REPRINT_OTP setting is not "on".
@@ -407,7 +407,7 @@ export async function POST(req: Request) {
 
     if (body?.action === "stickers") {
       const n = body.stickers === null || body.stickers === "" ? null : Number(body.stickers);
-      if (n !== null && (!Number.isInteger(n) || n < 1 || n > 5000)) return json({ ok: false, error: "bad_input" }, 400);
+      if (n !== null && (!Number.isInteger(n) || n < 1)) return json({ ok: false, error: "bad_input" }, 400);   // owner 2026-12-29: no upper limit
       if (job && job.status === "printed") return json({ ok: false, error: "printed" }, 409);
       const r = job
         ? await sb(`${JOBS}?entry_id=eq.${entryId}&status=neq.printed`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ stickers: n, updated_at: now }) })

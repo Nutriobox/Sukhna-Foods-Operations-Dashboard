@@ -47,7 +47,7 @@ export type PrintSettings = {
   offset_x_mm: number;          // moves every sticker field, to line up with the pre-printed stock
   offset_y_mm: number;
   sticker_captions: boolean;    // print "Batch no", "Date of Manufacturing", ... before the values
-  max_stickers: number;         // safety limit per challan
+  max_stickers: number;         // not used since 2026-12-29 (owner: no sticker limit); kept so old settings files still read
   net_weights: Record<string, string>;   // PACT product name or FG code (upper case) -> "750 Gms"
   qr_template: string;          // {fgrn} {batch_no} {mfg} {exp} {net_weight} {product} {qty} {uom}
 };
@@ -233,8 +233,9 @@ export function buildPrintData(q: QueueRow, slip: RobotSlip, stickers: number | 
   // (an old stored Stickers value is ignored).
   void stickers;
   const count = Number(q.qty), countFrom = "qty" as const;
+  // Owner 2026-12-29 ("remove the limit, I want not apply any limit"): no most-stickers check any more
+  // (DASH-FG-1054, 600 stickers, was blocked by the old 500). max_stickers stays in the settings file, unused.
   if (!Number.isInteger(count) || count < 1) problems.push(`challan qty ${q.qty} is not a whole number of stickers`);
-  else if (count > s.max_stickers) problems.push(`${count} stickers is over the limit of ${s.max_stickers} (Print settings)`);
   const v: Values = {
     fgrn: fgrnOf(q.pact_doc), product, batch_alloc: batchAlloc, batch_no: batchNo,
     mfg: stickerDate(mfgIso), exp: stickerDate(expIso), mfg_iso: mfgIso, exp_iso: expIso,

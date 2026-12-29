@@ -49,7 +49,12 @@ test("sticker count is always the challan qty (no Stickers box); bad counts bloc
   assert.equal(P.buildPrintData(row(), slip(), 10, S).count_from, "qty");
   assert.equal(P.buildPrintData(row({ qty: 285 }), slip({ qty: 285 }), null, S).count, 285);
   assert.match(P.buildPrintData(row({ qty: 2.5 }), slip({ qty: 2.5 }), null, S).problems.join(), /not a whole number/);
-  assert.match(P.buildPrintData(row({ qty: 501 }), slip({ qty: 501 }), null, S).problems.join(), /over the limit of 500/);
+  // owner 2026-12-29: no sticker limit (DASH-FG-1054, 600 Sticker_Small, was blocked at 500)
+  for (const n of [501, 600, 5000, 12000]) {
+    const d = P.buildPrintData(row({ qty: n }), slip({ qty: n }), null, S);
+    assert.equal(d.count, n);
+    assert.doesNotMatch(d.problems.join(), /limit/);
+  }
 });
 
 test("nothing prints before the post; hand-entered rows are not printed", () => {
