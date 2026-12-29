@@ -7,7 +7,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), net = require('net');
 const C = require('./core.js');
-const VERSION = '1.0.2', DIR = process.env.PACT_TALLY_DIR || __dirname;
+const VERSION = '1.1.0', DIR = process.env.PACT_TALLY_DIR || __dirname;
 const CFG = path.join(DIR, 'config.json'), JOURNAL = path.join(DIR, 'journal.json'), LOG = path.join(DIR, 'connector.log');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return d; } };
 const cfg = readJson(CFG, null);
@@ -38,8 +38,8 @@ function send(xml, ms) {
 }
 const otherImporter = () => new Promise(ok => { const s = net.connect({ host: '127.0.0.1', port: 5070 }); s.setTimeout(1500); s.on('connect', () => { s.destroy(); ok(true); }); s.on('timeout', () => { s.destroy(); ok(false); }); s.on('error', () => ok(false)); });
 
-async function call(body) {
-  const r = await fetch(new URL('/api/pact-tally/connector', backend), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+async function call(body, ms) {
+  const r = await fetch(new URL('/api/pact-tally/connector', backend), { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(ms || 30000),
     headers: { 'content-type': 'application/json', 'x-connector-token': token }, body: JSON.stringify(Object.assign({ id: cfg.connectorId || 'main', version: VERSION }, body)) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error('dashboard answered ' + r.status + (j.error ? ' ' + j.error : ''));
@@ -70,38 +70,68 @@ async function run(cmd) {
 }
 async function deliver(id, result) { await call({ action: 'result', command: id, result }); journal[id].delivered = true; delete journal[id].result; keep(); }
 
-// ---- the menu inside Tally (PACTIntegration.tdl). Answers at once from memory: Tally cannot wait, it is also the one being read.
+// ---- the menu inside Tally (AllsurePACTImport.tdl). Answers at once from memory: Tally cannot wait, it is also the one being read.
 const menu = { rows: [], history: [], approved: [], stop: '', at: '', from: '', to: '', busy: false, message: 'Not fetched yet. Choose Fetch from PACT first.' };
 const ist = d => new Date(d.getTime() + 5.5 * 3600000).toISOString().slice(0, 10);
 const clock = d => new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
 const WORDS = { ready: 'Ready to approve', review: 'Needs review', in_tally: 'Posted / in Tally', approved: 'Approved', sending: 'Sending', unclear: 'Check in Tally', failed: 'Failed' };
+const REGS = { all: 'All Invoices', sales: 'Sales Invoices', purchase: 'Purchase Invoices', sales_return: 'Sales Returns', purchase_return: 'Purchase Returns', credit_note: 'Credit Notes', debit_note: 'Debit Notes', inward: 'Stock Inward', outward: 'Stock Outward' };
+const SOURCES = ['all', 'inward', 'outward'];          // "all" already holds sales and returns
+menu.docs = {}; menu.about = {};
+async function readRegs(from, to, regs) {
+  const bad = [];
+  for (const r of regs) { try { const j = await call({ action: 'docs', register: r, from, to }, 70000); menu.docs[r] = j.rows; menu.about[r] = j.about; } catch (e) { bad.push(REGS[r] + ': ' + ((e && e.message) || e)); } }
+  return bad;
+}
+/** Reads what PACT sent at once, asks PACT's reader for fresh lists, then reads those registers again. */
 async function menuFetch(from, to) {
   if (menu.busy) return; menu.busy = true; menu.message = 'Fetching from PACT ...';
-  try { const j = await call({ action: 'list', from, to }); Object.assign(menu, { rows: j.rows, history: j.history, approved: j.approved, stop: j.stop, from, to, at: clock(new Date()), message: j.rows.length + ' invoice(s) from ' + from + ' to ' + to }); log('Tally menu: ' + menu.message); }
-  catch (e) { menu.message = 'Could not fetch: ' + ((e && e.message) || e); log('Tally menu: ' + menu.message); }
+  try {
+    const jobs = {}; for (const r of ['sales', 'outward']) jobs[r] = await call({ action: 'pull', register: r }).then(j => j.job, () => null);
+    const short = from > ist(new Date(Date.now() - 30 * 86400000)) ? from : ist(new Date(Date.now() - 30 * 86400000));
+    const j = await call({ action: 'list', from: short, to }, 70000); Object.assign(menu, { rows: j.rows, history: j.history, approved: j.approved, stop: j.stop });
+    let bad = await readRegs(from, to, SOURCES);
+    const count = () => (menu.docs.all || []).length + ' invoices, ' + (menu.docs.inward || []).length + ' stock inward, ' + (menu.docs.outward || []).length + ' stock outward, from ' + from + ' to ' + to;
+    Object.assign(menu, { from, to, at: clock(new Date()), message: count() + '.  PACT\'s lists are being read again ...' }); log('Tally menu: ' + menu.message);
+    let fresh = 0; const end = Date.now() + 150000;
+    for (const r of Object.keys(jobs)) { let k = jobs[r]; while (k && !k.done && Date.now() < end) { await new Promise(x => setTimeout(x, 5000)); k = await call({ action: 'pulled', register: r }).then(j => j.job, () => k); } if (k && k.status === 'done') fresh++; }
+    bad = bad.concat(await readRegs(from, to, ['all', 'outward']));
+    Object.assign(menu, { at: clock(new Date()), message: count() + (fresh < 2 ? '.  PACT\'s own lists could not all be read again' : '') + (bad.length ? '.  Problem: ' + bad[0] : '') }); log('Tally menu: ' + menu.message);
+  } catch (e) { menu.message = 'Could not fetch: ' + ((e && e.message) || e); log('Tally menu: ' + menu.message); }
   menu.busy = false;
+}
+const VIEW = { view: 'View only', past: 'Older, view only', gone: 'Not in PACT now' };
+const docsOf = reg => reg === 'sales' ? (menu.docs.all || []).filter(r => r.type === 'Sales Invoice') : reg === 'purchase_return' ? (menu.docs.all || []).filter(r => r.type === 'Purchase Return') : reg === 'sales_return' ? (menu.docs.all || []).filter(r => r.type === 'Sales Return') : menu.docs[reg] || [];
+const docRow = r => ({ DocNO: r.id, DocDate: r.date, Kind: r.type, PartyName: r.party, Bill: r.bill, Items: r.items, Total: r.total == null ? '' : Number(r.total).toFixed(2), Status: VIEW[r.status] || WORDS[r.status] || r.status, Mapping: r.mapping ? (r.mapping.party ? 'Party ok' : 'Party ?') + ', items ' + r.mapping.items + '/' + r.mapping.of : '-', Reason: r.voucher ? 'Voucher ' + r.voucher : r.why });
+const num2 = n => n == null ? '' : Number(n).toFixed(2);
+async function oneDoc(id) {
+  const j = await call({ action: 'doc', id }, 25000), h = j.head;
+  menu.doc = [h.type + ' ' + h.id + '   ' + h.date + '   ' + h.party + (h.gstin ? '   GSTIN ' + h.gstin : '') + (h.bill ? '   Bill ' + h.bill : ''), 'Tally party: ' + (h.ledger || 'not matched') + (h.total == null ? '   Price and GST not sent by PACT' : '   Taxable ' + num2(h.taxable) + '   CGST ' + num2(h.cgst) + '   SGST ' + num2(h.sgst) + '   IGST ' + num2(h.igst) + '   Total ' + num2(h.total))];
+  return j.lines.map((x, i) => ({ Message: menu.doc[0], What: menu.doc[1], PartyName: x.name, PartyCode: x.code || '', Hsn: x.hsn || '', Batch: x.batch || '', Items: x.qty + ' ' + (x.unit || ''), Rate: num2(x.rate), Total: num2(x.amount), Tax: num2(x.gst), Mapping: x.tally || '' }));
 }
 const flat = r => ({ DocNO: r.id, DocDate: r.date, PartyName: r.party.name || '', PartyCode: r.party.code || '', Items: r.units.slice(0, 4).map(u => u.name + ' ' + u.qty + ' ' + u.unit).join('; ') + (r.units.length > 4 ? '; and ' + (r.units.length - 4) + ' more' : ''), Total: r.total, Status: WORDS[r.status] || r.status, Mapping: (r.mapping.party ? 'Party linked' : 'Party not linked') + ', items ' + r.mapping.items + '/' + r.mapping.of, Reason: r.note || r.issues.slice(0, 2).join('  ') + (r.issues.length > 2 ? '  (+' + (r.issues.length - 2) + ' more)' : ''), Voucher: (r.tally && r.tally.number) || (r.job && r.job.voucherNo) || '' });
 const MENU = {
-  '/tally/fetch': q => { const to = ist(new Date()), days = Math.min(31, Math.max(1, parseInt(q.get('days'), 10) || 31)); menuFetch(ist(new Date(Date.now() - (days - 1) * 86400000)), to); return [{ Message: 'Fetching started. Open Pending Invoices in a few seconds.' }]; },
+  '/tally/fetch': q => { const to = ist(new Date()), days = Math.min(184, Math.max(1, parseInt(q.get('days'), 10) || 184)); menuFetch(ist(new Date(Date.now() - (days - 1) * 86400000)), to); return [{ Message: 'Fetching started. The documents are here in about half a minute. PACT\'s own lists are read again after that (about 1 more minute).' }]; },
+  '/tally/docs': q => { const g = String(q.get('reg')); if (!REGS[g]) return []; const l = docsOf(g).map(docRow); return l.length ? l : [{ DocNO: '-', PartyName: menu.at ? (['purchase', 'sales_return', 'credit_note', 'debit_note'].includes(g) ? 'PACT does not send ' + REGS[g].toLowerCase() : 'Nothing in this period') : 'Choose Fetch from PACT first' }]; },
+  '/tally/doc': q => oneDoc(String(q.get('id') || '').slice(0, 60)),
   '/tally/status': () => [{ Message: menu.message + (menu.at ? '   (fetched ' + menu.at + ')' : '') + (menu.stop ? '   ' + menu.stop : '') }],
   '/tally/pending': () => menu.rows.filter(r => r.status !== 'in_tally').map(flat),
   '/tally/all': () => menu.rows.map(flat),
   '/tally/history': () => menu.history.map(h => ({ At: clock(h.at), Who: h.actor, What: h.event, DocNO: h.document_id, Status: h.status || '', Voucher: h.voucher_ref || '', Problem: h.error || '' })),
   '/tally/approved': () => menu.approved.map(a => ({ DocNO: a.document_id, DocDate: a.invoice_date, PartyName: a.party, Total: a.total, By: a.approved_by })),
   '/tally/post': q => { const user = String(q.get('user') || '').slice(0, 60);
-    call({ action: 'post_approved', user }).then(j => { log('Tally menu: post approved -> ' + (j.sent.map(x => x.doc + ' ' + x.message).join('; ') || 'nothing approved')); menu.message = j.sent.length ? j.sent.length + ' approved invoice(s) sent. See Import History.' : 'Nothing is approved and waiting.'; setTimeout(() => menuFetch(menu.from || ist(new Date(Date.now() - 30 * 86400000)), menu.to || ist(new Date())), 25000); }).catch(e => { menu.message = 'Not posted: ' + ((e && e.message) || e); log('Tally menu: ' + menu.message); });
+    call({ action: 'post_approved', user }).then(j => { log('Tally menu: post approved -> ' + (j.sent.map(x => x.doc + ' ' + x.message).join('; ') || 'nothing approved')); menu.message = j.sent.length ? j.sent.length + ' approved invoice(s) sent. See Import History.' : 'Nothing is approved and waiting.'; setTimeout(() => menuFetch(menu.from || ist(new Date(Date.now() - 183 * 86400000)), ist(new Date())), 25000); }).catch(e => { menu.message = 'Not posted: ' + ((e && e.message) || e); log('Tally menu: ' + menu.message); });
     return [{ Message: 'Posting started for the invoices approved on the dashboard. See Import History in about half a minute.' }]; }
 };
 function serveMenu() {
   const mp = Number(cfg.menuPort) || 5071;
-  http.createServer((q, s) => {
+  http.createServer(async (q, s) => {
     const h = q.headers, host = String(h.host || '').toLowerCase();
     // Tally sends none of these. A web page always does, so no page open on this PC can press these buttons.
     const refuse = !['127.0.0.1:' + mp, 'localhost:' + mp].includes(host) || h.origin || h.referer || h['sec-fetch-site'] || h['sec-fetch-mode'] || h['x-forwarded-for'] || /mozilla/i.test(h['user-agent'] || '');
     const u = new URL(q.url, 'http://127.0.0.1'), f = Object.prototype.hasOwnProperty.call(MENU, u.pathname) ? MENU[u.pathname] : null;
     if (refuse || !f) { s.writeHead(refuse ? 403 : 404); return s.end(); }
-    q.resume(); let rows; try { rows = f(u.searchParams); } catch (e) { rows = [{ Message: 'Problem: ' + e.message }]; }
+    q.resume(); let rows; try { rows = await f(u.searchParams); } catch (e) { rows = [{ Message: 'Problem: ' + e.message, PartyName: e.message }]; }
     s.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); s.end(JSON.stringify({ ok: true, rows }));
   }).on('error', e => { log('Tally menu link not started: ' + e.message); if (e.code === 'EADDRINUSE') { log('Another connector is already running on this PC. This one stops.'); process.exit(3); } }).listen(mp, '127.0.0.1');
 }

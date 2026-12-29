@@ -11,8 +11,8 @@
  */
 import type { Post } from "./validate";
 
-export type Reg = "all" | "sales" | "purchase" | "sales_return" | "purchase_return" | "credit_note" | "debit_note" | "inward" | "outward" | "demo";
-export type RegDef = { label: string; one: string; events: string[]; group: "invoice" | "stock" | "demo"; none?: string };
+export type Reg = "all" | "sales" | "purchase" | "sales_return" | "purchase_return" | "credit_note" | "debit_note" | "inward" | "outward";
+export type RegDef = { label: string; one: string; events: string[]; group: "invoice" | "stock"; none?: string };
 export const REGISTERS: Record<Reg, RegDef> = {
   all: { label: "All Invoices", one: "", events: [], group: "invoice" },
   sales: { label: "Sales Invoices", one: "Sales Invoice", events: ["FACTORY_SALE_INVOICE", "FACTORY_SALES_INVOICE"], group: "invoice" },
@@ -23,7 +23,6 @@ export const REGISTERS: Record<Reg, RegDef> = {
   debit_note: { label: "Debit Notes", one: "Debit Note", events: [], group: "invoice", none: "PACT does not send debit notes: there is no webhook and no report for them. Ask PACT to add one." },
   inward: { label: "Stock Inward", one: "Stock Inward", events: ["STOCK_INWARD"], group: "stock" },
   outward: { label: "Stock Outward", one: "Stock Outward", events: ["STOCK_OUTWARD_OUTLET"], group: "stock" },
-  demo: { label: "Demo invoices (made up)", one: "Demo Invoice", events: [], group: "demo" },
 };
 export const isReg = (x: string): x is Reg => Object.prototype.hasOwnProperty.call(REGISTERS, x);
 /** The register of a document number that is not a sales invoice. Anything else is treated as a sales invoice number. */

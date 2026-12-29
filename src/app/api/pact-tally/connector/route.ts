@@ -1,9 +1,14 @@
-import { audit, CONNECTOR, connectorTokenOk, context, db, destOf, evaluate, Fail, fetchInvoices, jobs, json, lastDest, link, rpc, shown, submitJob, writeStop, type Job } from "@/lib/pactTally/server";
+import { audit, CONNECTOR, connectorTokenOk, context, db, destOf, evaluate, Fail, fetchDoc, fetchInvoices, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, pull, pullState, rpc, settings, shown, submitJob, writeStop, type Job } from "@/lib/pactTally/server";
+import { listDocs } from "@/lib/pactTally/list";
+import { isReg, REGISTERS, regOf } from "@/lib/pactTally/registers";
+import { itemKey, partyKey } from "@/lib/pactTally/validate";
 /**
  * POST /api/pact-tally/connector : the Windows connector calls here (outbound HTTPS from the Tally PC), nobody else.
  *   header x-connector-token = the key whose sha-256 is in pact_tally_config
  *   { action: "poll", state }                -> heartbeat; answers with at most one command from the fixed list
  *   { action: "list", from, to }             -> the invoices as the Tally menu shows them (read only)
+ *   { action: "docs", register, from, to } | { action: "doc", id }   one register / one document with its lines, for looking at inside Tally
+ *   { action: "pull", register } | { action: "pulled", register }     ask PACT's reader for a fresh list / how far it is
  *   { action: "post_approved", user }        -> posts invoices that a signed-in approver has ALREADY approved on the dashboard
  *   { action: "result", command, result }    -> what came out of it
  */
@@ -37,11 +42,24 @@ export async function POST(req: Request) {
     if (b.action === "list") {
       const day = /^\d{4}-\d{2}-\d{2}$/; if (!day.test(b.from) || !day.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > 31 * 86400000) throw new Fail(400, "Choose 31 days or less.");
       const l = await link(), [list, ctx] = await Promise.all([fetchInvoices(b.from, b.to), context(l)]), js = await jobs(l, list.map((x) => x.documentId));
-      const rows = list.map((i) => { const r = shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest, ctx.settings); return { ...r, issues: r.issues.map((x) => x.message), units: i.lines.map((x) => ({ name: x.name, qty: x.qty, unit: x.unit, amount: x.amount })) }; });
+      const rows = list.map((i) => { const r = shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest); return { ...r, issues: r.issues.map((x) => x.message), units: i.lines.map((x) => ({ name: x.name, qty: x.qty, unit: x.unit, amount: x.amount })) }; });
       const d = lastDest(l), hist = await db<any[]>(`pact_tally_audit?select=at,actor,event,document_id,status,voucher_ref,error&document_id=not.is.null${d ? `&dest_company=eq.${encodeURIComponent(d.name)}` : ""}&order=id.desc&limit=100`);
       const waiting = d ? await db<Job[]>(`pact_tally_jobs?select=document_id,party,total,invoice_date,approved_by&status=eq.approved&dest_company_guid=eq.${encodeURIComponent(d.guid)}&order=approved_at.asc&limit=50`) : [];
       return json({ ok: true, rows, history: hist, approved: waiting, stop: writeStop(l) });
     }
+    if (b.action === "docs") {
+      const day = /^\d{4}-\d{2}-\d{2}$/; if (!day.test(b.from) || !day.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > 190 * 86400000 || !isReg(String(b.register))) throw new Fail(400, "Choose a register and 6 months or less.");
+      const r = await listDocs(b.register, b.from, b.to, await link());
+      return json({ ok: true, about: r.sources.map((x) => x.text).join(" "), rows: r.rows.map((x: any) => ({ id: x.id, type: x.type, date: x.date, party: x.party.name || "", gstin: x.party.gstin || "", bill: x.billNo || "", items: x.items.slice(0, 2).map((i: any) => `${i.name} ${i.qty ?? ""} ${i.unit ?? ""}`.trim()).join("; ") + (x.lines > 2 ? `; and ${x.lines - 2} more` : ""), total: x.total, status: x.status, mapping: x.mapping, why: x.note || x.issues[0]?.message || "", voucher: x.tally?.number || x.job?.voucherNo || "" })) });
+    }
+    if (b.action === "doc") {
+      const id = s(b.id, 60), l = await link(), ctx = await context(l), other = regOf(id), d = other ? await fetchDoc(other, id) : null, inv = d ? d.inv : other ? null : await fetchOne(id);
+      if (!inv) { const p = other ? null : (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (!p) throw new Fail(404, "PACT has not sent the items of this document."); return json({ ok: true, head: { id, type: REGISTERS.sales.one, date: p.date, party: p.party, total: null }, lines: p.items.map((x) => ({ name: x.name, qty: x.qty, unit: "g/ml/pcs", batch: `${x.lines} line(s)` })) }); }
+      const S = evaluate(inv, ctx).S, m = matcherOf(ctx.masters), pl = S[partyKey(inv)] || m?.party(inv.party);
+      return json({ ok: true, head: { id, type: REGISTERS[other || "sales"].one, date: inv.date, party: inv.party.name, gstin: inv.party.gstin, bill: d?.billNo || "", total: inv.total, taxable: inv.taxable, cgst: inv.cgst, sgst: inv.sgst, igst: inv.igst, ledger: pl ? pl.tally + (pl.sure === false ? ` ? (${pl.how})` : "") : "" },
+        lines: inv.lines.map((x) => { const k = S[itemKey(x)], h = k ? null : m?.item(x); return { name: x.name, code: x.code, hsn: x.hsn, batch: x.batchNos.slice(0, 3).join(", ") + (x.batchNos.length > 3 ? ` +${x.batchNos.length - 3}` : ""), qty: x.qty, unit: x.unit, rate: x.qty ? x.amount / x.qty : 0, amount: x.amount, gst: x.cgst + x.sgst + x.igst, tally: k ? k.tally : h ? `CHECK: ${h.tally} (${h.how})` : "Not in Tally" }; }) });
+    }
+    if (b.action === "pull" || b.action === "pulled") return json({ ok: true, job: b.action === "pull" ? await pull(String(b.register)) : await pullState(String(b.register)) });
     if (b.action === "post_approved") {
       const l = await link(), d = destOf(l), stop = writeStop(l); if (stop || !d) throw new Fail(409, stop || "Tally is not ready.");
       const who = `Tally: ${s(b.user, 60) || "no Tally login"}`, list = await db<Job[]>(`pact_tally_jobs?select=id,document_id&status=eq.approved&dest_company_guid=eq.${encodeURIComponent(d.guid)}&order=approved_at.asc&limit=10`), out: { doc: string; message: string }[] = [];

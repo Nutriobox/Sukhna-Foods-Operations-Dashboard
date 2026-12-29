@@ -8,7 +8,8 @@
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readToolsCookie, verifyToolsSession } from "@/lib/tools-session";
-import { check, fingerprintText, mapping, onlyUnread, parseDate, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
+import { check, fingerprintText, mapping, onlyUnread, itemKey, parseDate, partyKey, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
+import { matcher, type Matcher } from "./automatch";
 import { historyPost, months, readReport, REGISTERS, type LiveDoc, type Reg } from "./registers";
 
 const SB = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
@@ -108,16 +109,7 @@ export async function fetchInvoices(from: string, to: string): Promise<Invoice[]
 /** Invoices of PACT's posted list that its feed never sent (it started on 27 Oct 2026): party, date and products only, no price or GST. They can be looked at, never posted. */
 export type Past = { id: string; party: string; date: string; sourceLines: number | null; products: number; got: number; items: { name: string; lines: number; qty: number }[] };
 export const fetchPast = (from: string, to: string, doc?: string) => rpc<Past[]>("pact_tally_past", { p_from: from, p_to: to, p_doc: doc || null });
-/** Demo invoices (made up). They are served only while posting is limited to the TEST company, and never mixed with PACT's. */
-export const isSample = (id: string) => id.startsWith("FSIV-TEST/");
-const sample = (r: any) => toInvoice({ voucher_no: r.voucher_no, received_at: r.received_at, token_ok: true, raw: r.raw });
-const demoOn = async () => (await config()).write_mode === "test";
-export async function fetchSamples(from: string, to: string): Promise<Invoice[]> {
-  if (!(await demoOn())) throw new Fail(400, "Demo invoices are available only while posting is limited to the TEST company.");
-  return (await db<any[]>("pact_tally_samples?select=*&order=id.desc&limit=200")).map(sample).filter((x) => x.date >= from && x.date <= to);
-}
 export async function fetchOne(id: string): Promise<Invoice | null> {
-  if (isSample(id)) { if (!(await demoOn())) return null; const r = (await db<any[]>(`pact_tally_samples?select=*&voucher_no=eq.${encodeURIComponent(id)}`))[0]; return r ? sample(r) : null; }
   const heads = await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=eq.${encodeURIComponent(id)}&order=id.asc`);
   return (await newest(heads))[0] || null;
 }
@@ -267,7 +259,22 @@ export async function context(l: Link, approver = ""): Promise<Ctx> {
   return { masters: fits(l.masters), settings: await settings(shown?.guid), vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" };
 }
 export const fingerprint = (inv: Invoice, c: Checked, dest: { guid: string } | null) => createHash("sha256").update(fingerprintText(inv, c, dest)).digest("hex");
-export function evaluate(inv: Invoice, ctx: Ctx) { const c = check(inv, ctx); return { ...c, fingerprint: fingerprint(inv, c, ctx.dest) }; }
+const matchers = new WeakMap<object, Matcher>();
+export const matcherOf = (M: Ctx["masters"]): Matcher | null => { if (!M) return null; let m = matchers.get(M); if (!m) matchers.set(M, (m = matcher(M))); return m; };
+/** Saved links first; for the rest only a SURE automatic match is used. `S` = the links this result was made with. */
+export function evaluate(inv: Invoice, ctx: Ctx) {
+  const S: Settings = { ...ctx.settings }, m = matcherOf(ctx.masters);
+  if (m) {
+    if (!S[partyKey(inv)]) { const x = m.party(inv.party); if (x?.sure) S[partyKey(inv)] = { tally: x.tally, auto: x.how }; }
+    for (const l of inv.lines) if (!S[itemKey(l)]) { const x = m.item(l); if (x?.sure) S[itemKey(l)] = { tally: x.tally, factor: 1, basis: "pack", pactUnit: l.unit, auto: x.how }; }
+  }
+  const c = check(inv, { ...ctx, settings: S }); return { ...c, fingerprint: fingerprint(inv, c, ctx.dest), S };
+}
+/** How far a document that is only looked at matches Tally: party and items found by saved link or sure match. */
+export function matchCount(party: { name: string; code?: string; gstin?: string }, lines: { name: string; unit: string; code?: string }[], S: Settings, m: Matcher | null) {
+  if (!m) return null; const low = (x: string) => x.replace(/\s+/g, " ").trim().toLowerCase();
+  return { party: !!S["party:" + (party.code || low(party.name))] || !!m.party(party)?.sure, items: lines.filter((l) => S["item:" + (l.code || low(l.name))] || m.item(l)?.sure).length, of: lines.length };
+}
 
 export type Job = { id: string; document_id: string; status: string; fingerprint: string; approved_by: string; approved_at: string; tally_voucher_no: string | null; tally_master_id: string | null; error: string | null; dest_company: string; dest_company_guid: string; attempts: number; party: string; total: number; invoice_date: string };
 const JOB = "select=id,document_id,status,fingerprint,approved_by,approved_at,tally_voucher_no,tally_master_id,error,dest_company,dest_company_guid,attempts,party,total,invoice_date";
@@ -276,8 +283,9 @@ export async function jobs(l: Link, ids: string[]): Promise<Map<string, Job>> {
   for (let i = 0; i < ids.length; i += 40) for (const j of await db<Job[]>(`pact_tally_jobs?${JOB}&dest_company_guid=eq.${encodeURIComponent(d.guid)}&document_id=in.(${ids.slice(i, i + 40).map((x) => encodeURIComponent('"' + x.replace(/["\\]/g, "") + '"')).join(",")})`)) out.set(j.document_id, j);
   return out;
 }
+export type Eval = ReturnType<typeof evaluate>;
 /** Status shown = the job's, when there is one, else what the checks say. */
-export function shown(inv: Invoice, e: ReturnType<typeof evaluate>, j: Job | undefined, connected: boolean, S: Settings) {
+export function shown(inv: Invoice, e: ReturnType<typeof evaluate>, j: Job | undefined, connected: boolean) {
   let status: string = e.status, note = "";
   if (j) {
     if (j.status === "verified") status = "in_tally";
@@ -287,7 +295,7 @@ export function shown(inv: Invoice, e: ReturnType<typeof evaluate>, j: Job | und
     else if (j.status === "approved") note = "Changed after approval. Review it again.";
     else { note = j.error || ""; if (j.status === "failed" && e.status === "ready") status = "failed"; }
   }
-  return { id: inv.documentId, date: inv.date, party: inv.party, total: e.total, taxable: inv.taxable, lines: inv.lines.length, sourceLines: inv.sourceLines, status, note, issues: e.issues, fingerprint: e.fingerprint, mapping: mapping(inv, S),
+  return { id: inv.documentId, date: inv.date, party: inv.party, total: e.total, taxable: inv.taxable, lines: inv.lines.length, sourceLines: inv.sourceLines, status, note, issues: e.issues, fingerprint: e.fingerprint, mapping: mapping(inv, e.S),
     items: inv.lines.slice(0, 3).map((x) => ({ name: x.name, qty: x.qty, unit: x.unit })), more: inv.lines.slice(3).map((x) => x.name).join(" "),
     job: j ? { id: j.id, status: j.status, by: j.approved_by, at: j.approved_at, voucherNo: j.tally_voucher_no, error: j.error } : null, tally: e.inTally ? { number: e.inTally.number, type: e.inTally.type, optional: e.inTally.optional } : null };
 }

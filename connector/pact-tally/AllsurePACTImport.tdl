@@ -1,0 +1,1105 @@
+;; =====================================================================
+;;  Allsure PACT -> Tally Import  -  TallyPrime TDL          version 1.3
+;;
+;;  v1.3 = the owner's AllsurePACTImport.tdl v1.2 (its register, filters,
+;;  fields and tag are unchanged) connected to the live dashboard:
+;;    https://opsdashboard.sukhnafoods.com/pact-to-tally
+;;
+;;  Gateway of Tally > PACT to Tally Import
+;;    Fetch from PACT          - last 6 months, all registers
+;;    Review Fetched Documents - every register; Enter shows the items
+;;    Sales Invoices to Check  - what stops an invoice, and its status
+;;    Post Approved Invoices   - posts ONLY what an approver approved on
+;;                               the dashboard; checked again, read back
+;;    Import History, PACT Import Register, Vouchers kept as Optional
+;;
+;;  Changed from v1.2: "Open PACT Import App" (start.bat) now opens the
+;;  dashboard page. The old app could post without the dashboard approval.
+;;
+;;  The connector on this same PC answers at 127.0.0.1. No password, key or
+;;  server address is in this file. The menu shows only in the company
+;;  whose unique id is in PLCompany (PACT Test Company).
+;;
+;;  Written on each voucher: PACTDocNo, PACTKind, PACTApprBy, and
+;;  [PACT:<register>:<doc no>] in the narration (stops a second posting).
+;;  Load only this file: not together with PACTIntegration.tdl.
+;; =====================================================================
+
+[System: UDF]
+    PACTDocNo  : String : 31881
+    PACTKind   : String : 31882
+    PACTApprBy : String : 31883
+
+[System: Formula]
+    PTIsPact   : NOT $$IsEmpty:$PACTDocNo OR $Narration CONTAINS "[PACT:"
+    PTShowOpt  : @@PTIsPact AND $IsOptional AND NOT $IsCancelled
+    PTKindOK   : ##PTSelKind = "All" OR $PACTKind = ##PTSelKind
+    PTStatOK   : ##PTSelStat = "All" OR (##PTSelStat = "Optional" AND $IsOptional) OR (##PTSelStat = "Regular" AND NOT $IsOptional)
+    PTPtyOK    : ##PTSelParty = "All Parties" OR $PartyLedgerName = ##PTSelParty
+    PTInPeriod : $Date >= ##SVFromDate AND $Date <= ##SVToDate
+    PTShowAll  : @@PTInPeriod AND @@PTIsPact AND NOT $IsCancelled AND @@PTKindOK AND @@PTStatOK AND @@PTPtyOK
+    PTAbsAmt   : IF $Amount < 0 THEN $Amount * -1 ELSE $Amount
+
+[System: Formula]
+    PLBase : "http://127.0.0.1:5071/tally/"
+    PLPage : "https://opsdashboard.sukhnafoods.com/pact-to-tally"
+    PLCompany : "6a2b9855-5b6f-46e7-94e5-a2f861248983"
+    PLIsCompany : $GUID:Company:##SVCurrentCompany = @@PLCompany
+    PLUser : IF $$IsEmpty:$$CmpUserName THEN "no-login" ELSE $$CmpUserName
+
+[#Menu: Gateway of Tally]
+    Option : PL Gateway : @@PLIsCompany
+
+[!Menu: PL Gateway]
+    Add : Item : Before : @@locQuit : PACT to Tally Import : Menu : PTMenu
+
+[Menu: PTMenu]
+    Title : "PACT to Tally Import"
+    Item  : Fetch from PACT (last 6 months)    : Call    : PL Fetch
+    Item  : Review Fetched Documents           : Menu    : PL Docs Menu
+    Item  : Sales Invoices to Check            : Display : PL Verify
+    Item  : Post Approved Invoices             : Display : PL Approved
+    Item  : Blank
+    Item  : Import History                     : Display : PL History
+    Item  : PACT Import Register               : Alter   : PTSel
+    Item  : Vouchers kept as Optional          : Display : PTRegOpt
+    Item  : Blank
+    Item  : Open Dashboard Page                : Browse URL : @@PLPage
+
+[Menu: PL Docs Menu]
+    Title : "Documents fetched from PACT"
+    Item  : All Invoices      : Display : PL D All
+    Item  : Sales Invoices    : Display : PL D Sal
+    Item  : Purchase Invoices : Display : PL D Pur
+    Item  : Sales Returns     : Display : PL D SRt
+    Item  : Purchase Returns  : Display : PL D PRt
+    Item  : Credit Notes      : Display : PL D CrN
+    Item  : Debit Notes       : Display : PL D DbN
+    Item  : Blank
+    Item  : Stock Inward      : Display : PL D Inw
+    Item  : Stock Outward     : Display : PL D Out
+
+;; ---------------------------------------------------------------- selection
+[Variable: PTSelKind]
+    Type : String
+
+[Variable: PTSelStat]
+    Type : String
+
+[Variable: PTSelParty]
+    Type : String
+
+[Variable: PTFrom]
+    Type : Date
+
+[Variable: PTTo]
+    Type : Date
+
+[System: Variable]
+    PTSelKind  : "All"
+    PTSelStat  : "All"
+    PTSelParty : "All Parties"
+    PTFrom     : $$MachineDate
+    PTTo       : $$MachineDate
+
+[Collection: PTKindList]
+    Title  : "PACT Register"
+    Object : PTKAll, PTKPur, PTKPRt, PTKSal, PTKSRt, PTKOut
+
+[Object: PTKAll]
+    Name : "All"
+
+[Object: PTKPur]
+    Name : "Purchases"
+
+[Object: PTKPRt]
+    Name : "Purchase Returns"
+
+[Object: PTKSal]
+    Name : "Sales"
+
+[Object: PTKSRt]
+    Name : "Sales Returns"
+
+[Object: PTKOut]
+    Name : "Outward to Outlets"
+
+[Collection: PTStatList]
+    Title  : "Status"
+    Object : PTSAll, PTSReg, PTSOpt
+
+[Object: PTSAll]
+    Name : "All"
+
+[Object: PTSReg]
+    Name : "Regular"
+
+[Object: PTSOpt]
+    Name : "Optional"
+
+[Collection: PTPartyAll]
+    Object : PTPAll
+
+[Object: PTPAll]
+    Name : "All Parties"
+
+[Collection: PTPartyLed]
+    Type   : Ledger
+    Fetch  : Name
+    Filter : PTIsPartyLed
+    Sort   : Default : $Name
+
+[System: Formula]
+    PTIsPartyLed : $$IsBelongsTo:$$GroupSundryCreditors OR $$IsBelongsTo:$$GroupSundryDebtors OR $$IsBelongsTo:"Branch / Divisions"
+
+[Collection: PTPartyList]
+    Title      : "List of Parties"
+    Collection : PTPartyAll, PTPartyLed
+
+[Report: PTSel]
+    Auto  : Yes
+    Title : "PACT Import Register"
+    Form  : PTSel
+
+[Form: PTSel]
+    Part   : PTSel
+    Width  : 60% Screen
+    Height : 35% Screen
+    On     : Form Accept : Yes : Form Accept
+    On     : Form Accept : Yes : Display : PTReg
+
+[Part: PTSel]
+    Line : PTSelK, PTSelS, PTSelP, PTSelF, PTSelT
+
+[Field: PTPrompt]
+    Use   : Name Field
+    Width : 22
+    Skip  : Yes
+
+[Line: PTSelK]
+    Fields : PTPrompt, PTSelKindF
+    Local  : Field : PTPrompt : Set As : "PACT register :"
+
+[Line: PTSelS]
+    Fields : PTPrompt, PTSelStatF
+    Local  : Field : PTPrompt : Set As : "Regular / Optional :"
+
+[Line: PTSelP]
+    Fields : PTPrompt, PTSelPtyF
+    Local  : Field : PTPrompt : Set As : "Party :"
+
+[Line: PTSelF]
+    Fields : PTPrompt, PTFromDt
+    Local  : Field : PTPrompt : Set As : "From date :"
+
+[Line: PTSelT]
+    Fields : PTPrompt, PTToDt
+    Local  : Field : PTPrompt : Set As : "To date :"
+
+[Field: PTSelKindF]
+    Use        : Name Field
+    Width      : 25
+    Set As     : ##PTSelKind
+    Table      : PTKindList
+    Show Table : Always
+    Modifies   : PTSelKind : Yes
+
+[Field: PTSelStatF]
+    Use        : Name Field
+    Width      : 15
+    Set As     : ##PTSelStat
+    Table      : PTStatList
+    Show Table : Always
+    Modifies   : PTSelStat : Yes
+
+[Field: PTSelPtyF]
+    Use        : Name Field
+    Width      : 45
+    Set As     : ##PTSelParty
+    Table      : PTPartyList
+    Show Table : Always
+    Modifies   : PTSelParty : Yes
+
+[Field: PTFromDt]
+    Type     : Date
+    Width    : 15
+    Set As   : ##SVFromDate
+    Modifies : PTFrom : Yes
+
+[Field: PTToDt]
+    Type     : Date
+    Width    : 15
+    Set As   : ##SVToDate
+    Modifies : PTTo : Yes
+
+;; ---------------------------------------------------------------- lists
+[Collection: PTRegColl]
+    Type   : Voucher
+    Fetch  : Date, VoucherTypeName, VoucherNumber, Reference, PartyLedgerName, Amount, Narration, IsOptional, IsCancelled, MasterID, PACTDocNo, PACTKind, PACTApprBy
+    Filter : PTShowAll
+    Sort   : Default : $Date, $VoucherTypeName, $VoucherNumber
+
+[Collection: PTRegCollOpt]
+    Type   : Voucher
+    Fetch  : Date, VoucherTypeName, VoucherNumber, Reference, PartyLedgerName, Amount, Narration, IsOptional, IsCancelled, MasterID, PACTDocNo, PACTKind, PACTApprBy
+    Filter : PTShowOpt
+    Sort   : Default : $Date, $VoucherTypeName, $VoucherNumber
+
+[Report: PTReg]
+    Form     : PTReg
+    Title    : "PACT Import Register"
+;;  the dates picked apply to this register only (company period unchanged)
+    Variable : SVFromDate, SVToDate
+    Set      : SVFromDate : ##PTFrom
+    Set      : SVToDate   : ##PTTo
+
+[Report: PTRegOpt]
+    Form  : PTRegOpt
+    Title : "PACT Vouchers kept as Optional"
+
+[Form: PTReg]
+    Part         : PTTitle, PTBody
+    Bottom Parts : PTTot
+    Width        : 100% Screen
+    Height       : 100% Screen
+
+[Form: PTRegOpt]
+    Part         : PTTitleOpt, PTBodyOpt
+    Bottom Parts : PTTotO
+    Width        : 100% Screen
+    Height       : 100% Screen
+
+[Part: PTTitle]
+    Line : PTT1, PTT2, PTT3
+
+[Part: PTTitleOpt]
+    Line : PTT1, PTT2, PTT3O
+
+[Line: PTT1]
+    Field : PTT1F
+
+[Field: PTT1F]
+    Use    : Name Field
+    Set As : ##SVCurrentCompany + "   -   vouchers imported from PACT"
+    Width  : 130
+    Style  : Normal Bold
+
+[Line: PTT2]
+    Field : PTT2F
+
+[Field: PTT2F]
+    Use    : Name Field
+    Set As : "Period: " + $$String:##SVFromDate + " to " + $$String:##SVToDate + "     Register: " + ##PTSelKind + "     Status: " + ##PTSelStat + "     Party: " + ##PTSelParty
+    Width  : 130
+
+[Line: PTT3]
+    Field : PTT3F
+
+[Field: PTT3F]
+    Use    : Name Field
+    Set As : "Enter = open the voucher.   Optional vouchers: open, check, press Ctrl+L to make Regular.   To change filters press Esc and open the register again.   [PACT Import v1.2]"
+    Width  : 130
+
+[Line: PTT3O]
+    Field : PTT3OF
+
+[Field: PTT3OF]
+    Use    : Name Field
+    Set As : "Optional vouchers from PACT waiting for review. Enter = open the voucher - check it and press Ctrl+L to make it Regular.   [PACT Import v1.2]"
+    Width  : 130
+
+[Part: PTBody]
+    Line   : PTHead, PTLine
+    Repeat : PTLine : PTRegColl
+    Scroll : Vertical
+    Total  : PTAmt
+
+[Part: PTBodyOpt]
+    Line   : PTHead, PTLine
+    Repeat : PTLine : PTRegCollOpt
+    Scroll : Vertical
+    Total  : PTAmt
+
+[Line: PTHead]
+    Fields : PTDateH, PTKindH, PTDocH, PTTypeH, PTNoH, PTRefH, PTPartyH, PTApprH, PTOptH, PTAmtH
+    Border : Thin Top Bottom
+
+[Line: PTLine]
+    Fields : PTDate, PTKind, PTDoc, PTType, PTNo, PTRef, PTParty, PTAppr, PTOpt, PTAmt
+    Option : Alter On Enter
+    Local  : Field : Default : Alter : Voucher
+
+[Part: PTTot]
+    Line : PTTotLine
+
+[Part: PTTotO]
+    Line : PTTotLineO
+
+[Line: PTTotLineO]
+    Fields : PTTotLbl, PTTotGap, PTTotAmt
+    Border : Thin Top Bottom
+
+[Line: PTTotLine]
+    Fields : PTTotLbl, PTTotGap, PTTotAmt
+    Border : Thin Top Bottom
+
+[Field: PTTotLbl]
+    Use    : Name Field
+    Set As : "Total of the vouchers listed"
+    Width  : 40
+    Style  : Normal Bold
+
+[Field: PTTotGap]
+    Use    : Name Field
+    Set As : " "
+    Width  : 113
+
+[Field: PTTotAmt]
+    Use    : Amount Field
+    Set As : $$Total:PTAmt
+    Width  : 16
+    Style  : Normal Bold
+
+[Field: PTDate]
+    Type   : Date
+    Set As : $Date
+    Width  : 11
+    Border : Thin Right
+
+[Field: PTKind]
+    Use    : Name Field
+    Set As : $PACTKind
+    Width  : 17
+    Border : Thin Right
+
+[Field: PTDoc]
+    Use    : Name Field
+    Set As : $PACTDocNo
+    Width  : 18
+    Border : Thin Right
+
+[Field: PTType]
+    Use    : Name Field
+    Set As : $VoucherTypeName
+    Width  : 20
+    Border : Thin Right
+
+[Field: PTNo]
+    Use    : Name Field
+    Set As : $VoucherNumber
+    Width  : 15
+    Border : Thin Right
+
+[Field: PTRef]
+    Use    : Name Field
+    Set As : $Reference
+    Width  : 16
+    Border : Thin Right
+
+[Field: PTParty]
+    Use    : Name Field
+    Set As : $PartyLedgerName
+    Width  : 34
+    Border : Thin Right
+
+[Field: PTAppr]
+    Use    : Name Field
+    Set As : $PACTApprBy
+    Width  : 13
+    Border : Thin Right
+
+[Field: PTOpt]
+    Use    : Name Field
+    Set As : IF $IsOptional THEN "Optional" ELSE "Regular"
+    Width  : 9
+    Border : Thin Right
+
+[Field: PTAmt]
+    Use    : Amount Field
+    Set As : @@PTAbsAmt
+    Width  : 16
+    Border : Thin Right
+
+[Field: PTHeadF]
+    Use    : Name Field
+    Style  : Normal Bold
+    Border : Thin Right
+
+[Field: PTDateH]
+    Use    : PTHeadF
+    Set As : "Date"
+    Width  : 11
+
+[Field: PTKindH]
+    Use    : PTHeadF
+    Set As : "PACT Register"
+    Width  : 17
+
+[Field: PTDocH]
+    Use    : PTHeadF
+    Set As : "PACT Doc No."
+    Width  : 18
+
+[Field: PTTypeH]
+    Use    : PTHeadF
+    Set As : "Voucher Type"
+    Width  : 20
+
+[Field: PTNoH]
+    Use    : PTHeadF
+    Set As : "Vch No."
+    Width  : 15
+
+[Field: PTRefH]
+    Use    : PTHeadF
+    Set As : "Bill / Ref No."
+    Width  : 16
+
+[Field: PTPartyH]
+    Use    : PTHeadF
+    Set As : "Party"
+    Width  : 34
+
+[Field: PTApprH]
+    Use    : PTHeadF
+    Set As : "Approved By"
+    Width  : 13
+
+[Field: PTOptH]
+    Use    : PTHeadF
+    Set As : "Status"
+    Width  : 9
+
+[Field: PTAmtH]
+    Use    : PTHeadF
+    Set As : "Amount"
+    Width  : 16
+    Align  : Right
+
+;; ---------------------------------------------------------------- source
+[Collection: PL Src]
+    JSON Object Path : "rows:1"
+    JSON Object      : PL Row
+
+[Object: PL Row]
+    Storage : Message   : String
+    Storage : DocNO     : String
+    Storage : DocDate   : String
+    Storage : PartyName : String
+    Storage : PartyCode : String
+    Storage : Items     : String
+    Storage : Total     : Number
+    Storage : Status    : String
+    Storage : Mapping   : String
+    Storage : Reason    : String
+    Storage : Voucher   : String
+    Storage : At        : String
+    Storage : Who       : String
+    Storage : What      : String
+    Storage : Problem   : String
+    Storage : By        : String
+    Storage : Kind      : String
+    Storage : Bill      : String
+    Storage : Hsn       : String
+    Storage : Batch     : String
+    Storage : Rate      : String
+    Storage : Tax       : String
+
+[Collection: PL C Fetch]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "fetch?days=184" : UTF8
+
+[Collection: PL C Status]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "status" : UTF8
+
+[Collection: PL C All]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "all" : UTF8
+
+[Collection: PL C Approved]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "approved" : UTF8
+
+[Collection: PL C History]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "history" : UTF8
+
+[Collection: PL C Post]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "post?user=" + @@PLUser : UTF8
+
+;; ---------------------------------------------------------------- actions
+[Function: PL Say]
+    Parameter : pWhat : String
+    Returns   : String
+    Variable  : vM : String : ""
+    010 : IF : ##pWhat = "Fetch"
+    020 :     WALK COLLECTION : PL C Fetch
+    030 :         SET : vM : $Message
+    040 :     END WALK
+    050 : END IF
+    060 : IF : ##pWhat = "Post"
+    070 :     WALK COLLECTION : PL C Post
+    080 :         SET : vM : $Message
+    090 :     END WALK
+    100 : END IF
+    110 : IF : ##pWhat = "Status"
+    120 :     WALK COLLECTION : PL C Status
+    130 :         SET : vM : $Message
+    140 :     END WALK
+    150 : END IF
+    160 : IF : $$IsEmpty:##vM
+    170 :     SET : vM : "The PACT connector is not running on this PC. Start it with start-connector.bat, then try again."
+    180 : END IF
+    190 : RETURN : ##vM
+
+[Function: PL Fetch]
+    Variable : vM : String
+    010 : SET : vM : $$PLSay:"Fetch"
+    020 : MSG BOX : "PACT to Tally Import" : ##vM
+
+[Function: PL Post]
+    Variable : vM : String
+    010 : QUERY BOX : "Post the invoices approved on the dashboard to Tally?" : Yes : No
+    020 : IF : $$LastResult
+    030 :     SET : vM : $$PLSay:"Post"
+    040 :     MSG BOX : "PACT to Tally Import" : ##vM
+    050 : END IF
+
+;; ---------------------------------------------------------------- lists
+[Field: PL Txt]
+    Use    : Name Field
+    Border : Thin Right
+
+[Field: PL F Date]
+    Use    : PL Txt
+    Set As : $DocDate
+    Width  : 11
+
+[Field: PL F Doc]
+    Use    : PL Txt
+    Set As : $DocNO
+    Width  : 20
+
+[Field: PL F Pty]
+    Use    : PL Txt
+    Set As : $PartyName
+    Width  : 26
+
+[Field: PL F Itm]
+    Use    : PL Txt
+    Set As : $Items
+    Width  : 44
+
+[Field: PL F Tot]
+    Use    : Number Field
+    Set As : $Total
+    Format : "Decimals:2,Comma"
+    Width  : 14
+    Align  : Right
+    Border : Thin Right
+
+[Field: PL F Map]
+    Use    : PL Txt
+    Set As : $Mapping
+    Width  : 26
+
+[Field: PL F Sta]
+    Use    : PL Txt
+    Set As : $Status
+    Width  : 18
+
+[Field: PL F Why]
+    Use    : PL Txt
+    Set As : IF $$IsEmpty:$Voucher THEN $Reason ELSE "Voucher " + $Voucher
+    Width  : 70
+
+[Field: PL F Info]
+    Use        : Name Field
+    Full Width : Yes
+    Style      : Normal Bold
+
+[Line: PL Info]
+    Field : PL F Info
+    Local : Field : PL F Info : Set As : ##SVCurrentCompany + "   |   " + $$PLSay:"Status"
+
+[Line: PL Help]
+    Field : PL F Info
+    Local : Field : PL F Info : Set As : "Link parties and items and approve on the dashboard, page PACT to Tally. Here you can look, and post what is approved."
+
+[Part: PL Top]
+    Line : PL Info
+
+[Part: PL Foot]
+    Line : PL Help
+
+[Line: PL Row V]
+    Field : PL F Doc, PL F Pty, PL F Tot, PL F Map, PL F Sta, PL F Why
+
+[Line: PL Head V]
+    Use    : PL Row V
+    Local  : Field : Default  : Type   : String
+    Local  : Field : Default  : Style  : Normal Bold
+    Local  : Field : PL F Doc  : Set As : "PACT Invoice"
+    Local  : Field : PL F Pty  : Set As : "Party"
+    Local  : Field : PL F Tot  : Set As : "Total"
+    Local  : Field : PL F Map  : Set As : "Mapping"
+    Local  : Field : PL F Sta  : Set As : "Status"
+    Local  : Field : PL F Why  : Set As : "Reason / Tally voucher"
+    Border : Thin Top Bottom
+
+[Part: PL Body V]
+    Line   : PL Head V, PL Row V
+    Repeat : PL Row V : PL C All
+    Scroll : Vertical
+
+[Form: PL Verify]
+    Part        : PL Top, PL Body V
+    Bottom Part : PL Foot
+    Width       : 100% Page
+    Height      : 100% Page
+
+[Report: PL Verify]
+    Form  : PL Verify
+    Title : "PACT: Sales Invoices to Check"
+
+[Field: PL F By]
+    Use    : PL Txt
+    Set As : $By
+    Width  : 34
+
+[Line: PL Row A]
+    Field : PL F Date, PL F Doc, PL F Pty, PL F Tot, PL F By
+
+[Line: PL Head A]
+    Use    : PL Row A
+    Local  : Field : Default  : Type   : String
+    Local  : Field : Default  : Style  : Normal Bold
+    Local  : Field : PL F Date : Set As : "Date"
+    Local  : Field : PL F Doc  : Set As : "PACT Invoice"
+    Local  : Field : PL F Pty  : Set As : "Party ledger"
+    Local  : Field : PL F Tot  : Set As : "Total"
+    Local  : Field : PL F By   : Set As : "Approved by"
+    Border : Thin Top Bottom
+
+[Part: PL Body A]
+    Line   : PL Head A, PL Row A
+    Repeat : PL Row A : PL C Approved
+    Scroll : Vertical
+
+[Line: PL Help A]
+    Field : PL F Info
+    Local : Field : PL F Info : Set As : "Alt+T: post these approved invoices to Tally. Each one is checked again and read back."
+
+[Part: PL Foot A]
+    Line : PL Help A
+
+[Button: PL Btn Post]
+    Title  : "Post Approved"
+    Key    : Alt + T
+    Action : Call : PL Post
+
+[Form: PL Approved]
+    Part        : PL Top, PL Body A
+    Bottom Part : PL Foot A
+    Width       : 100% Page
+    Height      : 100% Page
+    Button      : PL Btn Post
+
+[Report: PL Approved]
+    Form  : PL Approved
+    Title : "PACT: Post Approved Invoices"
+
+[Field: PL H At]
+    Use    : PL Txt
+    Set As : $At
+    Width  : 17
+
+[Field: PL H Who]
+    Use    : PL Txt
+    Set As : $Who
+    Width  : 28
+
+[Field: PL H What]
+    Use    : PL Txt
+    Set As : $What
+    Width  : 24
+
+[Field: PL H Vch]
+    Use    : PL Txt
+    Set As : $Voucher
+    Width  : 20
+
+[Field: PL H Prb]
+    Use    : PL Txt
+    Set As : $Problem
+    Width  : 60
+
+[Line: PL Row H]
+    Field : PL H At, PL F Doc, PL H What, PL F Sta, PL H Vch, PL H Who, PL H Prb
+
+[Line: PL Head H]
+    Use    : PL Row H
+    Local  : Field : Default  : Type   : String
+    Local  : Field : Default  : Style  : Normal Bold
+    Local  : Field : PL H At   : Set As : "Time"
+    Local  : Field : PL F Doc  : Set As : "PACT Invoice"
+    Local  : Field : PL H What : Set As : "What"
+    Local  : Field : PL F Sta  : Set As : "Result"
+    Local  : Field : PL H Vch  : Set As : "Tally voucher"
+    Local  : Field : PL H Who  : Set As : "Who"
+    Local  : Field : PL H Prb  : Set As : "Problem"
+    Border : Thin Top Bottom
+
+[Part: PL Body H]
+    Line   : PL Head H, PL Row H
+    Repeat : PL Row H : PL C History
+    Scroll : Vertical
+
+[Form: PL History]
+    Part   : PL Top, PL Body H
+    Width  : 100% Page
+    Height : 100% Page
+
+[Report: PL History]
+    Form  : PL History
+    Title : "PACT: Import History"
+
+;; ---------------------------------------------------------------- every register, for looking at (nothing here can post)
+[Variable: PLDocSel]
+    Type : String
+
+[System: Variable]
+    PLDocSel : ""
+
+[Collection: PL C Doc]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "doc?id=" + ##PLDocSel : UTF8
+
+[Field: PL D No]
+    Use      : PL Txt
+    Set As   : $DocNO
+    Width    : 20
+    Variable : PLDocSel
+    Display  : PL Doc
+
+[Field: PL D Kind]
+    Use    : PL Txt
+    Set As : $Kind
+    Width  : 15
+
+[Field: PL D Bill]
+    Use    : PL Txt
+    Set As : $Bill
+    Width  : 16
+
+[Field: PL D Tot]
+    Use    : PL Txt
+    Set As : $Total
+    Width  : 14
+    Align  : Right
+
+[Field: PL D Why]
+    Use    : PL Txt
+    Set As : $Reason
+    Width  : 40
+
+[Field: PL D Sta]
+    Use    : PL Txt
+    Set As : $Status
+    Width  : 16
+
+[Field: PL D Map]
+    Use    : PL Txt
+    Set As : $Mapping
+    Width  : 22
+
+[Line: PL Row D]
+    Field : PL F Date, PL D No, PL D Kind, PL F Pty, PL D Bill, PL F Itm, PL D Tot, PL D Map, PL D Sta, PL D Why
+
+[Line: PL Head D]
+    Use    : PL Row D
+    Local  : Field : Default   : Style  : Normal Bold
+    Local  : Field : PL F Date : Set As : "Date"
+    Local  : Field : PL D No   : Set As : "PACT Document"
+    Local  : Field : PL D Kind : Set As : "Type"
+    Local  : Field : PL F Pty  : Set As : "Party"
+    Local  : Field : PL D Bill : Set As : "Vendor bill"
+    Local  : Field : PL F Itm  : Set As : "Items and quantity"
+    Local  : Field : PL D Tot  : Set As : "Total"
+    Local  : Field : PL D Map  : Set As : "Match in Tally"
+    Local  : Field : PL D Sta  : Set As : "Status"
+    Local  : Field : PL D Why  : Set As : "Note"
+    Border : Thin Top Bottom
+
+[Line: PL Help D]
+    Field : PL F Info
+    Local : Field : PL F Info : Set As : "Enter: items of the document.   Only Sales Invoices can be approved (on the dashboard) and posted. The others are for looking at."
+
+[Part: PL Foot D]
+    Line : PL Help D
+
+[Collection: PL C D All]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "docs?reg=all" : UTF8
+
+[Part: PL Body D All]
+    Line   : PL Head D, PL Row D
+    Repeat : PL Row D : PL C D All
+    Scroll : Vertical
+
+[Form: PL D All]
+    Part        : PL Top, PL Body D All
+    Bottom Part : PL Foot D
+    Width       : 100% Page
+    Height      : 100% Page
+
+[Report: PL D All]
+    Form  : PL D All
+    Title : "PACT: All Invoices"
+
+[Collection: PL C D Sal]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "docs?reg=sales" : UTF8
+
+[Part: PL Body D Sal]
+    Line   : PL Head D, PL Row D
+    Repeat : PL Row D : PL C D Sal
+    Scroll : Vertical
+
+[Form: PL D Sal]
+    Part        : PL Top, PL Body D Sal
+    Bottom Part : PL Foot D
+    Width       : 100% Page
+    Height      : 100% Page
+
+[Report: PL D Sal]
+    Form  : PL D Sal
+    Title : "PACT: Sales Invoices"
+
+[Collection: PL C D Pur]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "docs?reg=purchase" : UTF8
+
+[Part: PL Body D Pur]
+    Line   : PL Head D, PL Row D
+    Repeat : PL Row D : PL C D Pur
+    Scroll : Vertical
+
+[Form: PL D Pur]
+    Part        : PL Top, PL Body D Pur
+    Bottom Part : PL Foot D
+    Width       : 100% Page
+    Height      : 100% Page
+
+[Report: PL D Pur]
+    Form  : PL D Pur
+    Title : "PACT: Purchase Invoices"
+
+[Collection: PL C D SRt]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "docs?reg=sales_return" : UTF8
+
+[Part: PL Body D SRt]
+    Line   : PL Head D, PL Row D
+    Repeat : PL Row D : PL C D SRt
+    Scroll : Vertical
+
+[Form: PL D SRt]
+    Part        : PL Top, PL Body D SRt
+    Bottom Part : PL Foot D
+    Width       : 100% Page
+    Height      : 100% Page
+
+[Report: PL D SRt]
+    Form  : PL D SRt
+    Title : "PACT: Sales Returns"
+
+[Collection: PL C D PRt]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "docs?reg=purchase_return" : UTF8
+
+[Part: PL Body D PRt]
+    Line   : PL Head D, PL Row D
+    Repeat : PL Row D : PL C D PRt
+    Scroll : Vertical
+
+[Form: PL D PRt]
+    Part        : PL Top, PL Body D PRt
+    Bottom Part : PL Foot D
+    Width       : 100% Page
+    Height      : 100% Page
+
+[Report: PL D PRt]
+    Form  : PL D PRt
+    Title : "PACT: Purchase Returns"
+
+[Collection: PL C D CrN]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "docs?reg=credit_note" : UTF8
+
+[Part: PL Body D CrN]
+    Line   : PL Head D, PL Row D
+    Repeat : PL Row D : PL C D CrN
+    Scroll : Vertical
+
+[Form: PL D CrN]
+    Part        : PL Top, PL Body D CrN
+    Bottom Part : PL Foot D
+    Width       : 100% Page
+    Height      : 100% Page
+
+[Report: PL D CrN]
+    Form  : PL D CrN
+    Title : "PACT: Credit Notes"
+
+[Collection: PL C D DbN]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "docs?reg=debit_note" : UTF8
+
+[Part: PL Body D DbN]
+    Line   : PL Head D, PL Row D
+    Repeat : PL Row D : PL C D DbN
+    Scroll : Vertical
+
+[Form: PL D DbN]
+    Part        : PL Top, PL Body D DbN
+    Bottom Part : PL Foot D
+    Width       : 100% Page
+    Height      : 100% Page
+
+[Report: PL D DbN]
+    Form  : PL D DbN
+    Title : "PACT: Debit Notes"
+
+[Collection: PL C D Inw]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "docs?reg=inward" : UTF8
+
+[Part: PL Body D Inw]
+    Line   : PL Head D, PL Row D
+    Repeat : PL Row D : PL C D Inw
+    Scroll : Vertical
+
+[Form: PL D Inw]
+    Part        : PL Top, PL Body D Inw
+    Bottom Part : PL Foot D
+    Width       : 100% Page
+    Height      : 100% Page
+
+[Report: PL D Inw]
+    Form  : PL D Inw
+    Title : "PACT: Stock Inward (stock movement, not an invoice)"
+
+[Collection: PL C D Out]
+    Use         : PL Src
+    Data Source : HTTP JSON : @@PLBase + "docs?reg=outward" : UTF8
+
+[Part: PL Body D Out]
+    Line   : PL Head D, PL Row D
+    Repeat : PL Row D : PL C D Out
+    Scroll : Vertical
+
+[Form: PL D Out]
+    Part        : PL Top, PL Body D Out
+    Bottom Part : PL Foot D
+    Width       : 100% Page
+    Height      : 100% Page
+
+[Report: PL D Out]
+    Form  : PL D Out
+    Title : "PACT: Stock Outward (stock movement, not an invoice)"
+
+;; one document
+[Report: PL Doc]
+    Form     : PL Doc
+    Title    : "PACT Document"
+    Variable : PLDocSel
+
+[Form: PL Doc]
+    Part   : PL Doc Top, PL Doc Body
+    Width  : 100% Page
+    Height : 100% Page
+
+[Part: PL Doc Top]
+    Line : PL Doc H1, PL Doc H2
+
+[Line: PL Doc H1]
+    Field : PL F Info
+    Local : Field : PL F Info : Set As : $$CollectionField:$Message:1:PLCDoc
+
+[Line: PL Doc H2]
+    Field : PL F Info
+    Local : Field : PL F Info : Set As : $$CollectionField:$What:1:PLCDoc
+
+[Part: PL Doc Body]
+    Line   : PL Doc Head, PL Doc Row
+    Repeat : PL Doc Row : PL C Doc
+    Scroll : Vertical
+
+[Field: PL L Nam]
+    Use    : PL Txt
+    Set As : $PartyName
+    Width  : 44
+
+[Field: PL L Cod]
+    Use    : PL Txt
+    Set As : $PartyCode
+    Width  : 9
+
+[Field: PL L Hsn]
+    Use    : PL Txt
+    Set As : $Hsn
+    Width  : 10
+
+[Field: PL L Bat]
+    Use    : PL Txt
+    Set As : $Batch
+    Width  : 28
+
+[Field: PL L Qty]
+    Use    : PL Txt
+    Set As : $Items
+    Width  : 16
+    Align  : Right
+
+[Field: PL L Rat]
+    Use    : PL Txt
+    Set As : $Rate
+    Width  : 11
+    Align  : Right
+
+[Field: PL L Amt]
+    Use    : PL Txt
+    Set As : $Total
+    Width  : 13
+    Align  : Right
+
+[Field: PL L Tax]
+    Use    : PL Txt
+    Set As : $Tax
+    Width  : 11
+    Align  : Right
+
+[Field: PL L Tal]
+    Use    : PL Txt
+    Set As : $Mapping
+    Width  : 48
+
+[Line: PL Doc Row]
+    Field : PL L Nam, PL L Cod, PL L Hsn, PL L Bat, PL L Qty, PL L Rat, PL L Amt, PL L Tax, PL L Tal
+
+[Line: PL Doc Head]
+    Use    : PL Doc Row
+    Local  : Field : Default  : Style  : Normal Bold
+    Local  : Field : PL L Nam : Set As : "Item in PACT"
+    Local  : Field : PL L Cod : Set As : "Code"
+    Local  : Field : PL L Hsn : Set As : "HSN"
+    Local  : Field : PL L Bat : Set As : "Batch"
+    Local  : Field : PL L Qty : Set As : "Quantity"
+    Local  : Field : PL L Rat : Set As : "Rate"
+    Local  : Field : PL L Amt : Set As : "Taxable"
+    Local  : Field : PL L Tax : Set As : "GST"
+    Local  : Field : PL L Tal : Set As : "Item in Tally"
+    Border : Thin Top Bottom

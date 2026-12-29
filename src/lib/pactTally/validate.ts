@@ -7,7 +7,7 @@
  * It does NOT send: an invoice total, discount, round-off, a posted / cancelled status, or an id other than voucher_no.
  * Nothing missing is ever filled in by guessing: it becomes a written reason on the invoice.
  */
-export type Line = { code: string; name: string; hsn: string; unit: string; qty: number; baseQty: number; rate: number; amount: number; cgst: number; sgst: number; igst: number; cartons: number; batches: number };
+export type Line = { code: string; name: string; hsn: string; unit: string; qty: number; baseQty: number; rate: number; amount: number; cgst: number; sgst: number; igst: number; cartons: number; batches: number; batchNos: string[] };
 export type Invoice = {
   documentId: string; branch: string; financialYear: string; company: string; register: "sales"; date: string; rawDate: string;
   party: { code: string; name: string; gstin: string }; warehouse: string; lines: Line[]; sourceLines: number;
@@ -70,10 +70,10 @@ export function toInvoice(p: Post): Invoice {
     if (Math.abs(rate * baseQty - amount) > Math.max(0.05, amount * 0.001)) amountErrors.push(`line ${i + 1} ${name}`);
     const k = [code, name, txt(it?.unit_name), rate, qty ? baseQty / qty : 0].join("\u0001");
     let g = by.get(k);
-    if (!g) by.set(k, (g = { code, name, hsn: txt(it?.hsn), unit: txt(it?.unit_name), qty: 0, baseQty: 0, rate, amount: 0, cgst: 0, sgst: 0, igst: 0, cartons: 0, batches: 0, b: new Set() }));
-    g.qty += qty; g.baseQty += baseQty; g.amount += amount; g.cgst += num(it?.cgsttax_amount); g.sgst += num(it?.sgsttax_amount); g.igst += num(it?.igsttax_amount); g.cartons++; g.b.add(txt(it?.batch_no));
+    if (!g) by.set(k, (g = { code, name, hsn: txt(it?.hsn), unit: txt(it?.unit_name), qty: 0, baseQty: 0, rate, amount: 0, cgst: 0, sgst: 0, igst: 0, cartons: 0, batches: 0, batchNos: [], b: new Set() }));
+    g.qty += qty; g.baseQty += baseQty; g.amount += amount; g.cgst += num(it?.cgsttax_amount); g.sgst += num(it?.sgsttax_amount); g.igst += num(it?.igsttax_amount); g.cartons++; if (txt(it?.batch_no)) g.b.add(txt(it?.batch_no));
   });
-  const lines = [...by.values()].map(({ b, ...l }) => ({ ...l, qty: Math.round(l.qty * 1e4) / 1e4, amount: r2(l.amount), cgst: r2(l.cgst), sgst: r2(l.sgst), igst: r2(l.igst), batches: b.size }));
+  const lines = [...by.values()].map(({ b, ...l }) => ({ ...l, qty: Math.round(l.qty * 1e4) / 1e4, amount: r2(l.amount), cgst: r2(l.cgst), sgst: r2(l.sgst), igst: r2(l.igst), batches: b.size, batchNos: [...b] }));
   for (const l of lines) { taxable += l.amount; cgst += l.cgst; sgst += l.sgst; igst += l.igst; }
   const date = parseDate(raw.voucher_date);
   return { documentId: id, branch: doc.branch, financialYear: doc.fy, company: txt(raw.company), register: "sales", date, rawDate: txt(raw.voucher_date),

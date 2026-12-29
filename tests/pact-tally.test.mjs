@@ -3,7 +3,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import * as V from "../src/lib/pactTally/validate.ts";
-import { makeDemo } from "../src/lib/pactTally/demo.ts";
 import { mockTally } from "./helpers/mock-tally.mjs";
 import { isToolsProtectedPath } from "../src/lib/tools-session.ts";
 const C = createRequire(import.meta.url)("../connector/pact-tally/core.js");
@@ -127,7 +126,6 @@ test("an unbalanced or odd voucher is refused on the PC too, and text cannot bre
   assert.ok(!C.voucherXml({ ...v, party: "A</PARTYNAME><VOUCHER>" }).includes("</PARTYNAME><VOUCHER>"));
   const xml = C.voucherXml(v); assert.match(xml, /<NARRATION>\[PACT:sales:FSIV-AF\/26-27\/900\]<\/NARRATION>/); for (const u of ["PACTDOCNO", "PACTKIND", "PACTAPPRBY"]) assert.ok(xml.includes("<UDF:" + u));
 });
-test("demo mode runs the real checks on made-up invoices", async () => { const api = makeDemo(V); const d = await api("GET", "invoices?from=2026-12-07&to=2026-12-09"); assert.deepEqual(d.rows.map((r) => r.status), ["ready", "ready", "review", "review", "in_tally"]); });
 
 const R = await import("../src/lib/pactTally/registers.ts");
 const xml = (o) => `<?xml version="1.0"?><string xmlns="x">${JSON.stringify(o).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</string>`;
@@ -146,3 +144,11 @@ test("an invoice PACT sent again after its list was read is not a mismatch; a re
   const b = R.compare([{ id: "A", lines: 1392, receivedAt: "2026-12-28T08:00:00Z" }, { id: "Z", lines: 1, receivedAt: "" }], th, at); assert.deepEqual([b.newer, b.differs, b.extra], [[], [{ id: "A", lines: 1392, listed: 993 }], ["Z"]]);
 });
 test("stock movements and returns are never read as sales invoices", () => { assert.equal(R.regOf("STI-26-27/3011"), "inward"); assert.equal(R.regOf("SOT-AF/26-27/5183"), "outward"); assert.equal(R.regOf("GRR-26-27/1"), "purchase_return"); assert.equal(R.regOf("FSIV-AF/26-27/1393"), null); assert.ok(["purchase", "credit_note", "debit_note"].every((x) => R.REGISTERS[x].none && !R.REGISTERS[x].events.length)); });
+
+const { matcher } = await import("../src/lib/pactTally/automatch.ts");
+test("automatic matching: only the same GSTIN or exactly the same name and unit is sure; the rest is flagged", () => {
+  const g = "09AAACZ8867B1ZY", m = matcher({ ledgers: [{ name: "Hyperpure", parent: "", gstin: g, state: "" }, { name: "SS Foods", parent: "", gstin: "", state: "" }, { name: "Twin A", parent: "", gstin: "09AACCO8695A1Z7", state: "" }, { name: "Twin B", parent: "", gstin: "09AACCO8695A1Z7", state: "" }], items: [{ name: "Maida", unit: "Bag", gst: 0 }, { name: "Capsicum Yellow (2 Kg)", unit: "Pkt", gst: 0 }] });
+  assert.deepEqual(m.party({ name: "Zomato Hyperpure Pvt Ltd", gstin: g }), { tally: "Hyperpure", how: "same GSTIN", sure: true }); assert.equal(m.party({ name: " ss  FOODS" }).sure, true);
+  assert.equal(m.party({ name: "Someone", gstin: "09AACCO8695A1Z7" }).sure, false); assert.equal(m.party({ name: "Hyperpure", gstin: "07AAACZ8867B1ZY" }).sure, false); assert.equal(m.party({ name: "Unknown" }), null);
+  assert.equal(m.item({ name: "maida", unit: "bag" }).sure, true); assert.equal(m.item({ name: "Maida", unit: "Kg" }).sure, false); assert.equal(m.item({ name: "Capsicum Yellow (1 Kg)", unit: "Pkt" }).sure, false); assert.equal(matcher(null).item({ name: "Maida", unit: "Bag" }), null);
+});
