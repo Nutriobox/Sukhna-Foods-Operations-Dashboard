@@ -2145,6 +2145,7 @@ class FreshStock(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.old = (S.HERE, S.queue, S.run_pact, S.upload_run, S.ARM_FILE, S.STOCK_POLL_S, S.STOCK_WAIT_S, S.time.sleep)
+        self.old_map = S.read_fg_map
         S.HERE = self.tmp.name
         S.STOCK_POLL_S = 0
         S.time.sleep = lambda s: None
@@ -2191,10 +2192,13 @@ class FreshStock(unittest.TestCase):
                 return []   # fg_pact_queue: the FG robot left no report of this receipt
         self.js = JS()
         S.queue = lambda: self.js
+        S.read_fg_map = lambda js: self.fg_map   # owner 2026-12-28: FG receipts chosen by hand (none here)
+        self.fg_map = None
         S.upload_run = lambda *a, **k: None
 
     def tearDown(self):
         S.HERE, S.queue, S.run_pact, S.upload_run, S.ARM_FILE, S.STOCK_POLL_S, S.STOCK_WAIT_S, S.time.sleep = self.old
+        S.read_fg_map = self.old_map
         self.tmp.cleanup()
 
     def lot(self, ask=True, **kw):
@@ -2388,6 +2392,60 @@ class FreshStock(unittest.TestCase):
         self.assertEqual(self.patches[-1][1]["status"], "failed")
         self.assertIn("is not in PACT's BatchWise stock", self.patches[-1][1]["note"])
         self.assertIn("press Retry", self.patches[-1][1]["note"])
+
+
+class FgPick(unittest.TestCase):
+    """Owner 2026-12-28: the FG receipt of a carton job chosen by hand (real names of DASH-SP-942)."""
+    CARTON = "Created by AI - DAL DHABA - APNI MANDI (8 KG/CARTON) 26-12-2026 24-CARTON SECONDARY"
+    FG = "Created by AI - DAL DHABA (1 KG) APNI MANDI 26-12-2026 2BATCH"
+
+    def rows(self):
+        return [{"job_name": self.FG, "batch_no": 1, "product_code": "FGO835", "product_name": "Dal Dhaba (1 Kg)",
+                 "entries": [{"doc": "FGRN-26-27/9308"}], "lots": ["FNO835/26122601"],
+                 "stock": [{"batch": "FNO835/26122601", "mfg": "2026-12-26"}]},
+                {"job_name": self.FG, "batch_no": 2, "product_code": "FGO835", "entries": [{"doc": "FGRN-26-27/9311"}], "lots": []},
+                {"job_name": self.CARTON, "batch_no": 1, "product_code": "FG0999", "lots": ["X/1"]}]
+
+    def test_names_do_not_match_without_a_pick(self):
+        with self.assertRaises(S.Stop) as c:
+            S.inside_lot(self.CARTON, 1, self.rows())
+        self.assertIn("0 FG product(s) found", str(c.exception))
+
+    def test_pick_uses_pacts_own_lot(self):
+        lot, hit, mfg = S.inside_lot(self.CARTON, 1, self.rows(), {"fg_job": self.FG, "fg_batch": 1})
+        self.assertEqual((lot, hit["product_code"], mfg), ("FNO835/26122601", "FGO835", "2026-12-26"))
+
+    def test_pick_never_makes_a_lot_up(self):
+        with self.assertRaises(S.Stop) as c:   # receipt found, PACT shows no Batch No for it
+            S.inside_lot(self.CARTON, 1, self.rows(), {"fg_job": self.FG, "fg_batch": 2})
+        self.assertTrue(c.exception.no_lot)
+        with self.assertRaises(S.Stop) as c:   # no such receipt
+            S.inside_lot(self.CARTON, 1, self.rows(), {"fg_job": self.FG, "fg_batch": 7})
+        self.assertIn("chosen by hand", str(c.exception))
+        with self.assertRaises(S.Stop):        # a carton job is never the FG receipt
+            S.inside_lot(self.CARTON, 1, self.rows(), {"fg_job": self.CARTON, "fg_batch": 1})
+
+    def test_fg_pick_reads_the_dashboards_file(self):
+        key = "CREATED BY AI - DAL DHABA - APNI MANDI (8 KG/CARTON) 26-12-2026 24-CARTON SECONDARY|1"
+        data = {key: {"fg_job": " " + self.FG + " ", "fg_batch": "1", "at": "2026-12-28T10:00:00Z"}}
+        self.assertEqual(S.fg_pick(data, "  " + self.CARTON.replace("DAL DHABA", "dal  dhaba"), 1), {"fg_job": self.FG, "fg_batch": 1})
+        self.assertIsNone(S.fg_pick(data, self.CARTON, 2))
+        self.assertIsNone(S.fg_pick(None, self.CARTON, 1))
+        self.assertIsNone(S.fg_pick({key: {"fg_job": self.CARTON, "fg_batch": 1}}, self.CARTON, 1))
+        self.assertIsNone(S.fg_pick({key: {"fg_job": self.FG, "fg_batch": "x"}}, self.CARTON, 1))
+        self.assertIsNone(S.fg_pick({key: {"fg_job": "", "fg_batch": 1}}, self.CARTON, 1))
+
+    def test_unreadable_list_stops_before_anything_is_read_or_typed(self):
+        old = S.read_fg_map
+        def boom(js):
+            raise OSError("network down")
+        S.read_fg_map = boom
+        try:
+            with self.assertRaises(S.Stop) as c:
+                S.prepare_lot(None, {"job_name": self.CARTON, "batch": 1}, {}, lambda *_: None)
+            self.assertIn("nothing saved", str(c.exception))
+        finally:
+            S.read_fg_map = old
 
 
 if __name__ == "__main__":

@@ -768,7 +768,31 @@ def _words(t):   # "Created by AI - TOMATO ..." (FG jobs the dashboard made) -> 
     return [w for w in re.split(r"[^A-Z]+", t.upper()) if w]
 
 
-def inside_lot(carton_job, batch, fg_rows):
+FG_MAP_FILE = "_robot/sp/fg-map.json"   # written by the dashboard (/api/sp-fg-map, src/lib/sp-fg-map.ts)
+
+
+def fg_pick(data, carton_job, batch):
+    """Pure, tested. Owner 2026-12-28 ("manual mapping of fg if it is not autofetch"): the FG receipt staff chose on
+    the Secondary page for this carton job + batch, from fg-map.json -> {"fg_job", "fg_batch"} or None. The key is the
+    carton job name (trimmed, one space, upper case) + "|" + batch, as the dashboard writes it. A pick that names a
+    carton job, or has no job / batch, is no pick."""
+    if not isinstance(data, dict):
+        return None
+    key = "%s|%d" % (re.sub(r"\s+", " ", str(carton_job or "").strip()).upper(), int(batch or 0))
+    p = data.get(key)
+    if not isinstance(p, dict):
+        return None
+    job = re.sub(r"\s+", " ", str(p.get("fg_job") or "").strip())
+    try:
+        b = int(p.get("fg_batch") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not job or b < 1 or re.search(r"CARTON|SECOND", job.upper()):
+        return None
+    return {"fg_job": job, "fg_batch": b}
+
+
+def inside_lot(carton_job, batch, fg_rows, pick=None):
     """Pure, tested. Owner 2026-12-16 step 1 (read from PACT's own data): staff give a carton the FG lot
     of the packs INSIDE it (SSP 4514: Egg Curry carton -> FNO827/12122601 = FGRN 8619 Egg Curry 1 Kg,
     12 Dec, Batch 1). Carton job name + batch + FG receipt rows (pact_fg_receipts) -> (lot, row).
@@ -780,14 +804,26 @@ def inside_lot(carton_job, batch, fg_rows):
     date = m.group(0)
     key = _words(carton_job)[:3]
     hits = []
+    one = lambda t: re.sub(r"\s+", " ", str(t or "").strip())
     for r in fg_rows or ():
         name = str(r.get("job_name") or "")
-        if date not in name or int(r.get("batch_no") or 0) != int(batch) or re.search(r"CARTON|SECOND", name.upper()):
+        if re.search(r"CARTON|SECOND", name.upper()):
+            continue
+        if pick:   # owner 2026-12-28: the FG receipt chosen by hand on the Secondary page, exactly that job + batch;
+            # only WHICH receipt is chosen: its Batch No below is still read from PACT, never typed or made up
+            if one(name) == one(pick.get("fg_job")) and int(r.get("batch_no") or 0) == int(pick.get("fg_batch") or 0):
+                hits.append(r)
+            continue
+        if date not in name or int(r.get("batch_no") or 0) != int(batch):
             continue
         if _words(name)[:3] == key:
             hits.append(r)
     codes = sorted({str(h.get("product_code") or "").upper() for h in hits})
     if len(codes) != 1:
+        if pick:
+            raise Stop("the FG receipt chosen by hand for %r batch %s (%s, batch %s): %d FG product(s) found in PACT's FG "
+                       "receipts (%s); nothing typed" % (str(carton_job)[:60], batch, str(pick.get("fg_job"))[:60],
+                                                        pick.get("fg_batch"), len(codes), ", ".join(codes) or "none"))
         raise Stop("inside FG lot for %r batch %s: %d FG product(s) found (%s); nothing typed"
                    % (str(carton_job)[:60], batch, len(codes), ", ".join(codes) or "none"))
     code = codes[0]
@@ -4663,6 +4699,12 @@ def read_lots(js, row, log):
     dm = DATE_IN_NAME.search(row["job_name"])
     fg = js.sb("GET", "pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries&job_name=ilike.%s"
                % quote("*%s*" % (dm.group(0) if dm else "no-date"), safe="")) or []
+    pick = row.get("fg_pick")
+    if pick:   # chosen by hand: that FG job's receipts too (it may carry another date than the carton job)
+        more = js.sb("GET", "pact_fg_receipts?select=job_name,batch_no,product_code,product_name,entries&job_name=eq.%s"
+                     % quote(pick["fg_job"], safe="")) or []
+        seen = {(r.get("job_name"), r.get("batch_no"), r.get("product_code")) for r in fg}
+        fg += [r for r in more if (r.get("job_name"), r.get("batch_no"), r.get("product_code")) not in seen]
     # 17 Dec 04:59: two syncs write here; one has no "doc" (voucher) column, so the lot cannot be matched to the
     # FGRN. Take the latest snapshot whose lines carry "doc" (a small probe first, then that one snapshot).
     probe = js.sb("GET", "inventory_snapshots?select=synced_at,probe:data->0&status=eq.ok&order=synced_at.desc&limit=8") or []
@@ -4702,7 +4744,7 @@ def fresh_lot_or_stop(js, row, res, log, snap, miss, ask):
         raise Stop("%s [%s: press Retry in a minute]" % (miss, why))
     fg, snap = read_lots(js, row, log)
     try:
-        lot = inside_lot(row["job_name"], row["batch"], fg)[0]
+        lot = inside_lot(row["job_name"], row["batch"], fg, row.get("fg_pick"))[0]
     except Stop as e:
         if getattr(e, "no_lot", False):
             raise Stop("%s [a fresh stock list was read from PACT just now and it is still not there]" % e)
@@ -4711,16 +4753,32 @@ def fresh_lot_or_stop(js, row, res, log, snap, miss, ask):
                 % (STOCK_NOTE, time.strftime("%H:%M", time.gmtime((_ts(at) or time.time()) + 5.5 * 3600)), lot))
 
 
+def read_fg_map(js):
+    """fg-map.json from the robot's private bucket; None = no file yet (nothing chosen). Raises when not readable."""
+    import robot_admin as RA
+    return RA.get_json(FG_MAP_FILE)
+
+
 def prepare_lot(js, row, res, log, ask=False):
     """The lot of a carton challan: the Batch No of the FG receipt of the product inside, from PACT's
     BatchWise Stock Analysis as synced to inventory_snapshots (owner 2026-12-16). Sets row inside_lot
     and lot_mfg; anything unclear stops (never a made-up lot). ask=True (a real run only): a receipt that is
     not in the stock list yet gets one fresh list from PACT first (fresh_lot_or_stop, owner 2026-12-26)."""
+    # owner 2026-12-28: an FG receipt chosen by hand on the Secondary page for this carton job + batch comes first.
+    # A list that cannot be read stops the run: posting with another receipt than the chosen one is never risked.
+    try:
+        row["fg_pick"] = fg_pick(read_fg_map(js), row["job_name"], row["batch"])
+    except Exception as e:
+        raise Stop("the list of FG receipts chosen by hand (%s) was not readable (%s): stopped, nothing saved"
+                   % (FG_MAP_FILE, str(e)[:100]))
+    if row["fg_pick"]:
+        res["fg_pick"] = row["fg_pick"]
+        log("FG receipt chosen by hand on the page: %s, batch %s" % (row["fg_pick"]["fg_job"], row["fg_pick"]["fg_batch"]))
     fg, snap = read_lots(js, row, log)
     res["stock_synced_at"] = snap[0].get("synced_at")
     log("PACT BatchWise stock as synced at %s: %d lines" % (snap[0].get("synced_at"), len(snap[0].get("data") or [])))
     try:
-        got = inside_lot(row["job_name"], row["batch"], fg)
+        got = inside_lot(row["job_name"], row["batch"], fg, row.get("fg_pick"))
     except Stop as e:
         if not getattr(e, "no_lot", False):
             raise
