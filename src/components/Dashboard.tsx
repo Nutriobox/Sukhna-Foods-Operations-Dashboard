@@ -352,6 +352,39 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     setBills((prev) => prev.map((b) => (b.id === id ? { ...b, items: b.items.map((it, i) => (i ? it : { ...it, ...patch })) } : b)));
   }
 
+  /** Just before PACT saves: marks the bill as being saved, in one step in the database, so that only one computer (or tab) can do it.
+   *  "" = go ahead. The mark stays until PACT's answer is known, also when the page is refreshed or the internet goes. */
+  function claimPost(b: Bill, supplier: string, looked: boolean, cancelled: string[]): Promise<{ why: string; unsure?: boolean; held?: boolean }> {
+    const p = saves.current.then(async () => {
+      if (!supabase) return { why: "" };
+      const cut = () => AbortSignal.timeout(15000), offline = "the bill could not be checked in the database just before saving, so nothing was posted. Check the internet and press it again";
+      const { data, error } = await supabase.from("bills").select("*").eq("id", b.id).abortSignal(cut()).maybeSingle();
+      const items = (data?.items as Item[] | null) || [], was = items[0]?.pactSaving, doc = items.find((it) => it.pactDocNo)?.pactDocNo;
+      if (error || !data || !items.length) return { why: offline };
+      if (data.voided || items.every((it) => it.uploaded)) return { why: `this bill was ${doc ? `posted as ${doc}` : "posted or voided"} on another computer meanwhile. Refresh the page` };
+      if (was && !looked) return { why: "this bill is being saved in PACT from another computer or tab. Look in PACT for it first", unsure: true };
+      const next = items.map((it, i) => (i ? it : { ...it, pactSaving: new Date().toISOString() }));
+      const q = supabase.from("bills").update({ items: next }).eq("id", b.id);
+      const r = await (was ? q.eq("items->0->>pactSaving", was) : q.is("items->0->>pactSaving", null)).select("id").abortSignal(cut());
+      if (r.error) return { why: offline, held: true };   // it may have been written: taken back by the caller
+      if (!r.data?.length) return { why: "this bill is being saved in PACT from another computer or tab. Look in PACT for it first", unsure: true };
+      setBills((prev) => prev.map((x) => (x.id === b.id ? rowToBill({ ...data, items: next }) : x)));
+      // Another copy of the same paper bill, posted or being saved meanwhile. Looked up after the mark, so two copies never pass together.
+      const o = await supabase.from("bills").select("*").neq("id", b.id).order("id", { ascending: false }).limit(300).abortSignal(cut());
+      if (o.error) return { why: offline, held: true };
+      const me = { ...asCopy(b), supplier };
+      for (const x of (o.data || []).map(rowToBill)) {
+        if (!repeatBill(me, asCopy(x))) continue;
+        const d = checkOn("inPact") ? x.items.find((it) => it.uploaded && it.pactDocNo && !cancelled.includes(it.pactDocNo))?.pactDocNo : "";
+        if (d) return { why: `another copy of this bill is in PACT already as ${d}`, held: true };
+        if (x.items[0]?.pactSaving && !x.items.every((it) => it.uploaded) && !looked) return { why: "another copy of this bill is being saved in PACT. Look in PACT for it first", unsure: true, held: true };
+      }
+      return { why: "", held: true };
+    }).catch(() => ({ why: "the bill could not be checked in the database just before saving, so nothing was posted. Check the internet and press it again", held: true }));
+    saves.current = p.then(() => {}, () => {});
+    return p;
+  }
+
   // Bills not in Google Drive yet are saved there by themselves, one at a time, and tried again later when that fails
   // (owner 2026-12-26). It never touches PACT. The Drive script gives the same file back when it is there already.
   const billsNow = useRef(bills); billsNow.current = bills;
@@ -832,7 +865,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} setChecks={setChecks} downloadTxt={downloadTxt} onEdit={(id) => { setModalId(null); setEditId(id); }} saveDrive={(x) => storeBillFile(x, "")} replaceScan={replaceScan} setBillNo={setBillNo} />}
 
       {/* PACT upload form */}
-      {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} patchFresh={patchFresh} setBillNo={setBillNo} onConfirm={(labels) => {
+      {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} patchFresh={patchFresh} claimPost={claimPost} setBillNo={setBillNo} onConfirm={(labels) => {
         uploadAll(pactActive.id); setPactId(null);
         // The stickers of a bill just posted: printed = noted; not printed = its print window opens, so it is not missed (owner 2026-12-25).
         if (labels === "printed") setPrintedIds((prev) => new Set(prev).add(pactActive.id)); else if (labels === "failed") setPrintId(pactActive.id);
@@ -1347,7 +1380,7 @@ async function postedElsewhere(id: number, looked: boolean): Promise<{ why: stri
   } catch { return { why: "Not posted: the bill could not be read from the database. Check the internet and press it again." }; }
 }
 const readingDates = new Set<number>();   // bills whose photo is being read again for the dates
-function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patchItems, patchFresh, setBillNo }: { patchFresh: (id: number, patch: Partial<Item>) => Promise<unknown>; setBillNo: (id: number, invoice: string) => void; b: Bill; bills: Bill[]; onClose: () => void; onConfirm: (labels?: "printed" | "failed") => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
+function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patchItems, patchFresh, claimPost, setBillNo }: { claimPost: (b: Bill, supplier: string, looked: boolean, cancelled: string[]) => Promise<{ why: string; unsure?: boolean; held?: boolean }>; patchFresh: (id: number, patch: Partial<Item>) => Promise<unknown>; setBillNo: (id: number, invoice: string) => void; b: Bill; bills: Bill[]; onClose: () => void; onConfirm: (labels?: "printed" | "failed") => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
   const [vEdit, setVEdit] = useState<string | null>(null);   // PACT voucher correction (posted bills)
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
   const sup = useMemo(() => matchSupplier(b.vendorGst, b.vendor), [b]);
@@ -1742,23 +1775,29 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     if (stop) { try { w.close(); } catch { /* closed */ } setPushing(false); if (stop.unsure) markUnsure(true); setPushErr(stop.why); return; }
     // Pressing Confirm & Post approves the products suggested above; they are remembered for this supplier.
     if (toApprove.length) patchItems(b.id, Object.fromEntries(toApprove.map((i) => [i, { pactProduct: selProduct[i], pactCode: prodFor(i, lines[i].billName).code || productCode(selProduct[i]), review: undefined, autoPick: undefined, confirmed: true }])));
-    // From the moment PACT is saving until its answer is known, the bill itself says so, on every computer.
-    let saving = false;
-    const fin = await runInPact(w, job, (m) => { if (!saving && /^Saving/.test(m)) { saving = true; patchItem(b.id, 0, { pactSaving: new Date().toISOString() }); } say(m); });
-    if (!fin.unsure && !(fin.ok && fin.posted)) { if (saving || b.items[0]?.pactSaving) patchFresh(b.id, { pactSaving: undefined }); }
+    // One press does it all (owner 2026-12-29): when PACT's form has passed every check, the bill is marked as being saved (on every
+    // computer, until PACT's answer is known) and PACT saves by itself.
+    let saving = false, other = false, askLook = false;
+    const fin = await runInPact(w, job, say, async () => {
+      const c = await claimPost(b, job.bill.supplier, unsure && ackUnsure, cancelledThere);
+      saving = !!c.held; other = !!c.why && !c.held; askLook = !!c.unsure;
+      return c.why;
+    });
+    if (!fin.unsure && !(fin.ok && fin.posted) && !other) { if (saving || b.items[0]?.pactSaving) patchFresh(b.id, { pactSaving: undefined }); }   // another computer's mark is left alone
     setPushing(false);
     const took = elapsed(t0);
     if (fin.ok && fin.posted) {
       markUnsure(false);
       const sure = fin.docNoConfirmed !== false && !!fin.docNo;
       const lab = fin.labels === "printed" ? (fin.labelVia === "bridge" ? ` ${fin.labelCount && fin.labelCount > 0 ? fin.labelCount + " labels" : "Labels"} sent to ${fin.labelTo || "the printer"}.` : " The label print box is open, set to your sticker roll: choose the label printer and press Print.") : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): the print window opens now.` : "";
-      setPushDone(sure ? `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}).${lab}` : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
+      setPushDone(sure ? (fin.verified ? `Posted in PACT as Stock Inward ${fin.docNo} and checked there (took ${took}).${lab}` : `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}). It could not be opened again to check it${fin.verifyWhy ? ` (${fin.verifyWhy})` : ""}: look at it in PACT.${lab}`) : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
       afterPosted(sure ? fin.docNo || "" : "", fin.batches, fin.labels === "printed" ? "printed" : sure ? "failed" : undefined);
       return;
     }
     if (fin.unsure) { markUnsure(true); setPushErr(`PACT did not confirm this bill (after ${took}), so it may or may not be saved. ${fin.error || ""}. Search bill ${b.invoice} in PACT's Stock Inward list before you post it again.`); return; }
     setPushErr(`Not posted (after ${took}): ${fin.error || "PACT stopped"}`);
-    patchFresh(b.id, { pactFailed: String(fin.error || "PACT stopped").slice(0, 200) });   // shown as Failed in the Online Bill Library
+    if (askLook) markUnsure(true);
+    if (!other) patchFresh(b.id, { pactFailed: String(fin.error || "PACT stopped").slice(0, 200) });   // shown as Failed in the Online Bill Library
   }
 
   return (
@@ -2040,7 +2079,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
           <LabelLayoutSelect />
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>{pushing ? "Close" : "Cancel"}</button>
           <button className="btn btn-primary" style={{ padding: "10px 15px" }} disabled={!canConfirm || pushing}
-            title={allUp ? "This bill is in PACT. It cannot be posted a second time." : canConfirm ? "Fills the bill in PACT, saves it when you press Save, and opens its labels for printing" : (todo.length ? "Not yet: " + todo.join("; ") : "Every item must have a purchase unit and a manufactured date")}
+            title={allUp ? "This bill is in PACT. It cannot be posted a second time." : canConfirm ? "Fills the bill in PACT, checks it, saves it by itself, and opens its labels for printing" : (todo.length ? "Not yet: " + todo.join("; ") : "Every item must have a purchase unit and a manufactured date")}
             onClick={() => doPush()}>
             <Icon n={allUp ? "check" : "upload"} size={14} />{pushing ? "Posting in PACT…" : allUp ? `Already posted${billVoucher(b.items) ? " · " + billVoucher(b.items) : ""}` : postedTwice ? "Already in PACT" : "Confirm & Post in PACT"}
           </button>
