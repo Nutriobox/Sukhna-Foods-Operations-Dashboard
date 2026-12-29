@@ -15,6 +15,8 @@
 ;;
 ;;  Changed from v1.2: "Open PACT Import App" (start.bat) now opens the
 ;;  dashboard page. The old app could post without the dashboard approval.
+;;  PTFrom / PTTo no longer start as $$MachineDate: that made TallyPrime
+;;  stop with "Memory Access Violation" while it was starting.
 ;;
 ;;  The connector on this same PC answers at 127.0.0.1. No password, key or
 ;;  server address is in this file. The menu shows only in the company
@@ -99,8 +101,6 @@
     PTSelKind  : "All"
     PTSelStat  : "All"
     PTSelParty : "All Parties"
-    PTFrom     : $$MachineDate
-    PTTo       : $$MachineDate
 
 [Collection: PTKindList]
     Title  : "PACT Register"
@@ -297,7 +297,7 @@
 
 [Field: PTT3F]
     Use    : Name Field
-    Set As : "Enter = open the voucher.   Optional vouchers: open, check, press Ctrl+L to make Regular.   To change filters press Esc and open the register again.   [PACT Import v1.2]"
+    Set As : "Enter = open the voucher.   Optional vouchers: open, check, press Ctrl+L to make Regular.   To change filters press Esc and open the register again.   [PACT Import v1.3]"
     Width  : 130
 
 [Line: PTT3O]
@@ -305,7 +305,7 @@
 
 [Field: PTT3OF]
     Use    : Name Field
-    Set As : "Optional vouchers from PACT waiting for review. Enter = open the voucher - check it and press Ctrl+L to make it Regular.   [PACT Import v1.2]"
+    Set As : "Optional vouchers from PACT waiting for review. Enter = open the voucher - check it and press Ctrl+L to make it Regular.   [PACT Import v1.3]"
     Width  : 130
 
 [Part: PTBody]
