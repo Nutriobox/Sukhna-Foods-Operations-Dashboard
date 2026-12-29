@@ -108,11 +108,10 @@ async function sukhnaFillStockInward(job) {
   // the label PDF and opens it in a window (SessionManager.printTab -> window.open). That window.open is
   // caught here and the PDF address is handed back (labelUrl): the web app opens it for printing.
   let labelUrl = '';
-  const printLabelsFor = async (digits, expect) => {
-    const layout = String(job.labelLayout || '').trim();
-    if (!layout) fail('no label layout chosen in the web app');
+  // Opens a saved voucher and makes sure it is the right one. Before a label print, and after a posting as the proof that PACT has it.
+  const openVoucher = async (digits, expect, say) => {
     const no = await until(() => q('#TxtVoucherNo'), { timeout: 15000, what: 'the Doc No box' });
-    step(`Labels: opening voucher ${digits}`);
+    step(say);
     no.focus(); setVal(no, String(digits)); no.dispatchEvent(new Event('change', { bubbles: true })); key(no, 'Enter');
     // The voucher must really be on screen before Barcode is pressed (owner 2026-12-18: a print must never
     // come from whatever was open before): the Doc No box shows this number, the grid has this voucher's
@@ -130,6 +129,11 @@ async function sukhnaFillStockInward(job) {
     }, { timeout: 25000, what: `voucher ${digits} to load${expect.supplier ? ' for ' + expect.supplier : ''}` });
     if (expect.supplierCode) await until(() => (q('#dcAlpha13') || {}).value === String(expect.supplierCode), { timeout: 8000, what: 'the supplier of that voucher' });
     await sleep(800);
+  };
+  const printLabelsFor = async (digits, expect, isOpen) => {
+    const layout = String(job.labelLayout || '').trim();
+    if (!layout) fail('no label layout chosen in the web app');
+    if (!isOpen) await openVoucher(digits, expect, `Labels: opening voucher ${digits}`);
     const barcodeBtn = () => [...document.querySelectorAll('span.rightbtnDoc')].find((e) => vis(e) && /^\s*Barcode\s*$/i.test(e.textContent || ''));
     if (!barcodeBtn()) {
       const a = [...document.querySelectorAll('a.nav-link span')].find((e) => vis(e) && /^\s*Actions\s*$/i.test(e.textContent || ''));
@@ -351,11 +355,12 @@ async function sukhnaFillStockInward(job) {
     // STI-26-27/2860 was saved this way). Post only if that button is not on the screen.
     const postBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
     if (!postBtn) fail('Post button not found');
-    // Owner 2026-12-24: the web app shows Cancel and Save; nothing is saved before Save is pressed there.
+    // Everything on the form was checked above. The web app now looks once more that nobody else has posted this bill, marks it
+    // as being saved and gives the word by itself (owner 2026-12-29: no Save button any more). Without its word nothing is saved.
     if (job.waitSave) {
       window.__sukhnaSave = false;
       step(`Ready to save: ${items.map((it, r) => `${cellText(r, 4)} ${cellText(r, 8)} ${cellText(r, 7)}, expiry ${cellText(r, 14)}`).join('; ').slice(0, 400)}`, { needSave: true });
-      await until(() => window.__sukhnaSave === true, { timeout: 5 * 60000, every: 150, what: 'the Save button (nothing posted)' });
+      await until(() => window.__sukhnaSave === true, { timeout: 5 * 60000, every: 150, what: 'the dashboard to allow the save (nothing posted)' });
       checkError();
     }
     // PACT says why it refuses in a bar on the tab (.lblDispMsg) that is gone after 5 s (2026-12-24: a bill was
@@ -459,23 +464,32 @@ async function sukhnaFillStockInward(job) {
     unhook();
     if (result.err) fail('Post did not go through. ' + result.err);
     const expectedNo = docNo;
-    const finalNo = savedNo || docNo;
-    const docNoConfirmed = !!savedNo;
+    // Verify (owner 2026-12-29): open the voucher again and compare bill number, supplier and product. The number PACT gave
+    // first; when it gave none (or that voucher is another bill), the number the form had.
+    const who = { billNo: bill.billNo, supplierCode: bill.supplierCode, firstCode: (items[0] && items[0].code) || '' };
+    let verified = '', verifyWhy = '';
+    await sleep(1500);
+    for (const no of [...new Set(banner ? [savedNo] : [savedNo, docNo])].filter((x) => /\d+$/.test(x || ''))) {
+      try { await openVoucher(no.replace(/^.*\//, ''), who, `Saved. Checking voucher ${no} in PACT`); verified = no; verifyWhy = ''; break; }
+      catch (e) { verifyWhy = e && e.message ? e.message : String(e); }
+    }
+    const finalNo = verified || savedNo || docNo;
+    const docNoConfirmed = !!verified || !!banner;
     step(docNoConfirmed ? `Posted: ${finalNo}` : `Posted. PACT did not show the number (the form said ${expectedNo} before posting; check PACT's list)`, { docNo: finalNo });
     // labels: reopen the posted voucher and press Save & Barcode (PACT prints them)
     let labels = 'not printed';
     if (job.printLabels === false) labels = 'not asked';
     else if (!docNoConfirmed) labels = 'not printed: PACT did not show the voucher number';
+    else if (!verified) labels = 'not printed: ' + (verifyWhy || 'the voucher could not be opened again');
     else {
-      await sleep(1500);
-      try { labels = await printLabelsFor(String(finalNo).replace(/^.*\//, ''), { billNo: bill.billNo, supplierCode: bill.supplierCode, firstCode: (items[0] && items[0].code) || '' }); }
+      try { labels = await printLabelsFor(String(finalNo).replace(/^.*\//, ''), who, !!verified); }
       catch (e) { labels = 'not printed: ' + (e && e.message ? e.message : String(e)); step('Labels ' + labels); }
     }
     step(`Done: ${finalNo} (labels ${labels})`, { done: true, docNo: finalNo });
     // close the posted voucher's tab so the next entry starts on a fresh form
     await sleep(1500);
     try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
-    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, expectedNo, title: result.title, toast: result.toast || '', summary, batches, labels, labelUrl, log };
+    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, verified: !!verified, verifyWhy, expectedNo, title: result.title, toast: result.toast || '', summary, batches, labels, labelUrl, log };
   } catch (e) {
     try { if (typeof window.__sukhnaUnhook === 'function') window.__sukhnaUnhook(); } catch (x) { /* ignore */ }
     const msg = e && e.message ? e.message : String(e);
