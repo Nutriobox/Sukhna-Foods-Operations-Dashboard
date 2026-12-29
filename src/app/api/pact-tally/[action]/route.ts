@@ -17,6 +17,9 @@ import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
+/** Books other than the TEST company (the demo copy holds real accounts) are shown only to people who are signed in. */
+const mayLook = (me: { signedIn: boolean }, name?: string | null) => me.signedIn || !name || /\btest\b/i.test(name);
+const LOCKED = "Sign in to see the vouchers and ledgers of this Tally company.";
 const DAY = /^\d{4}-\d{2}-\d{2}$/, DOC = /^[A-Za-z0-9][A-Za-z0-9\/_\-. ]{0,59}$/, UUID = /^[0-9a-f-]{36}$/;
 const MAX_DAYS = 190, LONG = "Choose 6 months or less.";
 const VOUCHERS_FRESH_MS = 30 * 60_000;
@@ -31,7 +34,7 @@ export const GET = wrap(async (req, a) => {
   const me = await who(req), q = new URL(req.url).searchParams;
   if (a === "status") {
     const [pact, l] = await Promise.all([feedReady() ? feedPing().then((r) => ({ status: "connected", message: "Connected", last: r.last })).catch((e) => ({ status: "offline", message: e.message, last: null })) : { status: "not_configured", message: "PACT feed is not configured.", last: null }, link()]);
-    const d = lastDest(l), posted = await postedList();
+    const d = lastDest(l), posted = await postedList(), look = mayLook(me, d?.name);
     const open = l.tables ? await db<any[]>("pact_tally_commands?select=op,status,result,created_at&op=neq.imports&order=created_at.desc&limit=12") : [];
     const ref = open.find((x) => x.op === "reference" && x.status === "done" && x.result?.companyGuid === d?.guid);
     const lastRead = open.find((x) => x.status === "done" && x.result?.error);
@@ -39,8 +42,9 @@ export const GET = wrap(async (req, a) => {
       connector: { status: l.status, message: l.message, next: l.next || null, seenAt: l.seenAt, version: l.tally?.version || null, otherImporter: !!l.tally?.otherImporter },
       tally: l.status !== "connected" ? { status: l.status === "offline" ? "offline" : "not_configured", message: "Not known while the connector is not connected.", company: null, checkedAt: l.seenAt }
         : { status: l.tally.ok ? "connected" : l.tally.code === "not_configured" ? "not_configured" : "offline", message: l.tally.message, company: l.tally.company, checkedAt: l.seenAt },
-      masters: l.masters && l.masters.companyGuid === d?.guid ? { at: l.mastersAt, ledgers: l.masters.ledgers, items: l.masters.items, voucherTypes: l.masters.voucherTypes } : null,
-      vouchersAt: l.vouchersAt, settings: await settings(d?.guid), roles: ROLES, reference: ref?.result?.reference || null, reading: open.some((x) => ["queued", "running"].includes(x.status) && Date.now() - Date.parse(x.created_at) < 300000), readError: lastRead?.result?.message || null,
+      locked: !look && !!l.masters && l.masters.companyGuid === d?.guid,
+      masters: look && l.masters && l.masters.companyGuid === d?.guid ? { at: l.mastersAt, ledgers: l.masters.ledgers, items: l.masters.items, voucherTypes: l.masters.voucherTypes } : null,
+      vouchersAt: l.vouchersAt, settings: look ? await settings(d?.guid) : {}, roles: ROLES, reference: (look && ref?.result?.reference) || null, reading: open.some((x) => ["queued", "running"].includes(x.status) && Date.now() - Date.parse(x.created_at) < 300000), readError: lastRead?.result?.message || null,
       writeMode: writeMode(l), writeStop: writeStop(l) });
   }
   if (a === "invoices") {
@@ -58,6 +62,7 @@ export const GET = wrap(async (req, a) => {
     const l = await link(), r = c.result;
     if (c.status !== "done" || !Array.isArray(r?.imports)) throw new Fail(409, /does not know/.test(r?.message || "") ? "The connector on the Tally PC is an older version. Restart it with start-connector.bat." : r?.message || "The connector did not answer in time. Try again.");
     if (!l.cfg?.company_guid || r.companyGuid !== l.cfg.company_guid) throw new Fail(409, "Another Tally company answered, so nothing is shown.");
+    if (!mayLook(me, l.cfg.company_name)) throw new Fail(403, LOCKED);
     const js = await jobs(l, r.imports.map((x: any) => x.udfDoc || x.tagDoc));
     return json({ ok: true, done: true, at: c.finished_at, company: l.cfg.company_name, rows: toImported(r.imports, js) });
   }
@@ -85,6 +90,7 @@ export const POST = wrap(async (req, a) => {
   if (a === "pull") return json({ ok: true, job: await pull(b.register === "all" ? "sales" : String(b.register || "")) });   // reads PACT only
   const l = await link();
   if (a === "imports") {
+    if (!mayLook(me, l.cfg?.company_name)) throw new Fail(403, LOCKED);
     if (l.status !== "connected") throw new Fail(409, `${l.message} ${l.next || ""}`.trim());
     if (!l.tally?.ok) throw new Fail(409, l.tally?.message || "Tally is not ready.");
     if (!DAY.test(b.from) || !DAY.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > 220 * 86400000) throw new Fail(400, "Choose a correct From and To date, about 7 months or less.");

@@ -94,7 +94,7 @@ export default function PactToTally() {
     let tally = "";
     if (SELL.includes(r) || r === TDL) {
       if (s.connector.status !== "connected" || s.tally.status !== "connected") tally = "The invoices are from PACT, but Tally could not be checked: " + (s.connector.status !== "connected" ? `${s.connector.message} ${s.connector.next || ""}` : s.tally.message).trim();
-      else { setBusy("check"); await readTally(f, t, !s.masters).catch((e) => { tally = (e as Error).message; }); if (mine()) await load(f, t, r, light, light); }
+      else { setBusy("check"); await readTally(f, t, !s.masters && !s.locked).catch((e) => { tally = (e as Error).message; }); if (mine()) await load(f, t, r, light, light); }
     }
     if (!mine()) return; setBusy("list"); const old = await list; if (!mine()) return;
     if ([...SELL, TDL, "outward"].includes(r)) { await load(f, t, r, true, light); await status(); }

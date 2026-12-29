@@ -235,6 +235,8 @@ export async function link(): Promise<Link> {
 export const destOf = (l: Link) => (l.status === "connected" && l.tally?.ok ? { name: String(l.tally.company.name), guid: String(l.tally.company.guid) } : null);
 /** Company of the last good reading: settings and history stay visible while the PC is off (never used for posting). */
 export const lastDest = (l: Link) => (l.tally?.ok ? { name: String(l.tally.company.name), guid: String(l.tally.company.guid) } : null);
+/** Demo Tally only: any company with the word TEST, and the demo copy "Allsure PACT Import". The same rule is in connector/pact-tally/core.js. */
+export const isDemo = (name: string) => /\btest\b/i.test(name) || name === "Allsure PACT Import";
 export const writeMode = (l: Link) => l.cfg?.write_mode || "off";
 /** '' = an approved invoice may be posted. */
 export function writeStop(l: Link): string {
@@ -244,7 +246,7 @@ export function writeStop(l: Link): string {
   if (!l.tally?.ok) return l.tally?.message || "Tally is not ready.";
   const d = destOf(l)!;
   if (!l.cfg?.company_guid || d.guid !== l.cfg.company_guid || d.name !== l.cfg.company_name) return "The open Tally company is not the one allowed for posting. Posting is blocked.";
-  if (m === "test" && !/\btest\b/i.test(d.name)) return "Test mode allows only a TEST company. Posting is blocked.";
+  if (m === "test" && !isDemo(d.name)) return "Test mode allows only a demo company. Posting is blocked.";
   if (l.tally.writeMode !== m) return "Posting is not switched on in config.json on the Tally PC.";
   if (l.tally.otherImporter) return "The old PACT Import app is running on the Tally PC. Close it first.";
   return "";
@@ -256,7 +258,7 @@ export async function settings(guid: string | undefined): Promise<Settings> {
 }
 export async function context(l: Link, approver = ""): Promise<Ctx> {
   const shown = lastDest(l), fits = (x: any) => (shown && x && x.companyGuid === shown.guid ? x : null), v = fits(l.vouchers);
-  return { masters: fits(l.masters), settings: await settings(shown?.guid), vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" };
+  return { masters: fits(l.masters), settings: await settings(shown?.guid), vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
 }
 export const fingerprint = (inv: Invoice, c: Checked, dest: { guid: string } | null) => createHash("sha256").update(fingerprintText(inv, c, dest)).digest("hex");
 const matchers = new WeakMap<object, Matcher>();

@@ -82,7 +82,7 @@ test("same unit keeps the quantity exactly; three parties give three vouchers, s
     assert.equal((await C.importOne(T.send, cfg, { companyGuid: "guid-test-1", voucher: r.voucher })).outcome, "verified"); }
   assert.deepEqual(T.vouchers.map((v) => v.party), ["Party A", "Party B", "Party C"]);
   c.settings["item:Veg"].factor = 12; assert.match(why(V.check(V.toInvoice(post({ party: { code: "A", name: "x", gstin: "" } }, [box("Veg", 3)])), c)), /quantity must stay the same/);
-  assert.match(why(V.check(V.toInvoice({ ...post(), voucher_no: "FSIV-TEST/26-27/9", raw: { ...post().raw, voucher_no: "FSIV-TEST/26-27/9" } }), ctx({ dest: { name: "Allsure", guid: "x" } }))), /only go into a TEST company/);
+  assert.match(why(V.check(V.toInvoice({ ...post(), voucher_no: "FSIV-TEST/26-27/9", raw: { ...post().raw, voucher_no: "FSIV-TEST/26-27/9" } }), ctx({ dest: { name: "Allsure", guid: "x" } }))), /only go into a (TEST|demo) company/);
   const live = { writeMode: "live", companyName: "Allsure Services", companyGuid: "L" }; assert.equal(C.writeBlock(live, "L", "FSIV-AF/26-27/1"), ""); assert.match(C.writeBlock(live, "L", "FSIV-TEST/26-27/1"), /made-up/); assert.match(C.writeBlock({ ...live, writeMode: "test" }, "L"), /word TEST/);
 });
 test("vouchers of a period are found whatever its days are, also in Tally's Educational mode", async () => {
@@ -97,7 +97,7 @@ test("a test exception lets one invoice through, only in test mode and only for 
   assert.deepEqual([r.voucher.date, r.voucher.total, r.voucher.lines[1].amount, r.voucher.lines[1].free], ["2026-12-31", 2520, 0, true]);
   assert.equal(V.check(inv, mk()).status, "review"); assert.equal(V.check(inv, mk({ testMode: true, dest: { name: "Allsure", guid: "guid-test-1" } })).status, "review");
   const v = { ...r.voucher, approvedBy: "a@b" }; assert.deepEqual(C.voucherProblems(v), []); assert.match(C.voucherXml(v), /\[PACT:sales:FSIV-AF\/26-27\/900\] TEST entry\. PACT invoice date 2026-12-28\./);
-  const T = mockTally(), live = await C.importOne(T.send, { writeMode: "live", companyName: "Allsure", companyGuid: "guid-test-1" }, { companyGuid: "guid-test-1", voucher: v }); assert.match(live.message, /only go into a TEST company/); assert.equal(T.imports, 0);
+  const T = mockTally(), live = await C.importOne(T.send, { writeMode: "live", companyName: "Allsure", companyGuid: "guid-test-1" }, { companyGuid: "guid-test-1", voucher: v }); assert.match(live.message, /only go into a (TEST|demo) company/); assert.equal(T.imports, 0);
   assert.notDeepEqual(C.voucherProblems({ ...v, lines: v.lines.map(({ free, ...l }) => l) }), []);
 });
 test("Carton and carton are the same unit; Box and Carton are not", () => {
@@ -116,7 +116,7 @@ test("lost reply: read back, not sent again; not there = unknown, not failed", a
 });
 test("wrong, ambiguous, live or closed company: nothing is sent", async () => {
   for (const [t, c, re] of [[{ companies: [{ name: "Allsure Services", guid: "live" }] }, cfg, /Wrong company/], [{ companies: [{ name: "PACT Test Company", guid: "copy" }] }, cfg, /id is different/], [{ companies: [{ name: "PACT Test Company", guid: "guid-test-1" }, { name: "PACT Test Company", guid: "b" }] }, cfg, /Two open companies/],
-    [{ companies: [] }, cfg, /no company is open/], [{ mode: "closed" }, cfg, /not answering/], [{ companies: [{ name: "Allsure Services", guid: "guid-test-1" }] }, { ...cfg, companyName: "Allsure Services" }, /contains the word TEST/], [{}, { ...cfg, writeMode: "off" }, /switched off/], [{}, { ...cfg, companyGuid: "zzz" }, /another company/]]) {
+    [{ companies: [] }, cfg, /no company is open/], [{ mode: "closed" }, cfg, /not answering/], [{ companies: [{ name: "Allsure Services", guid: "guid-test-1" }] }, { ...cfg, companyName: "Allsure Services" }, /only into a demo company/], [{}, { ...cfg, writeMode: "off" }, /switched off/], [{}, { ...cfg, companyGuid: "zzz" }, /another company/]]) {
     const T = mockTally(t), r = await C.importOne(T.send, c, job()); assert.equal(r.outcome, "failed"); assert.match(r.message, re); assert.equal(T.imports, 0);
   }
   const T = mockTally(), r = await C.importOne(T.send, cfg, job(), { otherImporter: async () => true }); assert.match(r.message, /old PACT Import app/); assert.equal(T.imports, 0);
@@ -162,4 +162,15 @@ test("Allsure PACT Import: vouchers are read from Tally with items, GST and appr
   const r = toImported([...got, got[0]], new Map([["D/1", { status: "verified", approved_by: "z", approved_at: "2026-12-01T00:00:00Z" }]]));
   assert.deepEqual(r.map((x) => [x.doc, x.kind, x.optional]), [["D/2", "Purchases", true], ["D/1", "Sales", false]]);
   const v = r[1]; assert.deepEqual([v.party, v.taxable, v.igst, v.gst, v.amount, v.approvedBy, v.onDashboard, v.test], ["P & Co", 100, 5, 5, 105.25, "a@b.c", true, false]); assert.equal(v.balanced, true); assert.deepEqual(v.other, [{ ledger: "Round Off", amount: 0.25 }]); assert.deepEqual(v.items, [{ item: "Kebab", qty: 10, unit: "Pcs", rate: "10.00/Pcs", amount: 100 }]);
+});
+
+test("the demo copy may be posted to in test mode; the original company, which has the same id, may not", async () => {
+  const real = "Allsure Service Pvt Ltd  FY 2026-27 - (from 1-Apr-26)", c = { writeMode: "test", companyGuid: "guid-test-1" };
+  assert.equal(C.writeBlock({ ...c, companyName: "Allsure PACT Import" }, "guid-test-1", "X"), ""); assert.match(C.writeBlock({ ...c, companyName: real }, "guid-test-1", "X"), /demo company/); assert.match(C.writeBlock({ ...c, companyName: "Allsure PACT Import" }, "guid-test-1", "FSIV-TEST/26-27/1"), /TEST company/);
+  const T = mockTally({ companies: [{ name: real, guid: "guid-test-1" }] }), r = await C.importOne(T.send, { ...c, companyName: "Allsure PACT Import" }, job()); assert.match(r.message, /Wrong company/); assert.equal(T.imports, 0);
+});
+test("books: one month, only sales, purchase and notes, nothing written", async () => {
+  let sent = ""; const v = (d) => `<VOUCHER VCHTYPE="Purchase"><DATE>${d}</DATE><GUID>g${d}</GUID><VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME><VOUCHERNUMBER>9</VOUCHERNUMBER><REFERENCE>B/7</REFERENCE><PARTYLEDGERNAME>V</PARTYLEDGERNAME><AMOUNT>105.00</AMOUNT></VOUCHER>`;
+  const r = await C.books(async (x) => { sent = x; return `<ENVELOPE>${v("20261105")}${v("20261201")}</ENVELOPE>`; }, "Allsure PACT Import", "2026-11"); assert.equal(r.length, 1); assert.deepEqual([r[0].r, r[0].a, r[0].d], ["B/7", 105, "2026-11-05"]);
+  for (const k of ["IsSales", "IsPurchase", "IsCreditNote", "IsDebitNote"]) assert.ok(sent.includes("$$" + k)); assert.ok(!/Import Data/.test(sent)); await assert.rejects(C.books(async () => "", "x", "2026-13"));
 });

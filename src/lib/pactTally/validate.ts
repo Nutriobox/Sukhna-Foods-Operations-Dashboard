@@ -95,7 +95,7 @@ export const TEST_ONLY = "TEST ONLY: ";
 export function check(inv: Invoice, ctx: Ctx): Checked {
   const issues: Issue[] = [], notes: string[] = [], S = ctx.settings || {}, M = ctx.masters;
   const add = (code: string, message: string, action?: Issue["action"]) => { if (!issues.some((x) => x.message === message)) issues.push(action ? { code, message, action } : { code, message }); };
-  const X: TestException = (ctx.testMode && ctx.dest && /\btest\b/i.test(ctx.dest.name) && S["test:" + inv.documentId]) || {};
+  const X: TestException = (ctx.testMode && ctx.dest && (/\btest\b/i.test(ctx.dest.name) || ctx.dest.name === "Allsure PACT Import") && S["test:" + inv.documentId]) || {};
   const vDate = X.date && parseDate(X.date) ? X.date : inv.date;
   if (vDate !== inv.date) notes.push(`${TEST_ONLY}the Tally entry is dated ${vDate}, because this Tally is in Educational mode. The real invoice date is ${inv.date}; it is written in the narration.`);
   const led = (n: string) => M?.ledgers.find((l) => l.name === n);

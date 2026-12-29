@@ -80,7 +80,7 @@ create table if not exists public.pact_tally_connector (
 );
 create table if not exists public.pact_tally_commands (
   id         uuid primary key default gen_random_uuid(),
-  op         text not null check (op in ('check','masters','vouchers','reference','import','reconcile','imports')),
+  op         text not null check (op in ('check','masters','vouchers','reference','import','reconcile','imports','books')),
   job_id     uuid references public.pact_tally_jobs(id),
   params     jsonb not null default '{}'::jsonb,
   status     text not null default 'queued' check (status in ('queued','running','done','failed','expired')),
@@ -305,4 +305,12 @@ end $$;
 
 -- 'imports' = read the vouchers the PACT import made in Tally (looks only)
 alter table public.pact_tally_commands drop constraint if exists pact_tally_commands_op_check;
-alter table public.pact_tally_commands add constraint pact_tally_commands_op_check check (op in ('check','masters','vouchers','reference','import','reconcile','imports'));
+alter table public.pact_tally_commands add constraint pact_tally_commands_op_check check (op in ('check','masters','vouchers','reference','import','reconcile','imports','books'));
+
+-- Sales / purchase / note vouchers of the demo company, month by month, only to compare them with PACT. Replaced by every new reading.
+create table if not exists public.pact_tally_books (
+  company_guid text not null, month text not null, command uuid not null, part int not null, rows jsonb not null, read_at timestamptz not null default now(),
+  primary key (company_guid, month, command, part));
+alter table public.pact_tally_books enable row level security;
+revoke all on public.pact_tally_books from anon, authenticated;
+do $$ begin if exists (select 1 from pg_roles where rolname='service_role') then grant all on public.pact_tally_books to service_role; end if; end $$;

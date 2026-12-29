@@ -7,7 +7,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), net = require('net');
 const C = require('./core.js');
-const VERSION = '1.2.0', DIR = process.env.PACT_TALLY_DIR || __dirname;
+const VERSION = '1.3.0', DIR = process.env.PACT_TALLY_DIR || __dirname;
 const CFG = path.join(DIR, 'config.json'), JOURNAL = path.join(DIR, 'journal.json'), LOG = path.join(DIR, 'connector.log');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return d; } };
 const cfg = readJson(CFG, null);
@@ -51,6 +51,14 @@ const OPS = {
   check: async () => ({ state: await C.check(send, want()) }),
   masters: async () => { const c = await company(); return { companyGuid: c.guid, masters: await C.masters(send, cfg.companyName) }; },
   vouchers: async p => { const c = await company(); return { companyGuid: c.guid, vouchers: await C.vouchers(send, cfg.companyName, String(p.from), String(p.to)), from: p.from, to: p.to }; },
+  // month by month; the rows go to the dashboard in small parts, and the heartbeat goes on meanwhile
+  books: async (p, id) => {
+    const c = await company(), months = (p.months || []).filter(m => /^\d{4}-\d\d$/.test(m)).slice(0, 13), out = {};
+    const beat = setInterval(() => call({ action: 'beat' }).catch(() => undefined), 30000);
+    try { for (const m of months) { const rows = await C.books(send, cfg.companyName, m); out[m] = rows.length; for (let i = 0, k = 0; i === 0 || i < rows.length; i += 400, k++) await call({ action: 'books', command: id, companyGuid: c.guid, month: m, part: k, last: i + 400 >= rows.length, rows: rows.slice(i, i + 400) }, 60000); log('books ' + m + ': ' + rows.length + ' voucher(s)'); } }
+    finally { clearInterval(beat); }
+    return { companyGuid: c.guid, books: out };
+  },
   imports: async p => { const c = await company(); return { companyGuid: c.guid, imports: await C.imports(send, cfg.companyName, String(p.from), String(p.to)), from: p.from, to: p.to }; },
   reference: async p => { const c = await company(); return { companyGuid: c.guid, reference: await C.reference(send, cfg.companyName, String(p.voucherType || 'Sales')) }; },
   reconcile: async p => { const c = await company(); if (c.guid !== p.companyGuid) return { outcome: 'unknown', message: 'Another company is open.' }; return C.reconcile(send, cfg.companyName, p.voucher); },

@@ -92,6 +92,16 @@
     const x = await send(collection('PTVch', 'Voucher', VFETCH, '$Date >= $$Date:"' + tdlDate(from.slice(0, 8) + '01') + '" AND $Date < $$Date:"' + tdlDate(end) + '"', company));
     return blocks(x, 'VOUCHER').map(readVoucher).filter(v => v.date >= from && v.date <= to);
   }
+  /** Items and the other ledger lines of a voucher. */
+  function detail(b, v) {
+      const led = new Map(); let side = 1;          // debit is negative in Tally: a sales party is, a purchase party is not
+      const items = (b.match(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<\/ALLINVENTORYENTRIES\.LIST>/g) || []).map(i => { const q = /^\s*(-?[\d.,]+)\s*(.*)$/.exec(tg(i, 'BILLEDQTY')) || []; return { item: tg(i, 'STOCKITEMNAME'), qty: Math.abs(num(q[1])), unit: (q[2] || '').trim(), rate: tg(i, 'RATE'), amount: r2(Math.abs(num(tg(i, 'AMOUNT')))) }; }).filter(i => i.item);
+      const rest = b.replace(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<\/ALLINVENTORYENTRIES\.LIST>/g, '');       // the sales ledger inside an item is not a ledger line
+      const lists = n => rest.match(new RegExp('<' + n + '\\.LIST[^>]*>[\\s\\S]*?</' + n + '\\.LIST>', 'g')) || [], full = lists('ALLLEDGERENTRIES');   // Tally sends the same lines in both lists: use one
+      const sales = new Set([...b.matchAll(/<ACCOUNTINGALLOCATIONS\.LIST[^>]*>[\s\S]*?<LEDGERNAME[^>]*>([^<]*)</g)].map(m => unesc(m[1]).trim()));
+      for (const l of full.length ? full : lists('LEDGERENTRIES')) { const n = tg(l, 'LEDGERNAME'), a = num(tg(l, 'AMOUNT')); if (n === v.party) { if (a) side = a < 0 ? 1 : -1; } else if (n && !(items.length && sales.has(n))) led.set(n, (led.get(n) || 0) + a); }
+      return { items, ledgers: [...led].map(([ledger, amount]) => ({ ledger, amount: r2(amount * side) })) };
+  }
   /** The vouchers the PACT import made, with items, GST and approver, as AllsurePACTImport.tdl lists them. Reads only. */
   async function imports(send, company, from, to) {
     if (!/^\d{4}-\d\d-\d\d$/.test(from) || !/^\d{4}-\d\d-\d\d$/.test(to)) throw new Error('Bad period.');
@@ -99,14 +109,21 @@
     const x = await send(collection('PTImp', 'Voucher', VFETCH + ', AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Rate, AllInventoryEntries.Amount, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount',
       '$Date >= $$Date:"' + tdlDate(from.slice(0, 8) + '01') + '" AND $Date < $$Date:"' + tdlDate(end) + '" AND (NOT $$IsEmpty:$PACTDocNo OR $Narration CONTAINS "[PACT:")', company));
     return blocks(x, 'VOUCHER').map(b => {
-      const v = readVoucher(b), led = new Map(); let side = 1;          // debit is negative in Tally: a sales party is, a purchase party is not
-      const items = (b.match(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<\/ALLINVENTORYENTRIES\.LIST>/g) || []).map(i => { const q = /^\s*(-?[\d.,]+)\s*(.*)$/.exec(tg(i, 'BILLEDQTY')) || []; return { item: tg(i, 'STOCKITEMNAME'), qty: Math.abs(num(q[1])), unit: (q[2] || '').trim(), rate: tg(i, 'RATE'), amount: r2(Math.abs(num(tg(i, 'AMOUNT')))) }; }).filter(i => i.item);
-      const rest = b.replace(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<\/ALLINVENTORYENTRIES\.LIST>/g, '');       // the sales ledger inside an item is not a ledger line
-      const lists = n => rest.match(new RegExp('<' + n + '\\.LIST[^>]*>[\\s\\S]*?</' + n + '\\.LIST>', 'g')) || [], full = lists('ALLLEDGERENTRIES');   // Tally sends the same lines in both lists: use one
-      const sales = new Set([...b.matchAll(/<ACCOUNTINGALLOCATIONS\.LIST[^>]*>[\s\S]*?<LEDGERNAME[^>]*>([^<]*)</g)].map(m => unesc(m[1]).trim()));
-      for (const l of full.length ? full : lists('LEDGERENTRIES')) { const n = tg(l, 'LEDGERNAME'), a = num(tg(l, 'AMOUNT')); if (n === v.party) { if (a) side = a < 0 ? 1 : -1; } else if (n && !(items.length && sales.has(n))) led.set(n, (led.get(n) || 0) + a); }
-      return Object.assign(v, { reference: tg(b, 'REFERENCE'), narration: tg(b, 'NARRATION').slice(0, 500), approvedBy: tg(b, 'UDF:PACTAPPRBY') || tg(b, 'PACTAPPRBY'), items, ledgers: [...led].map(([ledger, amount]) => ({ ledger, amount: r2(amount * side) })) });
+      const v = readVoucher(b), e = detail(b, v);
+      return Object.assign(v, { reference: tg(b, 'REFERENCE'), narration: tg(b, 'NARRATION').slice(0, 500), approvedBy: tg(b, 'UDF:PACTAPPRBY') || tg(b, 'PACTAPPRBY'), items: e.items, ledgers: e.ledgers });
     }).filter(v => v.date >= from && v.date <= to && (v.udfDoc || v.tagDoc));
+  }
+  /** Sales, purchase, credit note and debit note vouchers of ONE month ("2026-11"), to compare with PACT. Nothing else is read: no payments, payroll or journals. Reads only. */
+  async function books(send, company, month) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new Error('Bad month.');
+    const [y, m] = month.split('-').map(Number), end = m === 12 ? (y + 1) + '-01-01' : y + '-' + String(m + 1).padStart(2, '0') + '-01';
+    const x = await send(collection('PTBks', 'Voucher', VFETCH + ', PartyGSTIN, ReferenceDate, AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.ActualQty, AllInventoryEntries.Rate, AllInventoryEntries.Amount, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount',
+      '$Date >= $$Date:"' + tdlDate(month + '-01') + '" AND $Date < $$Date:"' + tdlDate(end) + '" AND ($$IsSales:$VoucherTypeName OR $$IsPurchase:$VoucherTypeName OR $$IsCreditNote:$VoucherTypeName OR $$IsDebitNote:$VoucherTypeName)', company), 240000);
+    return blocks(x, 'VOUCHER').map(b => {
+      const v = readVoucher(b), e = detail(b, v);
+      return { g: v.guid, d: v.date, t: v.type, n: v.number, r: tg(b, 'REFERENCE'), rd: isoDate(tg(b, 'REFERENCEDATE')), p: v.party, gst: tg(b, 'PARTYGSTIN').toUpperCase(), a: v.amount, o: v.optional ? 1 : 0, c: v.cancelled ? 1 : 0, doc: v.udfDoc || v.tagDoc, nr: tg(b, 'NARRATION').slice(0, 200),
+        i: e.items.map(i => [i.item, i.qty, i.unit, i.rate, i.amount]), l: e.ledgers.map(l => [l.ledger, l.amount]) };
+    }).filter(v => v.d.slice(0, 7) === month);
   }
   /** Every voucher (any date, regular or optional) carrying this PACT number: narration tag, UDF, or the same voucher number. */
   async function findDoc(send, company, register, docNo) {
@@ -213,10 +230,12 @@
   }
 
   /** The PC's own rules for writing. '' = allowed. They hold even if the dashboard is wrong. */
+  /** The companies of Demo Tally: any with the word TEST, and the demo copy "Allsure PACT Import". Posting in test mode reaches only these. */
+  const isDemo = n => /\btest\b/i.test(n || '') || n === 'Allsure PACT Import';
   function writeBlock(cfg, companyGuid, docNo) {
     if (cfg.writeMode !== 'test' && cfg.writeMode !== 'live') return 'Posting is switched off on this PC (writeMode in config.json).';
     const testCo = /\btest\b/i.test(cfg.companyName || '');
-    if (cfg.writeMode === 'test' && !testCo) return 'In test mode, posting is allowed only into a company whose name contains the word TEST.';
+    if (cfg.writeMode === 'test' && !isDemo(cfg.companyName)) return 'In test mode, posting is allowed only into a demo company (the word TEST in its name, or Allsure PACT Import).';
     if (!testCo && /^(FSIV-TEST|MOCK-)/.test(docNo || '')) return 'A made-up test invoice can only go into a TEST company.';
     if (!cfg.companyGuid || cfg.companyGuid !== companyGuid) return 'This job is for another company.';
     return '';
@@ -229,7 +248,7 @@
     hooks = hooks || {};
     const v = params.voucher, stop = (m, extra) => Object.assign({ outcome: 'failed', message: m, sent: false }, extra || {});
     const no = writeBlock(cfg, params.companyGuid, v && v.docNo); if (no) return stop(no);
-    if ((v.testNote || (v.lines || []).some(l => l.free)) && !/\btest\b/i.test(cfg.companyName || '')) return stop('This entry was prepared for a test. It can only go into a TEST company.');
+    if ((v.testNote || (v.lines || []).some(l => l.free)) && !isDemo(cfg.companyName)) return stop('This entry was prepared for a test. It can only go into a demo company.');
     const bad = voucherProblems(v); if (bad.length) return stop(bad.join(' '));
     if (hooks.otherImporter && await hooks.otherImporter()) return stop('The old PACT Import app is running on this PC (port 5070). Close it first, so that only one program can post.');
     const c = await check(send, { name: cfg.companyName, guid: cfg.companyGuid, port: cfg.tallyPort });
@@ -249,5 +268,5 @@
     if (reply && reply.understood && !reply.created) return { outcome: 'failed', message: 'Tally refused it: ' + (reply.lines.join(' | ') || 'no reason given'), sent: true };
     return { outcome: 'unknown', message: 'Tally gave no clear answer' + (lost ? ' (' + lost + ')' : '') + ' and the voucher is not there yet. Check again before trying again.', sent: true };
   }
-  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, vouchers, imports, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importOne };
+  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, vouchers, imports, books, isDemo, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importOne };
 });

@@ -10,6 +10,7 @@ import { itemKey, partyKey } from "@/lib/pactTally/validate";
  *   { action: "docs", register, from, to } | { action: "doc", id }   one register / one document with its lines, for looking at inside Tally
  *   { action: "pull", register } | { action: "pulled", register }     ask PACT's reader for a fresh list / how far it is
  *   { action: "post_approved", user }        -> posts invoices that a signed-in approver has ALREADY approved on the dashboard
+ *   { action: "beat" } | { action: "books", command, month, part, last, rows }   sign of life in a long reading / one part of the vouchers to compare
  *   { action: "result", command, result }    -> what came out of it
  */
 export const runtime = "nodejs";
@@ -30,6 +31,15 @@ export async function POST(req: Request) {
         writeMode: ["test", "live"].includes(t.writeMode) ? t.writeMode : "off", otherImporter: t.otherImporter === true, version: s(b.version, 20) };
       await db("pact_tally_connector?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ id: CONNECTOR, seen_at: now, state }) });
       return json({ ok: true, command: await rpc("pact_tally_next", { p_connector: CONNECTOR }) });
+    }
+    if (b.action === "beat") { await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ seen_at: now }) }); return json({ ok: true }); }
+    if (b.action === "books") {
+      if (!/^[0-9a-f-]{36}$/.test(b.command || "") || !/^\d{4}-\d{2}$/.test(b.month || "") || !Array.isArray(b.rows) || b.rows.length > 400) throw new Fail(400, "Bad request.");
+      const c = (await db<any[]>(`pact_tally_commands?select=status&op=eq.books&id=eq.${b.command}`))[0], cfg = (await link()).cfg; if (c?.status !== "running" || !cfg?.company_guid || b.companyGuid !== cfg.company_guid) throw new Fail(409, "This reading is not expected.");
+      const at = `pact_tally_books?company_guid=eq.${encodeURIComponent(b.companyGuid)}&month=eq.${b.month}`;
+      await db("pact_tally_books?on_conflict=company_guid,month,command,part", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ company_guid: s(b.companyGuid, 80), month: b.month, command: b.command, part: Number(b.part) || 0, rows: b.rows, read_at: now }) });
+      if (b.last === true) await db(`${at}&command=neq.${b.command}`, { method: "DELETE", headers: { Prefer: "return=minimal" } });   // only after the new month is complete
+      return json({ ok: true });
     }
     if (b.action === "result" && /^[0-9a-f-]{36}$/.test(b.command || "") && b.result && typeof b.result === "object") {
       const r = b.result, patch: Record<string, unknown> = {};
