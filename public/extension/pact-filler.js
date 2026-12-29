@@ -166,6 +166,12 @@ async function sukhnaFillStockInward(job) {
   };
 
   try {
+    // A dashboard page opened before 29 Dec 2026 still waits for a person to press Save (waitSave). An open page keeps its old code until
+    // it is refreshed, so such a page does not post any more: it says why and refreshes itself. Nothing has been touched in PACT yet.
+    if (job.waitSave) {
+      try { if (window.parent !== window) window.parent.setTimeout('location.reload()', 7000); } catch (e) { /* the person refreshes */ }
+      fail('this page was open since before the last update. It refreshes by itself now: open the bill again and press Confirm & Post in PACT');
+    }
     // ---------- 0. signed in? ----------
     if (/#\/login/i.test(location.hash) || [...document.querySelectorAll('#txtPassword')].some(vis)) fail('LOGIN_REQUIRED');
     checkError();
@@ -355,12 +361,13 @@ async function sukhnaFillStockInward(job) {
     // STI-26-27/2860 was saved this way). Post only if that button is not on the screen.
     const postBtn = [...document.querySelectorAll('button')].find((b) => vis(b) && (b.title === 'Post' || /^\s*Post\s*$/.test(b.innerText)));
     if (!postBtn) fail('Post button not found');
-    // Everything on the form was checked above. The web app now looks once more that nobody else has posted this bill, marks it
-    // as being saved and gives the word by itself (owner 2026-12-29: no Save button any more). Without its word nothing is saved.
-    if (job.waitSave) {
-      window.__sukhnaSave = false;
-      step(`Ready to save: ${items.map((it, r) => `${cellText(r, 4)} ${cellText(r, 8)} ${cellText(r, 7)}, expiry ${cellText(r, 14)}`).join('; ').slice(0, 400)}`, { needSave: true });
-      await until(() => window.__sukhnaSave === true, { timeout: 5 * 60000, every: 150, what: 'the dashboard to allow the save (nothing posted)' });
+    // Everything on the form was checked above. The dashboard now looks once more by itself that nobody else has posted this bill and
+    // marks it as being saved (autoSave: no person is asked, owner 2026-12-29). A stop from it closes this PACT, so nothing is saved.
+    const SAVING = 'Saving automatically. No action needed.';
+    if (job.autoSave) {
+      window.__sukhnaGo = false;
+      step(SAVING, { lastCheck: true, lines: summary });
+      await until(() => window.__sukhnaGo === true, { timeout: 90000, every: 100, what: 'the last check of the dashboard (nothing posted)' });
       checkError();
     }
     // PACT says why it refuses in a bar on the tab (.lblDispMsg) that is gone after 5 s (2026-12-24: a bill was
@@ -371,7 +378,7 @@ async function sukhnaFillStockInward(job) {
     let early = [];   // said before the save went out: only a warning, PACT saved anyway
     const hearBar = () => { const t = bar(); if (t && !barSaid.includes(t) && !early.includes(t)) barSaid.push(t); };
     const refusal = () => barSaid.filter((t) => !/^\W*(saving|loading|please wait|saved|success)/i.test(t)).join(' | ').slice(0, 300);
-    step('Saving in PACT');
+    step(SAVING);
     saving = true;
     // PACT confirms with a short banner "Saved as STI-26-27/2851 [Posted]" and then clears the
     // form for the next entry. The banner is gone in a few seconds, so watch for it from before the click.
@@ -414,7 +421,7 @@ async function sukhnaFillStockInward(job) {
       for (const t of ['keydown', 'keyup']) tgt.dispatchEvent(new KeyboardEvent(t, { key: 's', code: 'KeyS', keyCode: 83, which: 83, ctrlKey: true, bubbles: true, cancelable: true }));
       // 3 s; longer (to 20 s) while PACT is still busy with its own checks. If it refused, Post is not pressed as well.
       for (let i = 0; i < (pending > 0 ? 100 : 15) && !saveStarted && !banner && !modals().length && !refusal(); i++) await sleep(200);
-      if (!saveStarted && !banner && !modals().length && !refusal()) { step('Saving with the Post button'); postBtn.click(); } else step(saveStarted || banner ? 'Saving in PACT' : 'PACT is showing a message');
+      if (!saveStarted && !banner && !modals().length && !refusal()) { step(SAVING, { by: 'Post button' }); postBtn.click(); } else step(saveStarted || banner ? SAVING : 'PACT is showing a message');
     }
     // Any other message PACT puts up instead of saving (6 s, no save started) is reported in its own words.
     let boxSince = 0, barSince = 0, idleSince = 0;
