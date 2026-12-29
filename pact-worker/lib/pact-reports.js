@@ -104,7 +104,11 @@ function aggregateReceipts(lines, kind, { fromIso = null, toIso = null } = {}) {
     }
     g.qty += qty;
     const time = docTime(l['Doc Date']);
-    g.entries.push(time ? { doc, date, qty, time } : { doc, date, qty });
+    // owner 2026-12-29 (WIP UOM): PACT's own unit of the receipt line, kept per voucher so the page can check the BOM's unit
+    const units = String(l.Units || '').trim();
+    const e = time ? { doc, date, qty, time } : { doc, date, qty };
+    if (units) e.units = units;
+    g.entries.push(e);
   }
   const out = [...groups.values()].map((g) => {
     g.entries.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.doc.localeCompare(b.doc, undefined, { numeric: true })));

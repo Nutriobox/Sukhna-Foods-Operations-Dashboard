@@ -1204,7 +1204,7 @@
           + '<span class="bst ' + state[0] + '">' + state[1] + '</span>' + fgPmTag(b) + '</div></div></td>'
           + (WK === 'sp' ? '<td class="lcell">' + spFgLotCell(b) + spCartonCell(b) + '</td>' : '')
           + (WK === 'fg' ? '<td class="num wcell" id="jwip-' + idx + '">' + dash + '</td>' : '')
-          + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + '</td>'
+          + '<td class="num">' + (ideal === null ? dash : wipQty(ideal, unit)) + (F.unitNote ? '<div class="pnote">' + fgStEsc(F.unitNote) + '</div>' : '') + '</td>'
           + '<td class="pcell" id="jpunch-' + idx + '">' + dash + '</td>'
           + '<td class="num" id="jpend-' + idx + '">' + dash + '</td>'
           + '<td class="ccell">' + chalCell + '</td>'
@@ -1522,6 +1522,42 @@
   // Secondary Packing with PACT's report read for the open date: Punched Packing is PACT's figure
   // only (owner 2026-12-12: "read from PACT instead of counting the challans typed on the dashboard").
   function spPactKnown(){ var d = WK === 'sp' ? spPunData[wipCurrentDate] : null; return !!(d && d.ok); }
+  /* WIP unit check (owner 2026-12-29, "WIP UOM: fetch and validate the correct UOM according to the PACT product master and
+     follow the existing PACT measurement and quantity conversion logic"). Ideal WIP comes from the BOM in the BOM's unit;
+     Punched WIP comes from PACT's WIP receipts in the item's own unit (each receipt entry carries PACT's "Units" since
+     29 Dec). Found: "1000 GMS" products with the BOM in GMS (33,000) and receipts in KG (12): 1000x off. Same unit = as
+     before. Gms <-> Kg and ml <-> Litre: the BOM quantity is converted with PACT's standard factor (1000). Any other pair
+     (e.g. Gms vs Pcs): nothing is converted and the page says so, instead of a wrong number. Pure. */
+  function wkUnitKey(u){
+    var t = String(u || '').trim().toLowerCase().replace(/[.\s]+$/, '');
+    if (/^(g|gm|gms|gram|grams|gr|grm|grms)$/.test(t)) return 'g';
+    if (/^(kg|kgs|kilo|kilos|kilogram|kilograms)$/.test(t)) return 'kg';
+    if (/^(ml|mls|millilitre|milliliter)$/.test(t)) return 'ml';
+    if (/^(l|lt|ltr|ltrs|litre|litres|liter|liters)$/.test(t)) return 'l';
+    return t;
+  }
+  var WK_UNIT_F = { 'kg>g': 1000, 'g>kg': 0.001, 'l>ml': 1000, 'ml>l': 0.001 };
+  function wkUnitFactor(from, to){
+    var a = wkUnitKey(from), b = wkUnitKey(to);
+    if (!a || !b) return null;
+    return a === b ? 1 : (WK_UNIT_F[a + '>' + b] || null);
+  }
+  function wkPunchedUnit(entries){   // the unit PACT gave most of this batch's receipts, '' when not known
+    var n = {}, best = '', top = 0;
+    (entries || []).forEach(function(e){ var u = e && typeof e.units === 'string' ? e.units.trim() : ''; if (u){ n[u] = (n[u] || 0) + 1; if (n[u] > top){ top = n[u]; best = u; } } });
+    return best;
+  }
+  /** { ideal, unit } of the BOM against PACT's receipt unit -> { ideal, unit, note, mismatch } in the receipt unit. Pure. */
+  function wkUnitFit(ideal, bomUnit, entries){
+    var pu = wkPunchedUnit(entries), num = (ideal === null || ideal === undefined || ideal === '' || !isFinite(Number(ideal))) ? null : Number(ideal);
+    if (!pu || !bomUnit || num === null) return { ideal: ideal, unit: bomUnit || pu || '', note: '', mismatch: false, factor: 1 };
+    var f = wkUnitFactor(bomUnit, pu);
+    if (f === 1) return { ideal: ideal, unit: bomUnit, note: '', mismatch: false, factor: 1 };
+    if (f) return { ideal: Math.round(num * f * 1000) / 1000, unit: pu, mismatch: false, factor: f,
+                    note: 'BOM ' + num.toLocaleString('en-IN') + ' ' + bomUnit + ' = ' + (Math.round(num * f * 1000) / 1000).toLocaleString('en-IN') + ' ' + pu + ' (PACT receipts are in ' + pu + ')' };
+    return { ideal: null, unit: pu, mismatch: true, factor: null,
+             note: 'Unit mismatch: PACT receipts in ' + pu + ', BOM in ' + bomUnit + '. Check the product unit / BOM in PACT.' };
+  }
   function wkB(b, date){
     var n = function(v){ return v === undefined ? null : v; };
     var sp = WK === 'sp' && date ? spPun(date, b) : null;
@@ -1530,7 +1566,10 @@
       ? { ideal: b.ideal_fg, unit: b.ideal_fg_unit, punched: b.punched_fg, docs: b.punched_fg_docs, challans: b.fg_challans }
       : WK === 'sp'
       ? { ideal: n(b.ideal_fg), unit: b.ideal_fg_unit, punched: n(b.punched_sp), docs: b.punched_sp_docs, challans: n(b.sp_challans) }
-      : { ideal: b.ideal_wip, unit: b.ideal_unit, punched: b.punched_wip, docs: b.punched_docs, challans: b.challans };
+      : (function(){
+          var u = wkUnitFit(b.ideal_wip, b.ideal_unit, b.challans);   // owner 2026-12-29: Ideal in PACT's receipt unit
+          return { ideal: u.ideal, unit: u.unit, unitNote: u.note, punched: b.punched_wip, docs: b.punched_docs, challans: b.challans };
+        })();
   }
   // Jobs list row colour: on the WIP list a row is green once PACT has its Stock Production
   // (RMIssueNo ITP-...). Since owner 2026-12-05 (later) "Edit Post" follows it too (wkOpen), so
@@ -1543,8 +1582,10 @@
   function wkWipOfBatch(b){
     var num = function(v){ return (v === null || v === undefined || v === '' || !isFinite(Number(v))) ? null : Number(v); };
     var iw = num(b.ideal_wip), ifg = num(b.ideal_fg);
-    return { qty: num(b.punched_wip), unit: b.ideal_unit || '', entered: num(b.wip_entered),
-             ratio: (iw > 0 && ifg > 0) ? ifg / iw : null, fgUnit: b.ideal_fg_unit || '' };
+    var u = wkUnitFit(iw, b.ideal_unit, b.challans);   // owner 2026-12-29: the BOM's WIP in PACT's receipt unit first
+    iw = u.mismatch ? null : num(u.ideal);
+    return { qty: num(b.punched_wip), unit: u.unit || b.ideal_unit || '', entered: num(b.wip_entered),
+             ratio: (iw > 0 && ifg > 0) ? ifg / iw : null, fgUnit: b.ideal_fg_unit || '', unitNote: u.note, mismatch: u.mismatch };
   }
   function wkWipInFg(w){ return (w && w.qty !== null && w.ratio !== null) ? Math.round(w.qty * w.ratio * 100) / 100 : null; }
   function wkWipCell(r, punchedFg, typed){
@@ -1554,7 +1595,7 @@
       return dash + (w.entered > 0 ? '<div class="pnote">' + wipQty(w.entered, w.unit) + ' in challans, not in PACT yet</div>' : '');
     }
     var fg = wkWipInFg(w);
-    if (fg === null) return '<div class="pq">' + wipQty(w.qty, w.unit) + '</div><div class="pnote">no BOM ratio to convert to FG</div>';
+    if (fg === null) return '<div class="pq">' + wipQty(w.qty, w.unit) + '</div><div class="pnote">' + (w.mismatch ? fgStEsc(w.unitNote) : 'no BOM ratio to convert to FG') + '</div>';
     // Challan FG reflected against Punched WIP: FG still to come from this WIP.
     var left = Math.round((fg - punchedFg - typed) * 100) / 100;
     return '<div class="pq">' + wipQty(fg, w.fgUnit) + '</div>'

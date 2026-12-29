@@ -40,6 +40,15 @@ test('fg: sums per job+batch+product, keeps vouchers oldest first, filters the w
   assert.strictEqual(b1.stage, undefined);
 });
 
+test('wip: each voucher keeps PACT\'s own unit (owner 2026-12-29, WIP UOM check)', () => {
+  const W = R.REPORTS.wip.cols;
+  const wipLine = (doc, units, qty) => [doc, '2026-12-29T10:00:00', 'Factory', 'Batch 1', 'Stage 1', 'DARK CALLEBAUT 29-12-2026 1-BATCH', 'WP00142', 'Dark WIP', units, qty];
+  const { rows } = R.parseReport('wip', payload(W, [wipLine('RFP-26-27/1', 'KG', 12), wipLine('RFP-26-27/2', '', 3)]), { fromIso: '2026-12-01', toIso: '2026-12-31' });
+  assert.strictEqual(rows.length, 1);
+  assert.deepStrictEqual(rows[0].entries.map((e) => e.units), ['KG', undefined]);   // empty unit: no key, as before
+  assert.strictEqual(rows[0].qty, 15);
+});
+
 test('fg: wrong column order is an error, not silent bad data', () => {
   const p = payload(FG, [['2026-11-29T00:00:00', 'FGRN-26-27/1', 'Batch 1', 'FG1', 1, 'x', 'x', 0, 0, 0, 0, 'S', 'J']]);
   assert.throws(() => R.parseReport('fg', p, {}), /column order changed/);
