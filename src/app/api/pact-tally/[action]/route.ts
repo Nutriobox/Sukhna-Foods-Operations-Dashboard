@@ -37,14 +37,14 @@ export const GET = wrap(async (req, a) => {
     const d = lastDest(l), posted = await postedList(), look = mayLook(me, d?.name);
     const open = l.tables ? await db<any[]>("pact_tally_commands?select=op,status,result,created_at&op=neq.imports&order=created_at.desc&limit=12") : [];
     const ref = open.find((x) => x.op === "reference" && x.status === "done" && x.result?.companyGuid === d?.guid);
-    const lastRead = open.find((x) => x.status === "done" && x.result?.error);
+    const lastRead = open.find((x) => x.op === "vouchers" && !["queued", "running"].includes(x.status));
     return json({ ok: true, me, now: new Date().toISOString(), pact: { ...pact, postedTo: posted?.to || null, postedSyncedAt: posted?.syncedAt || null },
       connector: { status: l.status, message: l.message, next: l.next || null, seenAt: l.seenAt, version: l.tally?.version || null, otherImporter: !!l.tally?.otherImporter },
       tally: l.status !== "connected" ? { status: l.status === "offline" ? "offline" : "not_configured", message: "Not known while the connector is not connected.", company: null, checkedAt: l.seenAt }
         : { status: l.tally.ok ? "connected" : l.tally.code === "not_configured" ? "not_configured" : "offline", message: l.tally.message, company: l.tally.company, checkedAt: l.seenAt },
       locked: !look && !!l.masters && l.masters.companyGuid === d?.guid,
       masters: look && l.masters && l.masters.companyGuid === d?.guid ? { at: l.mastersAt, ledgers: l.masters.ledgers, items: l.masters.items, voucherTypes: l.masters.voucherTypes } : null,
-      vouchersAt: l.vouchersAt, settings: look ? await settings(d?.guid) : {}, roles: ROLES, reference: (look && ref?.result?.reference) || null, reading: open.some((x) => ["queued", "running"].includes(x.status) && Date.now() - Date.parse(x.created_at) < 300000), readError: lastRead?.result?.message || null,
+      vouchersAt: l.vouchersAt, settings: look ? await settings(d?.guid) : {}, roles: ROLES, reference: (look && ref?.result?.reference) || null, reading: open.some((x) => ["queued", "running"].includes(x.status) && Date.now() - Date.parse(x.created_at) < 300000), readError: (lastRead?.result?.error && lastRead.result.message) || null,
       writeMode: writeMode(l), writeStop: writeStop(l) });
   }
   if (a === "invoices") {

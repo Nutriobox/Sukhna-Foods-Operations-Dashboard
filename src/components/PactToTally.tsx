@@ -69,7 +69,7 @@ export default function PactToTally() {
   /** Ask the connector to read Tally again and wait for it (reads only). */
   const readTally = async (f: string, t: string, masters: boolean) => {
     const a = Date.now(); await api.current("POST", "refresh", { from: f, to: t, masters });
-    let s: Any; while (Date.now() - a < 75000) { await new Promise((r) => setTimeout(r, 3000)); s = await status(); if (!s.reading && Date.parse(s.vouchersAt || 0) > a - 120000) return s; if (s.connector.status !== "connected") throw new Error(`${s.connector.message} ${s.connector.next || ""}`.trim()); if (!s.reading && Date.now() - a > 10000) break; }
+    let s: Any; while (Date.now() - a < 75000) { await new Promise((r) => setTimeout(r, 3000)); s = await status(); if (!s.reading && Date.parse(s.now) - Date.parse(s.vouchersAt || 0) < 120000) return s; if (s.connector.status !== "connected") throw new Error(`${s.connector.message} ${s.connector.next || ""}`.trim()); if (!s.reading && Date.now() - a > 10000) break; }
     throw new Error(s?.readError || "Tally did not answer within 75 seconds. See that TallyPrime is open and no question is waiting on its screen, then try again.");
   };
   const test = () => go("test", async (mine) => {
