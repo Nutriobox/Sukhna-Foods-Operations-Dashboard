@@ -9,6 +9,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readToolsCookie, verifyToolsSession } from "@/lib/tools-session";
 import { check, fingerprintText, mapping, onlyUnread, parseDate, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
+import { historyPost, months, readReport, REGISTERS, type LiveDoc, type Reg } from "./registers";
 
 const SB = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
 const FEED = () => ({ url: (process.env.AIFI_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.AIFI_SUPABASE_SERVICE_KEY || "" });
@@ -128,6 +129,98 @@ export async function postedList(): Promise<Posted> {
     const [a, b, d, i] = [ix("doc no"), ix("account name"), ix("doc date"), ix("items")]; if ([a, b, d, i].some((x) => x < 0)) return null;
     return { docs: new Map(s.rows.map((r: any[]) => [String(r[a]).trim(), { party: String(r[b] ?? ""), date: String(r[d] ?? "").slice(0, 10), items: Number(r[i]) }])), from: String(s.date_from || ""), to: String(s.date_to || ""), syncedAt: String(s.synced_at || "") };
   } catch { return null; }
+}
+
+// ---- the other registers (view only, read only) -----------------------------------------------------------
+/** PACT's own report API, the same one the first Windows app used. Asked on every Fetch, so this list is live. */
+const REPORT_API = () => process.env.PACT_REPORT_API_URL || "http://140.245.255.130:8443/PACTALLSUREDOCAPI/PactRevenUService.asmx/GetReport";
+async function report(name: string, from: string, to: string): Promise<LiveDoc[]> {
+  const ask = JSON.stringify({ GetReport: { ReportName: name, FROMDATE: from, TODATE: to } });
+  const r = await fetch(REPORT_API(), { method: "POST", cache: "no-store", signal: AbortSignal.timeout(20000), headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ Request: ask, Authorization: "" }) });
+  if (!r.ok) throw new Error("PACT answered " + r.status); return readReport(await r.text());
+}
+/** Every Stock Inward voucher PACT has now for these dates, or null when PACT did not answer. */
+export async function liveInward(from: string, to: string): Promise<LiveDoc[] | null> {
+  const parts = months(from, to), out: LiveDoc[][] = []; let at = 0;
+  const work = async () => { while (at < parts.length) { const k = at++, [a, b] = parts[k]; out[k] = await report("StockInwardAPI", a, b).catch(() => report("StockInwardAPI", a, b)); } };
+  try { await Promise.all([work(), work(), work()]); } catch (e) { console.error("pact-tally live inward", (e as Error).message); return null; }
+  return [...new Map(out.flat().filter((x) => x.date >= from && x.date <= to).map((x) => [x.id, x])).values()];
+}
+export type Doc = { reg: Reg; inv: Invoice; billNo: string; billDate: string; ref: string };
+const doc = (reg: Reg, p: Post): Doc => ({ reg, inv: { ...toInvoice(p) }, billNo: String(p.raw?.invoice_no || ""), billDate: parseDate(p.raw?.invoice_date), ref: String(p.raw?.ref_voucher_no || "") });
+const evs = (reg: Reg) => `event=in.(${REGISTERS[reg].events.join(",")})`;
+const usable = (h: any) => !!h.voucher_no && !!h.i0;   // a post PACT sent as broken JSON has no items
+/** Newest usable copy of each voucher: a copy with a date wins over PACT's undated re-send of 24 Nov 2026. */
+function newestHeads<T extends Head>(heads: T[]): T[] {
+  const by = new Map<string, T>(), rank = (h: T) => Number(h.token_ok) * 2 + Number(!!parseDate(h.d));
+  for (const h of heads) { const o = by.get(h.voucher_no); if (!o || rank(h) > rank(o) || (rank(h) === rank(o) && h.id > o.id)) by.set(h.voucher_no, h); }
+  return [...by.values()];
+}
+const HSEL = SEL + ",i0:raw->items->0->>name";
+async function full(reg: Reg, heads: Head[]): Promise<Doc[]> {
+  const parts: Head[][] = [], out: Doc[][] = []; for (let i = 0; i < heads.length; i += 40) parts.push(heads.slice(i, i + 40)); let at = 0;
+  const work = async () => { while (at < parts.length) { const k = at++, part = parts[k], got = new Map((await feed<{ id: number; raw: any }[]>(`pact_events?select=id,raw&id=in.(${part.map((x) => x.id).join(",")})`)).map((x) => [x.id, x.raw])); out[k] = part.filter((h) => got.has(h.id)).map((h) => doc(reg, { ...h, raw: got.get(h.id) })); } };
+  await Promise.all(Array.from({ length: Math.min(6, parts.length) }, work)); return out.flat();
+}
+/** Returns that PACT's feed sends (purchase returns; sales returns once PACT starts). */
+export async function feedDocs(reg: Reg, from: string, to: string): Promise<Doc[]> {
+  const heads = newestHeads((await pages<Head & { i0: string }>(`pact_events?${HSEL}&${evs(reg)}&order=id.asc`)).filter(usable));
+  return full(reg, heads.filter((h) => { const d = parseDate(h.d); return d >= from && d <= to; }));
+}
+export async function lastReceived(reg: Reg): Promise<string | null> {
+  return (await feed<{ received_at: string }[]>(`pact_events?select=received_at&${evs(reg)}&order=id.desc&limit=1`))[0]?.received_at || null;
+}
+const HIST = "stock_inward_history?select=doc_no,line_no,doc_date,vendor,vendor_gstin,bill_no,bill_date,product_code,product_name,hsn,unit,qty,base_qty,rate,batch_no,value,taxable,cgst_amt,sgst_amt,igst_amt,warehouse";
+async function history(from: string, to: string): Promise<Map<string, Doc>> {
+  const by = new Map<string, any[]>(); let stop = false;
+  for (let off = 0; !stop && off < 40000; off += 4000) for (const part of await Promise.all([0, 1, 2, 3].map((k) => db<any[]>(`${HIST}&doc_date=gte.${from}&doc_date=lte.${to}&order=doc_no.asc,line_no.asc&limit=1000&offset=${off + k * 1000}`)))) { if (part.length < 1000) stop = true; for (const r of part) by.set(r.doc_no, [...(by.get(r.doc_no) || []), r]); }
+  return new Map([...by].map(([id, l]) => [id, doc("inward", historyPost(l))]));
+}
+/** Stock Inward: PACT's live list says which vouchers exist; the item lines come from its feed (from 26 Oct 2026) or the purchase history. */
+export async function fetchInward(from: string, to: string) {
+  const [live, heads, hist, last] = await Promise.all([liveInward(from, to), pages<Head & { i0: string }>(`pact_events?${HSEL}&${evs("inward")}&order=id.asc`), history(from, to), lastReceived("inward")]);
+  const on = live && new Map(live.map((x) => [x.id, x])), best = newestHeads(heads.filter(usable)).filter((h) => { const d = parseDate(h.d); return on?.has(h.voucher_no) || (d >= from && d <= to); });
+  const got = new Map((await full("inward", best)).map((x) => [x.inv.documentId, x])); for (const [id, x] of hist) if (!got.has(id)) got.set(id, x);
+  const names = new Map<string, string>(); for (const x of got.values()) if (x.inv.party.gstin && x.inv.party.name) names.set(x.inv.party.gstin, x.inv.party.name);
+  const rows = [...got.values()].map((x) => { const l = on?.get(x.inv.documentId); return { doc: x, date: l?.date || x.inv.date, gone: !!on && !l }; });
+  const bare = (live || []).filter((x) => !got.has(x.id)).map((x) => ({ live: x, party: names.get(x.gstin) || "" }));
+  return { rows, bare, live: live ? live.length : null, last };
+}
+export type OutDoc = { id: string; date: string; party: string; lines: number; products: number; items: { name: string; qty: number; unit: string }[] };
+const outward = (from: string, to: string, one?: string) => rpc<{ last: string | null; first: string | null; docs: OutDoc[] }>("pact_tally_outward", { p_from: from, p_to: to, p_doc: one || null });
+/** Stock Outward: PACT's outward report, plus vouchers its feed sent after that report was read. Prices are read when one is opened (a voucher can have 700 lines). */
+export async function fetchOutward(from: string, to: string) {
+  const four = [0, 1, 2, 3].map((k) => `,i${k}:raw->items->${k}->>name,q${k}:raw->items->${k}->>qty,u${k}:raw->items->${k}->>unit_name`).join("");
+  const [rep, heads, last] = await Promise.all([outward(from, to), pages<any>(`pact_events?${SEL},p:raw->party->>name${four}&${evs("outward")}&raw->>voucher_date=gte.${from}&raw->>voucher_date=lte.${to}T99&order=id.asc`), lastReceived("outward")]);
+  const has = new Set(rep.docs.map((x) => x.id)), newer = newestHeads(heads.filter(usable) as any[]).filter((h) => !has.has(h.voucher_no));
+  return { rep, last, newer: newer.map((h) => ({ id: h.voucher_no as string, date: parseDate(h.d), party: String(h.p || ""), items: [0, 1, 2, 3].filter((k) => h["i" + k]).map((k) => ({ name: String(h["i" + k]), qty: Number(h["q" + k]) || 0, unit: String(h["u" + k] || "") })) })) };
+}
+/** One voucher of these registers, with every line. */
+export async function fetchDoc(reg: Reg, id: string): Promise<Doc | null> {
+  const heads = newestHeads((await pages<Head & { i0: string }>(`pact_events?${HSEL}&${evs(reg)}&voucher_no=eq.${encodeURIComponent(id)}&order=id.asc`)).filter(usable));
+  let d: Doc | null = (await full(reg, heads))[0] || null;
+  if (reg === "inward" && !d) { const l = await db<any[]>(`${HIST}&doc_no=eq.${encodeURIComponent(id)}&order=line_no.asc`); if (l.length) d = doc("inward", historyPost(l)); }
+  if (reg === "outward" && !d?.inv.date) {
+    const o = (await outward("2000-01-01", "2000-01-01", id)).docs[0];
+    if (o && d) d.inv.date = o.date;
+    else if (o) { d = doc("outward", { voucher_no: id, received_at: "", token_ok: true, raw: { voucher_no: id, voucher_date: o.date, party: { name: o.party }, items: o.items.map((x) => ({ name: x.name, qty: x.qty, unit_name: x.unit })) } }); d.inv.sourceLines = o.lines; d.ref = "no-price"; }
+  }
+  return d;
+}
+/** Ask the existing PACT reader for a fresh copy of PACT's own list (it only reads PACT). Used by Fetch; one reading is shared by everybody. */
+const LISTS: Record<string, string> = { sales: "detail-fsi", outward: "outlet-outward" };
+export async function pullState(reg: string) {
+  const s = LISTS[reg]; if (!s) return null;
+  const j = (await db<any[]>(`pact_jobs?select=id,status,created_at,updated_at&invoice=eq.${encodeURIComponent("sync:" + s)}&order=created_at.desc&limit=1`))[0];
+  return j ? { id: j.id as string, status: j.status as string, at: j.created_at as string, done: ["done", "failed"].includes(j.status) } : null;
+}
+export async function pull(reg: string) {
+  const s = LISTS[reg]; if (!s) return null;
+  const j = await pullState(reg), age = j ? Date.now() - Date.parse(j.at) : Infinity;
+  if (j && ((!j.done && age < 4 * 60000) || (j.status === "done" && age < 90000))) return j;
+  const id = crypto.randomUUID();
+  await db("pact_jobs", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ id, invoice: "sync:" + s, status: "queued", dry_run: false, payload: { __sync: s } }) });
+  return { id, status: "queued", at: new Date().toISOString(), done: false };
 }
 
 // ---- connector and Tally ---------------------------------------------------------------------------------

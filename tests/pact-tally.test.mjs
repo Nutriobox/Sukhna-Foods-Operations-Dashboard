@@ -128,3 +128,20 @@ test("an unbalanced or odd voucher is refused on the PC too, and text cannot bre
   const xml = C.voucherXml(v); assert.match(xml, /<NARRATION>\[PACT:sales:FSIV-AF\/26-27\/900\]<\/NARRATION>/); for (const u of ["PACTDOCNO", "PACTKIND", "PACTAPPRBY"]) assert.ok(xml.includes("<UDF:" + u));
 });
 test("demo mode runs the real checks on made-up invoices", async () => { const api = makeDemo(V); const d = await api("GET", "invoices?from=2026-12-07&to=2026-12-09"); assert.deepEqual(d.rows.map((r) => r.status), ["ready", "ready", "review", "review", "in_tally"]); });
+
+const R = await import("../src/lib/pactTally/registers.ts");
+const xml = (o) => `<?xml version="1.0"?><string xmlns="x">${JSON.stringify(o).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</string>`;
+test("PACT's report API: rows, no data, and a refusal are three different answers", () => {
+  const row = (n, d) => ({ DocNO: "STI-26-27/" + n, DocDate: d, BillNo: "A&B", BillDate: "", GSTNo: "09x" });
+  assert.deepEqual(R.readReport(xml({ ReportData: { Message: { Row: [row(1, "12/29/2026 12:00:00 AM"), row(1, "12/29/2026 12:00:00 AM")] } } })), [{ id: "STI-26-27/1", date: "2026-12-29", billNo: "A&B", billDate: "", gstin: "09X" }]);
+  assert.deepEqual(R.readReport(xml({ ReportData: { Status: "Failed", Message: "Data not found" } })), []);
+  for (const bad of ["<html>down</html>", xml({}), xml({ ReportData: { Status: "Failed", Message: "Invalid" } }), xml({ ReportData: { Message: {} } })]) assert.throws(() => R.readReport(bad));
+});
+test("a period is cut at month ends without a gap or an overlap", () => { assert.deepEqual(R.months("2026-10-30", "2027-01-02"), [["2026-10-30", "2026-10-31"], ["2026-11-01", "2026-11-30"], ["2026-12-01", "2026-12-31"], ["2027-01-01", "2027-01-02"]]); assert.deepEqual(R.months("2026-12-29", "2026-12-29"), [["2026-12-29", "2026-12-29"]]); });
+test("an invoice PACT sent again after its list was read is not a mismatch; a real difference still is", () => {
+  const at = "2026-12-29T04:55:00Z", th = [["A", { items: 993 }], ["B", { items: 5 }], ["C", { items: 2 }]];
+  const a = R.compare([{ id: "A", lines: 1392, receivedAt: "2026-12-29T08:08:00Z" }, { id: "B", lines: 5, receivedAt: "2026-12-29T09:00:00Z" }], th, at);
+  assert.deepEqual(a.newer, [{ id: "A", lines: 1392, listed: 993 }]); assert.deepEqual([a.invoices, a.pactInvoices, a.lines, a.pactLines, a.missing, a.differs], [1, 2, 5, 7, ["C"], []]);
+  const b = R.compare([{ id: "A", lines: 1392, receivedAt: "2026-12-28T08:00:00Z" }, { id: "Z", lines: 1, receivedAt: "" }], th, at); assert.deepEqual([b.newer, b.differs, b.extra], [[], [{ id: "A", lines: 1392, listed: 993 }], ["Z"]]);
+});
+test("stock movements and returns are never read as sales invoices", () => { assert.equal(R.regOf("STI-26-27/3011"), "inward"); assert.equal(R.regOf("SOT-AF/26-27/5183"), "outward"); assert.equal(R.regOf("GRR-26-27/1"), "purchase_return"); assert.equal(R.regOf("FSIV-AF/26-27/1393"), null); assert.ok(["purchase", "credit_note", "debit_note"].every((x) => R.REGISTERS[x].none && !R.REGISTERS[x].events.length)); });

@@ -284,3 +284,21 @@ do $$ begin
     grant execute on function public.pact_tally_past(text, text, text) to service_role;
   end if;
 end $$;
+
+-- Stock Outward vouchers from PACT's own outward report (pact_stock_outlet_outward, filled by the existing sync). Read only.
+create or replace function public.pact_tally_outward(p_from text, p_to text, p_doc text default null) returns jsonb language sql stable set search_path = public as $$
+  with l as (select doc_no, doc_date::text d, coalesce(nullif(outlet_name, ''), transfer_location) party, product_name name, coalesce(rm_code, '') code, coalesce(unit, '') unit, outlet_qty qty, coalesce(batch_no, '') batch, id
+               from pact_stock_outlet_outward
+              where (p_doc is null and doc_date between p_from::date and p_to::date) or doc_no = p_doc),
+  g as (select doc_no, name, unit, sum(qty) qty, min(id) i from l group by 1, 2, 3),
+  p as (select doc_no, count(*) products, jsonb_agg(jsonb_build_object('name', name, 'qty', qty, 'unit', unit) order by i) items from g group by 1)
+  select jsonb_build_object('last', (select max(scraped_at) from pact_stock_outlet_outward), 'first', (select min(doc_date)::text from pact_stock_outlet_outward),
+    'docs', coalesce((select jsonb_agg(x) from (select l.doc_no id, max(l.d) date, max(l.party) party, count(*) lines, p.products, p.items from l join p using (doc_no) group by l.doc_no, p.products, p.items) x), '[]'::jsonb));
+$$;
+revoke all on function public.pact_tally_outward(text, text, text) from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke all on function public.pact_tally_outward(text, text, text) from anon, authenticated;
+    grant execute on function public.pact_tally_outward(text, text, text) to service_role;
+  end if;
+end $$;

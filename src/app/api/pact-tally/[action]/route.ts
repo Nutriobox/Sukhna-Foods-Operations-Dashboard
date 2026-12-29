@@ -1,11 +1,14 @@
 import core from "../../../../../connector/pact-tally/core.js";
-import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchInvoices, fetchOne, fetchPast, fetchSamples, jobs, json, lastDest, link, postedList, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
+import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, feedDocs, fetchDoc, fetchInvoices, fetchInward, fetchOne, fetchOutward, fetchPast, fetchSamples, jobs, json, lastDest, lastReceived, link, postedList, pull, pullState, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, type Doc } from "@/lib/pactTally/server";
+import { compare, isReg, REGISTERS, regOf, type Reg } from "@/lib/pactTally/registers";
 import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
 /**
  * /api/pact-tally/<action> : the PACT to Tally page. Every action checks the person again on the server.
  *   GET  status | invoices?from&to | invoice?id | history?id            open
+ *   GET  pull?register   POST pull {register}                           ask PACT's reader for a fresh list / how far it is (PACT is only read)
  *   POST refresh {from,to}                                              ask the connector to read Tally again (reads only)
  *   POST setting {key,value} | approve {items} | submit {job} | reconcile {job}     approvers only, signed in
+ * Registers other than sales are view only: approve and submit look only at sales invoices, so nothing else can reach Tally.
  * Nothing here writes to PACT. `submit` reaches only the one company set in pact_tally_config, and only for approved invoices.
  */
 export const runtime = "nodejs";
@@ -15,6 +18,29 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/, DOC = /^[A-Za-z0-9][A-Za-z0-9\/_\-. ]{0,59}$/
 const MAX_DAYS = 190, LONG = "Choose 6 months or less.";
 const VOUCHERS_FRESH_MS = 30 * 60_000;
 const shift = (d: string, n: number) => new Date(Date.parse(d + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+
+const total = (x: Doc) => x.inv.total;
+const viewRow = (x: Doc, o: object = {}) => ({ id: x.inv.documentId, type: REGISTERS[x.reg].one, date: x.inv.date, party: x.inv.party, status: "view", total: total(x), lines: x.inv.lines.length, sourceLines: x.inv.sourceLines, items: x.inv.lines.slice(0, 3).map((l) => ({ name: l.name, qty: l.qty, unit: l.unit })), more: x.inv.lines.slice(3).map((l) => l.name).join(" "), billNo: x.billNo, issues: [], note: "", mapping: null, job: null, tally: null, ...o });
+const newestFirst = (rows: any[]) => rows.sort((a, b) => (b.date + b.id).localeCompare(a.date + a.id, undefined, { numeric: true }));
+type Source = { text: string; at: string | null; how: "live" | "list" | "feed" | "none"; warn?: boolean };
+/** Stock Inward, Stock Outward and the types PACT does not send. */
+async function otherRegister(reg: Reg, from: string, to: string) {
+  const def = REGISTERS[reg], now = new Date().toISOString();
+  if (reg === "inward") {
+    const r = await fetchInward(from, to), rows: any[] = r.rows.map((x) => viewRow(x.doc, { date: x.date, ...(x.gone ? { status: "gone", note: "Not in PACT's live list for these dates now: deleted, cancelled or moved to another date." } : {}) }));
+    for (const b of r.bare) rows.push({ id: b.live.id, type: def.one, date: b.live.date, party: { name: b.party, code: "", gstin: b.live.gstin }, status: "view", total: null, lines: 0, sourceLines: 0, items: [], more: "", billNo: b.live.billNo, bare: true, issues: [], note: "PACT has this voucher, but has not sent its items.", mapping: null, job: null, tally: null });
+    const sources: Source[] = [r.live !== null ? { how: "live", at: now, text: `Read live from PACT: it has ${r.live.toLocaleString("en-IN")} voucher(s) for these dates. ${(r.live - r.bare.length).toLocaleString("en-IN")} have their items here.` } : { how: "feed", at: r.last, warn: true, text: "PACT's live list did not answer, so these are the stored copies and may not be the latest. Press Fetch again." }];
+    return { rows: newestFirst(rows), sources };
+  }
+  if (reg === "outward") {
+    const r = await fetchOutward(from, to), row = (x: any, o: object) => ({ type: def.one, party: { name: x.party, code: "", gstin: "" }, status: "view", total: null, issues: [], note: "", mapping: null, job: null, tally: null, id: x.id, date: x.date, items: x.items.slice(0, 3), more: x.items.slice(3).map((i: any) => i.name).join(" "), ...o });
+    const rows = [...r.rep.docs.map((x) => row(x, { lines: x.products, sourceLines: x.lines })), ...r.newer.map((x) => row(x, { lines: x.items.length, sourceLines: null, cut: x.items.length > 3 }))];
+    const sources: Source[] = [{ how: "list", at: r.rep.last, text: `PACT's outward report. PACT has no live API for it, so Fetch reads the report again (about 1 minute).${r.rep.first && from < r.rep.first ? ` It is kept here from ${r.rep.first}, so older vouchers are missing.` : ""}`, warn: !!r.rep.first && from < r.rep.first }, { how: "feed", at: r.last, text: "Last voucher sent by PACT." }];
+    return { rows: newestFirst(rows), sources };
+  }
+  const docs = def.events.length ? await feedDocs(reg, from, to) : [], last = def.events.length ? await lastReceived(reg) : null;
+  return { rows: newestFirst(docs.map((x) => viewRow(x, x.inv.authentic ? {} : { note: "PACT sent this with its old key, so it is not a verified copy." }))), sources: [last ? { how: "feed", at: last, text: `PACT sends ${def.label.toLowerCase()} when they are saved. It has no live list to compare with.` } : { how: "none", at: null, warn: true, text: def.none || "PACT has not sent any." }] as Source[] };
+}
 
 const wrap = (fn: (req: Request, a: string) => Promise<Response>) => async (req: Request, c: { params: { action: string } }) => {
   try { return await fn(req, c.params.action); }
@@ -40,22 +66,31 @@ export const GET = wrap(async (req, a) => {
   if (a === "invoices") {
     const from = q.get("from") || "", to = q.get("to") || "", reg = q.get("register") || "sales";
     if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Fail(400, "Choose a correct From and To date.");
-    if (reg !== "sales" && reg !== "demo") throw new Fail(400, "Only the Factory Sales Invoice register is available.");
+    if (!isReg(reg)) throw new Fail(400, "Choose an invoice type from the list.");
     if (Date.parse(to) - Date.parse(from) > MAX_DAYS * 86400000) throw new Fail(400, LONG);
-    const l = await link(), [list, ctx, old] = await Promise.all([reg === "demo" ? fetchSamples(from, to) : fetchInvoices(from, to), context(l), reg === "demo" ? [] : fetchPast(from, to)]), js = await jobs(l, list.map((x) => x.documentId));
-    const has = new Set(list.map((x) => x.documentId)), past = old.filter((x) => !has.has(x.id));
-    const rows: any[] = list.map((i) => shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest, ctx.settings));
-    for (const x of past) rows.push({ id: x.id, date: x.date, party: { name: x.party }, status: "past", total: null, lines: x.products, sourceLines: x.sourceLines, items: x.items.slice(0, 3), more: x.items.slice(3).map((i) => i.name).join(" "), issues: [], note: "", mapping: null, job: null, tally: null, short: x.got !== x.sourceLines });
-    rows.sort((a, b) => (b.date + b.id).localeCompare(a.date + a.id, undefined, { numeric: true }));   // newest first
+    if (!["all", "sales", "demo"].includes(reg)) return json({ ok: true, register: reg, ...(await otherRegister(reg, from, to)), reconcile: null, total: 0 });
+    const l = await link(), [list, ctx, old, extra] = await Promise.all([reg === "demo" ? fetchSamples(from, to) : fetchInvoices(from, to), context(l), reg === "demo" ? [] : fetchPast(from, to),
+      reg === "all" ? Promise.all((["sales_return", "purchase_return"] as Reg[]).map((x) => otherRegister(x, from, to))) : []]), js = await jobs(l, list.map((x) => x.documentId));
+    const has = new Set(list.map((x) => x.documentId)), past = old.filter((x) => !has.has(x.id)), type = REGISTERS[reg === "demo" ? "demo" : "sales"].one;
+    const rows: any[] = list.map((i) => ({ type, ...shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest, ctx.settings) }));
+    for (const x of past) rows.push({ id: x.id, type, date: x.date, party: { name: x.party }, status: "past", total: null, lines: x.products, sourceLines: x.sourceLines, items: x.items.slice(0, 3), more: x.items.slice(3).map((i) => i.name).join(" "), issues: [], note: "", mapping: null, job: null, tally: null, short: x.got !== x.sourceLines });
+    for (const x of extra) rows.push(...x.rows);
+    newestFirst(rows);
     // reconcile with PACT's own posted list, for the days that list covers
     const P = reg === "demo" ? null : ctx.posted, istDay = (t: string) => new Date(Date.parse(t) + 5.5 * 3600000).toISOString().slice(0, 10),
       full = P && P.syncedAt && P.to >= istDay(P.syncedAt) ? shift(istDay(P.syncedAt), -1) : P?.to || to,   // on the day of the sync invoices still grow
-      end = P && full < to ? full : to, covered = P ? list.filter((x) => x.date <= end) : [];
-    const theirs = P ? [...P.docs].filter(([, d]) => d.date >= from && d.date <= end) : [], ours = new Set([...has, ...past.map((x) => x.id)]), older = past.filter((x) => x.date <= end);
-    return json({ ok: true, rows, reconcile: P ? { upTo: end, invoices: covered.length + older.length, pactInvoices: theirs.length, lines: covered.reduce((s, x) => s + x.sourceLines, 0) + older.reduce((s, x) => s + x.got, 0), pactLines: theirs.reduce((s, [, d]) => s + (d.items || 0), 0), missing: theirs.filter(([id]) => !ours.has(id)).map(([id]) => id).slice(0, 50), syncedAt: P.syncedAt } : null, total: list.reduce((s, x) => s + x.total, 0) });
+      end = P && full < to ? full : to, mine = [...list.filter((x) => x.date <= end).map((x) => ({ id: x.documentId, lines: x.sourceLines, receivedAt: x.receivedAt })), ...past.filter((x) => x.date <= end).map((x) => ({ id: x.id, lines: x.got, receivedAt: "" }))];
+    const theirs = P ? [...P.docs].filter(([, d]) => d.date >= from && d.date <= end) : [];
+    const last = reg === "demo" ? null : (await feedPing().catch(() => ({ last: null }))).last;
+    const sources: Source[] = reg === "demo" ? [] : [{ how: "feed", at: last, text: "Sales: PACT sends each invoice when it is saved. Last one received." }, { how: "list", at: P?.syncedAt || null, warn: !P, text: "Sales: PACT's own posted list. PACT has no live API for sales, so Fetch reads this list again (about 1 minute)." }];
+    if (reg === "all") sources.push({ how: "none", at: null, text: "Not sent by PACT: " + (["purchase", "sales_return", "credit_note", "debit_note"] as Reg[]).filter((x) => x !== "sales_return" || !extra[0]?.rows.length).map((x) => REGISTERS[x].label).join(", ") + ". Stock Inward and Stock Outward are separate registers, because they are not invoices." });
+    return json({ ok: true, register: reg, rows, sources, reconcile: P ? { upTo: end, syncedAt: P.syncedAt, ...compare(mine, theirs, P.syncedAt) } : null, total: list.reduce((s, x) => s + x.total, 0) });
   }
+  if (a === "pull") return json({ ok: true, job: await pullState(q.get("register") === "all" ? "sales" : q.get("register") || "") });
   if (a === "invoice") {
     const id = q.get("id") || ""; if (!DOC.test(id)) throw new Fail(400, "Bad invoice number.");
+    const other = regOf(id);
+    if (other) { const x = await fetchDoc(other, id); if (!x) throw new Fail(404, "PACT has not sent the items of this voucher."); return json({ ok: true, view: { type: REGISTERS[other].one, stock: REGISTERS[other].group === "stock", billNo: x.billNo, billDate: x.billDate, ref: x.ref === "no-price" ? "" : x.ref, noPrice: x.ref === "no-price", invoice: x.inv } }); }
     const l = await link(), inv = await fetchOne(id);
     if (!inv) { const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (p) return json({ ok: true, past: p }); }
     if (!inv) throw new Fail(404, "PACT has not sent this invoice.");
@@ -72,7 +107,9 @@ export const GET = wrap(async (req, a) => {
 
 export const POST = wrap(async (req, a) => {
   sameOrigin(req);
-  const me = await who(req), b = (await req.json().catch(() => null)) || {}, l = await link();
+  const me = await who(req), b = (await req.json().catch(() => null)) || {};
+  if (a === "pull") return json({ ok: true, job: await pull(b.register === "all" ? "sales" : String(b.register || "")) });   // reads PACT only
+  const l = await link();
   if (a === "refresh") {
     if (l.status !== "connected") throw new Fail(409, `${l.message} ${l.next || ""}`.trim());
     if (!DAY.test(b.from) || !DAY.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > MAX_DAYS * 86400000) throw new Fail(400, "Choose a correct From and To date, 6 months or less.");
