@@ -347,6 +347,41 @@ def lot_better(a, b):
     return min((str(a), str(b)), key=lambda s: sum(ch.isalpha() for ch in s))
 
 
+def lot_loose(s):
+    """Pure, tested. 2026-12-28 DASH-FG-1001 (Mappas Curry, alias FNO1168): an OCR word that looks like an FG lot
+    ("<item alias>/<8 date digits>") but is refused by lot_norm because a digit of the alias was read as a letter
+    outside its look-alike list (8 as B, 5 as S). -> "<prefix as read>/<8 digits>", else None. Only used to SEE the
+    lots of the item's own list when lot_norm sees none; such a read is taken as our lot only by lot_by_item."""
+    m = re.fullmatch(r"([A-Z][A-Z0-9|]{2,8})/([0-9OCDQIL|]{8})", re.sub(r"\s+", "", str(s or "").upper()))
+    return "%s/%s" % (m.group(1), m.group(2).translate(str.maketrans("OCDQIL|", "0000111"))) if m else None
+
+
+def lot_seen(s):
+    """Pure, tested. A lot as lot_norm reads it, else as lot_loose reads it, else None."""
+    return lot_norm(s) or lot_loose(s)
+
+
+def lot_date_part(s):
+    """Pure, tested. 'FN0586/28122601' -> '28122601' (look-alike letters read as digits); '' when it is not digits."""
+    t = re.sub(r"\s+", "", str(s or "").upper())
+    d = t.split("/", 1)[1].translate(_LOT_LOOK) if "/" in t else ""
+    return d if re.fullmatch(r"\d{6,10}", d) else ""
+
+
+def lot_by_item(listed, box, alias):
+    """Pure, tested. Reuse of the day's existing lot (PACT said "Duplicate batch number" and the lot was picked from
+    the item's own list): the grid row `listed` and the Batch Number box `box` were read differently, and not only
+    by look-alike characters (DASH-FG-1001: the box read FN01163 for PACT's FNO1168, an 8 read as 3). The row is
+    our lot when (1) its date part is the box's date part, digit for digit, so it is today's lot and not an older
+    one, and (2) its prefix is the item's own alias as PACT shows it on line 1 (exact text; lot_by_alias).
+    -> the lot, written like every lot here (lot_norm); None = not proven, and the run stops as before."""
+    d = lot_date_part(listed)
+    if not d or d != lot_date_part(box):
+        return None
+    exact = lot_by_alias([listed], alias)
+    return (lot_norm(exact) or exact) if exact else None
+
+
 def lot_on_line(line, lot, qty):
     """Pure, tested. FG line 1 (UIA {header: text}) after PACT closed the lot window: None when its
     BatchNo is `lot` and its Qty is the challan qty, else the reason (text) it is not."""
@@ -1981,7 +2016,7 @@ def post_button(w):
     raise Stop("Post button found %d times by UIA, %d by OCR (expected 1; nothing posted)" % (len(hits), len(ocr_hits)))
 
 
-def lot_read(dlg):
+def lot_read(dlg, loose=False):
     """OCR of the lot window (Generate Batch Numbers): the new lot number in the Batch Number box,
     the lot rows of the grid, the "Added: Batch Numbers X of Y" note and the button labels."""
     R = dlg.rectangle()
@@ -2008,6 +2043,8 @@ def lot_read(dlg):
                 box_lots = sorted(found)
                 break
     rows = [(lot_norm(wd["text"]), wd) for wd in words if wd["y"] > qh["y"] + qh["h"] and lot_norm(wd["text"])]
+    if loose and not rows:   # DASH-FG-1001: a row lot_norm refuses is still seen; save_lot proves it by the item's alias
+        rows = [(lot_loose(wd["text"]), wd) for wd in words if wd["y"] > qh["y"] + qh["h"] and lot_loose(wd["text"])]
     pairs = []
     for s in words:
         if s["text"].strip() != "Save":
@@ -2160,9 +2197,19 @@ def pick_existing_lot(dlg, lot, st, out_dir, log):
             D.click(*arrow)
         else:
             D.keys(opener)
-        nap(1.2)
-        lines = D.ocr(R.left, int(at[1]) + 6, R.right, min(R.bottom, int(at[1]) + 260))
-        seen = [lot_norm(wd["text"]) for l in lines for wd in l["words"] if lot_norm(wd["text"])]
+        # 2026-12-28 DASH-FG-1001: the robot's own picture showed the list open with two lots, but the one read
+        # 0.6 s after the click found none, and the next opener then closed the list again. Each opener now gets
+        # four reads (the 2nd and 4th enlarged) before another one is tried.
+        for n in range(4):
+            nap(1.2)
+            box = (R.left, int(at[1]) + 6, R.right, min(R.bottom, int(at[1]) + 260))
+            try:
+                lines = D.ocr(*box, scale=3) if n % 2 else D.ocr(*box)
+            except Exception:
+                lines = D.ocr(*box)
+            seen = [lot_seen(wd["text"]) for l in lines for wd in l["words"] if lot_seen(wd["text"])]
+            if seen:
+                break
         if seen:
             opened = True
             break
@@ -2175,7 +2222,7 @@ def pick_existing_lot(dlg, lot, st, out_dir, log):
     D.keys("{END}"); nap(0.5)
     D.keys("{ENTER}"); nap(1.2)
     D.keys("{TAB}"); nap(1.0)
-    s3 = lot_read(dlg)
+    s3 = lot_read(dlg, loose=True)
     D.shot(os.path.join(out_dir, "8e-existing-lot-picked.jpg"), R)
     log("after picking the last lot of the list: rows %s, %s" % ([r[0] for r in s3["rows"]], s3["counts"]))
     return s3
@@ -2349,6 +2396,28 @@ def save_lot(w, dlg, qty, out_dir, log, really):
         lot = best
         listed = [lot]
         res["lot_no"] = [lot]
+    elif len(listed) == 1 and listed[0] != lot and res.get("reused_lot"):
+        # 2026-12-28 DASH-FG-1001: the day's lot picked from the item's own list, read differently from the box
+        # (a digit misread). Ours only with the same date part and the item's exact alias from line 1.
+        alias = alias_cached(RUN_ITEM)
+        mine = lot_by_item(listed[0], lot, alias)
+        if not mine:
+            try:
+                alias = (line_one(w)[0] or {}).get("Product Alias Code")
+            except Exception:
+                alias = None
+            mine = lot_by_item(listed[0], lot, alias)
+            if mine:
+                alias_remember(RUN_ITEM, alias)
+        log("lot read as %s in the Batch Number box and as %s in the grid; by the item's alias %r and the date part: %s"
+            % (lot, listed[0], alias, mine or "not proven to be the same lot"))
+        if mine:
+            if "lot " + lot in WRITES:
+                WRITES[WRITES.index("lot " + lot)] = "lot " + mine
+            lot = mine
+            listed = [lot]
+            res["lot_no"] = [lot]
+            res["lot_by_alias"] = True
     if not got or listed != [lot]:
         try:   # 2026-12-09: record what PACT shows when the lot row is not read
             ds = D.dialogs(w)
@@ -4318,9 +4387,22 @@ def sticker_print_qty(w, n, layout, code, out_dir, log, printer=None):
     D.keys("{TAB}"); nap(1.0)
     after = D.ocr_rect(x.rectangle())
     D.shot(os.path.join(out_dir, "12b-print-qty-typed.jpg"), x.rectangle())
-    got = [wd for l in after for wd in l["words"] if wd["text"].strip() in (str(n), "%d.00" % n, "%d.0000" % n)
-           and abs(wd["x"] + wd["w"] / 2 - cell[0]) < 60 and abs(wd["y"] + wd["h"] / 2 - cell[1]) < 14]
+    got = qty_shown([wd for l in after for wd in l["words"]], n, cell)
+    if not got:   # 2026-12-29 DASH-FG-1054: read the window again, enlarged, before giving up (reads only)
+        r = x.rectangle()
+        for sc in (3, 4):
+            try:
+                again = D.ocr(int(r.left), int(r.top), int(r.right), int(r.bottom), scale=sc)
+            except Exception:
+                continue
+            if qty_shown([wd for l in again for wd in l["words"]], n, cell):
+                got = True
+                after = again
+                log("sticker: Print Qty %d confirmed on an enlarged read" % n)
+                break
     if not got:
+        near = [wd["text"] for l in after for wd in l["words"] if abs(wd["y"] + wd["h"] / 2 - cell[1]) < 18]
+        log("sticker: Print Qty row read as %s (cell at %d,%d)" % (near[:12], cell[0], cell[1]))
         PX._close_window(x, D, log)
         raise Stop("Print Qty did not show %d after typing; closed, no sticker" % n)
     ok = next((wd for l in after for wd in l["words"] if re.fullmatch(r"[O0]K", wd["text"].strip(), re.I)), None)
@@ -4332,6 +4414,21 @@ def sticker_print_qty(w, n, layout, code, out_dir, log, printer=None):
     if printer:
         return _sticker_window_print(w, layout, None, out_dir, log, printer=printer, out_file=None)
     return _sticker_window_print(w, layout, "fg-label.pdf", out_dir, log)
+
+
+def qty_shown(words, n, cell):
+    """Pure, tested. 2026-12-29 DASH-FG-1054 (600 Sticker_Small): PACT's Barcode window showed Print Qty 600 (robot's
+    own picture) but the read-back looked only for the exact words "600" / "600.00" / "600.0000" and found none, so no
+    sticker was made. A word near the Print Qty cell counts when, read with look-alikes (O Q D = 0, I L | = 1, S = 5,
+    B = 8) and without commas, it is the number n (n, n.0, n.00 ...). Nothing else is accepted."""
+    for wd in words or []:
+        t = re.sub(r"[,\s]", "", str(wd.get("text") or "").upper()).translate(str.maketrans("OQDIL|SB", "00011158"))
+        m = re.fullmatch(r"(\d+)(?:\.0+)?", t)
+        if not m or int(m.group(1)) != int(n):
+            continue
+        if abs(wd["x"] + wd["w"] / 2 - cell[0]) < 60 and abs(wd["y"] + wd["h"] / 2 - cell[1]) < 18:
+            return True
+    return False
 
 
 def row_ref(want):

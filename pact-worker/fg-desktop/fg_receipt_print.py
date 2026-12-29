@@ -36,7 +36,7 @@ SLOW_NOTE = ("PACT on the robot box is too slow right now (it stopped answering 
 # a log line of the sticker step that means PACT's print was started: from then on it is never run again
 SENT_RX = re.compile(r"Windows Print window: printer .* OK pressed|PACT sticker sent to|printed straight to|PDF made", re.I)
 MAX_AGE_S = 30 * 60      # a request older than this is not run any more (the person has moved on)
-MAX_COUNT = 500
+MAX_COUNT = None   # owner 2026-12-29 "remove the limit": no upper sticker count (was 500)
 LAYOUTS = ("AllSure Label", "FG Label", "Manufacture For", "Small Label", "Sticker_Small")
 COUNT_LAYOUTS = ("Sticker_Small", "Small Label")
 
@@ -76,8 +76,8 @@ def clean_request(doc, now=None):
             count = int(doc.get("count"))
         except (TypeError, ValueError):
             return None, "bad sticker count"
-        if not 1 <= count <= MAX_COUNT:
-            return None, "sticker count must be 1 to %d" % MAX_COUNT
+        if count < 1 or (MAX_COUNT is not None and count > MAX_COUNT):
+            return None, "sticker count must be 1 or more"
         out.update(layout=layout, count=count, small=bool(doc.get("small")))
     if now is not None:
         try:

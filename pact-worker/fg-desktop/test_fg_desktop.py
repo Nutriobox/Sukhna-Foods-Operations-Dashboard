@@ -933,6 +933,151 @@ class LotSame(unittest.TestCase):
         self.assertIn("expected only", str(e.exception))
 
 
+class LotListRead(unittest.TestCase):
+    """2026-12-28 DASH-FG-1001 (Mappas Curry, alias FNO1168): the day's lot existed, its list was open on the robot's
+    own picture, but the read found no lot; the box had also read FN01163 for FNO1168 (an 8 as 3)."""
+    BOX, GRID, ALIAS = "FN01163/28122601", "FN01168/28122601", "FNO1168"
+
+    def test_lot_loose(self):
+        self.assertEqual(F.lot_loose("FNO116B/28122601"), "FNO116B/28122601")     # lot_norm refuses it (8 read as B)
+        self.assertIsNone(F.lot_norm("FNO116B/28122601"))
+        self.assertEqual(F.lot_loose("FNO1168/2812260I"), "FNO1168/28122601")
+        self.assertEqual(F.lot_seen("FNO1168/28122601"), "FN01168/28122601")      # lot_norm first
+        self.assertEqual(F.lot_seen("FNO116B / 28122601"), "FNO116B/28122601")
+        for t in ("27/12/2026", "26/12/2027", "Batch Number", "0.00", "123000", "1168/28122601", "FNO1168/2812", ""):
+            self.assertIsNone(F.lot_seen(t), t)
+
+    def test_lot_date_part(self):
+        self.assertEqual(F.lot_date_part("FN01168/28122601"), "28122601")
+        self.assertEqual(F.lot_date_part("FN01168/2812260I"), "28122601")
+        self.assertEqual(F.lot_date_part("FN01168"), "")
+        self.assertEqual(F.lot_date_part("FN01168/28-12-26"), "")
+
+    def test_lot_by_item(self):
+        self.assertEqual(F.lot_by_item(self.GRID, self.BOX, self.ALIAS), self.GRID)
+        self.assertEqual(F.lot_by_item("FNO116B/28122601", self.BOX, self.ALIAS), self.GRID)
+        self.assertIsNone(F.lot_by_item("FN01168/27122601", self.BOX, self.ALIAS))   # an older lot of the item
+        self.assertIsNone(F.lot_by_item("FN01168/28122602", self.BOX, self.ALIAS))   # another running number
+        self.assertIsNone(F.lot_by_item(self.GRID, self.BOX, "FNO1178"))             # not this item's alias
+        self.assertIsNone(F.lot_by_item(self.GRID, self.BOX, None))                  # alias not known: not proven
+        self.assertIsNone(F.lot_by_item(self.GRID, "FN01163", self.ALIAS))
+
+    def replay(self, picked, alias_cache=None, line_alias=None, reused=True):
+        from unittest import mock
+        wd = {"x": 100, "y": 210, "w": 110, "h": 14}
+        qh = {"x": 300, "y": 190, "w": 60, "h": 14}
+        base = {"R": None, "lines": [], "qty_header": qh, "counts": (0.0, 123000.0), "save_add": (640, 150), "save": (1550, 20),
+                "saved_msg": False}
+        first = dict(base, text="Generate Batch Numbers", box_lots=[self.BOX], rows=[])
+        dup = dict(base, text="Generate Batch Numbers | Duplicate batch number", box_lots=[self.BOX], rows=[])
+        after = dict(base, text="Generate Batch Numbers", box_lots=[self.BOX], rows=[(picked, wd)])
+        state = {"open": True, "pressed": [], "line_reads": 0}
+
+        def press(x, y, label=None):
+            state["pressed"].append(label)
+            if label == "Save":
+                state["open"] = False
+
+        def line_one(w):
+            state["line_reads"] += 1
+            return ({"Product Alias Code": line_alias} if line_alias else {}), None
+
+        dlg, w, logs, writes, kept = mock.MagicMock(), mock.MagicMock(), [], [], []
+        desk = mock.MagicMock()
+        desk.dialogs.side_effect = lambda _w: [dlg] if state["open"] else []
+        counts = iter([(0.0, 123000.0), (123000.0, 123000.0)])
+        reads = [first, dup, after] if reused else [first, after, after]
+        with mock.patch.object(F, "D", desk), mock.patch.object(F, "press", press), mock.patch.object(F, "nap", lambda *a: None), \
+                mock.patch.object(F.time, "sleep", lambda *a: None), mock.patch.object(F, "paste", lambda *a: None), \
+                mock.patch.object(F, "lot_read", mock.MagicMock(side_effect=reads)), \
+                mock.patch.object(F, "pick_existing_lot", lambda *a: after), \
+                mock.patch.object(F, "lot_counts", lambda *a: next(counts)), \
+                mock.patch.object(F, "line_one", line_one), mock.patch.object(F, "WRITES", writes), \
+                mock.patch.object(F, "RUN_ITEM", "FGO1168"), \
+                mock.patch.object(F, "alias_cached", lambda code, path=None: alias_cache), \
+                mock.patch.object(F, "alias_remember", lambda code, alias, path=None: kept.append((code, alias))):
+            res = F.save_lot(w, dlg, 123, "out", logs.append, really=True)
+        return res, state, writes, logs, kept
+
+    def test_replay_dash_fg_1001_alias_kept_before(self):
+        res, state, writes, logs, kept = self.replay(self.GRID, alias_cache=self.ALIAS)
+        self.assertEqual(state["pressed"], ["Save & Add", "Save"])
+        self.assertEqual((res["lot"], res["saved"], res["reused_lot"], res["lot_by_alias"]), (self.GRID, True, True, True))
+        self.assertEqual(writes, ["lot " + self.GRID])
+        self.assertEqual(state["line_reads"], 0)                       # no slow read of line 1 needed
+
+    def test_replay_dash_fg_1001_alias_read_from_line_1(self):
+        res, state, writes, logs, kept = self.replay("FNO116B/28122601", line_alias=self.ALIAS)
+        self.assertEqual(res["lot"], self.GRID)
+        self.assertEqual(state["line_reads"], 1)
+        self.assertEqual(kept, [("FGO1168", self.ALIAS)])              # kept for the next run of this item
+
+    def test_not_proven_still_stops(self):
+        for picked, cache, line in (("FN01168/27122601", self.ALIAS, None),      # an older lot was picked
+                                    (self.GRID, None, None),                      # alias not readable
+                                    (self.GRID, "FNO1178", "FNO1178")):           # row is not this item's alias
+            with self.assertRaises(F.Stop, msg=picked) as e:
+                self.replay(picked, alias_cache=cache, line_alias=line)
+            self.assertIn("expected only", str(e.exception))
+
+    def test_new_lot_path_keeps_the_strict_check(self):
+        with self.assertRaises(F.Stop):                                # no "Duplicate": a fresh lot must read as the box does
+            self.replay(self.GRID, alias_cache=self.ALIAS, reused=False)
+
+    def pick(self, ocr_reads):
+        """pick_existing_lot() with the drop-down reads given in order; returns (keys sent, clicks, logs)."""
+        from unittest import mock
+        word = lambda t: {"text": t, "x": 50, "y": 225, "w": 100, "h": 12}
+        line = lambda ts: [{"text": " ".join(ts), "words": [word(t) for t in ts]}]
+        desk = mock.MagicMock()
+        desk.ocr.side_effect = [line(r) if r else [] for r in ocr_reads]
+        logs = []
+        st = {"lines": [], "qty_header": {"x": 300, "y": 190, "w": 60, "h": 14}}
+        with mock.patch.object(F, "D", desk), mock.patch.object(F, "nap", lambda *a: None), \
+                mock.patch.object(F, "lot_grid_cell", lambda *a: (95, 210)), mock.patch.object(F, "lot_dd_arrow", lambda *a: (138, 210)), \
+                mock.patch.object(F, "lot_read", lambda dlg, loose=False: {"rows": [], "counts": None, "loose": loose}):
+            dlg = mock.MagicMock()
+            dlg.rectangle.return_value = types.SimpleNamespace(left=5, top=5, right=1595, bottom=395)
+            s3 = F.pick_existing_lot(dlg, self.BOX, st, "out", logs.append)
+        return [c[0][0] for c in desk.keys.call_args_list], desk.ocr.call_count, logs, s3
+
+    def test_list_read_again_before_another_opener(self):
+        keys, reads, logs, s3 = self.pick([None, None, ["FNO1168/06102601", "FNO1168/28122601"]])   # drawn late
+        self.assertEqual(reads, 3)
+        self.assertEqual(keys, ["{END}", "{ENTER}", "{TAB}"])          # Alt+Down / F4 never sent: the list was not closed again
+        self.assertTrue(s3["loose"])
+
+    def test_list_seen_with_a_letter_for_a_digit(self):
+        keys, reads, logs, s3 = self.pick([["FNO116B/06102601", "FNO116B/28122601"]])
+        self.assertEqual((reads, keys), (1, ["{END}", "{ENTER}", "{TAB}"]))
+
+    def test_list_never_read_stops_as_before(self):
+        with self.assertRaises(F.Stop) as e:
+            self.pick([None] * 12)
+        self.assertIn("did not open", str(e.exception))
+
+
+class QtyShown(unittest.TestCase):
+    """2026-12-29 DASH-FG-1054: PACT showed Print Qty 600, the strict read-back did not accept it."""
+    CELL = (404, 93)
+    w = staticmethod(lambda t, x=395, y=87: {"text": t, "x": x, "y": y, "w": 22, "h": 12})
+
+    def test_accepts_the_number_with_look_alikes(self):
+        for t in ("600", "600.00", "600.0000", "6OO", "60O", "6,00", "600.0"):
+            self.assertTrue(F.qty_shown([self.w(t)], 600, self.CELL), t)
+        self.assertTrue(F.qty_shown([self.w("1,250")], 1250, self.CELL))
+        self.assertTrue(F.qty_shown([self.w("2")], 2, self.CELL))
+
+    def test_refuses_another_number_or_place(self):
+        self.assertFalse(F.qty_shown([self.w("60")], 600, self.CELL))
+        self.assertFalse(F.qty_shown([self.w("6000")], 600, self.CELL))
+        self.assertFalse(F.qty_shown([self.w("600.5")], 600, self.CELL))
+        self.assertFalse(F.qty_shown([self.w("Qty")], 600, self.CELL))
+        self.assertFalse(F.qty_shown([self.w("600", x=300)], 600, self.CELL))     # the Quantity column, not Print Qty
+        self.assertFalse(F.qty_shown([self.w("600", y=140)], 600, self.CELL))     # another row
+        self.assertFalse(F.qty_shown([], 600, self.CELL))
+
+
 if __name__ == "__main__":
     unittest.main()
 

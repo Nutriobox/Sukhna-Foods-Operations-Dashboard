@@ -21,9 +21,11 @@ class Request(unittest.TestCase):
         self.assertEqual((r["prefix"], r["no"], r["code"], r["qty"], r["count"], r["layout"], r["small"]),
                          ("26-27/", 9128, "FG0045", 292.0, 5, "FG Label", False))
         self.assertEqual(R.clean_request(req(doc="26-27/9128"))[0]["no"], 9128)
+        self.assertEqual(R.clean_request(req(count=600))[0]["count"], 600)      # owner 2026-12-29: no upper limit
+        self.assertEqual(R.clean_request(req(count=12000))[0]["count"], 12000)
         self.assertEqual(R.clean_request(req(what="slip", count=None, layout=None))[0]["what"], "slip")
         for bad in (dict(id="x"), dict(what="post"), dict(doc="9128"), dict(doc="FGRN-26-27/"), dict(code="1"),
-                    dict(qty=0), dict(qty="x"), dict(device_id=""), dict(count=0), dict(count=501), dict(count="x"),
+                    dict(qty=0), dict(qty="x"), dict(device_id=""), dict(count=0), dict(count=-5), dict(count="x"),
                     dict(layout="Other")):
             self.assertIsNone(R.clean_request(req(**bad))[0], bad)
         self.assertIsNone(R.clean_request(None)[0])
