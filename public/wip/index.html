@@ -3548,6 +3548,48 @@
     wipAutoMark();
   }
   setInterval(wipAutoRefresh, WIP_AUTO_MS);
+  /* Self-update (owner 2026-12-29 "Yes, make the page reload itself"): the factory screens keep this page open all day,
+     so a new version only reached them after someone reloaded it. Every 3 minutes the page asks the site for the
+     fingerprints (ETag) of its own files with a HEAD request (nothing is downloaded). When one changed, the page reloads
+     itself, but only while the screen is idle: never during a submit, a PACT sync, a reprint, an open popup or box, a
+     typed challan that is not submitted, or a box being edited (wipAutoBlocked), and never while the FG step popup or
+     the screen lock holds the screen. The same new version is reloaded for at most once per 10 minutes (no loop). */
+  var PAGE_FILES = ['/wip/index.html', '/wip/fg-robot.js', '/wip/calibrate.js', '/wip/printer-pick.js'];
+  var pageTags = null, pageNewSeen = false;
+  function pageTagsNow(cb){
+    var out = {}, left = PAGE_FILES.length, bad = false;
+    PAGE_FILES.forEach(function(u){
+      fetch(u, { method: 'HEAD', cache: 'no-store' })
+        .then(function(r){ var t = r.ok ? (r.headers.get('etag') || '') : ''; if (!t) bad = true; out[u] = t; })
+        .catch(function(){ bad = true; })
+        .then(function(){ if (--left === 0) cb(bad ? null : out); });
+    });
+  }
+  function pageIdle(){
+    if (document.hidden || wipIsSample) return false;
+    if (typeof fgSt !== 'undefined' && fgSt) return false;
+    if (typeof txW !== 'undefined' && txW) return false;
+    if (typeof fgRpBusy === 'function' && fgRpBusy()) return false;
+    return !wipAutoBlocked();
+  }
+  function pageUpdateCheck(){
+    pageTagsNow(function(now){
+      if (!now) return;                                              // the site did not answer: try again later
+      if (!pageTags){ pageTags = now; return; }                      // the version this page was opened with
+      var changed = PAGE_FILES.some(function(u){ return now[u] !== pageTags[u]; });
+      if (!changed) return;
+      var key = PAGE_FILES.map(function(u){ return now[u]; }).join('|'), last = null;
+      try { last = JSON.parse(sessionStorage.getItem('sukhna_page_reload') || 'null'); } catch(e){}
+      if (last && last.key === key && Date.now() - last.at < 10 * 60000) return;   // already reloaded for it: no loop
+      pageNewSeen = true;
+      if (!pageIdle()) return;                                       // busy: the next check (or the idle watch) does it
+      try { sessionStorage.setItem('sukhna_page_reload', JSON.stringify({ key: key, at: Date.now() })); } catch(e){}
+      location.reload();
+    });
+  }
+  setTimeout(pageUpdateCheck, 2000);                                 // the fingerprints of this version, right after opening
+  setInterval(pageUpdateCheck, 3 * 60000);
+  setInterval(function(){ if (pageNewSeen && pageIdle()) pageUpdateCheck(); }, 20000);   // a new version waits for idle
   // A tab that was in the background longer than 5 minutes refreshes as soon as it is shown again.
   document.addEventListener('visibilitychange', function(){
     if (!document.hidden && wipAutoAt && Date.now() - wipAutoAt.getTime() >= WIP_AUTO_MS) wipAutoRefresh();
