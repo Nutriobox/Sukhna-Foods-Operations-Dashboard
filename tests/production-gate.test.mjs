@@ -122,6 +122,13 @@ test("screen apps: their token passes for their own calls, and for nothing else"
   assert.equal(dev({ method: "POST", action: "result" }).allow, true);
   // pairing: the 6-digit code is the proof, no token yet
   assert.equal(ask({ path: "/api/print-devices", method: "POST", action: "pair" }).reason, "pairing_code");
+  // 2026-12-29: the FG robot queues the slip of a receipt it has read (Reprint slip, receipt entered in PACT)
+  assert.equal(ask({ path: "/api/fg-print", method: "POST", action: "receipt_slip" }).reason, "robot_request_id");
+  assert.equal(ask({ path: "/api/fg-print", method: "POST", action: "reprint_receipt" }).allow, false);   // asking for one still needs a pass
+  assert.equal(ask({ path: "/api/fg-print", method: "POST", action: "reprint" }).allow, false);
+  assert.equal(ask({ path: "/api/fg-print", method: "POST", action: "settings" }).allow, false);
+  assert.equal(ask({ path: "/api/fg-print", method: "POST", action: undefined }).allow, false);
+  assert.equal(ask({ path: "/api/wip-print", method: "POST", action: "receipt_slip" }).allow, false);   // FG route only
   // a token header (the gate cannot tell a real one) never opens the list, the download or the admin actions
   assert.equal(dev({ query: q("devices=1") }).allow, false);
   assert.equal(dev({ query: q("app=windows") }).allow, false);

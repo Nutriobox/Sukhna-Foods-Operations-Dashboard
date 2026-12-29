@@ -176,6 +176,11 @@ export function decide(f: Facts): Verdict {
   if (scope === "api") {
     // the programs that already prove themselves keep working exactly as before
     if (f.agentKeyOk && (p === "/api/fg-print" || p === "/api/wip-print")) return ok("print_key");
+    // 2026-12-29: since the gate went on (26 Dec) every "Reprint slip" of a receipt entered in PACT ended "receipt read,
+    // but the slip was not queued: HTTP Error 401" (FGRN 9331 .. 9368): the FG robot's own call carries no pass. The
+    // request id is the proof, as the pairing code is: the route queues a slip only for a request file the robot itself
+    // marked "read" (with the values it read), once, on the screen the person chose when asking.
+    if (p === "/api/fg-print" && !isRead(f.method) && f.action === "receipt_slip") return ok("robot_request_id");
     if (p === "/api/print-devices") {
       if (isRead(f.method)) {
         if (f.deviceToken && (f.query.has("me") || f.query.has("jobs")) && !f.query.has("devices") && !f.query.has("app")) return ok("device_token");
