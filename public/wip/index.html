@@ -1547,16 +1547,25 @@
     (entries || []).forEach(function(e){ var u = e && typeof e.units === 'string' ? e.units.trim() : ''; if (u){ n[u] = (n[u] || 0) + 1; if (n[u] > top){ top = n[u]; best = u; } } });
     return best;
   }
-  /** { ideal, unit } of the BOM against PACT's receipt unit -> { ideal, unit, note, mismatch } in the receipt unit. Pure. */
-  function wkUnitFit(ideal, bomUnit, entries){
+  /** { ideal, unit } of the BOM against PACT's receipt unit -> { ideal, unit, note, mismatch }. Pure.
+   *  2026-12-29 (same evening, after the first live read with units): PACT's report labels the WIP of most piece products
+   *  "Gms" (momos, samosa, vada pao...) while their BOM and their quantities are pieces, so the report unit alone is not
+   *  proof. The BOM quantity is converted only when the pair converts (Gms <-> Kg, ml <-> Litre) AND this batch's own
+   *  Punched WIP is clearly nearer the converted figure (Dark Callebaut: 12 received, BOM 33,000 GMS -> 33 KG). Any other
+   *  case is exactly as before; a pair that cannot convert only gets a note, nothing is blanked. */
+  function wkUnitFit(ideal, bomUnit, entries, punched){
+    var same = { ideal: ideal, unit: bomUnit || '', note: '', mismatch: false, factor: 1 };
     var pu = wkPunchedUnit(entries), num = (ideal === null || ideal === undefined || ideal === '' || !isFinite(Number(ideal))) ? null : Number(ideal);
-    if (!pu || !bomUnit || num === null) return { ideal: ideal, unit: bomUnit || pu || '', note: '', mismatch: false, factor: 1 };
+    var p = (punched === null || punched === undefined || punched === '' || !isFinite(Number(punched))) ? null : Number(punched);
+    if (!pu || !bomUnit || num === null || num <= 0) return same;
     var f = wkUnitFactor(bomUnit, pu);
-    if (f === 1) return { ideal: ideal, unit: bomUnit, note: '', mismatch: false, factor: 1 };
-    if (f) return { ideal: Math.round(num * f * 1000) / 1000, unit: pu, mismatch: false, factor: f,
-                    note: 'BOM ' + num.toLocaleString('en-IN') + ' ' + bomUnit + ' = ' + (Math.round(num * f * 1000) / 1000).toLocaleString('en-IN') + ' ' + pu + ' (PACT receipts are in ' + pu + ')' };
-    return { ideal: null, unit: pu, mismatch: true, factor: null,
-             note: 'Unit mismatch: PACT receipts in ' + pu + ', BOM in ' + bomUnit + '. Check the product unit / BOM in PACT.' };
+    if (f === 1) return same;
+    if (f && p !== null && p > 0 && Math.abs(Math.log(p / (num * f))) + Math.log(10) < Math.abs(Math.log(p / num))){
+      var conv = Math.round(num * f * 1000) / 1000;
+      return { ideal: conv, unit: pu, mismatch: false, factor: f,
+               note: 'BOM ' + num.toLocaleString('en-IN') + ' ' + bomUnit + ' = ' + conv.toLocaleString('en-IN') + ' ' + pu + ' (PACT receipts are in ' + pu + ')' };
+    }
+    return same;
   }
   function wkB(b, date){
     var n = function(v){ return v === undefined ? null : v; };
@@ -1567,7 +1576,7 @@
       : WK === 'sp'
       ? { ideal: n(b.ideal_fg), unit: b.ideal_fg_unit, punched: n(b.punched_sp), docs: b.punched_sp_docs, challans: n(b.sp_challans) }
       : (function(){
-          var u = wkUnitFit(b.ideal_wip, b.ideal_unit, b.challans);   // owner 2026-12-29: Ideal in PACT's receipt unit
+          var u = wkUnitFit(b.ideal_wip, b.ideal_unit, b.challans, b.punched_wip);   // owner 2026-12-29: Ideal in PACT's receipt unit
           return { ideal: u.ideal, unit: u.unit, unitNote: u.note, punched: b.punched_wip, docs: b.punched_docs, challans: b.challans };
         })();
   }
@@ -1582,7 +1591,7 @@
   function wkWipOfBatch(b){
     var num = function(v){ return (v === null || v === undefined || v === '' || !isFinite(Number(v))) ? null : Number(v); };
     var iw = num(b.ideal_wip), ifg = num(b.ideal_fg);
-    var u = wkUnitFit(iw, b.ideal_unit, b.challans);   // owner 2026-12-29: the BOM's WIP in PACT's receipt unit first
+    var u = wkUnitFit(iw, b.ideal_unit, b.challans, b.punched_wip);   // owner 2026-12-29: the BOM's WIP in PACT's receipt unit first
     iw = u.mismatch ? null : num(u.ideal);
     return { qty: num(b.punched_wip), unit: u.unit || b.ideal_unit || '', entered: num(b.wip_entered),
              ratio: (iw > 0 && ifg > 0) ? ifg / iw : null, fgUnit: b.ideal_fg_unit || '', unitNote: u.note, mismatch: u.mismatch };
