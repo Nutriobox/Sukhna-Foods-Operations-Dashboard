@@ -44,7 +44,8 @@ export function readReport(text: string): LiveDoc[] {
   let j: any; try { j = JSON.parse(body); } catch { throw new Error("PACT's answer could not be read."); }
   const d = j?.ReportData; if (!d) throw new Error("PACT's answer has no report.");
   if (typeof d.Message === "string") { if (/data not found/i.test(d.Message)) return []; throw new Error("PACT refused the report."); }
-  const row = d.Message?.Row, rows: any[] = Array.isArray(row) ? row : row ? [row] : Array.isArray(d.Message) ? d.Message : [];
+  // { Message: { "<report name>": [rows] } }; one voucher may come as a single object
+  const rows: any[] = Object.values(d.Message || {}).flat().filter((x: any) => x && typeof x === "object" && "DocNO" in x);
   if (!rows.length) throw new Error("PACT's answer has no rows.");
   const by = new Map<string, LiveDoc>(), t = (v: unknown) => { const s = String(v ?? "").trim(); return s === "-" ? "" : s; };
   for (const r of rows) { const id = t(r.DocNO); if (id) by.set(id, { id, date: usDate(r.DocDate), billNo: t(r.BillNo), billDate: usDate(r.BillDate), gstin: t(r.GSTNo).toUpperCase() }); }
