@@ -2342,8 +2342,13 @@
     // receipt and PACT makes that sticker (the receipt reprint step; nothing is posted or changed).
     var f = wipRowOfEntry(id), q = wipQ({ id: id });
     if (!f || !q || !q.pact_doc){ fgReprintSame(id); return; }
+    // owner 2026-12-29 ("if I reprint the sticker, able to edit the quantity" = how many stickers print): what was
+    // printed (count, type, roll) so "Same as printed" with another count prints that many of the same sticker
+    var pd = fgPrintAll[wipCurrentDate], pp = pd && pd.enabled ? pd.items[id] : null;
+    var cnt = Number(pp && pp.count) || Math.round(Number(f.e.qty)) || 1;
     fgRcptOpen(null, 'stickers', { entry: id, doc: (/^[A-Za-z]/.test(q.pact_doc) ? '' : 'FGRN-') + q.pact_doc, qty: Number(f.e.qty) || 0, job: f.r.name,
-      batch: parseInt(String(f.r.batch).replace(/\D+/g, ''), 10) || 1, unit: f.r.unit || '' });
+      batch: parseInt(String(f.r.batch).replace(/\D+/g, ''), 10) || 1, unit: f.r.unit || '',
+      printed: { count: cnt, layout: (pp && pp.sticker_layout) || 'FG Label', small: !!(pp && Number(pp.small_stickers) >= cnt) } });
   }
   function fgReprintSame(id){
     fgPickPrinter({ device: (fgDevice() || {}).id, ref: 'DASH-FG-' + id, what: 'The stickers', go: 'Reprint' }, function(printer){ fgReprintGo(id, printer); });
@@ -2479,10 +2484,10 @@
         var pick = (cur && list.filter(function(v){ return v.id === cur.id; })[0]) || list.filter(function(v){ return v.online; })[0] || list[0] || null;
         var el = document.getElementById('fgPrSet'); if (el) el.remove();
         el = document.createElement('div'); el.id = 'fgPrSet';
-        var whole = Math.max(1, Math.round(x.qty) || 1);   // owner 2026-12-29: no upper limit
+        var whole = x.printed ? x.printed.count : Math.max(1, Math.round(x.qty) || 1);   // owner 2026-12-29: no upper limit
         el.innerHTML = '<div class="box" style="width:min(420px,94vw)"><h3 style="margin:0 0 4px">' + (what === 'slip' ? 'Reprint slip' : 'Reprint stickers') + '</h3>'
           + '<div class="hint">' + esc(wipRfpShort(x.doc)) + ' &middot; ' + esc(x.qty) + ' ' + esc(x.unit) + ' &middot; ' + esc(x.job) + ' &middot; Batch ' + esc(x.batch)
-          + (x.entry ? '<br><b>Same as printed</b> prints the same stickers again. For another Type, the robot opens this receipt in PACT and PACT makes that sticker; nothing is posted or changed.</div>'
+          + (x.entry ? '<br><b>Same as printed</b> prints the same stickers again; change <b>How many stickers</b> to print fewer or more of them. For another Type, the robot opens this receipt in PACT and PACT makes that sticker; nothing is posted or changed.</div>'
               : '<br>This receipt was entered in PACT by hand. The robot opens it in PACT and prints; nothing is posted or changed.</div>')
           + (what === 'stickers'
             ? '<label for="rc-count">How many stickers</label><input id="rc-count" type="number" min="1" step="1" value="' + whole + '">'
@@ -2501,15 +2506,22 @@
         document.body.appendChild(el);
         document.getElementById('rc-go').onclick = function(){ fgRcptSend(x, what); };
         var ty = document.getElementById('rc-type');
-        if (x.entry && ty){   // "Same as printed": the same file on the same screen, so count / size / screen are not asked
-          var same = function(){ ['rc-count', 'rc-size', 'rc-dev'].forEach(function(k){ var b = document.getElementById(k); if (b){ b.disabled = !ty.value; b.style.opacity = ty.value ? '' : '.45'; } }); };
-          ty.onchange = same; same();
+        if (x.entry && ty){
+          // "Same as printed": the size stays as printed. Owner 2026-12-29: How many stickers can be changed; while it is
+          // the printed number the reprint is the one as before (same file, same screen), so the screen is not asked.
+          var cn = document.getElementById('rc-count');
+          var same = function(){
+            var changed = !!ty.value || Number(cn && cn.value) !== whole;
+            [['rc-size', !!ty.value], ['rc-dev', changed]].forEach(function(a){ var b = document.getElementById(a[0]); if (b){ b.disabled = !a[1]; b.style.opacity = a[1] ? '' : '.45'; } });
+          };
+          ty.onchange = same; if (cn) cn.oninput = same; same();
         }
       });
   }
   function fgRcptSend(x, what){
     var err = document.getElementById('rc-err'), dev = (document.getElementById('rc-dev') || {}).value || '';
-    if (x.entry && what === 'stickers' && !(document.getElementById('rc-type') || {}).value){   // Same as printed: the reprint as before
+    var sameAs = x.entry && what === 'stickers' && !(document.getElementById('rc-type') || {}).value;
+    if (sameAs && x.printed && Number((document.getElementById('rc-count') || {}).value) === x.printed.count){   // Same as printed, same count: the reprint as before
       var bx = document.getElementById('fgPrSet'); if (bx) bx.remove();
       fgReprintSame(x.entry); return;
     }
@@ -2520,6 +2532,7 @@
       var n = Number((document.getElementById('rc-count') || {}).value);
       if (!Number.isInteger(n) || n < 1){ err.textContent = 'Enter how many stickers (a whole number, 1 or more).'; return; }   // owner 2026-12-29: no upper limit
       body.count = n; body.layout = document.getElementById('rc-type').value; body.small = document.getElementById('rc-size').value === 'small';
+      if (sameAs){ body.layout = x.printed.layout; body.small = x.printed.small; }   // owner 2026-12-29: another count of the same sticker
     }
     if (what !== 'stickers'){ fgRcptSendGo(x, what, body, dev); return; }
     fgPickPrinter({ device: dev, what: 'The stickers', go: 'Print' }, function(printer){ if (printer) body.printer = printer;
