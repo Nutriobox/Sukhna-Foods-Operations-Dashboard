@@ -199,3 +199,22 @@ test("challan Reprint stickers with another type: only its own receipt, stickers
   assert.equal(P.ownChallanReprint("stickers", "983", mine), false);
   assert.equal(P.ownChallanReprint("stickers", 983, []), false);        // no challan holds it: the caller goes on as before
 });
+
+test("FG popup: a first-print retry needs no MIS code only when nothing ever printed (owner 2026-12-29)", () => {
+  assert.equal(P.neverPrinted("pending", []), true);
+  assert.equal(P.neverPrinted("failed", ["failed", "queued", "cancelled"]), true);
+  assert.equal(P.neverPrinted(null, ["failed"]), true);
+  assert.equal(P.neverPrinted("printed", []), false);              // the print program printed them
+  assert.equal(P.neverPrinted("pending", ["printed"]), false);     // a screen printed them once
+  assert.equal(P.neverPrinted("pending", ["failed", "sending"]), false);   // a screen may be printing right now
+});
+
+test("FG popup: the robot's sticker step as the popup reads it (owner 2026-12-29)", () => {
+  assert.equal(P.robotStickerOf(null), null);
+  assert.deepEqual(P.robotStickerOf({ ok: true, print_qty: 600 }), { ok: true, error: null, print_qty: 600 });
+  assert.deepEqual(P.robotStickerOf({ ok: false, error: "Print Qty did not show 600 after typing; closed, no sticker" }),
+    { ok: false, error: "Print Qty did not show 600 after typing; closed, no sticker", print_qty: null });
+  assert.equal(P.robotStickerOf({ ok: false }).error, "no reason given");
+  assert.equal(P.robotStickerOf({ ok: false, error: "x".repeat(900) }).error.length, 300);
+});
+

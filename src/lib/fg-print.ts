@@ -347,3 +347,19 @@ export function ownChallanReprint(what: string, entryId: unknown, mine: { entry_
   const id = typeof entryId === "number" ? entryId : NaN;
   return what === "stickers" && mine.length > 0 && Number.isInteger(id) && id > 0 && Number(mine[0].entry_id) === id;
 }
+
+/** Owner 2026-12-29 (FG live processing popup: "if printing fails ... allow a safe printing retry without posting the
+ *  FG quantity again"): a challan's first stickers never printed. True when the print job is not "printed" and no
+ *  screen ever reported a print of this challan. Then "Retry printing" in the popup needs no MIS email code: it is the
+ *  first print, not a second set. Pure, tested. */
+export function neverPrinted(jobStatus: string | null | undefined, screenStatuses: (string | null | undefined)[]): boolean {
+  return jobStatus !== "printed" && !screenStatuses.some((s) => s === "printed" || s === "sending");
+}
+
+/** The robot's own word about the stickers of a posted challan (its report.json), for the popup. Pure, tested. */
+export function robotStickerOf(st: { ok?: boolean; error?: string; print_qty?: number } | null | undefined):
+  { ok: boolean; error: string | null; print_qty: number | null } | null {
+  if (!st || typeof st !== "object") return null;
+  const q = Number(st.print_qty);
+  return { ok: st.ok === true, error: st.ok === true ? null : String(st.error || "no reason given").slice(0, 300), print_qty: Number.isFinite(q) && q > 0 ? q : null };
+}

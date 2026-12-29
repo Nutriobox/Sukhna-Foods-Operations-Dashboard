@@ -33,7 +33,7 @@ import { requireAdmin } from "@/lib/dashboard-auth";
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
 import { DATE_RE, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
-import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, ownChallanReprint, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip, type Values } from "@/lib/fg-print";
+import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision, neverPrinted, ownChallanReprint, robotStickerOf, slipEscPos, slipLines, stickerLayout, type Lease, type PrintSettings, type QueueRow, type RobotSlip, type Values } from "@/lib/fg-print";
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 import { slipQty, withSlipQty } from "@/lib/slip-qty";
@@ -107,7 +107,7 @@ async function queueSlip(device: string, ref: string, values: Values, note: stri
     body: JSON.stringify({ device_id: device, kind: "fg", ref: `${ref}-SLIP`, entry_id: null, size: "slip", file_path: path, bytes: bytes.length, copies: 1, status: "queued", note }) });
   return r.ok;
 }
-type Sticker = { ok?: boolean; pages?: number; error?: string } | null;
+type Sticker = { ok?: boolean; pages?: number; error?: string; print_qty?: number } | null;
 async function robotReport(ref: string): Promise<{ slip: RobotSlip; sticker: Sticker }> {
   if (!/^DASH-FG-\d+$/.test(ref)) return { slip: null, sticker: null };
   const j = (await storageJson(`${ref}/report.json`)) as { slip?: RobotSlip; sticker?: Sticker } | null;
@@ -254,13 +254,15 @@ export async function GET(req: Request) {
     const items: Record<string, unknown> = {};
     await Promise.all(qs.map(async (q) => {
       const j = byId.get(q.entry_id) || null;
-      const slip = q.status === "done" && j?.status !== "printed" ? await robotSlip(q.ref) : null;
+      const rep = q.status === "done" && j?.status !== "printed" ? await robotReport(q.ref) : null;
+      const slip = rep ? rep.slip : null;
       const d = buildPrintData(q, slip, j ? j.stickers : null, s);
       items[q.entry_id] = {
         status: j ? j.status : null, note: j?.note || null, stickers: j ? j.stickers : null, printed_at: j?.printed_at || null,
         reprints: j?.reprints || 0, posted: d.posted, ready: j?.status === "printed" ? true : d.ready,
         problems: j?.status === "printed" ? [] : d.problems, count: d.count, count_from: d.count_from,
         small_stickers: j?.small_stickers || null, sticker_layout: j?.sticker_layout || null,
+        robot_sticker: rep ? robotStickerOf(rep.sticker) : null,   // owner 2026-12-29: the FG popup shows the robot's sticker step
       };
     }));
     // Owner 2026-12-18 "show clear reasons": stickers now print on the screen's own Sukhna Print app (print_requests);
@@ -289,7 +291,7 @@ export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
   let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown;
     what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown; printer?: unknown; slip_qty?: unknown;
-    otp?: unknown; otp_id?: unknown; otp_code?: unknown; origin?: unknown; operator?: unknown };
+    otp?: unknown; otp_id?: unknown; otp_code?: unknown; origin?: unknown; operator?: unknown; first_print?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
@@ -453,9 +455,13 @@ export async function POST(req: Request) {
       if (job && job.status === "pending" && !stuck) return json({ ok: true, status: "pending", unchanged: true, at: now });
       // owner 2026-12-24: the printer chosen in the popup; the reprint then goes to that screen and printer
       const pick = cleanPick(body.printer);
+      // owner 2026-12-29 (FG live processing popup): "Retry printing" of a challan whose first stickers never printed
+      // is the first print, not a second set, so it needs no MIS code. Any print of this challan on a screen = code as before.
+      const firstOnly = body.first_print === true && neverPrinted(job?.status, ((await rows<{ status: string }>(
+        `print_requests?select=status&ref=eq.${encodeURIComponent(q.ref)}`)) || [{ status: "printed" }]).map((x) => x.status));
       // owner 2026-12-26: a sticker reprint needs the code mailed to MIS (reprint-otp.ts); before anything is written.
       // The quantity is the challan's own sticker count. Nothing happens here while STICKER_REPRINT_OTP is not "on".
-      const step = await otpStep({ kind: "fg_challan", ref: q.ref, doc: q.pact_doc || "", product: q.job_name || "", batch: `Batch ${q.batch}`, qty: Number(q.qty), device_id: pick?.device_id || "" }, body);
+      const step = firstOnly ? { pass: null } : await otpStep({ kind: "fg_challan", ref: q.ref, doc: q.pact_doc || "", product: q.job_name || "", batch: `Batch ${q.batch}`, qty: Number(q.qty), device_id: pick?.device_id || "" }, body);
       if ("stop" in step) return step.stop;
       if (pick) await noteChoice(q.ref, pick);
       const r = job

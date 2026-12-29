@@ -297,6 +297,14 @@
   #wipLock .rpsteps li.now:before{content:"\25CF";color:#0b7a3b}
   #wipLock .rpsteps li.past{color:#15803d}
   #wipLock .rpsteps li.past:before{content:"\2713"}
+  #wipLock .rpsteps li.bad{color:#b91c1c;font-weight:700}
+  #wipLock .rpsteps li.bad:before{content:"\2715"}
+  #wipLock .fgst{max-width:520px}
+  #wipLock .fgst .rpsteps li{font-size:13.5px}
+  #wipLock .fgst .det{font-size:12.5px;color:#374151;line-height:1.45;margin:4px 0 2px}
+  #wipLock .fgst .det.err{color:#b91c1c;font-weight:600}
+  #wipLock .fgst .btns{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+  #wipLock .fgst .btns button{margin-top:12px;min-width:150px;justify-content:center}
   #wipLock #rpClose{display:flex;justify-content:center;min-width:140px;margin:14px auto 0}
   #wipLock button{margin-top:14px}
   /* OK in the middle of every popup (Done, errors), like "Printer is not connected" (owner 2026-12-07). */
@@ -3206,6 +3214,7 @@
     wipLockShow('busy', 'Submitting&hellip;', 'Saving the challan&hellip;');
     var date = wipCurrentDate;
     if (txOn() && wipQueueOn()){ txSubmitGo(jIdx, printer); return; }   // owner 2026-12-26: status words, timer, 5-minute limit
+    if (fgStOn()) fgStPaint({ step: 0, t0: Date.now() });   // owner 2026-12-29: FG step popup from the first moment
     wipJobSubmit(jIdx, function(res){
       if (res.invalid){ wipLockShow('err', 'Not submitted', res.invalid, true); return; }
       if (!res.ok){ wipLockShow('err', 'Submission failed', res.msg + ' Nothing was sent to PACT or printed.', true); return; }
@@ -3217,6 +3226,7 @@
         var lines = []; wipJobRows.forEach(function(r){ if (r.j === jIdx) r.entries.forEach(function(e){ if (e.at === res.at) lines.push(wipSlipLine(r, e)); }); });
         wipLockPrint(lines); return;
       }
+      if (fgStOn() && ids.length){ fgStStart(ids, date); return; }   // owner 2026-12-29: FG live processing popup
       if (!ids.length){ wipLockShow('err', 'Submission failed', 'Saved, but the challan did not come back from the server. Nothing was printed; refresh the page and check Punched ' + wkL() + '.', true); return; }
       wipWaitPact(ids, date, Date.now());
     }, printer);
@@ -3248,6 +3258,172 @@
     var sec = Math.round((Date.now() - t0) / 1000);
     wipLockShow('busy', 'Submitting&hellip;', 'Saved. ' + st + '<br><span class="mut">' + sec + ' s &middot; usually 1&ndash;2 minutes</span>');
     setTimeout(function(){ wipQueueLoad(date, function(){ wipJobRefreshLists(); wipWaitPact(ids, date, t0); }); }, 3000);
+  }
+  /* ---- FG live processing popup (owner 2026-12-29) -------------------------------------------------------------
+     Eight steps from the real signals only: the challan's queue row (pending / processing / done / failed), the
+     robot's report of its sticker step (robot_sticker), and what the screen's Sukhna Print app says about the print
+     job (screen: queued / sending / printed / failed). The whole screen stays locked until the challan is posted in
+     PACT AND its stickers are reported printed. A print problem shows its exact reason and "Retry printing", which
+     only prints again (the reprint action; never posts). The challan ids are kept on this screen, so the same popup
+     comes back after a refresh, a restart or the screen being switched off and on; every step is read again from
+     the server. FG only; when the screen-lock switch (PRODUCTION_TX_MODE) is on for FG, its own box is used instead. */
+  var FG_ST_LS = 'sukhna_fg_steps_v1', fgSt = null;
+  var FG_STEPS = ['Validating FG quantity and batch details', 'Sending request to AWS server', 'Robot processing in PACT',
+    'FG quantity posted successfully', 'Generating stickers', 'Sending stickers to the selected printer', 'Printing in progress',
+    'Printing completed successfully'];
+  var FG_ST_SLOW = 10 * 60 * 1000;   // printing: no answer this long -> Close is offered (the screen app may be off)
+  var FG_ST_POST_SLOW = 15 * 60 * 1000;   // posting: the robot has not finished this long -> Close is offered
+  function fgStOn(){ return WK === 'fg' && !txOn() && !wipIsSample && wipQueueOn() && !!(fgPrintAll[wipCurrentDate] || {}).enabled; }
+  function fgStEsc(t){ return String(t == null ? '' : t).replace(/[&<>"]/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function fgStSave(){ try { if (fgSt) localStorage.setItem(FG_ST_LS, JSON.stringify(fgSt.rec)); } catch(e){} }
+  function fgStRead(){ try { var r = JSON.parse(localStorage.getItem(FG_ST_LS) || 'null'); return r && r.date && r.ids && r.ids.length ? r : null; } catch(e){ return null; } }
+  function fgStDrop(){ try { localStorage.removeItem(FG_ST_LS); } catch(e){} }
+  /** v: { step 0..7, bad (step that failed), done, t0, detail, err, buttons: [[label, onclick-js]] } */
+  function fgStPaint(v){
+    wipLockBusy = true;
+    var el = document.getElementById('wipLock');
+    if (!el){ el = document.createElement('div'); el.id = 'wipLock'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); document.body.appendChild(el); }
+    var head = v.done ? 'FG posted and stickers printed' : v.bad != null ? (v.bad <= 3 ? 'Not posted in PACT' : 'Posted in PACT, stickers not printed') : 'Processing FG&hellip;';
+    var steps = FG_STEPS.map(function(t, i){
+      var c = v.bad === i ? 'bad' : (v.done || i < v.step) ? 'past' : i === v.step ? 'now' : '';
+      return '<li class="' + c + '">' + fgStEsc(t) + (i === 6 && v.prog ? ' <span class="mut">(' + fgStEsc(v.prog) + ')</span>' : '') + '</li>';
+    }).join('');
+    var clock = v.t0 ? fgRpClock(Date.now() - v.t0) : '';
+    el.innerHTML = '<div class="lk fgst ' + (v.done ? 'ok' : v.bad != null ? 'err' : 'busy') + '">'
+      + (v.done || v.bad != null ? '' : '<div class="spin"></div>')
+      + '<h4>' + head + '</h4>' + (v.name ? '<div class="sub">' + fgStEsc(v.name) + '</div>' : '')
+      + (clock ? '<div class="rptime">' + clock + '</div>' : '')
+      + '<ul class="rpsteps">' + steps + '</ul>'
+      + (v.detail ? '<div class="det' + (v.bad != null ? ' err' : '') + '">' + v.detail + '</div>' : '')
+      + '<div class="sub">' + (v.done ? 'Nothing more to do.' : v.bad != null ? '' : 'The screen stays locked until PACT has posted it and the stickers are printed. Do not enter it again.') + '</div>'
+      + ((v.buttons || []).length ? '<div class="btns">' + v.buttons.map(function(b, i){ return '<button type="button" class="btn' + (i === 0 ? ' prim' : '') + '" onclick="' + b[1] + '">' + b[0] + '</button>'; }).join('') + '</div>' : '')
+      + '</div>';
+  }
+  function fgStStart(ids, date){
+    var f = wipRowOfEntry(ids[0]);
+    var rec = { date: date, ids: ids.slice(), t0: Date.now(), at: new Date().toISOString(), printAt: null,
+      name: f ? wipProductName(f.r.name) + (ids.length > 1 ? ' (' + ids.length + ' batches)' : ' · Batch ' + f.r.batch) + ' · ' + Number(f.e.qty) + ' ' + (f.r.unit || '') : '' };
+    fgStRun(rec);
+  }
+  function fgStRun(rec){
+    if (fgSt && fgSt.timer) clearTimeout(fgSt.timer);
+    fgSt = { rec: rec, timer: null, retrying: false };
+    fgStSave();
+    fgStPaint({ step: 1, t0: rec.t0, name: rec.name });
+    fgStPoll();
+  }
+  function fgStEnd(keepLock){
+    if (fgSt && fgSt.timer) clearTimeout(fgSt.timer);
+    fgSt = null; fgStDrop();
+    if (!keepLock) wipLockHide();
+    if (WK === 'fg') wipQueueLoad(wipCurrentDate, wipJobRefreshLists);
+  }
+  function fgStName(rec){ return rec.name || ''; }
+  function fgStPoll(){
+    if (!fgSt) return;
+    var rec = fgSt.rec, kind = 'fg';
+    fetch(wkInboxOf(kind) + '?date=' + encodeURIComponent(rec.date), { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(qd){
+        if (!fgSt || fgSt.rec !== rec) return;
+        if (qd && qd.ok) wipQueueAll[kind + '|' + rec.date] = { enabled: !!qd.enabled, items: qd.items || {} };
+        fgPrintLoad(rec.date, function(){ if (fgSt && fgSt.rec === rec) fgStJudge(); });
+      });
+  }
+  function fgStAgain(ms){ if (fgSt){ if (fgSt.timer) clearTimeout(fgSt.timer); fgSt.timer = setTimeout(fgStPoll, ms || 3000); } }
+  function fgStJudge(){
+    var rec = fgSt.rec, qd = wipQueueAll['fg|' + rec.date] || {}, pd = fgPrintAll[rec.date] || {};
+    var qs = rec.ids.map(function(id){ return (qd.items || {})[id] || null; });
+    var name = fgStName(rec);
+    // posting
+    var failed = qs.filter(function(q){ return q && q.status === 'failed'; })[0];
+    if (failed){
+      fgStPaint({ step: 2, bad: 2, t0: rec.t0, name: name, detail: 'PACT: ' + fgStEsc(failed.note || 'failed') + '<br>Nothing was posted and nothing was printed. Fix it in PACT (or change the qty with Edit), then press <b>Retry</b> on the challan.',
+        buttons: [['OK', 'fgStEnd()']] });
+      return;
+    }
+    if (!qs.every(function(q){ return q && q.status === 'done'; })){
+      // safety: never locked for ever. A challan the queue does not hold (removed / another date), or one the robot has
+      // not finished for a long time, can be closed; it stays where it is and is never sent twice by closing.
+      var gone = qd.items && qs.some(function(q){ return !q; });
+      if (gone){ if (!rec.goneAt){ rec.goneAt = Date.now(); fgStSave(); } } else if (rec.goneAt){ rec.goneAt = null; fgStSave(); }
+      var proc = qs.some(function(q){ return q && q.status === 'processing'; });
+      var longWait = Date.now() - Number(rec.t0) > FG_ST_POST_SLOW;
+      var dt = gone && Date.now() - rec.goneAt > 90000 ? '<b>This challan is not in the FG queue of ' + fgStEsc(rec.date) + ' any more.</b> Check Punched FG on that date.'
+        : proc ? 'The robot is entering it in PACT now.' : 'Saved. Waiting for the robot on the AWS server to pick it up (it does one challan at a time).';
+      if (longWait && !(gone && Date.now() - rec.goneAt > 90000)) dt += '<br><b>The robot has not finished it after ' + Math.round(FG_ST_POST_SLOW / 60000) + ' minutes.</b> It stays with the robot: closing this box does not stop or resend it. Do not enter it again.';
+      var canClose = longWait || (gone && Date.now() - rec.goneAt > 90000);
+      fgStPaint({ step: proc ? 2 : 1, t0: rec.t0, name: name, detail: dt, buttons: canClose ? [['Close', 'fgStEnd()']] : [] });
+      fgStAgain(3000); return;
+    }
+    // printing, per challan of this Submit
+    var since = Date.parse(rec.printAt || rec.at) - 5000, total = 0, worst = 7, bad = null, why = '', anyQueued = false;
+    rec.ids.forEach(function(id){
+      var it = (pd.items || {})[id] || {}, sc = it.screen || null, rs = it.robot_sticker || null;
+      var fresh = sc && Date.parse(sc.at) >= since ? sc : null;
+      total += Number(it.count) || 0;
+      var stp;
+      if (fresh && fresh.status === 'printed') stp = 7;
+      else if (!sc && it.status === 'printed' && Date.parse(it.printed_at) >= since) stp = 7;   // printed by the office print program
+      else if (fresh && fresh.status === 'failed'){ stp = 6; bad = 6; why = (fresh.device ? fgStEsc(fresh.device) + ': ' : '') + fgStEsc(fresh.note || 'the printer did not print them'); }
+      else if (fresh && fresh.status === 'sending') stp = 6;
+      else if (fresh){ stp = 5; anyQueued = true; }
+      else if (rec.printAt && it.status === 'failed'){ stp = 4; bad = 4; why = fgStEsc(it.note || 'the robot did not make the stickers'); }
+      else if (!rec.printAt && rs && !rs.ok){ stp = 4; bad = 4; why = 'The robot could not make the stickers in PACT: ' + fgStEsc(rs.error); }
+      else stp = 4;
+      worst = Math.min(worst, stp);
+    });
+    var prog = total ? total + ' sticker' + (total === 1 ? '' : 's') : '';
+    if (bad != null){
+      fgStPaint({ step: bad, bad: bad, t0: rec.t0, name: name, detail: why + '<br>The FG is posted in PACT; it will NOT be posted again. Check the printer, then press <b>Retry printing</b>.',
+        buttons: [['Retry printing', 'fgStRetry()'], ['Close', 'fgStEnd()']] });
+      return;
+    }
+    if (worst === 7){
+      fgStPaint({ step: 7, done: true, t0: rec.t0, name: name, prog: total ? total + ' of ' + total + ' printed' : '', detail: (prog ? prog + ' printed' : 'Stickers printed') + '. Posted in PACT.', buttons: [['OK', 'fgStEnd()']] });
+      return;
+    }
+    if (!rec.postedAt){ rec.postedAt = Date.now(); fgStSave(); }
+    var slow = Date.now() - rec.postedAt > FG_ST_SLOW;
+    var det = worst === 4 ? 'Posted in PACT. The robot is making the stickers in PACT now.'
+      : worst === 5 ? 'Stickers sent to the screen\'s printer' + (prog ? ' (' + prog + ')' : '') + '; waiting for it to start.'
+      : 'The printer is printing' + (prog ? ' ' + prog : '') + '. The printer reports only when the whole job is done, not each sticker.';
+    if (slow) det += '<br><b>No answer from the ' + (worst === 4 ? 'robot' : 'screen') + ' for ' + Math.round(FG_ST_SLOW / 60000) + ' minutes.</b> Check the printer and the screen. You can retry printing (never posts again) or close this box.';
+    fgStPaint({ step: worst, t0: rec.t0, name: name, prog: worst === 6 && prog ? prog + ' sent' : '', detail: det,
+      buttons: slow ? [['Retry printing', 'fgStRetry()'], ['Close', 'fgStEnd()']] : [] });
+    fgStAgain(4000);
+  }
+  // Retry printing: the reprint action (prints again, never posts). First stickers that never printed need no MIS code.
+  function fgStRetry(){
+    if (!fgSt || fgSt.retrying) return;
+    var rec = fgSt.rec; fgSt.retrying = true;
+    var at = new Date().toISOString(), left = rec.ids.length, problem = '';
+    fgStPaint({ step: 4, t0: rec.t0, detail: 'Asking for the stickers again (nothing is posted again)&hellip;' });
+    rec.ids.forEach(function(id){
+      fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reprint', entry_id: id, first_print: true }) })
+        .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+        .then(function(d){
+          if (!(d && d.ok)) problem = d && /^otp_/.test(d.error || '') ? 'otp' : (d && d.error) || 'no answer';
+          else if (d.at) at = d.at;
+          if (--left) return;
+          if (!fgSt || fgSt.rec !== rec) return;
+          fgSt.retrying = false;
+          if (problem === 'otp'){
+            // stickers of this challan were printed before: the normal reprint with the MIS code
+            var one = rec.ids[0]; fgStEnd(); fgReprint(one); return;
+          }
+          if (problem){ fgStPaint({ step: 4, bad: 4, t0: rec.t0, detail: 'The server did not take the retry (' + fgStEsc(problem) + '). Nothing was posted again.', buttons: [['Retry printing', 'fgStRetry()'], ['Close', 'fgStEnd()']] }); return; }
+          rec.printAt = at; rec.postedAt = Date.now(); fgStSave(); fgStAgain(1500);
+        });
+    });
+  }
+  // A popup this screen was in when the page closed, the app restarted or the screen went off: shown again.
+  function fgStResume(){
+    var rec = fgStRead();
+    if (!rec) return;
+    if (WK !== 'fg' || txOn() || wipIsSample){ return; }
+    if (Date.now() - Number(rec.t0) > 12 * 3600000){ fgStDrop(); return; }
+    fgStRun(rec);
   }
   function wipLockPrint(lines){
     if (WK === 'wip' && wipPrintIsOn()){
@@ -3308,6 +3484,7 @@
         if (d && d.error === 'blocked'){ wipQMsg(f && f.r, 'Blocked: MIS must check PACT first.'); wipLockShow('err', 'Blocked', fgRpEsc(d.why || 'PACT result not known') + '.<br>Nothing was sent. Press <b>MIS check</b> on the challan.', true); wipQueueLoad(date, wipJobRefreshLists); return; }
         if (!(d && d.ok)){ wipQMsg(f && f.r, 'Could not retry; try again.'); wipLockShow('err', 'Retry failed', 'The server did not take the retry. Nothing was sent or printed; try again.', true); return; }
         wipQMsg(f && f.r, 'Sent to PACT again.');
+        if (fgStOn()){ fgStStart([id], date); return; }   // owner 2026-12-29: FG live processing popup
         wipQueueLoad(date, function(){ wipJobRefreshLists(); wipWaitPact([id], date, Date.now()); });
       });
   }
@@ -4776,6 +4953,7 @@
     else { wipSetMode('unavailable', null, 'loading'); }   // real mode: wipLoadJobs() refines this
     if (/^#mr(&|$)/.test(location.hash)) mrRoute(); else wipRoute();
     txRecover();   // owner 2026-12-26: a wait this screen was in when it went off
+    setTimeout(fgStResume, 1500);   // owner 2026-12-29: the FG step popup this screen was in, read again from the server
   })();
 </script>
 <script src="/wip/fg-robot.js"></script>
