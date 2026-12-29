@@ -1,5 +1,6 @@
 import core from "../../../../../connector/pact-tally/core.js";
 import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pull, pullState, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
+import { toImported } from "@/lib/pactTally/imports";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, REGISTERS, regOf } from "@/lib/pactTally/registers";
 import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
@@ -7,6 +8,7 @@ import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
  * /api/pact-tally/<action> : the PACT to Tally page. Every action checks the person again on the server.
  *   GET  status | invoices?from&to | invoice?id | history?id            open
  *   GET  pull?register   POST pull {register}                           ask PACT's reader for a fresh list / how far it is (PACT is only read)
+ *   POST imports {from,to}   GET imports?id                              read the vouchers the PACT import made in Tally (looks only)
  *   POST refresh {from,to}                                              ask the connector to read Tally again (reads only)
  *   POST setting {key,value} | approve {items} | submit {job} | reconcile {job}     approvers only, signed in
  * Registers other than sales are view only: approve and submit look only at sales invoices, so nothing else can reach Tally.
@@ -30,7 +32,7 @@ export const GET = wrap(async (req, a) => {
   if (a === "status") {
     const [pact, l] = await Promise.all([feedReady() ? feedPing().then((r) => ({ status: "connected", message: "Connected", last: r.last })).catch((e) => ({ status: "offline", message: e.message, last: null })) : { status: "not_configured", message: "PACT feed is not configured.", last: null }, link()]);
     const d = lastDest(l), posted = await postedList();
-    const open = l.tables ? await db<any[]>("pact_tally_commands?select=op,status,result,created_at&order=created_at.desc&limit=12") : [];
+    const open = l.tables ? await db<any[]>("pact_tally_commands?select=op,status,result,created_at&op=neq.imports&order=created_at.desc&limit=12") : [];
     const ref = open.find((x) => x.op === "reference" && x.status === "done" && x.result?.companyGuid === d?.guid);
     const lastRead = open.find((x) => x.status === "done" && x.result?.error);
     return json({ ok: true, me, now: new Date().toISOString(), pact: { ...pact, postedTo: posted?.to || null, postedSyncedAt: posted?.syncedAt || null },
@@ -49,6 +51,16 @@ export const GET = wrap(async (req, a) => {
     return json({ ok: true, ...(await listDocs(reg, from, to, await link())) });
   }
   if (a === "pull") return json({ ok: true, job: await pullState(q.get("register") === "all" ? "sales" : q.get("register") || "") });
+  if (a === "imports") {
+    const id = q.get("id") || ""; if (!UUID.test(id)) throw new Fail(400, "Bad request.");
+    const c = (await db<any[]>(`pact_tally_commands?select=status,result,finished_at&op=eq.imports&id=eq.${id}`))[0]; if (!c) throw new Fail(404, "Not found.");
+    if (["queued", "running"].includes(c.status)) return json({ ok: true, done: false });
+    const l = await link(), r = c.result;
+    if (c.status !== "done" || !Array.isArray(r?.imports)) throw new Fail(409, /does not know/.test(r?.message || "") ? "The connector on the Tally PC is an older version. Restart it with start-connector.bat." : r?.message || "The connector did not answer in time. Try again.");
+    if (!l.cfg?.company_guid || r.companyGuid !== l.cfg.company_guid) throw new Fail(409, "Another Tally company answered, so nothing is shown.");
+    const js = await jobs(l, r.imports.map((x: any) => x.udfDoc || x.tagDoc));
+    return json({ ok: true, done: true, at: c.finished_at, company: l.cfg.company_name, rows: toImported(r.imports, js) });
+  }
   if (a === "invoice") {
     const id = q.get("id") || ""; if (!DOC.test(id)) throw new Fail(400, "Bad invoice number.");
     const other = regOf(id);
@@ -72,6 +84,18 @@ export const POST = wrap(async (req, a) => {
   const me = await who(req), b = (await req.json().catch(() => null)) || {};
   if (a === "pull") return json({ ok: true, job: await pull(b.register === "all" ? "sales" : String(b.register || "")) });   // reads PACT only
   const l = await link();
+  if (a === "imports") {
+    if (l.status !== "connected") throw new Fail(409, `${l.message} ${l.next || ""}`.trim());
+    if (!l.tally?.ok) throw new Fail(409, l.tally?.message || "Tally is not ready.");
+    if (!DAY.test(b.from) || !DAY.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > 220 * 86400000) throw new Fail(400, "Choose a correct From and To date, about 7 months or less.");
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    const same = (await db<any[]>(`pact_tally_commands?select=id,params&op=eq.imports&status=in.(queued,running)&created_at=gte.${ago(60000)}&limit=10`)).find((x) => x.params?.from === b.from && x.params?.to === b.to);
+    if (same) return json({ ok: true, id: same.id });
+    const id = crypto.randomUUID();
+    await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ id, op: "imports", params: { from: b.from, to: b.to }, asked_by: me.email }) });
+    await db(`pact_tally_commands?op=eq.imports&status=eq.done&result=not.is.null&created_at=lt.${ago(3600000)}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ result: null }) });   // old readings are not kept
+    return json({ ok: true, id });
+  }
   if (a === "refresh") {
     if (l.status !== "connected") throw new Fail(409, `${l.message} ${l.next || ""}`.trim());
     if (!DAY.test(b.from) || !DAY.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > MAX_DAYS * 86400000) throw new Fail(400, "Choose a correct From and To date, 6 months or less.");

@@ -80,7 +80,7 @@ create table if not exists public.pact_tally_connector (
 );
 create table if not exists public.pact_tally_commands (
   id         uuid primary key default gen_random_uuid(),
-  op         text not null check (op in ('check','masters','vouchers','reference','import','reconcile')),
+  op         text not null check (op in ('check','masters','vouchers','reference','import','reconcile','imports')),
   job_id     uuid references public.pact_tally_jobs(id),
   params     jsonb not null default '{}'::jsonb,
   status     text not null default 'queued' check (status in ('queued','running','done','failed','expired')),
@@ -302,3 +302,7 @@ do $$ begin
     grant execute on function public.pact_tally_outward(text, text, text) to service_role;
   end if;
 end $$;
+
+-- 'imports' = read the vouchers the PACT import made in Tally (looks only)
+alter table public.pact_tally_commands drop constraint if exists pact_tally_commands_op_check;
+alter table public.pact_tally_commands add constraint pact_tally_commands_op_check check (op in ('check','masters','vouchers','reference','import','reconcile','imports'));

@@ -7,7 +7,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), net = require('net');
 const C = require('./core.js');
-const VERSION = '1.1.0', DIR = process.env.PACT_TALLY_DIR || __dirname;
+const VERSION = '1.2.0', DIR = process.env.PACT_TALLY_DIR || __dirname;
 const CFG = path.join(DIR, 'config.json'), JOURNAL = path.join(DIR, 'journal.json'), LOG = path.join(DIR, 'connector.log');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return d; } };
 const cfg = readJson(CFG, null);
@@ -51,6 +51,7 @@ const OPS = {
   check: async () => ({ state: await C.check(send, want()) }),
   masters: async () => { const c = await company(); return { companyGuid: c.guid, masters: await C.masters(send, cfg.companyName) }; },
   vouchers: async p => { const c = await company(); return { companyGuid: c.guid, vouchers: await C.vouchers(send, cfg.companyName, String(p.from), String(p.to)), from: p.from, to: p.to }; },
+  imports: async p => { const c = await company(); return { companyGuid: c.guid, imports: await C.imports(send, cfg.companyName, String(p.from), String(p.to)), from: p.from, to: p.to }; },
   reference: async p => { const c = await company(); return { companyGuid: c.guid, reference: await C.reference(send, cfg.companyName, String(p.voucherType || 'Sales')) }; },
   reconcile: async p => { const c = await company(); if (c.guid !== p.companyGuid) return { outcome: 'unknown', message: 'Another company is open.' }; return C.reconcile(send, cfg.companyName, p.voucher); },
   import: async (p, id) => {

@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { KINDS } from "@/lib/pactTally/imports";
 import { REGISTERS } from "@/lib/pactTally/registers";
 import "./pact-to-tally.css";
 
@@ -15,6 +16,8 @@ const back = (n: number) => { const d = new Date(today() + "T00:00:00Z"), k = d.
 const CONN: Record<string, string> = { connected: "Connected", offline: "Offline", not_configured: "Not configured" };
 const LABEL: Record<string, string> = { ready: "Ready", review: "Needs review", in_tally: "Posted / in Tally", approved: "Approved", failed: "Failed", sending: "Sending", unclear: "Check in Tally", past: "View only", view: "View only", gone: "Not in PACT now" };
 const GROUPS: [string, string[]][] = [["Invoices", ["all", "sales", "purchase", "sales_return", "purchase_return", "credit_note", "debit_note"]], ["Stock registers (not invoices)", ["inward", "outward"]]];
+/** Vouchers already in Tally, read through the connector. Tally vouchers can be dated later than today, so the period runs to the end of the month. */
+const TDL = "tdl", lastDay = (r: string) => { if (r !== TDL) return today(); const d = new Date(today() + "T00:00:00Z"); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10); };
 /** Types PACT has no source for at all. */
 const NONE = ["purchase", "sales_return", "credit_note", "debit_note"], SELL = ["all", "sales"], WATCH_MS = 60000;
 
@@ -26,6 +29,13 @@ async function live(method: "GET" | "POST", path: string, body?: Any) {
   const j = await r.json().catch(() => ({})); if (!r.ok || j.ok === false) throw new Error(j.error || "The server did not answer correctly."); return j;
 }
 
+async function read(f: string, t: string, r: string): Promise<Any> {
+  if (r !== TDL) return live("GET", `invoices?from=${f}&to=${t}&register=${r}`);
+  const { id } = await live("POST", "imports", { from: f, to: t }), a = Date.now();
+  while (Date.now() - a < 90000) { await new Promise((x) => setTimeout(x, 2000)); const d = await live("GET", "imports?id=" + id); if (d.done) return { ...d, register: TDL }; }
+  throw new Error("Tally did not answer within 90 seconds. See that TallyPrime is open and no question is waiting on its screen, then try again.");
+}
+
 export default function PactToTally() {
   const api = useRef<typeof live>(live);
   const [st, setSt] = useState<Any>(null), [from, setFrom] = useState(""), [to, setTo] = useState(""), [data, setData] = useState<Any>(null);
@@ -34,15 +44,15 @@ export default function PactToTally() {
 
   const [reg, setReg] = useState("all"), [find, setFind] = useState(""), [who, setWho] = useState(""), [show, setShow] = useState(PAGE), [at, setAt] = useState("");
   const status = useCallback(async () => { const s = await api.current("GET", "status"); setSt(s); return s; }, []);
-  const load = useCallback(async (f: string, t: string, r: string = reg, keep = false) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}&register=${r}`); setData({ ...d, from: f, to: t }); setAt(new Date().toISOString()); if (!keep) setSel(new Set()); }, [reg]);
+  const load = useCallback(async (f: string, t: string, r: string = reg, keep = false) => { const d = await read(f, t, r); setData({ ...d, from: f, to: t }); setAt(new Date().toISOString()); if (!keep) setSel(new Set()); }, [reg]);
   const run = useRef(0);
   /** One action at a time on screen. A newer action takes over: `mine()` tells an older one that it may not touch the page any more. */
   const go = useCallback(async (name: string, fn: (mine: () => boolean) => Promise<void>) => { const id = ++run.current, mine = () => run.current === id; setBusy(name); setErr(""); setMsg(""); try { await fn(mine); } catch (e) { if (mine()) setErr((e as Error).message); } finally { if (mine()) setBusy(""); } }, []);
   /** Show a period at once (reads PACT's data only; Tally is read by the Fetch button). */
-  const period = useCallback((f: string, t: string, r: string) => { setFrom(f); setTo(t); setShow(PAGE); go("fetch", async (mine) => { const d = await api.current("GET", `invoices?from=${f}&to=${t}&register=${r}`); if (!mine()) return; setData({ ...d, from: f, to: t }); setAt(new Date().toISOString()); setSel(new Set()); }); }, [go]);
+  const period = useCallback((f: string, t: string, r: string) => { setFrom(f); setTo(t); setShow(PAGE); go("fetch", async (mine) => { const d = await read(f, t, r); if (!mine()) return; setData({ ...d, from: f, to: t }); setAt(new Date().toISOString()); setSel(new Set()); }); }, [go]);
   const [pulling, setPulling] = useState(false);
   /** PACT's register opens with the last six months. */
-  const pickReg = useCallback((r: string) => { setReg(r); setData(null); setFind(""); setWho(""); setTab("all"); period(back(6), today(), r); }, [period]);
+  const pickReg = useCallback((r: string) => { setReg(r); setData(null); setFind(""); setWho(""); setTab("all"); period(back(6), lastDay(r), r); }, [period]);
   useEffect(() => {
     setFrom(back(6)); setTo(today()); go("status", async () => { await status(); pickReg("all"); });
   }, [go, status, pickReg]);
@@ -72,6 +82,7 @@ export default function PactToTally() {
     } catch { return late; } finally { setPulling(false); }
   };
   const fetchPact = () => go("fetch", async (mine) => {
+    if (reg === TDL) { await load(from, to); await status(); return; }
     const f = from, t = to, r = reg, list = pullList(r, mine);   // asked first, so that it runs while the page is read
     await load(f, t); const s = await status(); if (!mine()) return;
     let tally = "";
@@ -84,7 +95,7 @@ export default function PactToTally() {
     if (mine() && (tally || old)) throw new Error([tally, old].filter(Boolean).join(" "));
   });
   // Six months stay current by themselves: a quiet reading every five minutes while nobody is working on the page.
-  const idle = !NONE.includes(reg) && !!data && !busy && !sel.size && !open && !setup && hist === null && !ask;
+  const idle = reg !== TDL && !NONE.includes(reg) && !!data && !busy && !sel.size && !open && !setup && hist === null && !ask;
   useEffect(() => {
     if (!idle) return;
     const k = setInterval(() => { if (document.visibilityState === "visible") { load(data.from, data.to, reg, true).catch(() => undefined); status().catch(() => undefined); } }, REFRESH_MS);
@@ -134,14 +145,16 @@ export default function PactToTally() {
 
       <section className="p2t-card"><div className="p2t-bar">
         <label>From date<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label><label>To date<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
-        <label>Invoice type<select value={reg} disabled={!!busy && busy !== "list"} onChange={(e) => pickReg(e.target.value)}>{GROUPS.map(([g, l]) => <optgroup key={g} label={g}>{l.map((k) => <option key={k} value={k}>{(REGISTERS as Any)[k].label}{NONE.includes(k) ? " (not sent by PACT)" : ""}</option>)}</optgroup>)}</select></label>
-        <button className="p2t-btn pri" onClick={fetchPact} disabled={["fetch", "check", "list", "post"].includes(busy) || !from || !to}>{busy === "fetch" ? "Fetching…" : busy === "check" ? "Checking Tally…" : busy === "list" ? "Reading PACT's list…" : "Fetch from PACT"}</button></div>
-        <div className="p2t-quick">{([["Today", today()], ["Last month", back(1)], ["Last 3 months", back(3)], ["Last 6 months", back(6)]] as [string, string][]).map(([t, f]) => <button key={t} className="p2t-btn" disabled={["fetch", "check", "list", "post"].includes(busy)} aria-pressed={data?.from === f && data?.to === today()} onClick={() => period(f, today(), reg)}>{t}</button>)}{at && <span className="p2t-small">Page updated {when(at)}. Refreshes itself every 5 minutes.</span>}</div>
+        <label>Invoice type<select value={reg} disabled={!!busy && busy !== "list"} onChange={(e) => pickReg(e.target.value)}>{GROUPS.map(([g, l]) => <optgroup key={g} label={g}>{l.map((k) => <option key={k} value={k}>{(REGISTERS as Any)[k].label}{NONE.includes(k) ? " (not sent by PACT)" : ""}</option>)}</optgroup>)}<optgroup label="Testing"><option value={TDL}>Allsure PACT Import</option></optgroup></select></label>
+        <button className="p2t-btn pri" onClick={fetchPact} disabled={["fetch", "check", "list", "post"].includes(busy) || !from || !to}>{busy === "fetch" ? reg === TDL ? "Reading Tally…" : "Fetching…" : busy === "check" ? "Checking Tally…" : busy === "list" ? "Reading PACT's list…" : "Fetch from PACT"}</button></div>
+        <div className="p2t-quick">{([["Today", today()], ["Last month", back(1)], ["Last 3 months", back(3)], ["Last 6 months", back(6)]] as [string, string][]).map(([t, f]) => <button key={t} className="p2t-btn" disabled={["fetch", "check", "list", "post"].includes(busy)} aria-pressed={data?.from === f && data?.to === lastDay(reg)} onClick={() => period(f, lastDay(reg), reg)}>{t}</button>)}{at && <span className="p2t-small">Page updated {when(at)}. {reg === TDL ? "Read again with the Fetch button." : "Refreshes itself every 5 minutes."}</span>}</div>
+        {reg === TDL && <p className="p2t-small"><b>Allsure PACT Import.</b> The vouchers that were imported from PACT and are in {data?.company || company || "Tally"} now, read from TallyPrime itself. This only shows them: nothing here can post, change or delete a voucher.{data?.at && <b> Read from Tally {when(data.at)}.</b>}</p>}
         {!!data?.sources?.length && <ul className="p2t-src">{data.sources.map((x: Any, k: number) => <li key={k} className={x.warn ? "warn" : ""}>{x.how === "live" && <b>Live. </b>}{x.text}{x.at && <b> {x.how === "list" ? "Last read" : x.how === "live" ? "Read" : "Received"} {when(x.at)}.</b>}{x.how === "list" && pulling && <i> Reading it again now…</i>}</li>)}</ul>}
         {stock && <p className="p2t-small"><b>Stock movements, not invoices.</b> They are shown for checking only and can never be approved or posted to Tally from here.</p>}
         {err && <p className="p2t-err" role="alert">{err}</p>}{msg && <p className="p2t-ok" role="status">{msg}</p>}
-        {!data && !err && <p className="p2t-empty">{busy === "fetch" ? "Reading from PACT. Six months can take up to half a minute." : "Nothing is loaded yet. " + ("Choose the dates and press Fetch from PACT. The dates are invoice dates, not the day PACT sent them.")}</p>}
-        {data && <>
+        {!data && !err && <p className="p2t-empty">{busy === "fetch" ? reg === TDL ? "Reading the vouchers from TallyPrime through the connector. This takes about 10 seconds." : "Reading from PACT. Six months can take up to half a minute." : "Nothing is loaded yet. " + ("Choose the dates and press Fetch from PACT. The dates are invoice dates, not the day PACT sent them.")}</p>}
+        {data && reg === TDL && <Imports rows={data.rows} from={data.from} to={data.to} onHistory={() => setHist("")} />}
+        {data && reg !== TDL && <>
           <div className="p2t-tiles">{([["all", `Total ${noun}`, rows.length], ...(sell ? [["ready", "Ready", n("ready")], ["review", "Needs review", others], ["in_tally", "Already in Tally", n("in_tally")]] : []), ...(n("view") ? [["view", reg === "all" ? "Other types, view only" : "View only", n("view")]] : []), ...(!sell && rows.some(unsure) ? [["check", "Match to check", rows.filter(unsure).length]] : []), ...(n("gone") ? [["gone", "Not in PACT now", n("gone")]] : []), ...(n("past") ? [["past", "Older, view only", n("past")]] : [])] as [string, string, number][]).map(([k, t, v]) => <button key={k} className={tab === k ? "on" : ""} aria-pressed={tab === k} onClick={() => { setTab(k); setShow(PAGE); }}><b>{v.toLocaleString("en-IN")}</b>{t}</button>)}</div>
           {data.reconcile && <Reconcile r={data.reconcile} />}
           {!!n("past") && <p className="p2t-small"><b>Older, view only:</b> PACT started sending prices and GST on 27 Oct 2026. Older invoices show the party, products and quantity from PACT&apos;s posted list. They cannot be approved or posted.</p>}
@@ -168,6 +181,26 @@ export default function PactToTally() {
 }
 function Conn({ t, s, m, next, at }: { t: string; s?: string; m?: Any; next?: string | null; at?: string | null }) {
   return <div><div className="p2t-small">{t}</div><div className={"p2t-dot " + (s || "")}>{s ? CONN[s] : "Checking…"}</div>{m && <div className="p2t-small">{m}</div>}{next && <div className="p2t-next">Next step: {next}</div>}{at && <div className="p2t-small">Last checked {when(at)}</div>}</div>;
+}
+/** What AllsurePACTImport.tdl shows inside Tally: its registers, Regular / Optional, party and total. */
+function Imports({ rows, from, to, onHistory }: { rows: Any[]; from: string; to: string; onHistory: () => void }) {
+  const [kind, setKind] = useState("All"), [stat, setStat] = useState("All"), [find, setFind] = useState(""), [who, setWho] = useState(""), [show, setShow] = useState(PAGE), [open, setOpen] = useState<Any>(null);
+  const parties = useMemo(() => [...new Set(rows.map((r) => r.party || "-"))].sort(), [rows]), kinds = useMemo(() => [...KINDS, ...new Set(rows.map((r) => r.kind as string).filter((k) => !KINDS.includes(k)))], [rows]);
+  const inKind = rows.filter((r) => kind === "All" || r.kind === kind), w = find.trim().toLowerCase();
+  const list = inKind.filter((r) => (stat === "All" || (stat === "Optional") === r.optional) && (!who || (r.party || "-") === who) && (!w || [r.doc, r.number, r.reference, r.party, r.approvedBy, ...r.items.map((i: Any) => i.item)].join(" ").toLowerCase().includes(w)));
+  const opt = inKind.filter((r) => r.optional).length, test = rows.filter((r) => r.test).length, sum = (f: (r: Any) => number) => money(list.reduce((s, r) => s + f(r), 0));
+  return <>
+    <div className="p2t-tiles">{([["All", "PACT Import Register", inKind.length], ["Regular", "Regular vouchers", inKind.length - opt], ["Optional", "Optional vouchers", opt]] as [string, string, number][]).map(([k, t, v]) => <button key={k} className={stat === k ? "on" : ""} aria-pressed={stat === k} onClick={() => { setStat(k); setShow(PAGE); }}><b>{v.toLocaleString("en-IN")}</b>{t}</button>)}<button onClick={onHistory}><b>Open</b>Import History</button></div>
+    {!!test && <p className="p2t-small"><b>{test === rows.length ? "All of these are" : `${test} of these are`} test vouchers</b> (TEST or MOCK in the PACT document number). They are really in Tally, but they do not come from a real PACT invoice.</p>}
+    <div className="p2t-bar p2t-find"><label>PACT register<select value={kind} onChange={(e) => { setKind(e.target.value); setShow(PAGE); }}><option value="All">All ({rows.length})</option>{kinds.map((k) => <option key={k} value={k}>{k} ({rows.filter((r) => r.kind === k).length})</option>)}</select></label><label>Search<input type="search" value={find} placeholder="PACT or voucher number, party, item" onChange={(e) => { setFind(e.target.value); setShow(PAGE); }} /></label><label>Party<select value={who} onChange={(e) => { setWho(e.target.value); setShow(PAGE); }}><option value="">All parties</option>{parties.map((x) => <option key={x}>{x}</option>)}</select></label><span className="p2t-small">{list.length.toLocaleString("en-IN")} voucher(s) · Taxable {sum((r) => r.taxable)} · GST {sum((r) => r.gst)} · <b>Total {sum((r) => r.amount)}</b></span></div>
+    {!list.length ? <p className="p2t-empty">{rows.length ? `No ${kind === "All" ? "" : kind + " "}voucher matches. ${inKind.length ? "" : "Nothing has been imported into Tally for this register."}` : `Tally has no voucher imported from PACT dated ${day(from)} to ${day(to)}.`}</p> :
+    <div className="p2t-scroll"><table><thead><tr><th>PACT document</th><th>Register</th><th>Date</th><th>Tally voucher</th><th>Party</th><th>Items and quantity</th><th className="r">Taxable</th><th className="r">GST</th><th className="r">Amount</th><th>Approved by</th><th>Status</th><th>Action</th></tr></thead><tbody>{list.slice(0, show).map((r) => <tr key={r.id}><td className="nw"><b>{r.doc}</b>{r.reference && r.reference !== r.doc && <div className="p2t-small">Ref {r.reference}</div>}</td><td className="nw">{r.kind}</td><td className="nw">{day(r.date)}</td><td className="nw">{r.type} {r.number}</td><td>{r.party || "-"}</td><td className="p2t-items">{r.items.slice(0, 3).map((x: Any, k: number) => <div key={k}>{x.item}: <b>{x.qty.toLocaleString("en-IN")} {x.unit}</b></div>)}{r.items.length > 3 && <button className="lnk" onClick={() => setOpen(r)}>and {r.items.length - 3} more</button>}</td><td className="r nw">{money(r.taxable)}</td><td className="r nw">{money(r.gst)}</td><td className="r nw">{money(r.amount)}</td><td>{r.approvedBy || "Not written"}</td><td><span className={"p2t-st " + (r.optional ? "" : "in_tally")}>{r.optional ? "Optional" : "Regular"}</span></td><td><button className="lnk" onClick={() => setOpen(r)}>View</button></td></tr>)}</tbody></table></div>}
+    {list.length > show && <p><button className="p2t-btn" onClick={() => setShow(show + PAGE)}>Show {Math.min(PAGE, list.length - show)} more of {(list.length - show).toLocaleString("en-IN")}</button></p>}
+    {open && <Box wide title={`${open.type} ${open.number} in Tally`} onClose={() => setOpen(null)}>
+      <div className="p2t-facts"><div><span>PACT document</span><b>{open.doc}</b></div><div><span>PACT register</span><b>{open.kind}</b></div><div><span>Tally voucher</span><b>{open.type} {open.number}</b></div><div><span>Date</span><b>{day(open.date)}</b></div><div><span>Party</span><b>{open.party}</b></div><div><span>Bill / reference</span><b>{open.reference || "-"}</b></div><div><span>Status in Tally</span><b>{open.optional ? "Optional (not in the accounts yet)" : "Regular"}</b></div><div><span>Approved by</span><b>{open.approvedBy || "Not written"}</b>{open.approvedAt && <small>{when(open.approvedAt)}</small>}</div><div><span>Posted by</span><b>{open.onDashboard ? "This dashboard, read back" : "Another import or test"}</b></div></div>
+      <div className="p2t-scroll"><table><thead><tr><th>Item</th><th className="r">Qty</th><th>UOM</th><th className="r">Rate</th><th className="r">Amount</th></tr></thead><tbody>{open.items.map((x: Any, k: number) => <tr key={k}><td>{x.item}</td><td className="r">{x.qty.toLocaleString("en-IN")}</td><td>{x.unit}</td><td className="r nw">{x.rate || "-"}</td><td className="r nw">{money(x.amount)}</td></tr>)}{!open.items.length && <tr><td colSpan={5}>This voucher has no items (accounts only).</td></tr>}</tbody></table></div>
+      <div className="p2t-two"><div><h3>Totals</h3><dl><dt>Taxable value</dt><dd>{money(open.taxable)}</dd><dt>CGST</dt><dd>{money(open.cgst)}</dd><dt>SGST</dt><dd>{money(open.sgst)}</dd><dt>IGST</dt><dd>{money(open.igst)}</dd>{open.other.map((l: Any) => <span key={l.ledger} style={{ display: "contents" }}><dt>{l.ledger}</dt><dd>{money(l.amount)}</dd></span>)}<dt><b>Voucher amount</b></dt><dd><b>{money(open.amount)}</b></dd></dl></div><div><h3>Narration</h3><p className="p2t-small">{open.narration || "-"}</p></div></div></Box>}
+  </>;
 }
 function Reconcile({ r }: { r: Any }) {
   if (!r.invoices && !r.pactInvoices) return <p className="p2t-small">{`PACT's own posted list has been read only up to ${day(r.upTo)}, or has no invoice in these dates, so there is nothing to compare yet.`}</p>;

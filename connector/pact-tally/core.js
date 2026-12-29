@@ -92,6 +92,20 @@
     const x = await send(collection('PTVch', 'Voucher', VFETCH, '$Date >= $$Date:"' + tdlDate(from.slice(0, 8) + '01') + '" AND $Date < $$Date:"' + tdlDate(end) + '"', company));
     return blocks(x, 'VOUCHER').map(readVoucher).filter(v => v.date >= from && v.date <= to);
   }
+  /** The vouchers the PACT import made, with items, GST and approver, as AllsurePACTImport.tdl lists them. Reads only. */
+  async function imports(send, company, from, to) {
+    if (!/^\d{4}-\d\d-\d\d$/.test(from) || !/^\d{4}-\d\d-\d\d$/.test(to)) throw new Error('Bad period.');
+    const [y, m] = to.split('-').map(Number), end = m === 12 ? (y + 1) + '-01-01' : y + '-' + String(m + 1).padStart(2, '0') + '-01';
+    const x = await send(collection('PTImp', 'Voucher', VFETCH + ', AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Rate, AllInventoryEntries.Amount, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount',
+      '$Date >= $$Date:"' + tdlDate(from.slice(0, 8) + '01') + '" AND $Date < $$Date:"' + tdlDate(end) + '" AND (NOT $$IsEmpty:$PACTDocNo OR $Narration CONTAINS "[PACT:")', company));
+    return blocks(x, 'VOUCHER').map(b => {
+      const v = readVoucher(b), led = new Map(); let side = 1;          // debit is negative in Tally: a sales party is, a purchase party is not
+      const items = (b.match(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<\/ALLINVENTORYENTRIES\.LIST>/g) || []).map(i => { const q = /^\s*(-?[\d.,]+)\s*(.*)$/.exec(tg(i, 'BILLEDQTY')) || []; return { item: tg(i, 'STOCKITEMNAME'), qty: Math.abs(num(q[1])), unit: (q[2] || '').trim(), rate: tg(i, 'RATE'), amount: r2(Math.abs(num(tg(i, 'AMOUNT')))) }; }).filter(i => i.item);
+      const rest = b.replace(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<\/ALLINVENTORYENTRIES\.LIST>/g, '');       // the sales ledger inside an item is not a ledger line
+      for (const l of rest.match(/<(ALLLEDGERENTRIES|LEDGERENTRIES)\.LIST[^>]*>[\s\S]*?<\/\1\.LIST>/g) || []) { const n = tg(l, 'LEDGERNAME'), a = num(tg(l, 'AMOUNT')); if (n === v.party) { if (a) side = a < 0 ? 1 : -1; } else if (n) led.set(n, (led.get(n) || 0) + a); }
+      return Object.assign(v, { reference: tg(b, 'REFERENCE'), narration: tg(b, 'NARRATION').slice(0, 500), approvedBy: tg(b, 'UDF:PACTAPPRBY') || tg(b, 'PACTAPPRBY'), items, ledgers: [...led].map(([ledger, amount]) => ({ ledger, amount: r2(amount * side) })) });
+    }).filter(v => v.date >= from && v.date <= to && (v.udfDoc || v.tagDoc));
+  }
   /** Every voucher (any date, regular or optional) carrying this PACT number: narration tag, UDF, or the same voucher number. */
   async function findDoc(send, company, register, docNo) {
     if (!DOC_RE.test(docNo)) throw new Error('This document number cannot be searched in Tally.');
@@ -233,5 +247,5 @@
     if (reply && reply.understood && !reply.created) return { outcome: 'failed', message: 'Tally refused it: ' + (reply.lines.join(' | ') || 'no reason given'), sent: true };
     return { outcome: 'unknown', message: 'Tally gave no clear answer' + (lost ? ' (' + lost + ')' : '') + ' and the voucher is not there yet. Check again before trying again.', sent: true };
   }
-  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, vouchers, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importOne };
+  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, vouchers, imports, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importOne };
 });
