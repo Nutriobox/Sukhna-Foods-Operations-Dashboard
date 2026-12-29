@@ -1,8 +1,8 @@
 /**
  * Secondary Packing: two identical stickers per carton (owner 2026-12-28: one on each side of the carton).
- * The challan and the PACT voucher keep the carton quantity; only the first sticker print of a posted Secondary
- * challan is doubled, here in the dashboard, when the screen asks for its print job. PACT, the robot and the
- * screen app are not changed. A reprint (ref SSP-<no>) prints exactly the number asked on the page.
+ * The challan and the PACT voucher keep the carton quantity; only the sticker job is doubled, here in the dashboard,
+ * when the screen asks for it: the first print and every reprint, on every screen. PACT, the robot and the screen
+ * app are not changed. A reprint of 16 cartons prints 32 stickers.
  * No imports: the tests load this file as it is.
  */
 export type DoubleJob = { ref?: string | null; size?: string | null; kind?: string | null };
@@ -12,11 +12,11 @@ export function doubleOn(v: string | undefined | null): boolean {
   return !/^(off|0|no|false)$/i.test(String(v ?? "").trim());
 }
 
-/** Pure, tested. Only the first print of a real Secondary challan (DASH-SP-<id>), big sticker. Never FG, WIP,
- *  slips, reprints (SSP-…) or the robot's test runs (DASH-SP-99… with 14 digits). */
-export function isSpFirstPrint(j: DoubleJob): boolean {
-  const ref = String(j.ref || "");
-  return /^DASH-SP-\d{1,9}$/.test(ref) && String(j.size || "") === "big";
+/** Pure, tested. A PACT carton sticker job of Secondary: the first print of a challan (DASH-SP-<id>) or a reprint of a
+ *  voucher (SSP-<no>, owner 2026-12-29: 16 cartons reprinted must also give 32), any sticker layout and size.
+ *  Never FG, WIP, slips, calibrations or the robot's test runs (DASH-SP-99… with 14 digits). */
+export function isSpCartonSticker(j: DoubleJob): boolean {
+  return /^(DASH-SP-\d{1,9}|SSP-\d+)$/.test(String(j.ref || "")) && /^(big|small)$/.test(String(j.size || ""));
 }
 
 const ONE = "PRINT 1,1\r\n", TWO = "PRINT 1,2\r\n";

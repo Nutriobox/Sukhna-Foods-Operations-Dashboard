@@ -25,7 +25,7 @@ import {
 } from "@/lib/print-devices";
 import { USE_FILE, canChoose, choiceFits, cleanUse, isStickerRef, printerForJob, printerInPath, screenTells, type Choice, type Use } from "@/lib/printer-calibrate";
 import { readChoice } from "@/lib/printer-choice";
-import { doubleLabels, doubleOn, doubledPath, isSpFirstPrint } from "@/lib/sp-sticker-double";
+import { doubleLabels, doubleOn, doubledPath, isSpCartonSticker } from "@/lib/sp-sticker-double";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 
 export const dynamic = "force-dynamic";
@@ -72,7 +72,7 @@ async function signedUrl(path: string): Promise<string | null> {
  *  sticker prints twice; null = not readable this time (asked again, never printed single on a guess);
  *  "" = this job is not doubled (sent as it is). */
 async function doubledUrl(j: Job): Promise<string | null> {
-  if (!doubleOn(process.env.SP_STICKER_DOUBLE) || !isSpFirstPrint(j)) return "";
+  if (!doubleOn(process.env.SP_STICKER_DOUBLE) || !isSpCartonSticker(j)) return "";
   const h = { apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}` };
   const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${j.file_path}`, { headers: h, cache: "no-store" });
   if (!r.ok) return null;
