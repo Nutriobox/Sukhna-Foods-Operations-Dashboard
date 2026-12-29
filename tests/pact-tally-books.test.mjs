@@ -64,3 +64,6 @@ test("evidence for products comes only from matched pairs with a quantity that o
   const d = [src("F1", { items: its(60, 50) }), src("F2", { items: its(30, 30), date: "2026-11-10" })], b = [book({ i: it(60, 50) }), book({ i: it(30, 30), d: "2026-11-10" })], r = run(d, b), e = B.evidence(d, r.rows, b);
   assert.deepEqual(e.items.get("p0"), { tally: "T0", same: 1, of: 1 }); assert.equal(e.items.get("p1").of, 1);
 });
+test("a PACT number on an optional voucher counts as in Tally, and a regular twin is pointed out", () => {
+  const r = run([src("F1", { total: 100 })], [book({ o: 1, doc: "F1", a: 100 }), book({ n: "NOV380", a: 104 })]); assert.equal(at(r, "F1").status, "matched"); assert.match(at(r, "F1").how, /optional/); assert.match(at(r, "F1").diff[0], /NOV380.*entered twice/);
+});

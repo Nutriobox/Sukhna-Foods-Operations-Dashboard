@@ -121,8 +121,9 @@ export const POST = wrap(async (req, a) => {
     if (!DAY.test(b.from) || !DAY.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > MAX_DAYS * 86400000) throw new Fail(400, "Choose a correct From and To date, 6 months or less.");
     const busy = await db<any[]>(`pact_tally_commands?select=op,params&status=in.(queued,running)&op=in.(masters,vouchers,reference)&created_at=gte.${new Date(Date.now() - 120000).toISOString()}&order=created_at.desc&limit=20`);
     const next = busy.find((x) => x.op === "vouchers")?.params, had = next || (l.vouchers?.companyGuid === lastDest(l)?.guid ? l.vouchers : null);
-    const want = { from: shift(b.from, -15), to: shift(b.to, 15) };
-    if (busy.length && next && next.from <= b.from && next.to >= b.to) return json({ ok: true, already: true });   // someone's reading already covers these dates
+    const FEED = "2026-10-12", big = !/\btest\b/i.test(l.cfg?.company_name || "test");   // invoices that can be posted start on 27 Oct 2026; six months of a full company take Tally too long
+    const early = shift(b.from, -15), want = { from: big && early < FEED && b.to > FEED ? FEED : early, to: shift(b.to, 15) };
+    if (busy.length && next && next.from <= (want.from > b.from ? want.from : b.from) && next.to >= b.to) return json({ ok: true, already: true });   // someone's reading already covers these dates
     const S = await settings(lastDest(l)?.guid), rows: { op: string; params: object; asked_by: string }[] = [{ op: "vouchers", params: readWindow(want, had), asked_by: me.email }];
     if (b.masters !== false && !busy.length) rows.push({ op: "masters", params: {}, asked_by: me.email }, { op: "reference", params: { voucherType: S["choice:voucher_type"]?.value || "Sales" }, asked_by: me.email });
     await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify(rows) });

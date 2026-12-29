@@ -79,8 +79,10 @@ export function compareBooks(docs: Src[], books: Book[], saved: Record<string, P
 
   // 1. a person's decision, then the PACT number itself
   for (const d of docs) { const s = saved["pair:" + d.id]; if (!s) continue; if (s.none) close(d, [], "unmatched", "Not in Tally, confirmed by a person", { by: s.by || "" }); else { const l = (s.guids || []).map((g) => byG.get(g)).filter((b): b is Book => !!b && usable(b)); if (l.length && l.length === s.guids!.length) close(d, l, "matched", "Confirmed by a person", { by: s.by || "" }); } }
-  const tagged = new Map<string, Book[]>(); for (const b of books) if (usable(b)) for (const k of new Set([b.doc, b.n, b.r].filter(Boolean))) tagged.set(k, [...(tagged.get(k) || []), b]);
-  for (const d of open()) { const l = free(tagged.get(d.id) || []); if (l.length) close(d, l, "matched", "PACT number in Tally"); }
+  const tagged = new Map<string, Book[]>(); for (const b of books) if (!b.c) for (const k of new Set([b.doc, b.n, b.r].filter(Boolean))) tagged.set(k, [...(tagged.get(k) || []), b]);
+  for (const d of open()) { const l = free(tagged.get(d.id) || []); if (!l.length) continue; const opt = l.every((b) => b.o);
+    close(d, l, "matched", opt ? "PACT number in Tally, on an optional voucher (not in the accounts yet)" : "PACT number in Tally");
+    const near = opt ? mine(d, 3).filter((b) => !used.has(b.g) && Math.abs(b.a - l[0].a) <= 0.1 * l[0].a) : []; if (near.length) out.get(d.id)!.diff.unshift(`Careful: ${near.map((b) => `${b.t} ${b.n} (${money(b.a)})`).join(", ")} is a regular voucher of the same party and time. It may be the same sale entered twice`); }
 
   // 2. vendor bills: one bill can come in two deliveries, and one delivery only ever has one bill
   const bills = new Map<string, Src[]>(); for (const d of open()) if (d.side !== "sales" && billKey(d.bill)) { const k = [d.side, pan(d.gstin) || low(d.ledger || d.party), billKey(d.bill)].join("|"); bills.set(k, [...(bills.get(k) || []), d]); }
