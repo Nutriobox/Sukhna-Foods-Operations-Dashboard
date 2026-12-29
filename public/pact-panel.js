@@ -55,7 +55,7 @@
       '<button data-k="cancel" style="border:0;background:#fee2e2;color:#b91c1c;border-radius:9px;padding:9px 16px;font:600 14px ' + FONT + ';cursor:pointer">Cancel</button></div>';
     wrap.appendChild(box); wrap.appendChild(card);
     document.body.appendChild(wrap);
-    var p = { wrap: wrap, box: box, f: f, card: card, barText: barText, barTime: barTime, run: null, at: Date.now(),
+    var p = { wrap: wrap, box: box, f: f, card: card, barText: barText, barTime: barTime, stop: stopBtn, run: null, at: Date.now(),
       q: function (k) { return card.querySelector('[data-k="' + k + '"]'); } };
     p.q("cancel").onclick = stopBtn.onclick = function () { if (p.run) p.run.end(false, "cancel"); };
     return p;
@@ -81,6 +81,8 @@
     function clock(s) { return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
     p.q("time").textContent = clock(limit || 0); p.q("time").style.display = ""; p.barTime.textContent = "";
     p.q("note").textContent = "Please wait. The screen is paused until this finishes.";
+    function can(on) { [p.q("cancel"), p.stop].forEach(function (b) { b.disabled = !on; b.style.opacity = on ? "" : ".45"; b.style.cursor = on ? "pointer" : "default"; }); }
+    can(true);
     hide(); p.wrap.style.visibility = "visible"; p.wrap.style.pointerEvents = "auto";
     var tick = setInterval(function () {
       var s = Math.floor((Date.now() - t0) / 1000), t = clock(limit ? Math.max(0, limit - s) : s);
@@ -99,6 +101,8 @@
       __isPanel: true, __panelShow: show, __panelHide: hide,
       __panelStep: function (t) { if (t && !gone) p.q("step").textContent = String(t); },
       __panelTitle: function (t) { if (t) p.q("title").textContent = String(t); },
+      /* PACT is saving: Cancel is off from here to the end of the run. */
+      __panelNoCancel: function () { if (gone) return; can(false); p.q("note").textContent = "Please keep this page open until it finishes."; },
       __keep: function (ok) { keep = !!ok; },
     };
     return new Proxy({}, {

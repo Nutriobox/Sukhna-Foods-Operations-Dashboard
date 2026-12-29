@@ -1779,6 +1779,16 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     // computer, until PACT's answer is known) and PACT saves by itself.
     let saving = false, other = false, askLook = false;
     const fin = await runInPact(w, job, say, async () => {
+      // PACT's own lists once more: a voucher that came since this window was opened is shown and has to be answered by a person.
+      if (checkOn("inPact")) {
+        const get = (u: string) => fetch(u, { cache: "no-store", signal: AbortSignal.timeout(12000) }).then((r) => r.json()).then((d) => (d?.ok ? (d.vouchers as SiVoucher[]) : [])).catch(() => [] as SiVoucher[]);
+        const [recent, older] = await Promise.all([get("/api/si-list?days=60"), get("/api/in-pact?" + new URLSearchParams({ vendor: selSupplierName || b.vendor, gst: selSupplierName ? "" : b.vendorGst, invoice: b.invoice, date: isoDate(b.dateFull) }))]);
+        const fresh = [...recent.filter((v) => billOfVoucher(v, [b], (x) => selSupplierName || x.vendor)), ...older].filter((v) => !inPact.some((x) => x.docNo === v.docNo));
+        if (fresh.length) {
+          setInPact((m) => [...m, ...fresh.filter((v, i) => !m.some((x) => x.docNo === v.docNo) && fresh.findIndex((x) => x.docNo === v.docNo) === i)]); setAckInPact(false);
+          return `this bill looks to be in PACT already as ${fresh[0].docNo}. Look at it in PACT first`;
+        }
+      }
       const c = await claimPost(b, job.bill.supplier, unsure && ackUnsure, cancelledThere);
       saving = !!c.held; other = !!c.why && !c.held; askLook = !!c.unsure;
       return c.why;

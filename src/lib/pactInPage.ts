@@ -141,23 +141,24 @@ export async function runInPact(w: Window, job: object, step0: (s: string) => vo
     L?.speedMark("PACT ready");
     const code = await (await fetch("/extension/pact-filler.js", { cache: "no-store" })).text();
     const s = w.document.createElement("script"); s.textContent = code; w.document.head.appendChild(s);
-    onMsg = (e: MessageEvent) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) { if (/^Saving/.test(e.data.sukhnaPactStep.text)) pressedSave = true; onStep(e.data.sukhnaPactStep.text); if (e.data.sukhnaPactStep.needSave) void allowSave(); } };
+    onMsg = (e: MessageEvent) => { if (e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text) { if (/^Saving/.test(e.data.sukhnaPactStep.text)) pressedSave = true; onStep(e.data.sukhnaPactStep.text); if (e.data.sukhnaPactStep.lastCheck) void lastCheck(); } };
     // No Save button (owner 2026-12-29): the last look is done here and PACT saves at once.
-    const allowSave = async () => {
+    const lastCheck = async () => {
       if (asked) return; asked = true;
       let why = "";
       try { why = beforeSave ? await beforeSave() : ""; } catch (e) { why = "the last check before saving failed: " + String((e as Error).message || e); }
       if (w.closed) return;                       // Cancel was pressed meanwhile: nothing is saved
       if (why) { stop({ ok: false, error: why }); return; }
       pressedSave = true;
-      try { (w as any).__sukhnaSave = true; } catch { pressedSave = false; stop({ ok: false, error: "PACT was closed before saving (nothing posted)" }); }
+      try { (w as any).__panelNoCancel?.(); } catch { /* an older card */ }   // from here a Cancel could leave a voucher nobody knows about
+      try { (w as any).__sukhnaGo = true; } catch { pressedSave = false; stop({ ok: false, error: "PACT was closed before saving (nothing posted)" }); }
     };
     w.addEventListener("message", onMsg);
     const fill = (w as any).sukhnaFillStockInward;
     if (typeof fill !== "function") throw new Error("could not start the PACT filler in that window");
     const posting = (job as { mode?: string }).mode !== "labels", mins = posting ? 9 : 4;
     const res: LocalResult = await Promise.race([
-      fill({ ...(job as object), waitSave: posting, labelLayout: (job as { labelLayout?: string }).labelLayout || getLabelLayout() }) as Promise<LocalResult>,
+      fill({ ...(job as object), autoSave: posting, labelLayout: (job as { labelLayout?: string }).labelLayout || getLabelLayout() }) as Promise<LocalResult>,
       stopped,
       sleep(mins * 60000).then(() => ({ ok: false, unsure: pressedSave, error: `PACT took more than ${mins} minutes; check PACT for this bill before trying again` })),
       (async () => { while (!w.closed) await sleep(1000); return pressedSave ? { ok: false, unsure: true, error: "the PACT window was closed while it was saving" } : { ok: false, error: "it was cancelled before saving (nothing posted)" }; })(),
