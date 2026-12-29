@@ -102,7 +102,9 @@
       const v = readVoucher(b), led = new Map(); let side = 1;          // debit is negative in Tally: a sales party is, a purchase party is not
       const items = (b.match(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<\/ALLINVENTORYENTRIES\.LIST>/g) || []).map(i => { const q = /^\s*(-?[\d.,]+)\s*(.*)$/.exec(tg(i, 'BILLEDQTY')) || []; return { item: tg(i, 'STOCKITEMNAME'), qty: Math.abs(num(q[1])), unit: (q[2] || '').trim(), rate: tg(i, 'RATE'), amount: r2(Math.abs(num(tg(i, 'AMOUNT')))) }; }).filter(i => i.item);
       const rest = b.replace(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<\/ALLINVENTORYENTRIES\.LIST>/g, '');       // the sales ledger inside an item is not a ledger line
-      for (const l of rest.match(/<(ALLLEDGERENTRIES|LEDGERENTRIES)\.LIST[^>]*>[\s\S]*?<\/\1\.LIST>/g) || []) { const n = tg(l, 'LEDGERNAME'), a = num(tg(l, 'AMOUNT')); if (n === v.party) { if (a) side = a < 0 ? 1 : -1; } else if (n) led.set(n, (led.get(n) || 0) + a); }
+      const lists = n => rest.match(new RegExp('<' + n + '\\.LIST[^>]*>[\\s\\S]*?</' + n + '\\.LIST>', 'g')) || [], full = lists('ALLLEDGERENTRIES');   // Tally sends the same lines in both lists: use one
+      const sales = new Set([...b.matchAll(/<ACCOUNTINGALLOCATIONS\.LIST[^>]*>[\s\S]*?<LEDGERNAME[^>]*>([^<]*)</g)].map(m => unesc(m[1]).trim()));
+      for (const l of full.length ? full : lists('LEDGERENTRIES')) { const n = tg(l, 'LEDGERNAME'), a = num(tg(l, 'AMOUNT')); if (n === v.party) { if (a) side = a < 0 ? 1 : -1; } else if (n && !(items.length && sales.has(n))) led.set(n, (led.get(n) || 0) + a); }
       return Object.assign(v, { reference: tg(b, 'REFERENCE'), narration: tg(b, 'NARRATION').slice(0, 500), approvedBy: tg(b, 'UDF:PACTAPPRBY') || tg(b, 'PACTAPPRBY'), items, ledgers: [...led].map(([ledger, amount]) => ({ ledger, amount: r2(amount * side) })) });
     }).filter(v => v.date >= from && v.date <= to && (v.udfDoc || v.tagDoc));
   }
