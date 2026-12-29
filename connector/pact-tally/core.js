@@ -137,8 +137,11 @@
   }
   /** Known Sales vouchers of this company, to compare how they are entered (item invoice or accounts only). */
   async function reference(send, company, voucherType) {
-    const x = await send(collection('PTRef', 'Voucher', 'Date, VoucherTypeName, VoucherNumber, PartyLedgerName, Amount, Narration, IsInvoice, PersistedView, PACTDocNo, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Amount, AllInventoryEntries.AccountingAllocations.LedgerName',
-      '$VoucherTypeName = "' + String(voucherType).replace(/["\\]/g, '') + '" AND NOT $IsCancelled', company));
+    const ask = more => send(collection('PTRef', 'Voucher', 'Date, VoucherTypeName, VoucherNumber, PartyLedgerName, Amount, Narration, IsInvoice, PersistedView, PACTDocNo, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Amount, AllInventoryEntries.AccountingAllocations.LedgerName',
+      '$VoucherTypeName = "' + String(voucherType).replace(/["\\]/g, '') + '" AND NOT $IsCancelled' + more, company), 240000);
+    // A company in daily use has thousands of these, so only this month and the last are asked for; all of them only when there is none.
+    const n = new Date(), m = new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+    let x = await ask(' AND $Date >= $$Date:"' + tdlDate(m) + '"'); if (!blocks(x, 'VOUCHER').length) x = await ask('');
     return blocks(x, 'VOUCHER').slice(-5).map(b => {
       const inv = (b.match(/<ALLINVENTORYENTRIES\.LIST[^>]*>[\s\S]*?<STOCKITEMNAME/g) || []).length;
       return Object.assign(readVoucher(b), { entry: inv ? 'inventory' : 'accounting', items: inv,

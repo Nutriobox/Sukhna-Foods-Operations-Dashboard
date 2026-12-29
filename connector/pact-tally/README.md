@@ -29,3 +29,8 @@ It listens only on 127.0.0.1:5071, for the PACT menu inside Tally on the same PC
 ## Going live with the real company
 1. Take a Tally backup. 2. Install the connector on the PC that has the real company open. 3. Put that company's name and id in `config.json`, `writeMode` = `live`.
 4. In `pact_tally_config` set the same company and `write_mode` = `live`.    Put its id in `PLCompany` in `AllsurePACTImport.tdl`. 5. On the page: confirm a correct Sales voucher, link ledgers and items. 6. Approve and post one invoice, check it in Tally, then continue.
+
+## Demo copy "Allsure PACT Import" (from 29 Dec 2026)
+The connector works with one company at a time: `companyName` and `companyGuid` in `config.json`, and the same two in `pact_tally_config`. To go back to PACT Test Company, copy `Backup 2026-12-29/settings/config-pact-test-company.json` over `config.json`, set the same name and id in `pact_tally_config`, and restart `start-connector.bat`.
+The copy has the same id as the original company. Posting is possible only when the NAME is "Allsure PACT Import" too, so never rename the original to that.
+The dashboard compares PACT with these books (`books` command, about 4 minutes for six months) and blocks invoices that are, or may be, entered already.
