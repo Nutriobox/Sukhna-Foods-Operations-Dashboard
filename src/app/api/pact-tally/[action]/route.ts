@@ -1,8 +1,8 @@
 import core from "../../../../../connector/pact-tally/core.js";
-import { audit, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pull, pullState, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
+import { audit, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pull, pullState, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
 import { toImported } from "@/lib/pactTally/imports";
 import { listDocs } from "@/lib/pactTally/list";
-import { isReg, REGISTERS, regOf } from "@/lib/pactTally/registers";
+import { isReg, months, REGISTERS, regOf } from "@/lib/pactTally/registers";
 import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
 /**
  * /api/pact-tally/<action> : the PACT to Tally page. Every action checks the person again on the server.
@@ -73,9 +73,15 @@ export const GET = wrap(async (req, a) => {
     const l = await link(), inv = await fetchOne(id);
     if (!inv) { const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (p) return json({ ok: true, past: p }); }
     if (!inv) throw new Fail(404, "PACT has not sent this invoice.");
-    const ctx = await context(l, me.email), e = evaluate(inv, ctx), j = (await jobs(l, [id])).get(id), S = e.S, m = matcherOf(ctx.masters);
+    const ctx = await context(l, me.email, { from: inv.date, to: inv.date }), e = evaluate(inv, ctx), j = (await jobs(l, [id])).get(id), S = e.S, m = matcherOf(ctx.masters);
     const bad = e.voucher ? core.voucherProblems(e.voucher) : ["-"];
     return json({ ok: true, row: shown(inv, e, j, !!ctx.dest), partyLink: S[partyKey(inv)] || null, partyHint: S[partyKey(inv)] ? null : m?.party(inv.party) || null, invoice: { ...inv, partyKey: partyKey(inv), lines: inv.lines.map((x) => ({ ...x, key: itemKey(x), link: S[itemKey(x)] || null, hint: S[itemKey(x)] ? null : m?.item(x) || null })) }, notes: e.notes, supply: e.supply, roundOff: e.roundOff, voucher: e.voucher, xml: bad.length ? null : core.voucherXml(e.voucher), dest: destOf(l) || lastDest(l), writeStop: writeStop(l) });
+  }
+  if (a === "compare" || a === "books") {
+    const l = await link(); if (!mayLook(me, l.cfg?.company_name) || !mayLook(me, lastDest(l)?.name)) throw new Fail(403, LOCKED);
+    if (a === "books") { const c = (await db<any[]>("pact_tally_commands?select=status,result,created_at&op=eq.books&order=created_at.desc&limit=1"))[0]; return json({ ok: true, done: !c || !["queued", "running"].includes(c.status) || Date.now() - Date.parse(c.created_at) > 900000, error: c && !["queued", "running", "done"].includes(c.status) ? c.result?.message || "Tally did not finish the reading." : c?.result?.error ? c.result.message : null }); }
+    const from = q.get("from") || "", to = q.get("to") || ""; if (!DAY.test(from) || !DAY.test(to) || from > to || Date.parse(to) - Date.parse(from) > MAX_DAYS * 86400000) throw new Fail(400, LONG);
+    return json({ ok: true, ...(await comparison(l, from, to)) });
   }
   if (a === "history") {
     const id = q.get("id") || ""; if (id && !DOC.test(id)) throw new Fail(400, "Bad invoice number.");
@@ -101,6 +107,14 @@ export const POST = wrap(async (req, a) => {
     await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ id, op: "imports", params: { from: b.from, to: b.to }, asked_by: me.email }) });
     await db(`pact_tally_commands?op=eq.imports&status=eq.done&result=not.is.null&created_at=lt.${ago(3600000)}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ result: null }) });   // old readings are not kept
     return json({ ok: true, id });
+  }
+  if (a === "books") {                                                  // read the books again for the comparison (looks only)
+    if (!mayLook(me, l.cfg?.company_name)) throw new Fail(403, LOCKED);
+    if (l.status !== "connected") throw new Fail(409, `${l.message} ${l.next || ""}`.trim()); if (!l.tally?.ok) throw new Fail(409, l.tally?.message || "Tally is not ready.");
+    if (!DAY.test(b.from) || !DAY.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > 220 * 86400000) throw new Fail(400, "Choose a correct From and To date, about 7 months or less.");
+    const busy = await db<any[]>(`pact_tally_commands?select=id&op=eq.books&status=in.(queued,running)&created_at=gte.${new Date(Date.now() - 900000).toISOString()}&limit=1`); if (busy.length) return json({ ok: true, already: true });
+    const list = months(b.from, b.to).map(([x]) => x.slice(0, 7)); await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify([{ op: "books", params: { months: list }, asked_by: me.email }, { op: "masters", params: {}, asked_by: me.email }]) });
+    return json({ ok: true });
   }
   if (a === "refresh") {
     if (l.status !== "connected") throw new Fail(409, `${l.message} ${l.next || ""}`.trim());
@@ -134,6 +148,12 @@ export const POST = wrap(async (req, a) => {
     else if (key === "reference") {
       const done = await db<any[]>("pact_tally_commands?select=result&op=eq.reference&status=eq.done&order=created_at.desc&limit=5"), hit = done.flatMap((x) => (x.result?.companyGuid === d.guid ? x.result.reference || [] : [])).find((x: any) => x.guid === v.guid);
       if (!hit) throw new Fail(400, "That voucher was not read from this Tally company."); value = { guid: hit.guid, number: hit.number, type: hit.type, entry: hit.entry, date: hit.date, ledgers: hit.ledgers };
+    } else if (key.startsWith("pair:") && DOC.test(key.slice(5))) {      // is this PACT document that Tally voucher? decided by a person
+      if (v.clear === true) { await db(`pact_tally_settings?dest_company_guid=eq.${encodeURIComponent(d.guid)}&key=eq.${encodeURIComponent(key)}`, { method: "DELETE", headers: { Prefer: "return=minimal" } }); await audit(me.email, "comparison decision removed", { document_id: key.slice(5), dest_company: d.name }); return json({ ok: true }); }
+      const g: string[] = Array.isArray(v.guids) ? v.guids.map(String).slice(0, 5) : []; if (v.none !== true && (!g.length || g.some((x) => !/^[0-9a-f-]{20,80}$/i.test(x)) || !(await booksHave(d.guid, g)))) throw new Fail(400, "Choose a voucher that is in Tally.");
+      const S = await settings(d.guid), other = Object.entries(S).find(([k, x]) => k.startsWith("pair:") && k !== key && (x.guids || []).some((y: string) => g.includes(y)));
+      if (other) throw new Fail(409, `That Tally voucher is already confirmed for ${other[0].slice(5)}.`);
+      value = v.none === true ? { none: true, by: me.email } : { guids: g, by: me.email };
     } else throw new Fail(400, "Unknown setting.");
     await db("pact_tally_settings?on_conflict=dest_company_guid,key", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ dest_company_guid: d.guid, key, value, updated_by: me.email, updated_at: new Date().toISOString() }) });
     await audit(me.email, "link changed", { dest_company: d.name, detail: { key, value } });
@@ -143,10 +163,11 @@ export const POST = wrap(async (req, a) => {
     const items: any[] = Array.isArray(b.items) ? b.items.slice(0, 20) : []; if (!items.length) throw new Fail(400, "Select at least one invoice.");
     const d = destOf(l); if (!d) throw new Fail(409, l.status === "connected" ? l.tally?.message || "Tally is not ready." : `${l.message} ${l.next || ""}`.trim());
     if (!l.vouchersAt || Date.now() - Date.parse(l.vouchersAt) > VOUCHERS_FRESH_MS) throw new Fail(409, "Tally was last checked more than 30 minutes ago. Press Test connection, then approve.");
-    const ctx = await context(l, me.email), out: { id: string; ok: boolean; message: string; job?: string }[] = [];
+    const got = new Map<string, Awaited<ReturnType<typeof fetchOne>>>(); for (const it of items) { const id = String(it.id || ""); if (DOC.test(id)) got.set(id, await fetchOne(id)); }
+    const dates = [...got.values()].flatMap((x) => (x?.date ? [x.date] : [])).sort(), ctx = await context(l, me.email, dates.length ? { from: dates[0], to: dates[dates.length - 1] } : undefined), out: { id: string; ok: boolean; message: string; job?: string }[] = [];
     for (const it of items) {
       const id = String(it.id || ""); if (!DOC.test(id)) { out.push({ id, ok: false, message: "Bad invoice number." }); continue; }
-      const inv = await fetchOne(id); if (!inv) { out.push({ id, ok: false, message: "PACT has not sent this invoice." }); continue; }
+      const inv = got.get(id); if (!inv) { out.push({ id, ok: false, message: "PACT has not sent this invoice." }); continue; }
       const e = evaluate(inv, ctx);                                     // read again and checked again now, not what the page had
       if (e.status !== "ready" || !e.voucher) { out.push({ id, ok: false, message: e.inTally ? "Already in Tally." : e.issues[0]?.message || "Not ready." }); continue; }
       if (e.fingerprint !== it.fingerprint) { out.push({ id, ok: false, message: "It changed since you opened it. Review it again." }); continue; }

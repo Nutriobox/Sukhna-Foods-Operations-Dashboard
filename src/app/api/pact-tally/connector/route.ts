@@ -51,7 +51,7 @@ export async function POST(req: Request) {
     }
     if (b.action === "list") {
       const day = /^\d{4}-\d{2}-\d{2}$/; if (!day.test(b.from) || !day.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > 31 * 86400000) throw new Fail(400, "Choose 31 days or less.");
-      const l = await link(), [list, ctx] = await Promise.all([fetchInvoices(b.from, b.to), context(l)]), js = await jobs(l, list.map((x) => x.documentId));
+      const l = await link(), [list, ctx] = await Promise.all([fetchInvoices(b.from, b.to), context(l, "", { from: b.from, to: b.to })]), js = await jobs(l, list.map((x) => x.documentId));
       const rows = list.map((i) => { const r = shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest); return { ...r, issues: r.issues.map((x) => x.message), units: i.lines.map((x) => ({ name: x.name, qty: x.qty, unit: x.unit, amount: x.amount })) }; });
       const d = lastDest(l), hist = await db<any[]>(`pact_tally_audit?select=at,actor,event,document_id,status,voucher_ref,error&document_id=not.is.null${d ? `&dest_company=eq.${encodeURIComponent(d.name)}` : ""}&order=id.desc&limit=100`);
       const waiting = d ? await db<Job[]>(`pact_tally_jobs?select=document_id,party,total,invoice_date,approved_by&status=eq.approved&dest_company_guid=eq.${encodeURIComponent(d.guid)}&order=approved_at.asc&limit=50`) : [];
@@ -63,7 +63,7 @@ export async function POST(req: Request) {
       return json({ ok: true, about: r.sources.map((x) => x.text).join(" "), rows: r.rows.map((x: any) => ({ id: x.id, type: x.type, date: x.date, party: x.party.name || "", gstin: x.party.gstin || "", bill: x.billNo || "", items: x.items.slice(0, 2).map((i: any) => `${i.name} ${i.qty ?? ""} ${i.unit ?? ""}`.trim()).join("; ") + (x.lines > 2 ? `; and ${x.lines - 2} more` : ""), total: x.total, status: x.status, mapping: x.mapping, why: x.note || x.issues[0]?.message || "", voucher: x.tally?.number || x.job?.voucherNo || "" })) });
     }
     if (b.action === "doc") {
-      const id = s(b.id, 60), l = await link(), ctx = await context(l), other = regOf(id), d = other ? await fetchDoc(other, id) : null, inv = d ? d.inv : other ? null : await fetchOne(id);
+      const id = s(b.id, 60), l = await link(), other = regOf(id), d = other ? await fetchDoc(other, id) : null, inv = d ? d.inv : other ? null : await fetchOne(id), ctx = await context(l, "", inv && !other ? { from: inv.date, to: inv.date } : undefined);
       if (!inv) { const p = other ? null : (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (!p) throw new Fail(404, "PACT has not sent the items of this document."); return json({ ok: true, head: { id, type: REGISTERS.sales.one, date: p.date, party: p.party, total: null }, lines: p.items.map((x) => ({ name: x.name, qty: x.qty, unit: "g/ml/pcs", batch: `${x.lines} line(s)` })) }); }
       const S = evaluate(inv, ctx).S, m = matcherOf(ctx.masters), pl = S[partyKey(inv)] || m?.party(inv.party);
       return json({ ok: true, head: { id, type: REGISTERS[other || "sales"].one, date: inv.date, party: inv.party.name, gstin: inv.party.gstin, bill: d?.billNo || "", total: inv.total, taxable: inv.taxable, cgst: inv.cgst, sgst: inv.sgst, igst: inv.igst, ledger: pl ? pl.tally + (pl.sure === false ? ` ? (${pl.how})` : "") : "" },

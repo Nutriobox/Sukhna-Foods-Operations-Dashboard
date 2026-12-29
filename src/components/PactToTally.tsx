@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { KINDS } from "@/lib/pactTally/imports";
 import { REGISTERS } from "@/lib/pactTally/registers";
+import PactCompare from "./PactCompare";
 import "./pact-to-tally.css";
 
 /** PACT to Tally: Sales invoices. Everything shown comes from /api/pact-tally/*; the checks and the permissions are on the server. */
@@ -9,6 +10,7 @@ type Any = any;
 const money = (n: number) => "₹" + Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const day = (d: string) => (d ? new Date(d + "T00:00:00Z").toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }) : "-");
 const when = (d?: string | null) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
+const compareApi = (m: "GET" | "POST", p: string, b?: Any) => live(m, p, b);
 const PAGE = 100, REFRESH_MS = 5 * 60000;
 const today = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
 /** `n` whole months back from today, in India. */
@@ -23,7 +25,7 @@ const NONE = ["purchase", "sales_return", "credit_note", "debit_note"], SELL = [
 
 async function live(method: "GET" | "POST", path: string, body?: Any) {
   // Every request ends: without a limit one lost answer would leave the page on "Testing..." for ever.
-  const r = await fetch("/api/pact-tally/" + path, { method, cache: "no-store", signal: AbortSignal.timeout(path.startsWith("invoices") ? 60000 : 30000), headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined })
+  const r = await fetch("/api/pact-tally/" + path, { method, cache: "no-store", signal: AbortSignal.timeout(/^(invoices|compare|invoice\?)/.test(path) ? 60000 : 30000), headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined })
     .catch((e) => { throw new Error(e?.name === "TimeoutError" ? "The dashboard server did not answer in time. Try again." : "The dashboard server could not be reached. Check the internet connection."); });
   if (r.status === 401) { window.location.href = "/tools-login?next=/pact-to-tally"; throw new Error("Sign in to use this tool."); }
   const j = await r.json().catch(() => ({})); if (!r.ok || j.ok === false) throw new Error(j.error || "The server did not answer correctly."); return j;
@@ -188,6 +190,7 @@ export default function PactToTally() {
           {list.length > show && <p><button className="p2t-btn" onClick={() => setShow(show + PAGE)}>Show {Math.min(PAGE, list.length - show)} more of {(list.length - show).toLocaleString("en-IN")}</button></p>}
           {!!rows.length && !list.length && <p className="p2t-empty">Nothing matches this search.</p>}
           {reg !== TDL && actions}
+          {reg === TDL && st && company && !/\btest\b/i.test(company) && <PactCompare key={data.from + data.to + company} api={compareApi} st={st} from={data.from} to={data.to > today() ? today() : data.to} onChange={() => { load(data.from, data.to, reg, true, true).catch(() => undefined); }} />}
           {reg === TDL && <TallySide d={data} onHistory={() => setHist("")} />}
         </>}
       </section>

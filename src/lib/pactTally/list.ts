@@ -34,7 +34,7 @@ async function otherRegister(reg: Reg, from: string, to: string, w: See) {
 /** One register, from..to. */
 export async function listDocs(reg: Reg, from: string, to: string, l: Link) {
   if (!["all", "sales"].includes(reg)) return { register: reg, ...(await otherRegister(reg, from, to, await see(l))), reconcile: null, total: 0 };
-  const [list, ctx, old, extra] = await Promise.all([fetchInvoices(from, to), context(l), fetchPast(from, to),
+  const [list, ctx, old, extra] = await Promise.all([fetchInvoices(from, to), context(l, "", { from, to }), fetchPast(from, to),
     reg === "all" ? Promise.all((["sales_return", "purchase_return"] as Reg[]).map(async (x) => otherRegister(x, from, to, await see(l)))) : []]), js = await jobs(l, list.map((x) => x.documentId));
   const has = new Set(list.map((x) => x.documentId)), past = old.filter((x) => !has.has(x.id)), type = REGISTERS.sales.one;
   const rows: any[] = list.map((i) => ({ type, ...shown(i, evaluate(i, ctx), js.get(i.documentId), !!ctx.dest) }));

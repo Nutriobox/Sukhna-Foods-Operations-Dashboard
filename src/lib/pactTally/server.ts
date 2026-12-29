@@ -10,6 +10,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { readToolsCookie, verifyToolsSession } from "@/lib/tools-session";
 import { check, fingerprintText, mapping, onlyUnread, itemKey, parseDate, partyKey, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
 import { matcher, type Matcher } from "./automatch";
+import { bookStop, compareBooks, evidence, type Book, type PairSetting, type Src } from "./books";
 import { historyPost, months, readReport, REGISTERS, type LiveDoc, type Reg } from "./registers";
 
 const SB = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
@@ -253,12 +254,14 @@ export function writeStop(l: Link): string {
 }
 export async function settings(guid: string | undefined): Promise<Settings> {
   if (!guid) return {};
-  const rows = await db<{ key: string; value: any }[]>(`pact_tally_settings?dest_company_guid=eq.${encodeURIComponent(guid)}&select=key,value&limit=10000`).catch(() => []);
+  const rows: { key: string; value: any }[] = [];   // the database gives 1,000 at a time. An error stops the check: a missing decision must never look like "nothing decided"
+  for (let off = 0; ; off += 1000) { const p = await db<{ key: string; value: any }[]>(`pact_tally_settings?dest_company_guid=eq.${encodeURIComponent(guid)}&select=key,value&order=key.asc&limit=1000&offset=${off}`); rows.push(...p); if (p.length < 1000) break; }
   return Object.fromEntries(rows.map((r) => [r.key, r.value]));
 }
-export async function context(l: Link, approver = ""): Promise<Ctx> {
+export async function context(l: Link, approver = "", near?: { from: string; to: string }): Promise<Ctx> {
   const shown = lastDest(l), fits = (x: any) => (shown && x && x.companyGuid === shown.guid ? x : null), v = fits(l.vouchers);
-  return { masters: fits(l.masters), settings: await settings(shown?.guid), vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
+  const S = await settings(shown?.guid), M = fits(l.masters);
+  return { ...(shown && !/\btest\b/i.test(shown.name) ? { book: near ? await bookCheck(shown.guid, near.from, near.to, S, M) : new Map() } : {}), masters: M, settings: S, vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
 }
 export const fingerprint = (inv: Invoice, c: Checked, dest: { guid: string } | null) => createHash("sha256").update(fingerprintText(inv, c, dest)).digest("hex");
 const matchers = new WeakMap<object, Matcher>();
@@ -307,7 +310,7 @@ export async function submitJob(jobId: string, actor: string, l: Link): Promise<
   const stop = writeStop(l); if (stop) throw new Fail(409, stop);
   if (destOf(l)?.guid !== j.dest_company_guid) throw new Fail(409, "This was approved for another Tally company.");
   if (j.status !== "approved") throw new Fail(409, j.status === "verified" ? "Already in Tally." : ["queued", "posting"].includes(j.status) ? "It is already on its way to Tally." : ["unknown", "review"].includes(j.status) ? "The last result is not clear. Check it in Tally first." : "Approve it again first.");
-  const inv = await fetchOne(j.document_id), ctx = await context(l, j.approved_by), e = inv && evaluate(inv, ctx);
+  const inv = await fetchOne(j.document_id), ctx = await context(l, j.approved_by, inv ? { from: inv.date, to: inv.date } : undefined), e = inv && evaluate(inv, ctx);
   if (e && e.fingerprint === j.fingerprint && onlyUnread(e.issues)) throw new Fail(409, "Tally was not read for this invoice's date. Press Fetch from PACT for its dates, then post again. The approval is kept.");
   if (!e || e.status !== "ready" || e.fingerprint !== j.fingerprint) {
     await db(`pact_tally_jobs?id=eq.${j.id}&status=eq.approved`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "changed", error: "Changed after approval. Review it again.", updated_at: new Date().toISOString() }) });
@@ -317,4 +320,56 @@ export async function submitJob(jobId: string, actor: string, l: Link): Promise<
   const r = await rpc("pact_tally_submit", { p_job: j.id, p_actor: actor, p_fingerprint: j.fingerprint, p_params: {} });
   if (!r.ok) throw new Fail(409, "It is already on its way to Tally.");
   return r.job.status;
+}
+
+// ---- the Tally books, filled by hand as well (books.ts) -----------------------------------------------------
+const plus = (d: string, n: number) => new Date(Date.parse(d + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+const monthsOf = (from: string, to: string) => months(from, to).map(([a]) => a.slice(0, 7));
+export const BOOKS_FRESH_MS = 24 * 3600000;
+/** The stored vouchers of these months, and which months were never read or not in the last 24 hours. */
+export async function loadBooks(guid: string, from: string, to: string): Promise<{ books: Book[]; missing: string[]; stale: string[]; readAt: string | null }> {
+  const want = monthsOf(from, to), at = `company_guid=eq.${encodeURIComponent(guid)}`, parts = await Promise.all(want.map((m) => db<{ month: string; read_at: string; rows: Book[] }[]>(`pact_tally_books?select=month,read_at,rows&${at}&month=eq.${m}&order=part.asc`)));
+  const seen = parts.map((p) => p[0]?.read_at || ""), by = new Map<string, Book>(); for (const p of parts) for (const x of p) for (const b of x.rows) by.set(b.g, b);
+  return { books: [...by.values()], missing: want.filter((_, k) => !seen[k]), stale: want.filter((_, k) => seen[k] && Date.now() - Date.parse(seen[k]) > BOOKS_FRESH_MS), readAt: seen.filter(Boolean).sort()[0] || null };
+}
+const KIND: Partial<Record<Reg, string>> = { sales: "Sales Invoice", inward: "Stock Inward", purchase_return: "Purchase Return", sales_return: "Sales Return" };
+/** One PACT document as the comparison wants it: one line per product and unit. */
+function srcOf(inv: Invoice, reg: Reg, bill: string, S: Settings, m: Matcher | null): Src {
+  const by = new Map<string, { name: string; unit: string; qty: number; base: number }>(); for (const l of inv.lines) { const k = l.name + "|" + l.unit, o = by.get(k) || { name: l.name, unit: l.unit, qty: 0, base: 0 }; o.qty += l.qty; o.base += l.baseQty; by.set(k, o); }
+  const p = m?.party(inv.party), saved = S[partyKey(inv)]?.tally as string | undefined;
+  return { id: inv.documentId, side: reg === "sales" ? "sales" : reg === "inward" ? "purchase" : "return", kind: KIND[reg] || REGISTERS[reg].one, date: inv.date, party: inv.party.name, gstin: inv.party.gstin, ledger: saved || (p?.sure ? p.tally : ""), hint: !saved && p && !p.sure ? p.tally : undefined, bill, total: inv.total || null, taxable: inv.taxable || null, gst: Math.round((inv.cgst + inv.sgst + inv.igst) * 100) / 100, items: [...by.values()].filter((x) => x.qty > 0).map((x) => ({ name: x.name, unit: x.unit, qty: Math.round(x.qty * 1e4) / 1e4, alt: [x.base, x.base / 1000] })) };
+}
+const pastSrc = (x: Past, S: Settings, m: Matcher | null): Src => { const p = m?.party({ name: x.party }), saved = S["party:" + x.party.replace(/\s+/g, " ").trim().toLowerCase()]?.tally; return { id: x.id, side: "sales", kind: "Sales Invoice, older", date: x.date, party: x.party, gstin: "", ledger: saved || (p?.sure ? p.tally : ""), hint: !saved && p && !p.sure ? p.tally : undefined, bill: "", total: null, taxable: null, gst: null, items: x.items.map((i) => ({ name: i.name, qty: i.lines, unit: "pack", alt: [i.qty, i.qty / 1000] })) }; };
+const salesSrc = async (from: string, to: string, S: Settings, m: Matcher | null) => { const [now, old] = await Promise.all([fetchInvoices(from, to), fetchPast(from, to)]), has = new Set(now.map((x) => x.documentId)); return { now, docs: [...now.map((x) => srcOf(x, "sales", "", S, m)), ...old.filter((x) => !has.has(x.id)).map((x) => pastSrc(x, S, m))] }; };
+const lastDate = (b: Book[]) => b.reduce((s, x) => (!x.c && x.d > s ? x.d : s), "");
+/** For every sales invoice from..to: is it in the books already, or may it be? The invoices around them are compared too, so that one voucher is never counted for two. */
+export async function bookCheck(guid: string, from: string, to: string, S: Settings, M: any): Promise<NonNullable<Ctx["book"]>> {
+  const a = plus(from, -10), z = plus(to, 10), m = matcherOf(M), [B, { docs }] = await Promise.all([loadBooks(guid, a, z), salesSrc(a, z, S, m)]), out: NonNullable<Ctx["book"]> = new Map(), sales = B.books.filter((b) => !/purchase|debit note|credit note/i.test(b.t)), r = compareBooks(docs, sales, S as Record<string, PairSetting>, { from: a, to: z, booksTo: lastDate(sales) }), pair = new Map(r.rows.map((x) => [x.id, x])), bad = new Set([...B.missing, ...B.stale]);
+  for (const d of docs) { const p = pair.get(d.id), t = p?.status === "matched" ? p.tally[0] : null; out.set(d.id, t ? { stop: "", in: { type: t.t, number: p!.tally.map((x) => x.n).join(" + "), date: t.d, amount: p!.tally.reduce((s, x) => s + x.a, 0), party: t.p, guid: t.g, how: p!.how } } : { stop: monthsOf(plus(d.date, -7), plus(d.date, 7)).some((x) => bad.has(x) && x <= new Date().toISOString().slice(0, 7)) ? "The Tally books of this month were not read in the last 24 hours. Press Read Tally books again." : bookStop(d, p, sales, r.used) }); }
+  return out;
+}
+/** The whole comparison for the page. */
+export async function comparison(l: Link, from: string, to: string) {
+  const d = lastDest(l); if (!d) throw new Fail(409, "Tally has never been connected."); const M = l.masters?.companyGuid === d.guid ? l.masters : null, m = matcherOf(M), S = await settings(d.guid);
+  const [B, sales, inward, back] = await Promise.all([loadBooks(d.guid, plus(from, -31), plus(to, 31)), salesSrc(from, to, S, m), fetchInward(from, to), feedDocs("purchase_return", from, to)]);
+  const real = B.books, docs = [...sales.docs, ...inward.rows.filter((x) => !x.gone).map((x) => ({ ...srcOf(x.doc.inv, "inward", x.doc.billNo, S, m), date: x.date })), ...back.map((x) => srcOf(x.inv, "purchase_return", x.billNo || x.ref, S, m))];
+  const r = compareBooks(docs, real, S as Record<string, PairSetting>, { from, to, booksTo: lastDate(real) }), ev = evidence(docs, r.rows, real), low = (x: string) => x.replace(/\s+/g, " ").trim().toLowerCase();
+  // names that have no sure place in Tally, with what may be right and why
+  type Miss = { key: string; name: string; code: string; gstin: string; unit: string; docs: number; hint: string; how: string; side: string };
+  const led = new Map<string, Miss>(), itm = new Map<string, Miss>(), names = new Set((M?.items || []).map((x: any) => x.name)), unitOf = new Map((M?.items || []).map((x: any) => [x.name, x.unit]));
+  const full: [string, Invoice][] = [...sales.now.map((x) => ["Sales", x] as [string, Invoice]), ...inward.rows.filter((x) => !x.gone).map((x) => ["Stock Inward", x.doc.inv] as [string, Invoice])];
+  const parties = new Set<string>(), products = new Set<string>();
+  for (const [side, i] of full) {
+    const pk = partyKey(i), p = m?.party(i.party); parties.add(pk);
+    if (!S[pk] && !p?.sure) { const o = led.get(pk), e = ev.parties.get(low(i.party.name)); if (o) o.docs++; else led.set(pk, { key: pk, name: i.party.name, code: i.party.code, gstin: i.party.gstin, unit: "", docs: 1, side, ...(e && e.same >= 3 && e.same / e.of >= 0.9 ? { hint: e.tally, how: `used on ${e.same} of ${e.of} matched documents` } : { hint: p?.tally || "", how: p?.how || "" }) }); }
+    for (const k of new Map(i.lines.map((x) => [itemKey(x), x])).values()) { const key = itemKey(k), h = m?.item(k); products.add(key); if (S[key] || h?.sure) continue; const o = itm.get(key), e = ev.items.get(low(k.name)); if (o) o.docs++; else { const good = e && e.same >= 2 && e.same / e.of >= 0.9 && names.has(e.tally); itm.set(key, { key, name: k.name, code: k.code, gstin: "", unit: k.unit, docs: 1, side, hint: good ? e!.tally : h?.tally || "", how: good ? `same quantity on ${e!.same} of ${e!.of} matched documents` : h?.how || "" }); } }
+  }
+  const js = await jobs(l, sales.now.map((x) => x.documentId)), tagged = new Set(real.filter((b) => !b.c && b.doc).map((b) => b.doc)), n = (f: (x: (typeof r.rows)[number]) => boolean) => r.rows.filter(f).length, sort = (x: Miss, y: Miss) => y.docs - x.docs;
+  return { company: d.name, from, to, books: { readAt: B.readAt, missing: B.missing.filter((x) => x >= from.slice(0, 7) && x <= to.slice(0, 7)), stale: B.stale, last: lastDate(real) }, rows: r.rows, left: r.left.map(({ g, q, ...x }) => x), duplicates: r.duplicates, ledgers: [...led.values()].sort(sort), products: [...itm.values()].sort(sort).map((x) => ({ ...x, hintUnit: x.hint ? unitOf.get(x.hint) || "" : "" })),
+    count: { pact: r.rows.length, tally: r.tally, skipped: r.skipped, matched: n((x) => x.status === "matched"), possible: n((x) => x.status === "possible"), unmatched: n((x) => x.status === "unmatched"), left: r.left.length, ledgers: led.size, parties: parties.size, products: itm.size, productsAll: products.size, qty: n((x) => x.status === "matched" && x.qtyDiff), amount: n((x) => x.status === "matched" && x.amountDiff), unit: n((x) => x.status === "matched" && x.unitDiff), duplicates: r.duplicates.length, inTally: n((x) => x.side === "sales" && x.status === "matched"), posted: [...js.values()].filter((j) => j.status === "verified").length, tagged: tagged.size, bare: inward.bare.length } };
+}
+/** A decision about one pair may only name vouchers that are really in the stored books of this company. */
+export async function booksHave(guid: string, guids: string[]): Promise<boolean> {
+  for (const g of guids) if (!(await db<any[]>(`pact_tally_books?select=part&company_guid=eq.${encodeURIComponent(guid)}&rows=cs.${encodeURIComponent(JSON.stringify([{ g }]))}&limit=1`)).length) return false;
+  return true;
 }
