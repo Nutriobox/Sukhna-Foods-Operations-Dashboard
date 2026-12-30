@@ -281,3 +281,13 @@ test("Batch 1 sample step switch: OFF per screen, not listed = ON as before", ()
   assert.match(h, /sample: \(smpNow && t\.r\.smpElig\) \|\| undefined/);
   assert.match(h, /if \(!anySwitch\) return false;/);
 });
+test("Sample ON keeps the screen locked until printed: no Close in sample boxes; the lock comes back by itself", () => {
+  const h = src("public/wip/index.html");
+  const box = h.slice(h.indexOf("function fgSmpBox("), h.indexOf("function fgSmpAct("));
+  assert.doesNotMatch(box, /fgStEnd\(\)/, "no Close / OK in the sample boxes");
+  assert.match(h, /buttons: slow && !smpRun \?/);
+  assert.match(h, /if \(cb\) cb\(\); fgSmpGuard\(date\); \}\);/);
+  const g = h.slice(h.indexOf("function fgSmpGuard("), h.indexOf("function fgSmpGuard(") + 900);
+  assert.match(g, /if \(WK !== 'fg' \|\| wipIsSample \|\| fgSt \|\| wipLockBusy\) return;/);
+  assert.match(g, /v\.view !== 'done' && String\(v\.device_id \|\| ''\)\.toLowerCase\(\) === dev/);
+});

@@ -2227,7 +2227,21 @@
   function fgPrintLoad(date, cb){
     fetch('/api/fg-print?date=' + encodeURIComponent(date), { cache: 'no-store' })
       .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
-      .then(function(d){ if (d && d.ok) fgPrintAll[date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); });
+      .then(function(d){ if (d && d.ok) fgPrintAll[date] = { enabled: !!d.enabled, items: d.items || {} }; if (cb) cb(); fgSmpGuard(date); });
+  }
+  /* Owner 2026-12-30: with Sample ON the screen stays locked from Submit until the samples are approved and all the
+     stickers are printed, also after a refresh, a closed app or a new browser: a challan of THIS screen whose
+     sample check is not finished opens the FG popup again by itself (it never posts or prints anything by itself). */
+  function fgSmpGuard(date){
+    if (WK !== 'fg' || wipIsSample || fgSt || wipLockBusy) return;
+    var dev = (fgDevice() || {}).id, pd = fgPrintAll[date];
+    if (!dev || !pd || !pd.items) return;
+    var ids = Object.keys(pd.items).filter(function(id){ var v = pd.items[id] && pd.items[id].sample; return v && v.view !== 'done' && String(v.device_id || '').toLowerCase() === dev; })
+      .map(Number).filter(function(n){ return n > 0; });
+    if (!ids.length) return;
+    var f = wipRowOfEntry(ids[0]);
+    fgStRun({ date: date, ids: ids, t0: Date.now(), at: new Date(Date.now() - 60000).toISOString(), printAt: null, sample: true,
+      name: f ? wipProductName(f.r.name) + ' · Batch ' + f.r.batch + ' · ' + Number(f.e.qty) + ' ' + (f.r.unit || '') : '' });
   }
   /* Our app on a screen / laptop (owner 2026-12-18, phase 1): the app opens this page with ?device=<id>&device_name=..
      once paired; the page keeps it and sends it with each FG challan so the print goes to THIS device. A normal
@@ -3593,9 +3607,10 @@
       : worst === 4 ? (rec.sample ? 'Posted in PACT. The robot is making the stickers in PACT now; 2 samples print first.' : 'Posted in PACT. The robot is making the stickers in PACT now.')
       : worst === 5 ? 'Stickers sent to the screen\'s printer' + (prog ? ' (' + prog + ')' : '') + '; waiting for it to start.'
       : 'The printer is printing' + (prog ? ' ' + prog : '') + '. The printer reports only when the whole job is done, not each sticker.';
-    if (slow) det += '<br><b>No answer from the ' + (worst === 4 ? 'robot' : 'screen') + ' for ' + Math.round(FG_ST_SLOW / 60000) + ' minutes.</b> Check the printer and the screen. You can retry printing (never posts again) or close this box.';
+    if (slow && smpRun) det += '<br><b>No answer from the screen for ' + Math.round(FG_ST_SLOW / 60000) + ' minutes.</b> Check the printer and the screen there; the stickers print by themselves when it is back. This screen stays locked until they are printed.';
+    else if (slow) det += '<br><b>No answer from the ' + (worst === 4 ? 'robot' : 'screen') + ' for ' + Math.round(FG_ST_SLOW / 60000) + ' minutes.</b> Check the printer and the screen. You can retry printing (never posts again) or close this box.';
     fgStPaint({ step: worst, t0: rec.t0, name: name, prog: worst === 6 && prog ? prog + ' sent' : '', detail: det,
-      buttons: slow ? [['Retry printing', 'fgStRetry()'], ['Close', 'fgStEnd()']] : [] });
+      buttons: slow && !smpRun ? [['Retry printing', 'fgStRetry()'], ['Close', 'fgStEnd()']] : [] });
     fgStAgain(4000);
   }
   // Retry printing: the reprint action (prints again, never posts). First stickers that never printed need no MIS code.
@@ -3648,23 +3663,23 @@
     }
     if (s.view === 'sample_failed'){
       fgStPaint({ step: 6, bad: 6, t0: rec.t0, name: name, detail: 'The 2 sample stickers did not print on ' + dev + ': ' + fgStEsc((s.sample && s.sample.note) || 'no reason given') + '.<br>The FG is posted in PACT; it will NOT be posted again. Check the printer, then press <b>Print sample again</b>.',
-        buttons: [go('again', 'Print sample again'), ['Close', 'fgStEnd()']] });
+        buttons: [go('again', 'Print sample again')] });   // owner 2026-12-30: locked until the stickers are printed
       return;
     }
     if (s.view === 'rejected'){
       fgStPaint({ step: 6, bad: 6, t0: rec.t0, name: name, detail: 'Sample rejected' + (s.by ? ' by ' + fgStEsc(s.by) : '') + (s.why ? ': ' + fgStEsc(s.why) : '') + '. The ' + fgStEsc(all) + ' were NOT printed.'
           + '<br>The FG is posted in PACT; it will NOT be posted again. Fix the printer or the label roll, then press <b>Print sample again</b>.',
-        buttons: [go('again', 'Print sample again'), ['Close', 'fgStEnd()']] });
+        buttons: [go('again', 'Print sample again')] });   // owner 2026-12-30: locked until the stickers are printed
       return;
     }
     if (s.view === 'nosplit'){
       fgStPaint({ step: 5, bad: 5, t0: rec.t0, name: name, detail: 'The 2 samples could not be taken from PACT\'s sticker job (' + fgStEsc(s.why || 'not understood') + '). Nothing was printed.'
           + '<br>You can print ' + fgStEsc(all) + ' without a sample. Nothing is posted again.',
-        buttons: [go('all', 'Print ' + fgStEsc(all) + ' without sample'), ['Close', 'fgStEnd()']] });
+        buttons: [go('all', 'Print ' + fgStEsc(all) + ' without sample')] });
       return;
     }
     fgStPaint({ step: 6, bad: 6, t0: rec.t0, name: name, detail: 'Approved, but ' + dev + ' did not print the ' + fgStEsc(all) + ': ' + fgStEsc((s.full && s.full.note) || 'no reason given') + '.<br>The FG is posted in PACT; it will NOT be posted again. Check the printer, then press <b>Print again</b>.',
-      buttons: [go(s.state === 'nosplit' ? 'all' : 'approve', 'Print again'), ['Close', 'fgStEnd()']] });
+      buttons: [go(s.state === 'nosplit' ? 'all' : 'approve', 'Print again')] });
   }
   function fgSmpAct(act, id){
     if (!fgSt || fgSt.acting) return;
