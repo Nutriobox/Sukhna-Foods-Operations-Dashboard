@@ -48,7 +48,7 @@ export function readDates(it: any): ReadDates {
 }
 
 const dmy = (d?: string) => { const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(d || ""); return m ? `${m[3]}-${m[2]}-${m[1]}` : ""; };
-type Line = { qty: number; mfg?: string; exp?: string; mfgMonth?: boolean; expMonth?: boolean; batches?: ReadBatch[]; mfgAsk?: string; expAsk?: string; pactMfg?: string; pactExp?: string; pactBatches?: { mfg: string; exp: string; qty?: number }[] };
+type Line = { pactLines?: { mfg: string; exp: string; qty: number }[]; qty: number; mfg?: string; exp?: string; mfgMonth?: boolean; expMonth?: boolean; batches?: ReadBatch[]; mfgAsk?: string; expAsk?: string; pactMfg?: string; pactExp?: string; pactBatches?: { mfg: string; exp: string; qty?: number }[] };
 
 /** A date for the screen: a month without a day is blank, and the month is kept to ask for the day. */
 const shown = (mfg: string, exp: string, m?: boolean, e?: boolean) => ({ mfg: m ? "" : mfg, exp: e ? "" : exp, ...(m && mfg ? { month: mfg.slice(0, 7) } : {}), ...(e && exp ? { expMonth: exp.slice(0, 7) } : {}) });
@@ -57,6 +57,8 @@ const asks = (it: { mfgAsk?: string; expAsk?: string }) => ({ ...(it.mfgAsk ? { 
 
 /** The rows of one line: what PACT saved, else what was read. `noteExp`: expiry found in the note of an older bill. */
 export function startBatches(it: Line, noteExp = ""): BatchRow[] {
+  const pl = (it.pactLines || []).filter((x) => x.mfg);   // in PACT: its voucher's own dates
+  if (pl.length) return pl.map((x, id) => ({ id, mfg: x.mfg, exp: x.exp, qty: pl.length > 1 ? x.qty : 0 }));
   if (it.pactBatches && it.pactBatches.length > 1) return it.pactBatches.map((x, id) => ({ id, mfg: dmy(x.mfg), exp: dmy(x.exp), qty: x.qty ?? "" }));
   if (dmy(it.pactMfg)) return [{ id: 0, mfg: dmy(it.pactMfg), exp: dmy(it.pactExp), qty: 0 }];
   const bs = it.batches || [];
@@ -103,6 +105,54 @@ export function addDates(own: Kept, read: Kept): Kept | null {
   // Saved before months were marked: the 1st was filled in for "6/26".
   if (own.mfg && own.mfgMonth === undefined && read.mfgMonth && read.mfg === own.mfg) out.mfgMonth = true;
   return Object.keys(out).length ? out : null;
+}
+
+const iso = (d: string, m: string, y: string) => made(`${d}/${m}/${y}`).iso;
+/** Dates on the bill that say when it was written, gated in or checked, never when goods were made: its own, and those in our stamps. */
+export function stampDates(note: unknown, billDate: string): Set<string> {
+  const out = new Set<string>(billDate ? [billDate] : []);
+  for (const m of String(note ?? "").replace(/\b(?:MFG|MFD|EXP|M-|E-)[^·;,]*/gi, " ").matchAll(/(?<!\d)(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})(?!\d)/g)) { const d = iso(m[1], m[2], m[3]); if (d) out.add(d); }
+  return out;
+}
+type Stamped = { mfg?: string; exp?: string; expMonth?: boolean; batches?: unknown[] };
+/** An expiry read alone that is a stamp's date, or not after the bill's own date, is no expiry (bill 125042: "STORE CHECKED 04/06/26"). */
+export const isStamp = (it: Stamped, stamps: Set<string>, billDate: string) => !it.batches && !it.mfg && !!it.exp && !it.expMonth && (stamps.has(it.exp) || (!!billDate && it.exp <= billDate));
+
+/** Which lines of the bill's own PACT voucher are which item: the product code, or the same quantity when both have as many lines. */
+export function voucherDates(items: { qty: number; skip?: boolean; code: string }[], lines: { code: string; qty?: number; mfg?: string; exp?: string }[]): ({ mfg: string; exp: string; qty: number }[] | null)[] {
+  type L = { code: string; qty: number; mfg: string; exp: string };
+  const left: L[] = lines.map((l) => ({ code: l.code.toUpperCase(), qty: Number(l.qty) || 0, mfg: l.mfg || "", exp: l.exp || "" })), all = left.slice();
+  const out: (L[] | null)[] = items.map(() => null), live = items.map((_, i) => i).filter((i) => !items[i].skip), even = live.length === all.length;
+  const code = (i: number) => items[i].code.toUpperCase(), take = (i: number, ls: L[]) => { out[i] = ls; ls.forEach((l) => left.splice(left.indexOf(l), 1)); };
+  if (even) for (const i of live) {
+    const fit = left.filter((l) => l.qty === items[i].qty && (!code(i) || code(i) === l.code));
+    if (fit.length === 1 && live.filter((k) => items[k].qty === items[i].qty).length === 1) take(i, fit);
+  }
+  for (const i of live) {
+    if (out[i] || !code(i) || live.filter((k) => code(k) === code(i)).length > 1) continue;
+    const mine = left.filter((l) => l.code === code(i)), open = live.some((k) => !out[k] && !code(k));
+    if (mine.length === 1 || (mine.length > 1 && !(even && open))) take(i, mine);
+  }
+  const bare = live.filter((i) => !out[i] && !code(i));
+  if (bare.length === 1 && left.length === 1) take(bare[0], left.slice());
+  // Every line of the voucher has the same dates: it does not matter which one an item is.
+  if (all.length && all.every((l) => l.mfg === all[0].mfg && l.exp === all[0].exp)) live.forEach((i) => { if (!out[i] && (!code(i) || all.some((l) => l.code === code(i)))) out[i] = [all[0]]; });
+  return out.map((ls) => (ls && ls.every((l) => l.mfg) ? ls.map(({ mfg, exp, qty }) => ({ mfg, exp, qty })) : null));
+}
+/**
+ * What the bill's own PACT voucher adds to an item: the dates it does not have, or the answer to a question about them.
+ * A date read or typed without a doubt is never replaced; one that is in doubt and differs from PACT keeps its question, saying so.
+ */
+export function fromVoucher(own: Kept & { qty: number }, v: { mfg: string; exp: string; qty: number }[], doc: string): (Kept & { datesFrom?: string }) | null {
+  const dates = Array.from(new Map(v.map((x) => [x.mfg + ">" + x.exp, { ...x, qty: v.filter((y) => y.mfg === x.mfg && y.exp === x.exp).reduce((a, y) => a + y.qty, 0) }])).values());
+  const sum = dates.reduce((a, x) => a + x.qty, 0), first = dates[0], none = { mfgMonth: false, expMonth: false, mfgAsk: undefined, expAsk: undefined };
+  const many = dates.length > 1 && sum > 0 ? { batches: dates.map((x) => ({ mfg: x.mfg, exp: x.exp, qty: Math.round((x.qty / sum) * own.qty * 1e6) / 1e6 })) } : {};
+  if (own.batches?.length) return null;
+  if (!own.mfg && (!own.exp || own.exp === first.exp || own.expAsk)) return { mfg: first.mfg, exp: first.exp, ...none, ...many, datesFrom: doc };
+  const same = dates.some((x) => x.mfg === own.mfg && (!own.exp || x.exp === own.exp));
+  if (same && (own.mfgAsk || own.expAsk || (!own.exp && dates.find((x) => x.mfg === own.mfg)!.exp))) return { ...none, exp: own.exp || dates.find((x) => x.mfg === own.mfg)!.exp, datesFrom: doc };
+  const says = `${doc} has ${first.mfg.split("-").reverse().join("/")} to ${first.exp.split("-").reverse().join("/")}`;
+  return own.mfgAsk && !same && own.mfgAsk !== says ? { mfgAsk: says } : null;
 }
 
 /** Quantity of a row in the purchase unit. */

@@ -5,7 +5,7 @@
  * and it makes sense; else it carries `mfgAsk` / `expAsk` (what is on the paper) and a person confirms it before posting.
  * Nothing is made up: a date no reading found stays blank. Test: tests/date-check.test.mjs
  */
-import { readDates } from "./billDates";
+import { isStamp, readDates, stampDates } from "./billDates";
 
 export const DATES_PROMPT =
   "This is a photo of an Indian purchase bill. Find every manufacturing date and expiry date on the WHOLE page: printed in or under the item table, and HANDWRITTEN " +
@@ -13,7 +13,7 @@ export const DATES_PROMPT =
   "Copy each date character by character, exactly as it is written: every digit, and only the slashes, dashes or dots that are really there. When a separator is missing, leave it missing. " +
   "Do not correct, complete, convert or reorder it. Look at each handwritten digit by itself: digits of similar shape are easily confused, and two digits are often written close together.\n" +
   "A number in a circle, or at the start of a group (1, 2, 3, 4), is the serial number (S No.) of the item in the table that the dates below or beside it belong to.\n" +
-  "Do NOT copy the invoice, order, due, e-way bill, acknowledgement, digital signature, gate stamp or store stamp dates.\n" +
+  "Do NOT copy the invoice, order, due, e-way bill, acknowledgement, digital signature, gate stamp or store stamp dates. Rubber stamps (\"INWARD\", \"GATE NO\", \"STORE CHECKED\", \"MIS ENTRY\") have a date filled in by pen: it is never a manufacturing or expiry date, also when it touches a table row. A date with none of the labels above beside it or above its column is left out.\n" +
   'Return ONLY JSON: {"dates":[{"no": string (serial number written beside the dates, else the S No. of the table row they are printed in, else ""), "item": string (product name written or printed beside the dates, else ""), "mfg": string, "exp": string, "handwritten": boolean (true when these dates are written by hand with a pen, false when they are printed), "qty": number|null (quantity written for this batch)}]}. ' +
   'One entry per item; several entries with the same no only when one item has several batches. {"dates":[]} when there are none.';
 
@@ -80,7 +80,10 @@ export function settle(reads: (Vote | null)[], main: string, mainMonth = false):
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Item = { name: string; sno?: string; mfg: string; exp: string; [k: string]: any };
 /** Puts the dates of the extra readings on the items. Returns warnings for dates that fit no item. */
-export function checkDates(items: Item[], reads: (DateRead[] | null)[], invoiceDate: string): string[] {
+export function checkDates(items: Item[], reads: (DateRead[] | null)[], invoiceDate: string, note = ""): string[] {
+  const stamps = stampDates(note, invoiceDate);
+  reads = reads.map((r) => r && r.filter((d) => { const m = asWritten(d.mfg, "mfg"), e = asWritten(d.exp, "exp"); return !(isStamp({ mfg: m.iso, exp: e.iso, expMonth: e.month }, stamps, invoiceDate) || (d.hand && m.iso && !e.iso && !m.month && stamps.has(m.iso))); }));
+  for (const it of items) if (isStamp(it, stamps, invoiceDate)) it.exp = "";
   const warn: string[] = [], by = reads.map((r) => items.map((_, i) => (r || []).filter((d) => itemOf(d, items) === i)));
   const lost = new Set(reads.flatMap((r) => (r || []).filter((d) => itemOf(d, items) < 0).map((d) => [d.mfg, d.exp].filter(Boolean).join(" to "))));
   items.forEach((it, i) => {
@@ -100,6 +103,8 @@ export function checkDates(items: Item[], reads: (DateRead[] | null)[], invoiceD
     }
     const vote = (f: "mfg" | "exp") => settle(own.map((l) => (l[0]?.[f] ? { ...asWritten(l[0][f], f), raw: l[0][f] } : null)), it[f], !!it[f + "Month"]);
     const m = vote("mfg"), e = vote("exp");
+    // The bill's or a stamp's date, seen by the reading of the whole page alone: no manufactured date (never a default).
+    if (m.iso && !m.month && stamps.has(m.iso) && !own.some((l) => l[0]?.mfg)) { m.iso = ""; m.ask = ""; }
     if (m.iso && invoiceDate && m.iso > invoiceDate && !m.month) m.ask ||= "after the bill date";
     if (m.iso && e.iso && e.iso <= m.iso) { m.ask ||= "expiry is not after it"; e.ask ||= "not after the manufactured date"; }
     // Written by hand: the readings come from one AI, which puts a lost slash back without saying so and can misread a digit

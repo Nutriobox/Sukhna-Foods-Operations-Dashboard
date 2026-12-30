@@ -32,8 +32,12 @@ export function shelfLife(lines: PastLine[]): ShelfLife {
 }
 
 /** Expiry date (YYYY-MM-DD) for a manufactured date; "" when it cannot be worked out reliably. */
-export function expiryFor(life: ShelfLife | undefined, mfg: string, today: string): string {
-  const n = !life ? undefined : mfg === today ? life.usual ?? life.typed : life.typed;
+export function expiryFor(life: ShelfLife | undefined, mfg: string, today: string, received = ""): string {
+  // `usual` is for goods made on the day they came in: today, or the day of the bill when it is entered later.
+  const n = !life ? undefined : mfg === today || (!!received && mfg === received) ? life.usual ?? life.typed : life.typed;
   const t = Date.parse(mfg);
   return n && Number.isFinite(t) ? new Date(t + n * 864e5).toISOString().slice(0, 10) : "";
 }
+
+/** Both dates of a pack are as far apart as this product's packs always are: a reading that is right, no question needed. */
+export const provenByLife = (life: ShelfLife | undefined, mfg: string, exp: string) => !!life && !!mfg && !!exp && [life.typed, life.usual].some((n) => n != null && n > 1 && n === days(mfg, exp));

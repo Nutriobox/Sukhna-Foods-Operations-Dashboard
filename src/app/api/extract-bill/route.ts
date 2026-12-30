@@ -1,5 +1,6 @@
 import { lostDecimal } from "@/lib/threeDecimals";
 import { NextResponse } from "next/server";
+import { deepseekRead, visionKey } from "@/lib/deepseek";
 import { BUYER_GST, BUYER_NAME } from "@/lib/validate";
 import { gstinsClose, isDaySwap, isMisreadOf, isOurName } from "@/lib/buyer";
 import { matchSupplier } from "@/lib/suppliers";
@@ -107,57 +108,6 @@ function mediaType(url: string, ct: string | null): string {
   if (u.endsWith(".webp")) return "image/webp";
   if (u.endsWith(".gif")) return "image/gif";
   return "image/jpeg";
-}
-
-// DeepSeek vision (OpenAI-compatible). Preferred when DEEPSEEK_API_KEY is set.
-// Model defaults to deepseek-flash (image input is built into it); override with DEEPSEEK_VISION_MODEL.
-// Thinking is switched off: it can use up all of max_tokens and leave the reply empty.
-async function deepseekRead(dsKey: string, images: ScanImage[], prompt: string): Promise<{ ok: boolean; data?: any; model?: string; detail?: string }> {
-  const model = process.env.DEEPSEEK_VISION_MODEL || "deepseek-flash";
-  let detail = "";
-  for (let attempt = 0; attempt < 3; attempt++) {
-    let r: Response;
-    try {
-      r = await fetch("https://api.deepseek.com/chat/completions", {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: "Bearer " + dsKey },
-        signal: AbortSignal.timeout(20000), // a stalled connection is retried
-        body: JSON.stringify({
-          model,
-          temperature: 0,
-          max_tokens: 8192,
-          thinking: { type: "disabled" },
-          response_format: { type: "json_object" },
-          messages: [
-            {
-              role: "user",
-              content: [
-                ...images.map((im) => ({ type: "image_url", image_url: { url: "data:" + im.mt + ";base64," + im.b64 } })),
-                { type: "text", text: prompt },
-              ],
-            },
-          ],
-        }),
-      });
-    } catch (e) {
-      // Dropped connection: try again before giving up.
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      detail = "fetch " + String(e).slice(0, 120) + " " + String((e as any)?.cause?.code || "");
-      await sleep(500 * Math.pow(2, attempt));
-      continue;
-    }
-    if (r.ok) {
-      const d = await r.json();
-      const choice = d?.choices?.[0];
-      const text: string = choice?.message?.content || "";
-      const finishReason: string = choice?.finish_reason || "";
-      return { ok: true, data: { text, finishReason }, model };
-    }
-    detail = "model=" + model + " HTTP " + r.status + " " + (await r.text().catch(() => "")).slice(0, 160);
-    if (r.status === 429 || r.status >= 500) { await sleep(500 * Math.pow(2, attempt)); continue; }
-    break;
-  }
-  return { ok: false, detail };
 }
 
 // Second, independent read of the fields that identify a bill, used to catch guessed small print.
@@ -462,8 +412,7 @@ function normalizeBill(raw: any) {
 }
 
 export async function POST(req: Request) {
-  // Accept the DeepSeek key under either name (the Vercel variable was saved as 'deepseekapikey').
-  const dsKey = process.env.DEEPSEEK_API_KEY || process.env.deepseekapikey || process.env.DEEPSEEK_KEY;
+  const dsKey = visionKey();
   const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   if (!dsKey && !key) return NextResponse.json({ ok: false, reason: "not_configured" });
 
@@ -641,7 +590,7 @@ export async function POST(req: Request) {
     const dateReads = dateTexts.map(parseDateRead);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const expWas = bill.items.map((it: any) => it.exp as string);
-    warnings.push(...checkDates(bill.items, dateReads, bill.invoiceDate));
+    warnings.push(...checkDates(bill.items, dateReads, bill.invoiceDate, bill.note));
     // The note repeats the expiry dates: it follows the checked ones.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     if (bill.items.some((it: any, i: number) => it.exp !== expWas[i])) {
