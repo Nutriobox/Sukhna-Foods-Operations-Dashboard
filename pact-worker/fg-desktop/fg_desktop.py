@@ -536,15 +536,38 @@ def name_like(job, shown):
     return score
 
 
+JOB_CODE_LOOK = str.maketrans("OQDIL|SBZ", "000111582")
+
+
+def job_code_key(text):
+    """Pure, tested. 2026-12-30 DASH-FG-1166 / 1174 (Hazelnut Coffee, A004464): the Search row was on the screen
+    but its code was not matched. A job code as the screen reader may return it, with the characters it mixes up
+    (O/Q/D for 0, I/L/| for 1, S for 5, B for 8, Z for 2) counted as one: "AOO4464" -> "A004464"."""
+    return re.sub(r"[^A-Z0-9]", "", str(text or "").upper()).translate(JOB_CODE_LOOK)
+
+
+def code_words(line):
+    """Pure, tested. The words of one OCR line that may hold the job code: each word, and each two neighbouring
+    words joined (the reader can split "A004464" into "A00 4464"). -> [(word box, text)]."""
+    ws = line["words"]
+    out = [(wd, wd["text"]) for wd in ws]
+    for a, b in zip(ws, ws[1:]):
+        if b["x"] - (a["x"] + a["w"]) < max(a["h"], b["h"]):   # close together: one cell, not two columns
+            out.append(({"text": a["text"] + b["text"], "x": a["x"], "y": min(a["y"], b["y"]),
+                         "w": b["x"] + b["w"] - a["x"], "h": max(a["h"], b["h"])}, a["text"] + b["text"]))
+    return out
+
+
 def search_hit(lines, code, job, header_y):
     """Pure, tested. OCR lines of PACT's Search window -> the one row whose Code is `code` and whose
     (cut-off) Name starts like the job name. Returns the code word box or raises Stop."""
     hits = []
+    want = job_code_key(code)
     for l in lines:
         if l["y"] <= header_y:
             continue
-        for wd in l["words"]:
-            if wd["text"].strip().upper() == code.upper():
+        for wd, text in code_words(l):
+            if want and job_code_key(text) == want:
                 # OCR returns each grid column as its own line: collect the words on the same
                 # screen row to the right of the code (run 2026-12-08 10:33: name came back empty)
                 cy = wd["y"] + wd["h"] / 2
@@ -739,9 +762,19 @@ def search_pick_job(w, dlg, code, job, out_dir, log):
     paste(job); time.sleep(0.3)
     D.keys("^f")   # PACT runs the Pending List search on Ctrl+F (web, owner 2026-12-04)
     nap(2.5)
-    lines = D.ocr_rect(R)
-    D.shot(os.path.join(out_dir, "2a-search-typed.jpg"), R)
-    wd = search_hit(lines, code, job, (hdr["y"] + hdr["h"]) if hdr else R.top + 140)
+    # 2026-12-30 DASH-FG-1166 / 1174: "Search shows 0 rows" although the row was in the screenshot taken just
+    # after the read -> when no row is read, look again (up to 2 more reads, nothing pressed in between)
+    for look in (1, 2, 3):
+        lines = D.ocr_rect(R)
+        D.shot(os.path.join(out_dir, "2a-search-typed.jpg"), R)
+        try:
+            wd = search_hit(lines, code, job, (hdr["y"] + hdr["h"]) if hdr else R.top + 140)
+            break
+        except Stop as e:
+            if look == 3 or not str(e).startswith("Search shows 0 rows"):
+                raise
+            log("Search: no row with code %s read yet (look %d), reading again" % (code, look))
+            nap(1.5)
     D.click(*D.center(wd)); nap(1.0)
     D.shot(os.path.join(out_dir, "2b-search-row-picked.jpg"), R)
     ok = next((wd2 for l in D.ocr(R.left + (R.right - R.left) // 2, R.top, R.right, R.top + 90) for wd2 in l["words"]

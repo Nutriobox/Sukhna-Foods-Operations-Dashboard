@@ -79,6 +79,39 @@ class SearchHit(unittest.TestCase):
         lines = [self.row(200, "A003781", "Created by A1 - WHOLE WHEAT R...")]
         F.search_hit(lines, "A003781", "Created by AI - WHOLE WHEAT ROTI 07-12-2026 2BATCH", 150)
 
+    def test_code_read_with_look_alikes(self):
+        # 2026-12-30 DASH-FG-1166 / 1174 (Hazelnut Coffee, A004464): row on the screen, code not matched
+        job = "Created by AI - HAZELNUT COFFEE (300ML) 30-12-2026 4BATCH"
+        for shown in ("A004464", "AOO4464", "A0O4464", "AOQ4464", "A004464.", "a004464"):
+            self.assertEqual(F.search_hit([self.row(200, shown, "Created by A1 - HAZELNUT COFFE...")], "A004464", job, 150)["x"],
+                             110, shown)
+        self.assertEqual(F.job_code_key("AOO4l64"), "A004164")
+        self.assertEqual(F.job_code_key("A0O4464"), F.job_code_key("A004464"))
+        for other in ("A004465", "A0044641", "A04464", "A004466"):   # another code is still no row
+            with self.assertRaises(F.Stop, msg=other):
+                F.search_hit([self.row(200, other, "Created by A1 - HAZELNUT COFFE...")], "A004464", job, 150)
+
+    def test_code_split_in_two_words(self):
+        ws = [{"text": "NO", "x": 60, "y": 200, "w": 20, "h": 12}, {"text": "A00", "x": 110, "y": 200, "w": 22, "h": 12},
+              {"text": "4464", "x": 135, "y": 200, "w": 30, "h": 12}]
+        ws += [{"text": t, "x": 300 + i * 50, "y": 200, "w": 45, "h": 12} for i, t in enumerate("Created by A1 - HAZELNUT COFFE...".split())]
+        row = {"text": " ".join(w["text"] for w in ws), "x": 60, "y": 200, "w": 500, "h": 12, "words": ws}
+        wd = F.search_hit([row], "A004464", "Created by AI - HAZELNUT COFFEE (300ML) 30-12-2026 4BATCH", 150)
+        self.assertEqual((wd["x"], wd["text"]), (110, "A004464"))
+        far = dict(ws[2], x=260)   # a word one column away is not glued to the code
+        row2 = dict(row, words=[ws[0], ws[1], far] + ws[3:])
+        with self.assertRaises(F.Stop):
+            F.search_hit([row2], "A004464", "Created by AI - HAZELNUT COFFEE (300ML) 30-12-2026 4BATCH", 150)
+
+    def test_real_search_window_read_1174(self):
+        # Windows OCR of the run's own screenshot (code, name and date come back as separate lines)
+        L = lambda t, x, y: {"text": t, "x": x, "y": y, "w": 8 * len(t), "h": 10,
+                             "words": [{"text": w, "x": x + 30 * i, "y": y, "w": 28, "h": 10} for i, w in enumerate(t.split())]}
+        lines = [L("Linked", 4, 146.5), L("NO", 40, 169.5), L("Code", 110, 146.5), L("A004464", 110, 170.5),
+                 L("Created by A1 -", 253, 170.5), L("HAZELNUT COFFE...", 345, 170.5), L("30/Dec/202i", 416, 170.5)]
+        self.assertEqual(F.search_hit(lines, "A004464", "Created by AI - HAZELNUT COFFEE (300ML) 30-12-2026 4BATCH",
+                                      146.5 + 10)["text"], "A004464")
+
     def test_wrong_name_or_count_stops(self):
         with self.assertRaises(F.Stop):
             F.search_hit([self.row(200, "A003933", "ALOO SAMOSA - APNI MANDI (125 GMS/500 GMS)")], "A003933",
