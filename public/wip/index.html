@@ -2063,9 +2063,9 @@
     // Owner chose to skip this challan (2026-12-04): never posted, no Retry / Edit.
     if (q.status === 'done' && /skipped by owner/i.test(q.note || '')) return ' <span class="qs qn" title="' + esc(q.note) + '">PACT: Skipped (not posted)</span>';
     var doc = (q.pact_doc && !onRfp) ? ' &middot; ' + wipRfpShort(q.pact_doc) : '';
-    // Owner 2026-12-30 ("reprint option all time"): a receipt entered by hand in PACT also gets the Preview / Reprint
-    // stickers / Reprint slip line (the robot reprints PACT's own sticker for this FGRN; nothing is posted again).
-    if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + doc + ' (not posted again)</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : WK === 'wip' ? wipPrintBadge(e.id) : '');
+    // Owner 2026-12-30 ("reprint option all time"): a challan entered by hand in PACT also gets Reprint stickers
+    // (fgHandReprint: the robot opens the receipt in PACT by its number and prints PACT's sticker; nothing is posted).
+    if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + doc + ' (not posted again)</span>' + (WK === 'fg' && q.pact_doc ? fgHandReprintBtn(e.id) : '');
     // FG: the robot does not edit a saved FG receipt, so no Edit once it is in PACT.
     if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: ' + (WK === 'fg' || WK === 'sp' ? 'Posted' : 'Done') + doc + '</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : WK === 'wip' ? edit + wipPrintBadge(e.id) : '');
     // Owner 2026-12-05: manual Retry only (the robot never tries a Failed challan again by itself).
@@ -2410,6 +2410,20 @@
       batch: parseInt(String(f.r.batch).replace(/\D+/g, ''), 10) || 1, unit: f.r.unit || '',
       printed: { count: cnt, layout: (pp && pp.sticker_layout) || 'FG Label', small: !!(pp && Number(pp.small_stickers) >= cnt) } });
   }
+  /* Owner 2026-12-30 ("reprint option all time"): a challan of ours that was entered by hand in PACT (not posted by the
+     robot) has no print job the robot can print, so its Reprint stickers goes through the receipt reprint: the robot opens
+     the receipt in PACT by its number, checks item and quantity, and PACT makes the sticker. The request names this
+     challan (entry_id), which is how the server accepts a receipt that belongs to a challan. Nothing is posted or changed. */
+  function fgHandReprintBtn(id){
+    return ' <button type="button" class="qbtn" onclick="fgHandReprint(' + id + ')" title="Print PACT\'s sticker of this receipt again (the robot opens it in PACT; nothing is posted)">Reprint stickers</button>';
+  }
+  function fgHandReprint(id){
+    if (wipLockBusy || fgRpBusy()) return;
+    var f = wipRowOfEntry(id), q = wipQ({ id: id });
+    if (!f || !q || !q.pact_doc) return;
+    fgRcptOpen(null, 'stickers', { challan: id, doc: (/^[A-Za-z]/.test(q.pact_doc) ? '' : 'FGRN-') + q.pact_doc, qty: Number(f.e.qty) || 0, job: f.r.name,
+      batch: parseInt(String(f.r.batch).replace(/\D+/g, ''), 10) || 1, unit: f.r.unit || '' });
+  }
   function fgReprintSame(id){
     fgPickPrinter({ device: (fgDevice() || {}).id, ref: 'DASH-FG-' + id, what: 'The stickers', go: 'Reprint' }, function(printer){ fgReprintGo(id, printer); });
   }
@@ -2587,6 +2601,7 @@
     }
     var body = { action: 'reprint_receipt', what: what, doc: x.doc, job_name: x.job, batch: Number(x.batch), device_id: dev };
     if (x.entry) body.entry_id = x.entry;
+    else if (x.challan) body.entry_id = x.challan;   // owner 2026-12-30: a challan entered by hand in PACT (fgHandReprint)
     if (!dev){ err.textContent = 'Choose the screen that should print.'; return; }
     if (what === 'stickers'){
       var n = Number((document.getElementById('rc-count') || {}).value);
