@@ -632,7 +632,7 @@
     if (!first || !first.length || bad.length) await readLinesUntil(function (ls) { bad = judge(ls); return !bad.length; });
     if (bad.length) fail('quantities do not match the plan: ' + bad.slice(0, 4).join('; ') + (bad.length > 4 ? '; +' + (bad.length - 4) + ' more' : '') + '. Not posted. Either material of this job is already issued, or the BOM changed: press Sync from PACT and plan again');
   };
-  window.sukhnaPmrPost = async function (p) {
+  var pmrPostOnce = async function (p) {
     var t0 = Date.now(), sent = false, T = [], mark = function (k) { T.push(k + ' ' + ((Date.now() - t0) / 1000).toFixed(1)); };
     try {
       if (!p || !p.jobNo || !p.batchNo) fail('PMR details missing');
@@ -654,9 +654,9 @@
         var side = qa('span').find(function (e) { return e.children.length === 0 && e.innerText.trim() === 'Link' && e.getBoundingClientRect().left > window.innerWidth - 120; });
         if (side) realClick(side);
       }
-      var link = await until(findPl, 10000, 'Pending List');
+      var link = await until(findPl, 20000, 'Pending List');
       link.click();
-      var sm = await until(function () { return modal(/^\s*Search/); }, 15000, 'the job search');
+      var sm = await until(function () { return modal(/^\s*Search/); }, 40000, 'the job search');
       mark('searchBox');
       var jobRow = function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); };
       // the list opens on the newest jobs: today's job is on it as soon as it is drawn
@@ -665,26 +665,26 @@
       if (!row) {
         var sb = qa('input', sm).find(function (e) { return /Search/.test(e.placeholder || ''); });
         if (sb) { sb.focus(); setVal(sb, p.jobNo); key(sb, 'Enter'); pressFunnel(sb, sm); }
-        row = await until(function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); }, 10000, 'job ' + p.jobNo + ' in Link search');
+        row = await until(function () { return gridRows(sm).find(function (r) { return (r.innerText || '').indexOf(p.jobNo) >= 0; }); }, 30000, 'job ' + p.jobNo + ' in Link search');
       }
       mark('jobRow');
       var cb = row.querySelector('input[type=checkbox]');
       if (cb) cb.click(); else realClick(row.querySelector('.slick-cell.l1') || row.querySelector('.slick-cell'));
       await sleep(150);
       byText('button', /^OK$/i, sm).click();
-      var li = await until(function () { return modal(/Link Info/); }, 20000, 'Link Info');
+      var li = await until(function () { return modal(/Link Info/); }, 60000, 'Link Info');
       mark('linkInfo');
       byText('a', /Select All Stages/, li).click();
-      await until(function () { return qa('.slick-row', li).length > 0; }, 15000, 'BOM lines');
+      await until(function () { return qa('.slick-row', li).length > 0; }, 40000, 'BOM lines');
       mark('bomLines');
       await sleep(250);
       if (!p.noSelectAll) { var all = qa('input[type=checkbox]', li)[0]; if (all && !all.checked) all.click(); }
       await sleep(150);
       byText('button', /^Ok$/i, li).click();
-      await until(function () { return !modal(/Link Info/); }, 30000, 'the lines to load');
+      await until(function () { return !modal(/Link Info/); }, 90000, 'the lines to load');
       mark('linkClosed');
       var filled = function () { return gridRows().filter(function (r) { return cellText(r, 3); }); };
-      var n = await until(function () { var f = filled(); return f.length ? f.length : 0; }, 20000, 'the PMR lines');
+      var n = await until(function () { var f = filled(); return f.length ? f.length : 0; }, 60000, 'the PMR lines');
       mark('firstLines');
       // PACT puts the linked lines in one after another; on a slower computer a read right away saw 9 of 17 lines
       // (23-12: "the PMR has 17 lines instead of 9"). Wait until every planned material is there, or the count stops growing.
@@ -772,6 +772,19 @@
     } catch (e) {
       return { ok: false, error: String((e && e.message) || e), unsure: sent, ms: Date.now() - t0 };
     }
+  };
+  // PACT was only slow ("timed out waiting for Link Info"): nothing of this PMR is posted yet (unsure false), so the
+  // same PMR is tried once more on a clean form before it is given up (owner 30-12-2026: a run stopped at PMR 11 of 40
+  // and had to be started again by hand).
+  window.sukhnaPmrPost = async function (p) {
+    var r = await pmrPostOnce(p);
+    if (!r || r.ok || r.unsure !== false || !/timed out waiting/i.test(r.error || '')) return r;
+    step('PMR: PACT was slow (' + String(r.error).replace(/^PACT:\s*/, '') + ') · trying this PMR once more');
+    try { await closeForms(); } catch (e) { /* the next try reports it */ }
+    await sleep(1500);
+    var r2 = await pmrPostOnce(p);
+    r2.retried = 1; r2.first = r.error; r2.ms = (r2.ms || 0) + (r.ms || 0) + 1500;
+    return r2;
   };
 
   // ---------- Job Batch Allocation - Report (read only) ----------
