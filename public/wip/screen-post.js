@@ -1,9 +1,12 @@
 /* WIP posted from the screen's own PACT (owner 2026-12-30: "if I submit a WIP command from the Momo Screen, Chrome
- * should open on the Momo Screen, not on my personal laptop"). STAGE 1 = a test run only, on the screens listed below:
- * "Screen test (no save)" on a WIP challan opens the PACT this screen keeps in its page (/pact-panel.js), runs
- * /extension/pact-wip.js in it with dry:true and shows how far it got. Its guard lets PACT only read, so nothing is
- * saved. The office robot is not touched and still posts every challan as before.
- * Each run is written to client_logs (src "wip-screen-test") so the result can be read from the office. */
+ * should open on the Momo Screen, not on my personal laptop"; then "build stage 2, post only on Momo").
+ * Stage 1, test: "Screen test (no save)" on a WIP challan (screens in TEST_SCREENS) runs /extension/pact-wip.js with
+ *   dry:true in the PACT this screen keeps in its page (/pact-panel.js). Nothing can be saved.
+ * Stage 2, real post: after Submit, the challans the SERVER gave this screen (items with poster "screen"; the list of
+ *   posting screens is SCREEN_POSTERS in src/lib/wip-screen-post-rules.ts, empty = off) are posted here one after the
+ *   other, and the result is reported back (/api/wip-inbox screen_done / screen_back). If this screen cannot post a
+ *   challan before Post is pressed, it goes back to the office robot; once Post is pressed it is never handed back.
+ * Every run is written to client_logs (src "wip-screen-test") so it can be read from the office. */
 (function () {
   "use strict";
   // Screens that show the test button (print_devices.id). Momo Area only for now (owner 2026-12-30).
@@ -97,6 +100,64 @@
     showResult(what, html, good);
   }
 
-  window.WipScreenPost = { on: on, run: run, device: device, TEST_SCREENS: TEST_SCREENS };
+  // ---------- stage 2: real post of the challans the server gave this screen (src/lib/wip-screen-post.ts) ----------
+  // The server decides (its list of posting screens); this page only posts what it was given (items with poster "screen").
+  var postQ = [], posting = false;
+  function report(body) {
+    return fetch("/api/wip-inbox", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json(); }).catch(function () { return null; });
+  }
+  async function postOne(entryId) {
+    var dev = device(); if (!dev) return;
+    await loadPact();
+    var w = window.SukhnaPactPanel.begin("Posting WIP in PACT on this screen");
+    var step = function (t) { try { w.__panelStep(t); } catch (e) { /* closed */ } };
+    var t0 = Date.now(), res = null, row = null, onMsg = null;
+    try {
+      step("Reading the challan\u2026");
+      var r = await fetch("/api/wip-inbox?entry_id=" + encodeURIComponent(entryId), { cache: "no-store" }).then(function (x) { return x.json(); }).catch(function () { return null; });
+      if (!r || !r.ok || !r.row) throw new Error("challan not found (" + ((r && r.error) || "no answer") + ")");
+      row = r.row;
+      if (row.status !== "processing") throw new Error("challan is " + row.status + ", not waiting for this screen");
+      step("Opening PACT on this screen\u2026");
+      await window.SukhnaPactLabels.login(w, step);
+      if (typeof w.sukhnaWipPost !== "function") {
+        var code = await (await fetch("/extension/pact-wip.js", { cache: "no-store" })).text();
+        var sc = w.document.createElement("script"); sc.textContent = code; w.document.head.appendChild(sc);
+      }
+      if (typeof w.sukhnaWipPost !== "function") throw new Error("the WIP robot could not start inside PACT");
+      onMsg = function (e) {
+        if (!(e.data && e.data.sukhnaPactStep && e.data.sukhnaPactStep.text)) return;
+        var t = e.data.sukhnaPactStep.text; step(t);
+        if (/^Posting in PACT/.test(t)) try { w.__panelNoCancel(); } catch (x) { /* closed */ }   // never stop PACT in the middle of a save
+      };
+      w.addEventListener("message", onMsg);
+      res = await Promise.race([
+        w.sukhnaWipPost({ ref: row.ref, job_name: row.job_name, batch: row.batch, qty: row.qty, production_date: String(row.production_date).slice(0, 10), dry: false, real: true }),
+        (async function () { while (!w.closed) await new Promise(function (z) { setTimeout(z, 1000); }); return { ok: false, posted: "unknown", error: "PACT was closed before it finished" + (w.__endedBy ? " (" + w.__endedBy + ")" : "") }; })(),
+      ]);
+    } catch (e) {
+      res = { ok: false, posted: "no", error: String((e && e.message) || e) };   // before PACT's steps: nothing in PACT
+    } finally {
+      if (onMsg) try { w.removeEventListener("message", onMsg); } catch (e) { /* closed */ }
+      try { w.__keep(!!(res && res.ok)); } catch (e) { /* closed */ }
+      try { w.close(); } catch (e) { /* closed */ }
+    }
+    var ans;
+    if (res && res.ok && res.status === "posted") ans = await report({ action: "screen_done", entry_id: entryId, device_id: dev.id, doc: res.doc, readback: res.readback });
+    else ans = await report({ action: "screen_back", entry_id: entryId, device_id: dev.id, posted: res && res.posted === "unknown" ? "unknown" : "no", error: (res && res.error) || "stopped" });
+    logLine([JSON.stringify({ kind: "post", screen: dev.name, device: dev.id, entry: entryId, ref: row && row.ref, secs: Math.round((Date.now() - t0) / 1000), res: res, server: ans })]);
+  }
+  async function drain() {
+    if (posting) return; posting = true;
+    try { while (postQ.length) { var id = postQ.shift(); try { await postOne(id); } catch (e) { /* reported by the server's own stale rule */ } } }
+    finally { posting = false; }
+  }
+  function afterSubmit(items) {
+    (items || []).forEach(function (it) { if (it && it.poster === "screen" && it.id && postQ.indexOf(it.id) < 0) postQ.push(it.id); });
+    if (postQ.length) drain();
+  }
+
+  window.WipScreenPost = { on: on, run: run, device: device, TEST_SCREENS: TEST_SCREENS, afterSubmit: afterSubmit };
   window.wipScreenTest = function (id) { run(id); };
 })();

@@ -1919,7 +1919,11 @@
         .then(function(r){ return r.json().catch(function(){ return null; }); })
         .catch(function(){ return null; })
         .then(function(d){
-          if (d && d.ok && d.saved) wipMarkSynced(date, c, kind, d.items);
+          if (d && d.ok && d.saved){
+            wipMarkSynced(date, c, kind, d.items);
+            // owner 2026-12-30: challans the server gave THIS screen to post are posted in its own PACT (/wip/screen-post.js)
+            if (kind === 'wip' && window.WipScreenPost && Array.isArray(d.items)) window.WipScreenPost.afterSubmit(d.items);
+          }
           else if (d && d.error === 'locked' && Array.isArray(d.locked)){
             var bad = c.filter(function(x){ return d.locked.indexOf(x.k) >= 0; });
             wipDropLocal(date, bad, kind); refused = refused.concat(bad); ok = false;

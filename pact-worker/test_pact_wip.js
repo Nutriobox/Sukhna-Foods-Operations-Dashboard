@@ -66,10 +66,13 @@ t('guard: reads pass, every write is blocked', () => {
   assert.strictEqual(T.allowed('Common/GetDataSet_SP', JSON.stringify({ al: Buffer.from('select a from t').toString('base64') })), true);
 });
 
-t('refuses anything but a test run', async () => {
-  const r = await win.sukhnaWipPost({ ref: 'DASH-WIP-1', job_name: 'x', batch: 1, qty: 1, production_date: '2026-12-30' });
-  assert.strictEqual(r.ok, false);
-  assert.match(r.error, /only the test run/);
+t('a run must say dry:true, or dry:false AND real:true', async () => {
+  const base = { ref: 'DASH-WIP-1', job_name: 'x', batch: 1, qty: 1, production_date: '2026-12-30' };
+  for (const extra of [{}, { dry: false }, { real: true }, { dry: 'no', real: true }]) {
+    const r = await win.sukhnaWipPost({ ...base, ...extra });
+    assert.strictEqual(r.ok, false, JSON.stringify(extra));
+    assert.match(r.error, /dry:true/);
+  }
 });
 
 setTimeout(() => console.log('pact-wip.js: ' + n + ' tests passed'), 50);

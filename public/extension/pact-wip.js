@@ -4,14 +4,18 @@
  * /extension/pact-pmr.js posts PMRs from the dashboard.
  *
  *   window.sukhnaWipPost({ ref:"DASH-WIP-<id>", job_name, batch, qty, production_date:"YYYY-MM-DD", note, dry:true })
- *     -> { ok:true, status:"dry", stop, note, blocked, log }        test run reached its planned end
+ *     -> { ok:true, status:"dry", stop, note, blocked, log }        test run reached its planned end (nothing saved)
  *     -> { ok:true, status:"not_pending", note, log }               job is not in PACT's Pending List
- *     -> { ok:false, error, blocked, log }                          stopped; nothing saved
+ *     -> { ok:false, error, posted:"no", blocked, log }             stopped; nothing saved
+ *   window.sukhnaWipPost({ ..., dry:false, real:true })            real post (stage 2, only for a challan the server gave
+ *     -> { ok:true, status:"posted", doc:"RFP-..", readback }        this screen, see src/lib/wip-screen-post.ts)
+ *     -> { ok:false, posted:"no"|"unknown", error }                 "unknown" = Post was pressed: never handed back by itself
  *
- * TEST ONLY (owner 2026-12-30 "start the no-save test on Momo"): dry must be true; the real Post is not built in.
- * In a test run a guard in this page lets PACT only READ: calls whose name starts with Get or Is (and whose body holds
- * no SQL write word). Every other call (Save, Post, SetQuickBatch = new lot record, ...) is stopped before it leaves the
- * page and listed in `blocked`. So nothing can be saved in PACT, whatever is clicked.
+ * A guard in this page lets PACT only READ (calls named Get... / Is... without SQL write words). A real post additionally
+ * lets through exactly what the office robot's guard (pact-worker/lib/pact-web-guard.js) lets through, each in its own
+ * short window: the job's lot record at Link Info (SetQuickBatch, this job name + date), the new lot at Save & Add
+ * (this lot no. + dates) and the save of a NEW receipt 40999 at the one Post click. Everything else is stopped before
+ * it leaves the page and listed in `blocked`.
  * Steps are sent with postMessage({ sukhnaPactStep:{ text } }) for the screen's timer card.
  */
 (function () {
@@ -117,7 +121,7 @@
 
   // ---------- the read-only guard (test runs) ----------
   var WRITE_SQL = /\b(insert|update|delete|merge|exec|execute|drop|alter|create|truncate|grant|sp_executesql|into)\b/i;
-  var G = window.__sukhnaWipGuard = window.__sukhnaWipGuard || { on: false, blocked: [], linkRows: null, cost: '' };
+  var G = window.__sukhnaWipGuard = window.__sukhnaWipGuard || { on: false, blocked: [], linkRows: null, cost: '', lotWin: null, postWin: null, saves: [] };
   function apiPath(u) {
     var s = String(u || '');
     var i = s.search(/\/api\//i);
@@ -138,6 +142,45 @@
     if (!/^(Get|Is)/i.test(action)) return false;
     return !WRITE_SQL.test(bodyText(body));
   }
+  // ---------- write windows of a real post (same rules as pact-worker/lib/pact-web-guard.js) ----------
+  var PACT_MON = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+  function pactDay(t) {
+    var m = /^(\d{2})\/([A-Z][a-z]{2})\/(\d{4})$/.exec(String(t || ''));
+    if (!m || !(m[2] in PACT_MON)) return NaN;
+    var d = Date.UTC(+m[3], PACT_MON[m[2]], +m[1]);
+    return new Date(d).getUTCDate() === +m[1] ? d : NaN;
+  }
+  function pactDate(iso) {   // 'YYYY-MM-DD' or 'dd/mm/yyyy' -> '04/Dec/2026'
+    var dm = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(String(iso || '')); if (dm) iso = dm[3] + '-' + dm[2] + '-' + dm[1];
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '')); if (!m) fail('bad date ' + iso);
+    return m[3] + '/' + Object.keys(PACT_MON)[+m[2] - 1] + '/' + m[1];
+  }
+  function lotExpiryOk(date, second) { if (second === date) return true; var a = pactDay(date), b = pactDay(second); return isFinite(a) && isFinite(b) && b > a && b - a <= 400 * 86400000; }
+  function lotEntryDayOk(date, first) { if (first === date) return true; var a = pactDay(date), b = pactDay(first); return isFinite(a) && isFinite(b) && b > a && b - a <= 7 * 86400000; }
+  // GET Inventory/SetQuickBatch?param=[0,0,"<job>",d1,d2,...] (Link Info) or [0,true,"<lot no>",mfg,exp,...] (Save & Add)
+  function lotWindowAllows(method, url, win) {
+    if (!win || !win.open || win.used >= (win.max || 0) || method !== 'GET') return false;
+    if (apiPath(url) !== 'Inventory/SetQuickBatch') return false;
+    var a; try { a = JSON.parse(new URL(url, location.href).searchParams.get('param') || ''); } catch (e) { return false; }
+    if (!Array.isArray(a) || a[0] !== 0) return false;
+    if (win.kind === 'job') return a[1] === 0 && a[2] === win.jobName && lotEntryDayOk(win.date, a[3]) && lotExpiryOk(a[3], a[4]) && !WRITE_SQL.test(String(a[2]));
+    if (win.kind === 'batch') return a[3] === win.date && a[1] === true && typeof a[2] === 'string' && /^\d{1,7}$/.test(a[2]) && a[4] === win.exp;
+    return false;
+  }
+  var POST_DENY = /delete|cancel|setAuditPrint|GetQueryData|GetDataSet_SP|logout|unpost/i;
+  var SAVE_HEAD = /^\[40999,0,"\d{2}-\d{2}\/","\d{1,7}",/;   // a NEW receipt 40999, never an edit of another voucher
+  function postWindowAllows(method, url, body, win) {
+    if (!win || !win.open || win.used >= (win.max || 0)) return false;
+    if (method !== 'POST' && method !== 'PUT') return false;
+    var p = apiPath(url);
+    if (!p || !/^Document\/[A-Za-z]+$/.test(p) || POST_DENY.test(p)) return false;
+    var raw = typeof body === 'string' ? body : '', dec = '';
+    try { var j = JSON.parse(raw); if (j && typeof j.al === 'string') dec = atob(j.al); } catch (e) { /* plain */ }
+    if (POST_DENY.test(raw) || POST_DENY.test(dec)) return false;
+    if (/SetTempInvDocument/i.test(p) && !SAVE_HEAD.test(dec)) return false;
+    return /(^|[^0-9])40999([^0-9]|$)/.test(raw + ' ' + dec);
+  }
+  function findRfpNo(text) { var m = /\b(?:RFP-)?(\d{2}-\d{2}\/\d{3,7})\b/.exec(String(text || '')); return m ? m[1] : null; }
   function install() {
     if (window.__sukhnaWipGuardOn) return;
     window.__sukhnaWipGuardOn = true;
@@ -146,11 +189,17 @@
     XMLHttpRequest.prototype.send = function (body) {
       var path = apiPath(this.__skU);
       if (path && G.on) {
-        if (!allowed(path, body)) {
-          G.blocked.push(this.__skM + ' ' + path);
-          throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Sukhna test run blocked /api/" + path, 'NetworkError');
-        }
         var xhr = this;
+        if (!allowed(path, body)) {
+          if (lotWindowAllows(this.__skM, this.__skU, G.lotWin)) { G.lotWin.used++; G.writes.push('lot window ' + G.lotWin.kind); }
+          else if (postWindowAllows(this.__skM, this.__skU, body, G.postWin)) {
+            G.postWin.used++;
+            xhr.addEventListener('loadend', function () { G.saves.push({ path: path, status: xhr.status, body: String(xhr.responseText || '').slice(0, 20000) }); });
+          } else {
+            G.blocked.push(this.__skM + ' ' + path);
+            throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Sukhna guard blocked /api/" + path, 'NetworkError');
+          }
+        }
         if (/^Document\/GetLinkDetails$/i.test(path)) xhr.addEventListener('load', function () { try { var j = JSON.parse(xhr.responseText); G.linkRows = (j.Tables && j.Tables[0]) || []; } catch (e) { G.linkRows = []; } });
         if (/SpExt_ConsumtionCost/i.test(this.__skU)) xhr.addEventListener('load', function () { G.cost = String(xhr.responseText || '').slice(0, 400); });
       }
@@ -160,7 +209,7 @@
     if (F) window.fetch = function (input, init) {
       var u = typeof input === 'string' ? input : (input && input.url) || '';
       var path = apiPath(u), m = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-      if (path && G.on && !allowed(path, init && init.body)) {
+      if (path && G.on && !allowed(path, init && init.body)) {   // PACT saves with XHR; a write by fetch is never let through
         G.blocked.push(m + ' ' + path);
         return Promise.reject(new TypeError('Failed to fetch: Sukhna test run blocked /api/' + path));
       }
@@ -243,7 +292,12 @@
   var sentErr = function () { return /Failed to execute 'send' on 'XMLHttpRequest'/.test(document.body.innerText || ''); };
   var lotBlocked = function () { return G.blocked.some(function (b) { return /Inventory\/SetQuickBatch/i.test(b); }); };
 
-  async function linkInfo(dry) {
+  // Real post: PACT may create the job's lot record at Link Info (SetQuickBatch 'job'): allowed once, this job + date only.
+  async function linkInfo(dry, jobName, prodDate) {
+    if (!dry) G.lotWin = { open: true, kind: 'job', max: 1, used: 0, jobName: jobName, date: pactDate(prodDate) };
+    try { return await linkInfo0(dry); } finally { if (G.lotWin) G.lotWin.open = false; }
+  }
+  async function linkInfo0(dry) {
     var dlg = await until(function () { return modal(/Link Info/); }, 30000, 'Link Info');
     var sel = Array.prototype.find.call(dlg.querySelectorAll('select'), function (s) { return Array.prototype.some.call(s.options, function (o) { return /^\s*Stage 1\s*$/.test(o.text); }); });
     if (!sel) fail('Link Info: no Stages list with Stage 1');
@@ -358,10 +412,105 @@
     });
     await sleep(600);
     var got = filled.map(function (f) { return f[0] + ' ' + f[1].value; }).join(', ');
+    filled.forEach(function (f) { if (f[1].value !== (f[0] === 'Manufacturing' ? d.mfg : d.exp)) fail('lot window: ' + f[0] + ' Date shows "' + f[1].value + '", expected "' + (f[0] === 'Manufacturing' ? d.mfg : d.exp) + '" (nothing posted)'); });
     var batchNo = ((dlg.innerText || '').match(/Batch Number\s*\*?\s*\n\s*(\S+)/) || [])[1] || '';
-    if (!dry) fail('real lot save is not built in yet');
-    var used = lotRows.length ? 'PACT already lists ' + lotRows.length + ' lot(s); the latest (' + (lotRows[lotRows.length - 1][1] || '?') + ') would be used' : 'lot ' + (batchNo || '?') + ' would be created by Save & Add';
-    return { dryStop: lotRows.length ? 'lot-existing' : 'lot-add', note: 'test run stops at the lot window: ' + used + '; dates ' + d.mfg + ' to ' + d.exp + ' (boxes show: ' + got + '); Save & Add was not pressed, nothing was saved' };
+    if (dry) {
+      var used = lotRows.length ? 'PACT already lists ' + lotRows.length + ' lot(s); the latest (' + (lotRows[lotRows.length - 1][1] || '?') + ') would be used' : 'lot ' + (batchNo || '?') + ' would be created by Save & Add';
+      return { dryStop: lotRows.length ? 'lot-existing' : 'lot-add', note: 'test run stops at the lot window: ' + used + '; dates ' + d.mfg + ' to ' + d.exp + ' (boxes show: ' + got + '); Save & Add was not pressed, nothing was saved' };
+    }
+    // ---- real post (wip_post.js lotDialog): lots listed -> the latest; none -> Save & Add creates ours ----
+    var note = function () { return ((dlg.innerText || '').match(/Added:[^\n]*/) || [''])[0].trim(); };
+    var nums = function (s) { var m = /Batch Numbers\s+([\d.,]+)\s+of\s+([\d.,]+)/i.exec(s); return m ? [num(m[1]), num(m[2])] : null; };
+    var rowsNow = function () {
+      return Array.prototype.filter.call(dlg.querySelectorAll('.slick-row'), vis)
+        .map(function (r) { return Array.prototype.map.call(r.querySelectorAll('.slick-cell'), function (c) { return (c.innerText || '').trim(); }); })
+        .filter(function (cells) { return cells.slice(1).some(function (t) { return t !== ''; }); });
+    };
+    var target, logs = [];
+    if (lotRows.length) {
+      target = lotRows[lotRows.length - 1][1];
+      logs.push('lot dialog already lists ' + lotRows.length + ' lot(s); using the latest: ' + target);
+      logs.push('PACT pop-up after Qty: ' + lotRows[lotRows.length - 1].join(' '));
+    } else {
+      if (!/^\d{1,7}$/.test(batchNo)) fail('lot window: Batch Number box shows "' + batchNo + '" (nothing posted)');
+      G.lotWin = { open: true, kind: 'batch', max: 1, used: 0, date: pactDate(prodDate), exp: pactDate(d.exp.split('/').reverse().join('-')) };
+      try {
+        (await until(function () { return byText('button, span.primary-btn-wicon, [role=button]', /^\s*Save\s*&\s*Add\s*$/, dlg); }, 5000, 'Save & Add')).click();
+        await until(function () { return /Saved Succes/i.test(dlg.innerText || ''); }, 15000, '"Saved Succesfully" after Save & Add');
+      } finally { G.lotWin.open = false; }
+      await sleep(1000);
+      var rs = rowsNow();
+      if (rs.length !== 1 || rs[0][1] !== batchNo) fail('lot window: expected exactly our lot ' + batchNo + ' after Save & Add, got ' + JSON.stringify(rs).slice(0, 200));
+      target = batchNo;
+      logs.push('lot dates: Mfg ' + d.mfg + ', Expiry ' + d.exp);
+    }
+    var before = nums(note());
+    if (!before) fail('lot window: cannot read "Added: Batch Numbers X of Y" (' + note() + ')');
+    var need = before[1];
+    var qh = Array.prototype.find.call(dlg.querySelectorAll('.slick-header-column'), function (h) { return /^\s*Quantity\s*$/.test(h.innerText || ''); });
+    if (!qh) fail('lot window: no Quantity column');
+    var qIdx = Array.prototype.indexOf.call(qh.parentElement.children, qh);
+    var qCell = function () {
+      var r = Array.prototype.filter.call(dlg.querySelectorAll('.slick-row'), function (x) { var c = x.querySelector('.slick-cell.l1'); return vis(x) && c && (c.innerText || '').trim() === String(target); }).pop();
+      return r && r.querySelector('.slick-cell.l' + qIdx);
+    };
+    if (!qCell()) fail('lot window: lot row ' + target + ' not found (nothing posted)');
+    for (var tries = 1; tries <= 3; tries++) {
+      realClick(qCell());
+      var ed = await until(function () { return q('input.PactTextBoxEditor, .slick-cell.active input, .slick-cell.editable input', dlg); }, 10000, 'the lot Quantity editor');
+      await sleep(300 * tries);
+      await typeKeys(ed, String(need));
+      key(ed, 'Tab');
+      await sleep(800);
+      var nowN = nums(note());
+      if (nowN && nowN[0] === need && nowN[1] === need) break;
+      if (tries === 3) fail('lot window: lot not set to the full qty ("' + note() + '"; nothing posted)');
+    }
+    (await until(function () { return qa('button, span.primary-btn-wicon, [role=button]', dlg).filter(function (b) { return /^\s*Save\s*$/.test(b.innerText || ''); }).pop(); }, 5000, 'Save in the lot window')).click();
+    await until(function () { return !modal(/Generate Batch Numbers/); }, 20000, 'the lot window to close');
+    G.writes.push('lot ' + target + ' qty ' + need);
+    return { lot: String(target), mfg: lotRows.length ? '' : d.mfg, exp: lotRows.length ? '' : d.exp, logs: logs };
+  }
+
+  function docState() {
+    var lab = qa('label, span, div').find(function (e) { return /^\s*Doc No\s*\*?\s*$/.test(e.textContent || ''); });
+    var box = lab; for (var i = 0; i < 4 && box && !box.querySelector('input'); i++) box = box.parentElement;
+    var sel = box && box.querySelector('select'), inp = box && qa('input', box).pop();
+    var badge = qa('span, div, label').find(function (e) { return e.children.length === 0 && /^\s*(Draft|Posted|Approved|Saved)\s*$/i.test(e.textContent || ''); });
+    var toasts = qa('.toast, .toast-message, .toast-title, [role=alert], .swal2-html-container, .swal2-title, .alert').map(function (e) { return (e.innerText || '').trim(); }).filter(Boolean);
+    return { prefix: sel ? (sel.options[sel.selectedIndex] || {}).text || '' : '', no: inp ? inp.value : '', badge: badge ? badge.textContent.trim() : '', toasts: toasts };
+  }
+  // One click on Post with the save window open only for that click (wip_post.js post()). Never clicks twice.
+  // A failure from here on is "unknown": Post was pressed, so the challan is never handed back by itself.
+  async function postIt() {
+    var before = docState();
+    if (!/^draft$/i.test(before.badge)) fail('form is not a Draft before Post (badge "' + before.badge + '")');
+    var pb = postButtons();
+    if (pb.length !== 1) fail('Post button found ' + pb.length + ' times on screen (expected 1; nothing saved)');
+    G.saves = []; G.postWin = { open: true, max: 3, used: 0 };
+    var pressed = false;
+    try {
+      pb[0].scrollIntoView({ block: 'center' }); realClick(pb[0]); pressed = true;
+      var t0 = Date.now(), ok = false;
+      while (Date.now() - t0 < 60000) {
+        await sleep(250);
+        ok = G.saves.some(function (r) { return r.status < 400 && /Saved\s+as/i.test(r.body) && findRfpNo(r.body); });
+        if (ok) break;
+        if (Date.now() - t0 > 1500 && G.postWin.used && G.saves.length >= G.postWin.used) break;
+        var eb = errBox(); if (eb && !G.postWin.used) fail('PACT refused the Post: ' + (eb.innerText || '').replace(/\s+/g, ' ').slice(0, 200));
+      }
+      await sleep(ok ? 500 : 2500);
+    } catch (e) { e.pressed = pressed && G.postWin.used > 0; throw e; }
+    finally { G.postWin.open = false; }
+    var after = docState();
+    var doc = findRfpNo(G.saves.map(function (r) { return r.body; }).join(' ')) || findRfpNo(after.toasts.join(' '))
+      || (!/^draft$/i.test(after.badge) && after.prefix && /^\d+$/.test(after.no) ? after.prefix + after.no : null);
+    var unsure = function (m) { var e = new Error('POSTED? check PACT: ' + m); e.pressed = true; return e; };
+    if (!G.postWin.used) { var e0 = new Error('Post sent nothing to PACT (nothing saved); last blocked: ' + (G.blocked.slice(-3).join(', ') || 'none')); e0.pressed = false; throw e0; }
+    var bad = G.saves.find(function (r) { return r.status >= 400; });
+    if (bad && !doc) throw unsure('save call ' + bad.path + ' returned ' + bad.status + ': ' + bad.body.slice(0, 160));
+    if (!doc) throw unsure(G.postWin.used + ' save call(s) went through but no RFP number was read (form ' + after.prefix + after.no + ', badge "' + after.badge + '")');
+    return 'RFP-' + doc.replace(/^RFP-/, '');
   }
 
   async function costCalc() {
@@ -389,52 +538,70 @@
     var L = [], t0 = Date.now();
     var say = function (t) { L.push(((Date.now() - t0) / 1000).toFixed(1) + ' s ' + t); step(t); };
     var done = function (o) { o.blocked = G.blocked.slice(); o.log = L; o.secs = Math.round((Date.now() - t0) / 1000); return o; };
-    if (!p || p.dry !== true) return { ok: false, error: 'only the test run (no save) is built so far', log: L };
+    // dry:true = test (nothing can be saved). A real post needs dry:false AND real:true (wip-screen-post.ts took the challan).
+    var dry = !(p && p.dry === false && p.real === true);
+    if (!p || (p.dry !== true && dry)) return { ok: false, error: 'say dry:true (test) or dry:false + real:true (post)', log: L };
     var row;
     try { row = validRow(p); } catch (e) { return { ok: false, error: String(e.message || e), log: L }; }
     install();
-    G.on = true; G.blocked = []; G.cost = '';
-    var out;
+    G.on = true; G.blocked = []; G.cost = ''; G.writes = []; G.saves = []; G.lotWin = null; G.postWin = null;
+    var out, pressed = false, rb = { log: [], slip: null };
     try {
       await closeForms();
       say('Opening ' + TILE + ' in PACT');
       var list = await openRfp(say);
       var hit = findPendingJob(list, row.job_name);
-      if (!hit) return (out = done({ ok: true, status: 'not_pending', note: 'job not in PACT\'s Pending List (' + list.length + ' jobs); material not issued yet?' }));
+      if (!hit) return (out = done({ ok: !dry ? false : true, status: 'not_pending', posted: 'no', error: dry ? undefined : 'job not in PACT\'s Pending List (material not issued yet?)', note: 'job not in PACT\'s Pending List (' + list.length + ' jobs); material not issued yet?' }));
       say('Pending List: searching ' + hit.name);
       await pickPendingJob(hit.name, say);
       say('Link Info: Stage 1');
-      var li = await linkInfo(true);
+      var li = await linkInfo(dry, hit.name, row.production_date);
       if (li && li.dryStop) { say(li.note); return (out = done({ ok: true, status: 'dry', stop: li.dryStop, note: li.note })); }
       say('Batch Allocation = Batch ' + row.batch);
       await setBatch(row.batch);
       say('Qty ' + row.qty);
-      await setQty(row.qty);
+      var gl = await setQty(row.qty);
       say('Waiting for PACT\'s material cost');
       var mc = '';
       for (var i = 0; i < 20 && !(num(mc) > 0); i++) { mc = costFields().MaterialCost; if (!(num(mc) > 0)) await sleep(500); }
       if (!(num(mc) > 0)) fail('PACT shows no MaterialCost for this batch ("' + (mc || '') + '"): material issue not posted yet? (nothing saved)' + (G.cost ? ' PACT said: ' + G.cost.slice(0, 160) : ''));
       say('Lot window');
-      var lot = await lotWindow(row.production_date, true);
+      var lot = await lotWindow(row.production_date, dry);
       if (lot && lot.dryStop) { say(lot.note); return (out = done({ ok: true, status: 'dry', stop: lot.dryStop, note: lot.note })); }
       say('Narration');
       var nar = document.querySelector('#CommonNarration'); if (!nar) fail('no Narration box');
-      nar.focus(); (nar.tagName === 'TEXTAREA' ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value') : Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')).set.call(nar, narrationText(row.ref, row.note));
+      var narText = narrationText(row.ref, row.note);
+      nar.focus(); (nar.tagName === 'TEXTAREA' ? Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value') : Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')).set.call(nar, narText);
       nar.dispatchEvent(new Event('input', { bubbles: true })); nar.dispatchEvent(new Event('change', { bubbles: true }));
       say('Cost: OverHeadCost and UnitCost');
       var cc = await costCalc();
       var pb = postButtons();
       if (pb.length !== 1) fail('Post button found ' + pb.length + ' times on screen (expected 1; nothing saved)');
-      var note = 'everything filled (UnitCost ' + cc.costs.UnitCost + ', line rate ' + cc.line.UnitPrice + '); Post found and NOT pressed, nothing was saved';
-      say(note);
-      return (out = done({ ok: true, status: 'dry', stop: 'post', note: note }));
+      if (dry) {
+        var note = 'everything filled (UnitCost ' + cc.costs.UnitCost + ', line rate ' + cc.line.UnitPrice + '); Post found and NOT pressed, nothing was saved';
+        say(note);
+        return (out = done({ ok: true, status: 'dry', stop: 'post', note: note }));
+      }
+      // the read-back the slip printer reads (same lines as the office robot writes)
+      var code = String(gl['Product Code'] || '').trim(), uom = String(gl['Units'] || '').trim();
+      rb.log = ['rows by stage: [["' + code + '", "' + uom + '"]]', 'Qty typed: ' + row.qty, 'Batch Allocation = Batch ' + row.batch]
+        .concat(lot ? lot.logs : []).concat(["Narration typed, box shows '" + nar.value + "'"]);
+      rb.slip = { product: String(gl['Product Name'] || '').trim(), code: code, uom: uom, qty: String(row.qty), lot: lot ? lot.lot : '', mfg: lot ? lot.mfg : '', exp: lot ? lot.exp : '',
+        batch_alloc: 'Batch ' + row.batch, narration: nar.value };
+      say('Posting in PACT');
+      pressed = true;
+      var doc = await postIt();
+      say('Saved as ' + doc);
+      return (out = done({ ok: true, status: 'posted', posted: 'yes', doc: doc, readback: { writes: G.writes.filter(function (w) { return /^lot \S+ qty /.test(w); }).concat(['post']), log: rb.log, slip: rb.slip } }));
     } catch (e) {
-      return (out = done({ ok: false, error: String((e && e.message) || e).split('\n')[0] }));
+      // posted: 'no' = Post was never pressed, so nothing of the receipt is in PACT (the office robot may take it);
+      // 'unknown' = Post was pressed: never handed back by itself
+      var unknown = pressed && (!e || e.pressed !== false);
+      return (out = done({ ok: false, posted: dry ? 'no' : unknown ? 'unknown' : 'no', error: String((e && e.message) || e).split('\n')[0] }));
     } finally {
-      // leave PACT as found: the unsaved receipt tab is closed (a question about saving is answered No)
-      try { out && (out.closed = await closeRfpTab()); } catch (e) { if (out) out.closed = false; }
+      try { if (out && out.status !== 'posted') out.closed = await closeRfpTab(); else if (out) out.closed = await closeRfpTab(); } catch (e) { if (out) out.closed = false; }
       G.on = false;
     }
   };
-  window.sukhnaWipPost.__test = { rowMatches: rowMatches, findPendingJob: findPendingJob, lotDates: lotDates, narrationText: narrationText, validRow: validRow, allowed: allowed, apiPath: apiPath };
+  window.sukhnaWipPost.__test = { rowMatches: rowMatches, findPendingJob: findPendingJob, lotDates: lotDates, narrationText: narrationText, validRow: validRow, allowed: allowed, apiPath: apiPath, lotWindowAllows: lotWindowAllows, postWindowAllows: postWindowAllows, pactDate: pactDate, findRfpNo: findRfpNo };
 })();

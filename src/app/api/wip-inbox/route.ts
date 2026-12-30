@@ -23,6 +23,7 @@ import {
 import { deviceIdOf } from "@/lib/print-devices";
 import { txApplies, txEditGate, txRetryEnd, txRetryGate, txSave, txStopped } from "@/lib/production-tx-server";
 import { noteSlipScreen } from "@/lib/wip-slip-screen";
+import { claimForScreen, cleanReadback, docOk, finishScreenRow, screenOf, screenRow, screenTag, writeReadback } from "@/lib/wip-screen-post";
 
 export const dynamic = "force-dynamic";
 
@@ -45,6 +46,42 @@ export async function GET(req: Request) {
       items[q.entry_id] = { status: q.status, pact_doc: q.pact_doc, note: q.note, qty: Number(q.qty), attempts: q.attempts };
     }
     return json({ ok: true, enabled: true, items });
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
+
+// owner 2026-12-30: the screen that took a challan (wip-screen-post.ts) says how its post went.
+//   { action:"screen_done", entry_id, device_id, doc:"RFP-26-27/<no>", readback:{ writes, log, slip } }
+//   { action:"screen_back", entry_id, device_id, posted:"no"|"unknown", error }
+async function screenReport(b: Record<string, unknown>) {
+  const entryId = Number(b.entry_id), name = screenOf(b.device_id);
+  if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
+  if (!name) return json({ ok: false, error: "not_a_posting_screen" }, 403);
+  try {
+    const row = await screenRow(entryId);
+    if (!row || row.status !== "processing" || row.claimed_by !== screenTag(name)) return json({ ok: false, error: "not_this_screens_challan", status: row?.status || null }, 409);
+    const err = String(b.error || "").replace(/\s+/g, " ").slice(0, 300);
+    if (b.action === "screen_done") {
+      const rb = cleanReadback(b.readback);
+      if (!docOk(b.doc) || !rb) {
+        // it says it posted but the answer is not usable: never retried by itself
+        await finishScreenRow(entryId, name, { status: "failed", finished_at: new Date().toISOString(), note: `POSTED? check PACT: screen ${name} reported a post without a usable RFP number` });
+        return json({ ok: false, error: "bad_report" }, 400);
+      }
+      const doc = String(b.doc);
+      const kept = await writeReadback(row.ref, doc, rb, name);   // the slip printer reads this, then the row is done
+      const ok = await finishScreenRow(entryId, name, { status: "done", pact_doc: doc, finished_at: new Date().toISOString(),
+        note: `saved as ${doc} on screen ${name}` + (kept ? "" : " (slip details not kept: Reprint slip from the page)") });
+      return json({ ok, status: "done", doc, readback: kept });
+    }
+    if (b.posted === "no") {
+      // nothing saved in PACT: the office robot takes it, as before (it checks PACT for the ref first anyway)
+      const ok = await finishScreenRow(entryId, name, { status: "pending", claimed_by: null, started_at: null, note: `screen ${name} could not post (${err || "stopped"}); the office robot posts it` });
+      return json({ ok, status: "pending" });
+    }
+    const ok = await finishScreenRow(entryId, name, { status: "failed", finished_at: new Date().toISOString(), note: `POSTED? check PACT (screen ${name}): ${err || "Post was pressed, no RFP number came back"}` });
+    return json({ ok, status: "failed" });
   } catch {
     return json({ ok: false, error: "unavailable" });
   }
@@ -74,6 +111,7 @@ export async function POST(req: Request) {
   }
   if (body?.action === "retry") return retry(Number(body.entry_id), (body as { device_id?: unknown }).device_id);
   if (body?.action === "update") return update(Number(body.entry_id), Number(body.qty), (body as { device_id?: unknown }).device_id);
+  if (body?.action === "screen_done" || body?.action === "screen_back") return screenReport(body as Record<string, unknown>);
 
   const date = typeof body?.date === "string" ? body.date : "";
   const kind = kindOf(body?.kind);
@@ -91,9 +129,13 @@ export async function POST(req: Request) {
   // owner 2026-12-25: the screen it was entered on prints the slip. Only a note for printing: it never stops the save.
   if (kind === "wip") await Promise.all(saved.map((r, i) => { const id = !tx || tx.fresh[i] ? deviceIdOf(raw[i]?.device_id) : null; return id && id !== "bad" ? noteSlipScreen(r.id, id) : null; }));
   const queued = pactQueueOn() && kind === "wip" ? await queueEntries(saved) : false;
+  // owner 2026-12-30: a screen in SCREEN_POSTERS posts its own fresh challans in its own PACT (wip-screen-post.ts).
+  // Empty list = nothing taken: the office robot posts everything as before.
+  const screen = queued && kind === "wip" ? screenOf(raw[0]?.device_id) : null;
+  const mine = screen ? await claimForScreen(saved.filter((r, i) => !tx || tx.fresh[i]).map((r) => r.id), screen) : new Set<number>();
   return json({
     ok: true, saved: true, count: saved.length, queued,
-    items: saved.map((r) => ({ id: r.id, ref: refFor(r.id), at: isoAt(r.client_at), qty: Number(r.qty), k: `${r.job_key}|${r.batch}` })),
+    items: saved.map((r) => ({ id: r.id, ref: refFor(r.id), at: isoAt(r.client_at), qty: Number(r.qty), k: `${r.job_key}|${r.batch}`, ...(mine.has(r.id) ? { poster: "screen" } : {}) })),
   });
 }
 
