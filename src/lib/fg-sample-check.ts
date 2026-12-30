@@ -21,6 +21,9 @@
  */
 
 export const SETTINGS_FILE = "_print/fgsample/settings.json";   // { devices: { "<device id>" | "web": true } }
+/** Owner 2026-12-30 (second word): the existing Batch 1 sample step can be switched OFF per screen, next to its
+ *  button. Screens listed here are OFF; a screen not listed keeps the step as before (ON). */
+export const FIRST_OFF_FILE = "_print/fgsample/first-off.json";
 export const TX_DIR = "_print/fgsample/tx";                    // <ref>.json = { on, device, at }
 export const NOTE = "FGSAMPLE ";
 export const SAMPLE_STICKERS = 2;

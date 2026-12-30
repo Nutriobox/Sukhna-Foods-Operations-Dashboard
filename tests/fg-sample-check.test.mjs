@@ -262,6 +262,20 @@ test("Submit writes ON before the challan is queued; Reprint waits for the sampl
   assert.match(p, /if \(await awaitingSample\(q\.ref\)\) return json\(\{ ok: false, error: "awaiting_sample" \}\);/);
   assert.ok(p.indexOf("awaitingSample(q.ref)") < p.indexOf("otpStep({ kind: \"fg_challan\""), "before any code is asked or anything written");
 });
-test("the old 'Sample first' (last receipt's stickers) is off", () => {
-  assert.match(src("src/lib/fg-sample-server.ts"), /export const samplesOn = \(\): boolean => sampleOn\(process\.env\.FG_SAMPLE_FIRST_LAST_RECEIPT\)/);
+test("the existing 'Sample first' step is kept as it was (owner 2026-12-30, second word)", () => {
+  assert.match(src("src/lib/fg-sample-server.ts"), /export const samplesOn = \(\): boolean => sampleOn\(process\.env\.FG_SAMPLE_FIRST\) && fgQueueOn\(\);/);
+});
+test("Batch 1 sample step switch: OFF per screen, not listed = ON as before", () => {
+  const D = "d0abeb26-bd90-4842-98bd-8ba1ffce3e34";
+  assert.equal(C.FIRST_OFF_FILE, "_print/fgsample/first-off.json");
+  const off = C.setOn({}, D, true);   // listed = OFF
+  assert.equal(!C.isOn({}, D), true, "nothing stored: ON");
+  assert.equal(!C.isOn(off, D), false);
+  assert.equal(!C.isOn(off, "web"), true, "other screens stay ON");
+  const p = src("src/app/api/fg-print/route.ts");
+  assert.match(p, /fgSampleSetOn\(v, key, body\.on !== true\)/);
+  const h = src("public/wip/index.html");
+  assert.match(h, /function fgSmFirstOn\(\)\{ return fgSmpOn !== false; \}/);
+  assert.match(h, /function fgSmpForSubmit\(\)\{ return false; \}/);
+  assert.match(h, /if \(!anySwitch && !fgSmFirstOn\(\)\) return false;/);
 });

@@ -1181,7 +1181,8 @@
         var editable = issued;
         if (editable) anyEditable = true;
         // FG only (owner 2026-12-26): Batch 1 with no FG yet keeps its quantity box locked until 2 sample stickers printed
-        var smWait = WK === 'fg' && fgSmNeeds(date, key, bn, issued, !!chal, pact, entries);
+        var smElig = WK === 'fg' && fgSmNeeds(date, key, bn, issued, !!chal, pact, entries, true);   // owner 2026-12-30: Batch 1 before any FG
+        var smWait = smElig && fgSmFirstOn();
         wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, sample: smWait, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
                           spMax: WK === 'sp' ? spMaxOf(b) : null, spCalc: WK === 'sp' && b.sp_cartons && b.sp_cartons.status === 'ok' ? spCalcText(b.sp_cartons) : '',
                           pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: false,
@@ -1198,11 +1199,8 @@
           + (WK === 'fg' && editable ? '<div class="stk">Type <select class="jlay" id="jlay-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker type in PACT (Barcode > Print Layout)">'
              + FG_TYPES.map(function(t){ return '<option value="' + t + '"' + (t === 'FG Label' ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></div>'
              + '<div class="stk">Size <select class="jsmall" id="jsmall-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker roll size">'
-             + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>'
-             // owner 2026-12-30: Sample stickers ON / OFF of this screen, beside the sticker choices (where the 2 sample stickers were)
-             + (fgSmpShown() ? '<div class="stk">Sample <select class="jsmp" onchange="fgSmpSet(this.value === \'on\')" title="ON: after PACT posts the FG, 2 sample stickers of that receipt print first; the rest prints after you approve them. OFF: all print at once. Same for every batch on this screen.">'
-               + '<option value="off"' + (fgSmpOn === true ? '' : ' selected') + '>OFF</option><option value="on"' + (fgSmpOn === true ? ' selected' : '') + '>ON</option></select></div>' : '') : '')
-          + (smWait ? '<div class="fgsm" id="jsm-' + idx + '">' + fgSmCell(date, key, idx) + '</div>' : '');
+             + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>' : '')
+          + (smElig ? '<div class="fgsm" id="jsm-' + idx + '">' + fgSmCell(date, key, idx) + '</div>' : '');
           // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
           : !issued ? ['lock', WK === 'sp' && b.sp_fg_lot ? 'FG not passed' : !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
@@ -1301,37 +1299,42 @@
   var fgSmpOn = null, fgSmpBusy = false, fgSmpMsg = '', fgSmpKey = '', fgSmpLoadedFor = null, FG_SMP_LS = 'sukhna_fg_sample_v1';
   function fgSmpShown(){ return WK === 'fg' && !wipIsSample && wipQueueOn(); }
   function fgSmpDev(){ return (fgDevice() || {}).id || 'web'; }
+  /** owner 2026-12-30: this screen's sample step ON (default, as before) or OFF. */
+  function fgSmFirstOn(){ return fgSmpOn !== false; }
   function fgSmpPaint(){   // the Sample choice in every FG batch row shows this screen's switch
     Array.prototype.forEach.call(document.querySelectorAll('select.jsmp'), function(el){
-      el.value = fgSmpOn === true ? 'on' : 'off'; el.disabled = fgSmpBusy; el.title = fgSmpMsg || el.title;
+      el.value = fgSmFirstOn() ? 'on' : 'off'; el.disabled = fgSmpBusy; el.title = fgSmpMsg || el.title;
     });
   }
   function fgSmpLoad(){
     var key = fgSmpDev(); fgSmpKey = key; fgSmpLoadedFor = key;
-    try { var c = JSON.parse(localStorage.getItem(FG_SMP_LS) || 'null'); if (c && c.key === key && fgSmpOn === null) fgSmpOn = c.on === true; } catch(e){}
-    fetch('/api/fg-print?fgsample=1&device=' + encodeURIComponent(key), { cache: 'no-store' })
+    try { var c = JSON.parse(localStorage.getItem(FG_SMP_LS) || 'null'); if (c && c.key === key && fgSmpOn === null) fgSmpOn = c.on !== false; } catch(e){}
+    var before = fgSmFirstOn();
+    fetch('/api/fg-print?fgsamplefirst=1&device=' + encodeURIComponent(key), { cache: 'no-store' })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         if (key !== fgSmpDev()) return;
-        if (d && d.ok){ fgSmpOn = d.on === true; fgSmpMsg = ''; try { localStorage.setItem(FG_SMP_LS, JSON.stringify({ key: key, on: fgSmpOn })); } catch(e){} }
-        else { fgSmpLoadedFor = null; fgSmpMsg = fgSmpOn === null ? 'not read; OFF until it is' : ''; }
+        if (d && d.ok){ fgSmpOn = d.on !== false; fgSmpMsg = ''; try { localStorage.setItem(FG_SMP_LS, JSON.stringify({ key: key, on: fgSmpOn })); } catch(e){} }
+        else { fgSmpLoadedFor = null; fgSmpMsg = ''; }   // not read: ON (as before)
         fgSmpPaint();
+        if (fgSmFirstOn() !== before && WK === 'fg' && wipJobMode) wipRenderJobBatches(wipCurrentDate);
       });
   }
   function fgSmpSet(on){
-    if (fgSmpBusy || wipIsSample || fgSmpOn === on) return;
+    if (fgSmpBusy || wipIsSample || fgSmFirstOn() === !!on) return;
     var key = fgSmpDev(); fgSmpBusy = true; fgSmpMsg = 'Saving\u2026'; fgSmpPaint();
-    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'fgsample_set', device_id: key, on: !!on }) })
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'fgsamplefirst_set', device_id: key, on: !!on }) })
       .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
       .then(function(d){
         fgSmpBusy = false;
-        if (d && d.ok){ fgSmpOn = d.on === true; fgSmpMsg = fgSmpOn ? 'ON: 2 samples first, the rest after approval (next Submit on)' : 'OFF: all stickers print at once (next Submit on)'; try { localStorage.setItem(FG_SMP_LS, JSON.stringify({ key: key, on: fgSmpOn })); } catch(e){} }
+        if (d && d.ok){ fgSmpOn = d.on !== false; fgSmpMsg = ''; try { localStorage.setItem(FG_SMP_LS, JSON.stringify({ key: key, on: fgSmpOn })); } catch(e){} }
         else { fgSmpMsg = 'Could not save; try again.'; window.alert('Sample stickers: could not save; try again. Nothing changed.'); }
         fgSmpPaint();
+        if (WK === 'fg' && wipJobMode) wipRenderJobBatches(wipCurrentDate);   // the Batch 1 row locks / opens with it
       });
   }
   /** What a challan submitted now gets: ON only when this screen's switch was read as ON. */
-  function fgSmpForSubmit(){ return WK === 'fg' && fgSmpShown() && fgSmpOn === true; }
+  function fgSmpForSubmit(){ return false; }   // owner 2026-12-30 (second word): keep the existing sample workflow; no sample after posting
 
   /* ---- PACT robot window switch (owner 2026-12-04): "while I submit, open Chrome so I can see
      where the PACT entry goes wrong and fix it; and an option to turn it off". Saved on the server
@@ -1750,20 +1753,26 @@
   }
   // null = switch off or not readable: nothing locks. Else the job's sample state ({ open, state, step, can_skip }).
   function fgSmOf(date, key){ var d = fgSm[date]; return d && d.on && d.items ? (d.items[key] || { state: 'new', open: false }) : null; }
-  function fgSmNeeds(date, key, bn, issued, inPact, punched, entries){
+  function fgSmNeeds(date, key, bn, issued, inPact, punched, entries, anySwitch){
     if (WK !== 'fg' || wipIsSample || bn !== 1 || !issued) return false;
+    if (!anySwitch && !fgSmFirstOn()) return false;   // owner 2026-12-30: this screen's Sample switch is OFF: no sample step
     if (inPact || (punched !== null && punched > 0) || (entries && entries.length)) return false;   // Batch 1 already has FG
     var v = fgSmOf(date, key);
     return !!v && !v.open;
   }
   function fgSmCell(date, key, idx){
+    // owner 2026-12-30: the ON / OFF of the sample step, next to its button (Batch 1, before any FG only)
+    var sw = '<div class="stk">Sample <select class="jsmp" onchange="fgSmpSet(this.value === \'on\')" title="ON: print 2 sample stickers before the Batch 1 quantity (as before). OFF: no sample on this screen.">'
+      + '<option value="on"' + (fgSmFirstOn() ? ' selected' : '') + '>ON</option><option value="off"' + (fgSmFirstOn() ? '' : ' selected') + '>OFF</option></select></div>';
+    if (!fgSmFirstOn()) return sw;
     var v = fgSmOf(date, key) || {}, wait = v.state === 'waiting', failed = v.state === 'failed';
     var note = wait || failed ? fgRpEsc(v.step || '') : 'The quantity box opens after the 2 sample stickers print. Nothing is posted in PACT.';
     return '<div class="stk"><button type="button" class="btn" style="padding:7px 10px;font-size:13px" onclick="fgSmGo(' + idx + ')"' + (wait ? ' disabled' : '')
         + ' title="Prints 2 of PACT\'s own stickers of this product\'s last receipt, to check the printer and the label. Nothing is posted.">'
         + (wait ? 'Sample is printing&hellip;' : failed ? 'Print 2 sample stickers again' : 'Print 2 sample stickers') + '</button></div>'
       + '<div class="stk" style="white-space:normal;max-width:230px;margin-left:auto;margin-right:auto' + (failed ? ';color:#a3262b' : '') + '">' + note + '</div>'
-      + (v.can_skip ? '<div class="stk"><button type="button" class="qbtn" onclick="fgSmSkip(' + idx + ')" title="The sample did not print. Go on without it; this is written down with your name.">Go on without sample</button></div>' : '');
+      + (v.can_skip ? '<div class="stk"><button type="button" class="qbtn" onclick="fgSmSkip(' + idx + ')" title="The sample did not print. Go on without it; this is written down with your name.">Go on without sample</button></div>' : '')
+      + sw;
   }
   // After a fresh read: rows that waited are opened or their note is refreshed in place (no redraw: nothing typed is lost)
   function fgSmApply(date){

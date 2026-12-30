@@ -41,7 +41,7 @@ import { otpDone, otpStep } from "@/lib/reprint-otp-server";
 import { sampleOf, samplesFor, skipSample, startSample } from "@/lib/fg-sample-server";
 import { cleanWho, cleanWhy, isOn as fgSampleIsOn, setOn as fgSampleSetOn, switchKey } from "@/lib/fg-sample-check";
 import { approve as fgSampleApprove, awaitingSample, printAll as fgSamplePrintAll, readSettings as fgSampleRead, reject as fgSampleReject,
-  resample as fgSampleAgain, samplesFor as fgSamplesFor, saveSettings as fgSampleSave } from "@/lib/fg-sample-check-server";
+  resample as fgSampleAgain, samplesFor as fgSamplesFor, saveSettings as fgSampleSave, readFirstOff, saveFirstOff } from "@/lib/fg-sample-check-server";
 
 export const dynamic = "force-dynamic";
 
@@ -147,6 +147,11 @@ export async function GET(req: Request) {
   try {
     if (sp.get("settings")) return json({ ok: true, settings: await loadSettings() });
     // owner 2026-12-30: this screen's Sample stickers ON / OFF switch (src/lib/fg-sample-check.ts)
+    // owner 2026-12-30 (second word): the Batch 1 sample step ON (as before) / OFF per screen
+    if (sp.get("fgsamplefirst") !== null) {
+      const v = await readFirstOff();
+      return v === undefined ? json({ ok: false, error: "unavailable" }) : json({ ok: true, on: !fgSampleIsOn(v, switchKey(sp.get("device"))) });
+    }
     if (sp.get("fgsample") !== null) {
       const v = await fgSampleRead();
       return v === undefined ? json({ ok: false, error: "unavailable" }) : json({ ok: true, on: fgSampleIsOn(v, switchKey(sp.get("device"))) });
@@ -313,6 +318,12 @@ export async function POST(req: Request) {
     // Owner 2026-12-26: 2 sample stickers before the FG Batch 1 quantity. PACT's own sticker of the product's last
     // receipt, through the robot's existing receipt reprint step; never posts, no challan or print job is touched.
     // owner 2026-12-30: Sample stickers ON / OFF of one screen, and the buttons of a challan's sample check
+    if (body?.action === "fgsamplefirst_set") {
+      const v = await readFirstOff();
+      if (v === undefined) return json({ ok: false, error: "unavailable" });
+      const key = switchKey(body.device_id), doc = fgSampleSetOn(v, key, body.on !== true);
+      return (await saveFirstOff(doc)) ? json({ ok: true, on: !fgSampleIsOn(doc, key) }) : json({ ok: false, error: "unavailable" });
+    }
     if (body?.action === "fgsample_set") {
       const v = await fgSampleRead();
       if (v === undefined) return json({ ok: false, error: "unavailable" });

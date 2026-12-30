@@ -167,7 +167,7 @@ globalThis.fetch = async (url, init = {}) => {
 };
 function fresh(on = true) {
   db.files = {}; db.entries = []; db.prints = []; db.log = []; db.down = ""; db.receipts = RECEIPTS;
-  process.env.FG_SAMPLE_FIRST_LAST_RECEIPT = on ? "on" : ""; process.env.FG_PACT_QUEUE = "on";   // 2026-12-30: old step now reads this unset setting (fg-sample-check replaced it)
+  process.env.FG_SAMPLE_FIRST = on ? "on" : ""; process.env.FG_PACT_QUEUE = "on";
 }
 const ASK = { action: "sample", date: TODAY, job_key: "J1", job_name: JOB, batch: 1, device_id: SCREEN, layout: "AllSure Label", small: true, operator: "Ravi" };
 const REC = `_print/samples/${TODAY}/J1.json`;
@@ -286,12 +286,14 @@ const fn = (name) => {
   return /\}\s*(\/\/.*)?$/.test(one) && one.split("{").length === one.split("}").length ? one : html.slice(at, end + 4);
 };
 const needs = (WK, state, o = {}) => new Function("WK", "wipIsSample", "fgSm",
-  fn("fgSmOf") + fn("fgSmNeeds") + "\nreturn fgSmNeeds('D', 'J1', bn, issued, inPact, punched, entries);".replace("bn", o.bn ?? 1).replace("issued", o.issued ?? true)
+  "var fgSmpOn = " + JSON.stringify(o.sw ?? null) + ";\n" + fn("fgSmFirstOn") + fn("fgSmOf") + fn("fgSmNeeds") + "\nreturn fgSmNeeds('D', 'J1', bn, issued, inPact, punched, entries);".replace("bn", o.bn ?? 1).replace("issued", o.issued ?? true)
     .replace("inPact", o.inPact ?? false).replace("punched", o.punched ?? null).replace("entries", JSON.stringify(o.entries ?? [])))(WK, !!o.demo, state);
 const ON = { D: { on: true, items: {}, at: 1 } };
 
 test("FG page: Batch 1 with no FG yet waits for its sample; everything else is as before", () => {
   assert.equal(needs("fg", ON), true);
+  // owner 2026-12-30: this screen's Sample switch next to the button: OFF = no sample step; ON / not read = as before
+  assert.equal(needs("fg", ON, { sw: false }), false); assert.equal(needs("fg", ON, { sw: true }), true);
   assert.equal(needs("fg", { D: { on: true, items: { J1: { state: "waiting", open: false } }, at: 1 } }), true);
   for (const how of ["printed", "skipped", "none"]) assert.equal(needs("fg", { D: { on: true, items: { J1: { state: how, open: true } }, at: 1 } }), false, how);
   for (const bn of [2, 3, 4, 10]) assert.equal(needs("fg", ON, { bn }), false, "Batch " + bn + " follows the existing FG workflow");
@@ -307,7 +309,8 @@ test("WIP and Secondary pages: the sample step never applies", () => {
   for (const WK of ["wip", "sp"]) for (const st of [ON, { D: { on: true, items: { J1: { state: "failed", open: false } }, at: 1 } }]) assert.equal(needs(WK, st), false, WK);
   // every call of the new code sits behind the FG check
   assert.match(html, /if \(WK === 'fg' && !wipIsSample && fgSmFirst\(date, /);
-  assert.match(html, /var smWait = WK === 'fg' && fgSmNeeds\(date, key, bn, issued, !!chal, pact, entries\);/);
+  assert.match(html, /var smElig = WK === 'fg' && fgSmNeeds\(date, key, bn, issued, !!chal, pact, entries, true\);/);
+  assert.match(html, /var smWait = smElig && fgSmFirstOn\(\);/);
   for (const name of ["fgSmApply", "fgSmGo", "fgSmSkip"]) assert.match(fn(name), /if \(WK !== 'fg' \|\| /, name);
   assert.match(html, /setInterval\(function\(\)\{\n    if \(WK !== 'fg' \|\| wipIsSample \|\| document\.hidden/);
 });

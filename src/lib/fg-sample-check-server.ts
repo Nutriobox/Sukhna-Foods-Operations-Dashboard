@@ -1,7 +1,7 @@
 /** FG sample stickers after posting, server side (owner 2026-12-30). States: src/lib/fg-sample-check.ts. */
 import { REQUESTS } from "@/lib/print-devices";
 import {
-  NOTE, SETTINGS_FILE, fullNote, noteOf, readNote, sampleNote, sampleOf, samplePath, txOnOf, txPath, viewOf,
+  FIRST_OFF_FILE, NOTE, SETTINGS_FILE, fullNote, noteOf, readNote, sampleNote, sampleOf, samplePath, txOnOf, txPath, viewOf,
   type Held, type View,
 } from "@/lib/fg-sample-check";
 import { FG_QUEUE, SERVICE_KEY, SUPABASE_URL, sb } from "@/lib/wip-entries";
@@ -30,6 +30,8 @@ async function putJson(path: string, doc: unknown): Promise<boolean> {
 }
 export const readSettings = () => readJson(SETTINGS_FILE);
 export const saveSettings = (doc: unknown) => putJson(SETTINGS_FILE, doc);
+export const readFirstOff = () => readJson(FIRST_OFF_FILE);
+export const saveFirstOff = (doc: unknown) => putJson(FIRST_OFF_FILE, doc);
 
 /** Written at Submit, before the challan is queued (so the robot can never be first). Tried twice. */
 export async function noteTx(ref: string, on: boolean, device: string | null): Promise<boolean> {
