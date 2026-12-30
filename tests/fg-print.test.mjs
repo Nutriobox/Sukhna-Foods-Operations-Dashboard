@@ -218,3 +218,17 @@ test("FG popup: the robot's sticker step as the popup reads it (owner 2026-12-29
   assert.equal(P.robotStickerOf({ ok: false, error: "x".repeat(900) }).error.length, 300);
 });
 
+
+test("Mfg = the robot's typed FG entry day when it reports one; else the job date (owner 2026-12-30)", () => {
+  // job 11-12, entered on 12-12: PACT's batch number and the typed Mfg are both 12-12
+  const late = P.buildPrintData(row(), slip({ batch_no: "FG0911/12122601", mfg: "2026-12-12" }), null, S);
+  assert.equal(late.values.mfg_iso, "2026-12-12");
+  assert.equal(late.values.exp_iso, "2027-12-11");
+  assert.ok(!late.problems.some((p) => /is dated/.test(p)), late.problems.join());
+  // receipts posted before the change: no slip.mfg -> the job date they were typed with, as before
+  const old = P.buildPrintData(row(), slip({ batch_no: "FG0911/11122601" }), null, S);
+  assert.equal(old.values.mfg_iso, "2026-12-11");
+  assert.ok(!old.problems.some((p) => /is dated/.test(p)));
+  // a bad value is ignored
+  assert.equal(P.buildPrintData(row(), slip({ batch_no: "FG0911/11122601", mfg: "12/12/2026" }), null, S).values.mfg_iso, "2026-12-11");
+});

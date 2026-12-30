@@ -172,7 +172,7 @@ export type QueueRow = {
   batch: number; qty: number; status: string; pact_doc: string | null; finished_at: string | null; note?: string | null;
 };
 /** What the robot read in PACT for the slip (fg-robot/<ref>/report.json "slip"). */
-export type RobotSlip = { product?: string; uom?: string; batch_alloc?: string; batch_no?: string; qty?: number | string } | null;
+export type RobotSlip = { product?: string; uom?: string; batch_alloc?: string; batch_no?: string; qty?: number | string; mfg?: string | null } | null;
 
 export type Values = {
   fgrn: string; product: string; batch_alloc: string; batch_no: string; mfg: string; exp: string;
@@ -205,7 +205,10 @@ export function buildPrintData(q: QueueRow, slip: RobotSlip, stickers: number | 
   const batchNo = String(slip?.batch_no || "").trim();
   const uom = String(slip?.uom || "").trim();
   const batchAlloc = String(slip?.batch_alloc || "").trim() || `Batch ${q.batch}`;
-  const mfgIso = q.production_date;
+  // Owner 2026-12-30 "FG entry day (IST)": the robot now types Mfg = the day it enters the receipt (the day PACT puts
+  // in the batch number) and reports it as slip.mfg; receipts posted before that keep the job date they were typed with.
+  const robotMfg = /^\d{4}-\d{2}-\d{2}$/.test(String(slip?.mfg || "")) ? String(slip?.mfg) : "";
+  const mfgIso = robotMfg || q.production_date;
   const expIso = addDays(mfgIso, SHELF_DAYS);
   if (posted && !slip) problems.push("the robot's PACT read-back (report.json) is missing, so the posted values cannot be checked");
   if (slip) {
