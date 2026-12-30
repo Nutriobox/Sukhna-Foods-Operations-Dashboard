@@ -576,6 +576,49 @@ class JobTest(unittest.TestCase):
                 S.search_hit_sp(self.search_lines((other, name)), "A004449", job, 160)
         self.assertEqual([S._job_key(t) for t in ("A0O4449", "ADQ4I49", "s-z|b")], ["A004449", "A004149", "528"])
 
+    def test_search_code_column_read_again_enlarged(self):
+        """30 Dec DASH-SP-1245: the whole-window read had the name but no code (the real read of the run's picture);
+        the Code column alone, enlarged, read "A004449"."""
+        import types
+        W = lambda t, x, y, w=40: {"text": t, "x": x, "y": y, "w": w, "h": 12}
+        job = "Created by AI - LAL MIRCH PARANTHA-APNI MANDI (150 GMS/750 /6 PKT) 30-12-2026 22-CARTON SECONDARY"
+        whole = [{"text": "Linked", "y": 147, "words": [W("Linked", 32, 147)]},
+                 {"text": "Lå NO", "y": 170, "words": [W("Lå", 66, 170, 10), W("NO", 79, 170, 15)]},
+                 {"text": "Created by - LAL MIRCH PARA... 30/Dec/202i", "y": 171,
+                  "words": [W(x, 311 + 45 * i, 171) for i, x in enumerate("Created by - LAL MIRCH PARA... 30/Dec/202i".split())]}]
+        R = types.SimpleNamespace(left=0, top=0, right=600, bottom=533)
+        self.assertEqual(S.code_strip_box(R, 160), (90, 160, 300, 493))
+        asked = []
+        D = types.ModuleType("desk_lib")
+        D.ocr = lambda *box, scale=2: (asked.append((box, scale)), [{"text": "A004449", "y": 171, "words": [W("A004449", 111, 171, 46)]}])[1]
+        D.ocr_rect = lambda r: whole
+        old_dl, saved = sys.modules.get("desk_lib"), list(S.SEARCH_RECT)
+        sys.modules["desk_lib"] = D
+        try:
+            S.SEARCH_RECT[:] = [R]
+            hit = S.search_hit_sp(whole, "A004449", job, 160)
+            self.assertEqual((hit["text"], hit["x"]), ("A004449", 111))
+            self.assertEqual(asked, [((90, 160, 300, 493), 3)])
+            self.assertTrue(S.NAME_READ.get("code_strip"))
+            D.ocr = lambda *box, scale=2: [{"text": "A004448", "y": 171, "words": [W("A004448", 111, 171, 46)]}]
+            olds = (S.SEARCH_WAIT,)
+            S.SEARCH_WAIT = 0.0
+            with self.assertRaises(S.Stop) as e:                       # another code in the column: never taken
+                S.search_hit_sp(whole, "A004449", job, 160)
+            self.assertIn("0 rows", str(e.exception))
+            D.ocr = lambda *box, scale=2: [{"text": "A004449", "y": 171, "words": [W("A004449", 111, 171, 46)]}]
+            other = [dict(l) for l in whole]
+            other[2] = {"text": "Created by - PANEER TIKKA SAMOSA", "y": 171,
+                        "words": [W(x, 311 + 45 * i, 171) for i, x in enumerate("Created by - PANEER TIKKA SAMOSA".split())]}
+            with self.assertRaises(S.Stop) as e:                       # right code, another product's name: stop
+                S.search_hit_sp(other, "A004449", job, 160)
+            self.assertIn("does not start like the job", str(e.exception))
+            S.SEARCH_WAIT = olds[0]
+        finally:
+            S.SEARCH_RECT[:] = saved
+            if old_dl: sys.modules["desk_lib"] = old_dl
+            else: sys.modules.pop("desk_lib", None)
+
     def test_search_pick_waits_for_grey_ok(self):
         """30 Dec DASH-SP-1247: Ok was grey (PACT busy) right after the row click; the robot now waits for it."""
         import types
@@ -1530,8 +1573,9 @@ class FillRules(unittest.TestCase):
         reads = []
         saved = (None, S.SEARCH_WAIT, list(S.SEARCH_RECT))
         try:
+            FD.D.ocr = lambda *box, scale=2: []                   # the Code column read alone: nothing either
             FD.D.ocr_rect = lambda R: (reads.append(R), later if len(reads) >= 2 else [])[1]
-            S.SEARCH_WAIT, S.SEARCH_RECT[:] = 4.0, ["rect"]
+            S.SEARCH_WAIT, S.SEARCH_RECT[:] = 4.0, [types.SimpleNamespace(left=0, top=0, right=600, bottom=533)]
             job = "PANEER BHURJI SAMOSA APNI MANDI ( 300 GMS 12 CARTON) 25 CARTON SECONDRY 07-12-2026"
             hit = S.search_hit_sp([], "A003770", job, 100)       # list not filtered at first: read again
             self.assertEqual(hit["text"], "A003770")

@@ -278,9 +278,31 @@ SEARCH_WAIT = 15.0    # 16 Dec 11:56 / 12:03: with the 17 Dec jobs loaded, PACT 
                       # 2.5 s to filter the list; the code was not shown yet (2a picture: list unfiltered)
 
 
+def code_strip_box(R, header_y):
+    """Pure, tested. The Search window's Code column below the header, as a screen box (left, top, right, bottom).
+    30 Dec DASH-SP-1245 / 1247 (Lal Mirch Paratha, A004449): the reader read the whole window (at 2x) with the
+    name but WITHOUT the code, every time; the Code column alone read at 3x gives "A004449" (5 of 5 pictures)."""
+    W = R.right - R.left
+    return (int(R.left + 0.15 * W), int(max(header_y, R.top)), int(R.left + 0.50 * W), int(R.bottom - 40))
+
+
+def _hit_with_strip(D, R, lines, code, job, header_y):
+    """The whole-window read first; when it has no row with the code, the Code column read again alone and
+    enlarged, its words added to the same lines. The checks stay: exactly one row, name like the job. Reads only."""
+    try:
+        return _search_hit_sp(lines, code, job, header_y)
+    except Stop as e:
+        if "shows 0 rows" not in str(e):
+            raise
+    strip = D.ocr(*code_strip_box(R, header_y), scale=3)
+    hit = _search_hit_sp(list(lines) + list(strip), code, job, header_y)
+    NAME_READ["code_strip"] = True
+    return hit
+
+
 def search_hit_sp(lines, code, job, header_y):
-    """No row with the code yet: the Search window is read again every second (up to SEARCH_WAIT s)
-    while PACT filters the list; then the check below decides. Reads only."""
+    """No row with the code yet: the Code column is read again alone (enlarged), then the Search window every
+    second (up to SEARCH_WAIT s) while PACT filters the list; then the check below decides. Reads only."""
     try:
         return _search_hit_sp(lines, code, job, header_y)
     except Stop as e:
@@ -288,12 +310,17 @@ def search_hit_sp(lines, code, job, header_y):
             raise
     import desk_lib as D
     R = SEARCH_RECT[-1]
+    try:
+        return _hit_with_strip(D, R, lines, code, job, header_y)
+    except Stop as e:
+        if "shows 0 rows" not in str(e):
+            raise
     t0 = time.time()
     while time.time() - t0 < SEARCH_WAIT:
         time.sleep(1.0)
         lines = D.ocr_rect(R)
         try:
-            hit = _search_hit_sp(lines, code, job, header_y)
+            hit = _hit_with_strip(D, R, lines, code, job, header_y)
             NAME_READ["waited_s"] = round(time.time() - t0 + 2.5, 1)
             return hit
         except Stop as e:
