@@ -622,7 +622,7 @@ function renderSubmitted() {
     else if (it.note && !String(it.note).startsWith('progress:')) extra = '<div class="note">' + esc(it.note) + '</div>';
     let h = '<div class="grp"><div class="ghead" onclick="state.open[' + it.id + ']=!state.open[' + it.id + '];renderSubmitted()"><div style="flex:1"><div class="gname">' + esc(it.group_name) + ' <span class="muted" style="font-size:12px;font-weight:500">#' + it.id + '</span></div>' +
       '<div class="gmeta">Jobs ' + postedJobs + '/' + jobs.length + ' · PMRs ' + postedPmrs + '/' + allPmrs.length + ' posted · ' + esc(new Date(it.created_at).toLocaleString()) + '</div>' + extra + '</div>' +
-      ((it.status === 'queued' || it.status === 'error') && !state.running ? '<button class="cx go" onclick="event.stopPropagation();postInChrome(' + it.id + ')">Post in Chrome</button>' : '') +
+      ((it.status === 'queued' || it.status === 'error') && !state.running ? '<button class="cx go" title="' + (postedJobs || postedPmrs ? 'Starts where it stopped: the jobs and PMRs that are already in PACT are not made again' : 'Makes the jobs and PMRs of this plan in PACT, in this Chrome') + '" onclick="event.stopPropagation();postInChrome(' + it.id + ')">' + (postedJobs || postedPmrs ? 'Continue in Chrome' : 'Post in Chrome') + '</button>' : '') +
       (it.status === 'processing' && (it.result || {}).by === 'chrome' && state.running !== it.id ? '<button class="cx go" title="Use this if the Chrome that was posting it was closed" onclick="event.stopPropagation();if(confirm(\'Is the Chrome that was posting #' + it.id + ' closed? Continue it here.\'))postInChrome(' + it.id + ',null,true)">Continue here</button>' : '') +
       (it.status === 'error' ? '<button class="cx" title="Let the AWS robot post the rest" onclick="event.stopPropagation();sendToAws(' + it.id + ',this)">Send to AWS</button>' : '') +
       (it.status === 'queued' ? '<button class="cx" onclick="event.stopPropagation();cancelSubmission(' + it.id + ',this)">Cancel</button>' : '') +
@@ -891,7 +891,7 @@ async function postInChrome(id, w0, resume) {
     else if (lanesFell && lanesOk) alert('Posted, but in one window: ' + POPUP_HELP);
   } catch (e) {
     const msg = String((e && e.message) || e);
-    try { await progress(id, { op: 'error', note: 'Stopped: ' + msg + ' — press Post in Chrome to continue from here.' }); } catch (e2) { /* claim failed */ }
+    try { await progress(id, { op: 'error', note: 'Stopped: ' + msg + ' — press Continue in Chrome: it starts where it stopped.' }); } catch (e2) { /* claim failed */ }
     alert('PMR posting stopped: ' + msg);
   } finally {
     document.removeEventListener('visibilitychange', onVis); document.title = title0; awake.off(); pactView.stop();
