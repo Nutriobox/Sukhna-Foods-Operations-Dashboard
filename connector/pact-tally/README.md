@@ -40,3 +40,8 @@ Every minute the connector asks the dashboard for one round of checking (`action
 Switch: "Ledgers and choices" on the page (table `pact_tally_auto`: `enabled`, `since`, `edu`). Only invoices dated on or after `since`, only a demo company. Set `edu` off after TallyPrime has a licence: without one Tally takes only the 1st, 2nd and 31st.
 A failed post is tried again after 2, 5, 15 and 60 minutes, five tries at most. An unclear one is only looked up, never sent again.
 Undo: switch it off there, or put back connector 1.3.1 from `Backup 2026-12-30`.
+
+## Ledger mapping (1.5.0, 30 Dec 2026)
+The `ledgers` operation reads every ledger with its Tally id (GUID), group, GSTIN and PAN. It only exports; it never writes. The dashboard then decides (`src/lib/pactTally/ledgerMap.ts`) and stores `pact_tally_parties`.
+When: every day at 4:00 AM India time (`pact_tally_config.ledger_sync_at`), and at once with "Sync from Tally". One run at a time (`pact_tally_ledger_syncs`). The PC must be on with TallyPrime and this connector open; a missed run starts by itself when they are back.
+A person's links are in `pact_tally_settings` (`party:<key>`) and always win; they follow a rename by the ledger's id.

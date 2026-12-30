@@ -1,4 +1,4 @@
-import { audit, runAuto, CONNECTOR, connectorTokenOk, context, db, destOf, evaluate, Fail, fetchDoc, fetchInvoices, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, pull, pullState, rpc, settings, shown, submitJob, writeStop, type Job } from "@/lib/pactTally/server";
+import { audit, config, ledgersArrived, remap, runAuto, tick, CONNECTOR, connectorTokenOk, context, db, destOf, evaluate, Fail, fetchDoc, fetchInvoices, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, pull, pullState, rpc, settings, shown, submitJob, writeStop, type Job } from "@/lib/pactTally/server";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, REGISTERS, regOf } from "@/lib/pactTally/registers";
 import { itemKey, partyKey } from "@/lib/pactTally/validate";
@@ -31,6 +31,7 @@ export async function POST(req: Request) {
       const state = { ok: t.ok === true, code: s(t.code, 40), message: s(t.message, 600), company: t.ok === true ? { name: s(c.name), guid: s(c.guid, 80), from: s(c.from, 10), booksFrom: s(c.booksFrom, 10), state: s(c.state, 60) } : null,
         writeMode: ["test", "live"].includes(t.writeMode) ? t.writeMode : "off", otherImporter: t.otherImporter === true, version: s(b.version, 20) };
       await db("pact_tally_connector?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ id: CONNECTOR, seen_at: now, state }) });
+      const cg = (await config()).company_guid; if (cg) await tick({ guid: cg, ok: state.ok && state.company?.guid === cg, message: state.message || "Another company is open in Tally." }).catch((e) => console.error("pact-tally tick", (e as Error).message));   // ledger synchronisation: due, waiting or lost
       return json({ ok: true, command: await rpc("pact_tally_next", { p_connector: CONNECTOR }) });
     }
     if (b.action === "beat") { await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ seen_at: now }) }); return json({ ok: true }); }
@@ -48,8 +49,10 @@ export async function POST(req: Request) {
       if (r.masters && r.companyGuid) Object.assign(patch, { masters: { ...r.masters, companyGuid: s(r.companyGuid, 80) }, masters_at: now });
       if (Array.isArray(r.vouchers) && r.companyGuid) Object.assign(patch, { vouchers: { list: r.vouchers, from: s(r.from, 10), to: s(r.to, 10), companyGuid: s(r.companyGuid, 80) }, vouchers_at: now });
       if (Object.keys(patch).length) await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify(patch) });
-      const short = { ...r }; delete short.masters; if (Array.isArray(short.vouchers)) short.vouchers = short.vouchers.length;
-      return json(await rpc("pact_tally_finish", { p_command: b.command, p_connector: CONNECTOR, p_result: short }));
+      const short = { ...r }; delete short.masters; if (Array.isArray(short.ledgers)) short.ledgers = short.ledgers.length; if (Array.isArray(short.vouchers)) short.vouchers = short.vouchers.length;
+      const done = await rpc("pact_tally_finish", { p_command: b.command, p_connector: CONNECTOR, p_result: short });
+      if (r.masters && r.companyGuid) await remap(s(r.companyGuid, 80), r.masters.ledgers).catch((e) => console.error("pact-tally remap", (e as Error).message)); else if (!done?.repeat) await ledgersArrived(b.command, r);
+      return json(done);
     }
     if (b.action === "list") {
       const day = /^\d{4}-\d{2}-\d{2}$/; if (!day.test(b.from) || !day.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > 31 * 86400000) throw new Fail(400, "Choose 31 days or less.");

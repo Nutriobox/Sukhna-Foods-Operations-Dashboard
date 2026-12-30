@@ -17,9 +17,10 @@ export type Invoice = {
 export type Issue = { code: string; message: string; action?: "party" | "item" | "role" | "choice" | "reference" };
 export type Masters = { ledgers: { name: string; parent: string; gstin: string; state: string; addr?: string[]; pin?: string; terms?: string }[]; items: { name: string; unit: string; gst: number | null }[]; voucherTypes: { name: string; parent: string; numbering: string }[]; units: string[] };
 export type TallyVoucher = { guid: string; masterId: string; date: string; type: string; number: string; party: string; amount: number; optional: boolean; cancelled: boolean; tagRegister: string; tagDoc: string; udfDoc: string; udfKind: string };
+import type { MapRow } from "./ledgerMap";
 export type Settings = Record<string, any>;
 export type Posted = { docs: Map<string, { party: string; date: string; items: number }>; from: string; to: string; syncedAt: string } | null;
-export type Ctx = { masters: Masters | null; settings: Settings; vouchers: TallyVoucher[] | null; vouchersFrom?: string; vouchersTo?: string; posted: Posted; dest: { name: string; guid: string } | null; companyState: string; approver?: string; testMode?: boolean;
+export type Ctx = { masters: Masters | null; settings: Settings; vouchers: TallyVoucher[] | null; vouchersFrom?: string; vouchersTo?: string; posted: Posted; dest: { name: string; guid: string } | null; companyState: string; approver?: string; testMode?: boolean; parties?: Map<string, MapRow> | null;
   /** Books that people also fill by hand: what the comparison (books.ts) says about each sales invoice. Missing for the TEST company, whose vouchers all carry a PACT number. */
   book?: Map<string, { stop: string; in?: { type: string; number: string; date: string; amount: number; party: string; guid: string; how: string } }> };
 export type Voucher = { register: "sales"; docNo: string; date: string; voucherType: string; number: string; party: string; gstin: string; state: string; entry: "inventory" | "accounting"; lines: { item: string; qty: number; unit: string; amount: number; ledger: string; free?: boolean }[]; ledgers: { ledger: string; amount: number; role: string }[]; total: number; approvedBy: string; testNote?: string };
@@ -157,7 +158,9 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   // ---- links to Tally, all confirmed by a person
   if (!ctx.dest) add("company", "No Tally company is connected.");
   if (!M) add("masters", "Tally ledgers and items have not been read yet.");
-  if (!partySet) add("party", `Customer "${inv.party.name}" is not linked to a Tally ledger.`, "party");
+  const partyStop = S[partyKey(inv)]?.stop as string | undefined, partyWhy = S["why:" + partyKey(inv)] as string | undefined;
+  if (partyStop) add("party", `Ledger mapping needs review: ${partyStop}`, "party");
+  if (!partySet) add("party", `Customer "${inv.party.name}" is not linked to a Tally ledger.${partyWhy ? " " + partyWhy : ""}`, "party");
   else if (M && !partyLed) add("party", `Tally ledger "${partySet}" does not exist any more.`, "party");
   else if (gOk && partyLed?.gstin && partyLed.gstin !== g) add("party", `GSTIN in PACT ${g} is not the one on the Tally ledger ${partyLed.gstin}.`, "party");
   else if (!g && partyLed?.gstin) add("gstin", `PACT sent no GSTIN, but the Tally ledger "${partySet}" has ${partyLed.gstin}.`);

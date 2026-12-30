@@ -59,14 +59,20 @@
   /** Names only (plus unit / GST / state): what the page needs to check a mapping. */
   /** Address lines, PIN and credit days of a party, for the printed invoice. Left out when Tally has none. */
   const where = b => { const a = [...b.matchAll(/<ADDRESS[^>.]*>([^<]*)<\/ADDRESS>/g)].map(m => unesc(m[1]).trim()).filter(Boolean), o = {}, p = tg(b, 'PINCODE'), t = tg(b, 'BILLCREDITPERIOD'); if (a.length) o.addr = a.slice(0, 8); if (p) o.pin = p; if (t) o.terms = t; return o; };
+  /** Every ledger with its own id (a rename keeps it), GSTIN and PAN. party = it is under Sundry Debtors, Sundry Creditors or Branch / Divisions, at any depth. Looks only. */
+  async function ledgers(send, company) {
+    const G = blocks(await send(collection('PTGrp', 'Group', 'Name, Parent', '', company)), 'GROUP'), up = new Map(G.map(b => [norm(nameOf(b)), norm(tg(b, 'PARENT'))]));
+    const isParty = g => { let x = norm(g); for (let i = 0; x && i < 20; i++) { if (/^(sundry debtors|sundry creditors|branch ?\/ ?divisions)$/.test(x)) return true; x = up.get(x) || ''; } return false; };
+    const L = blocks(await send(collection('PTLed', 'Ledger', 'Name, Parent, GUID, PartyGSTIN, LedGSTRegDetails.GSTIN, IncomeTaxNumber, LedStateName, Address, PinCode, BillCreditPeriod', '', company)), 'LEDGER');
+    return L.map(b => { const pan = tg(b, 'INCOMETAXNUMBER').toUpperCase(), guid = tg(b, 'GUID'); return { name: nameOf(b), parent: tg(b, 'PARENT'), ...(guid ? { guid } : {}), party: isParty(tg(b, 'PARENT')), gstin: (tg(b, 'PARTYGSTIN') || tg(b, 'GSTIN')).toUpperCase(), ...(pan ? { pan } : {}), state: tg(b, 'LEDSTATENAME'), ...where(b) }; });
+  }
   async function masters(send, company) {
     const q = async (id, t, f) => blocks(await send(collection(id, t, f, '', company)), t.toUpperCase());
-    const L = await q('PTLed', 'Ledger', 'Name, Parent, PartyGSTIN, LedGSTRegDetails.GSTIN, LedStateName, Address, PinCode, BillCreditPeriod');
     const I = await q('PTItm', 'StockItem', 'Name, Parent, BaseUnits, GSTDetails');
     const V = await q('PTVt', 'VoucherType', 'Name, Parent, NumberingMethod');
     const U = await q('PTUn', 'Unit', 'Name');
     return {
-      ledgers: L.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), gstin: (tg(b, 'PARTYGSTIN') || tg(b, 'GSTIN')).toUpperCase(), state: tg(b, 'LEDSTATENAME'), ...where(b) })),
+      ledgers: await ledgers(send, company),
       items: I.map(b => ({ name: nameOf(b), unit: tg(b, 'BASEUNITS'), gst: gstOf(b) })),
       voucherTypes: V.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), numbering: tg(b, 'NUMBERINGMETHOD') })),
       units: U.map(nameOf)
@@ -277,5 +283,5 @@
     if (reply && reply.understood && !reply.created) return { outcome: 'failed', message: 'Tally refused it: ' + (reply.lines.join(' | ') || 'no reason given'), sent: true };
     return { outcome: 'unknown', message: 'Tally gave no clear answer' + (lost ? ' (' + lost + ')' : '') + ' and the voucher is not there yet. Check again before trying again.', sent: true };
   }
-  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, vouchers, imports, books, isDemo, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importOne };
+  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, ledgers, vouchers, imports, books, isDemo, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importOne };
 });

@@ -7,7 +7,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), net = require('net');
 const C = require('./core.js');
-const VERSION = '1.4.0', DIR = process.env.PACT_TALLY_DIR || __dirname;
+const VERSION = '1.5.0', DIR = process.env.PACT_TALLY_DIR || __dirname;
 const CFG = path.join(DIR, 'config.json'), JOURNAL = path.join(DIR, 'journal.json'), LOG = path.join(DIR, 'connector.log');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return d; } };
 const cfg = readJson(CFG, null);
@@ -50,6 +50,8 @@ async function company() { const c = await C.check(send, want()); if (!c.ok) thr
 const OPS = {
   check: async () => ({ state: await C.check(send, want()) }),
   masters: async () => { const c = await company(); return { companyGuid: c.guid, masters: await C.masters(send, cfg.companyName) }; },
+  // party ledgers for the mapping: read only, and only from the configured company, which must still be the open one afterwards
+  ledgers: async () => { const c = await company(), l = await C.ledgers(send, cfg.companyName), d = await company(); if (d.guid !== c.guid) throw new Error('Another company was opened during the reading.'); if (!l.length) throw new Error('Tally sent no ledgers.'); return { companyGuid: c.guid, ledgers: l }; },
   vouchers: async p => { const c = await company(); return { companyGuid: c.guid, vouchers: await C.vouchers(send, cfg.companyName, String(p.from), String(p.to)), from: p.from, to: p.to }; },
   // month by month; the rows go to the dashboard in small parts, and the heartbeat goes on meanwhile
   books: async (p, id) => {
@@ -77,7 +79,7 @@ async function run(cmd) {
   journal[cmd.id] = Object.assign(journal[cmd.id] || { at: new Date().toISOString() }, { result: result.outcome || result.error ? result : null }); keep();
   await deliver(cmd.id, result);
 }
-async function deliver(id, result) { await call({ action: 'result', command: id, result }); journal[id].delivered = true; delete journal[id].result; keep(); }
+async function deliver(id, result) { await call({ action: 'result', command: id, result }, result && (result.ledgers || result.masters) ? 70000 : 30000); journal[id].delivered = true; delete journal[id].result; keep(); }
 
 // ---- the menu inside Tally (AllsurePACTImport.tdl). Answers at once from memory: Tally cannot wait, it is also the one being read.
 const menu = { rows: [], history: [], approved: [], stop: '', at: '', from: '', to: '', busy: false, message: 'Not fetched yet. Choose Fetch from PACT first.' };

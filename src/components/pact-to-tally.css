@@ -77,3 +77,7 @@
 .p2t-checks{list-style:none;margin:12px 0 0;padding:0;font-size:13.5px}.p2t-checks li{display:grid;grid-template-columns:230px 1fr;gap:2px 14px;padding:8px 0;border-bottom:1px solid #eef1f6}.p2t-checks span{grid-column:2}.p2t-checks .ok span{color:#047857}.p2t-checks .no span{color:#be123c}
 @media (max-width:760px){.p2t-checks li{grid-template-columns:1fr}.p2t-checks span{grid-column:1}.p2t-tiles.three{gap:6px}.p2t-tiles.three button{padding:8px}.p2t-paper{align-items:flex-start}}
 @media print{@page{size:letter;margin:0}body *{visibility:hidden}.p2t-paper,.p2t-paper *{visibility:visible}.p2t-np{display:none!important}.p2t.p2t-view{padding:0;max-width:none}.p2t-paper{display:block;background:none;padding:0;margin:0;position:absolute;left:0;top:0;width:100%;overflow:visible}.p2t-paper svg{width:100%;max-width:none;min-width:0;box-shadow:none;break-after:page}.p2t-paper svg:last-child{break-after:auto}}
+/* Ledger Mapping */
+.p2t-st.amber{background:#fef3c7;color:#92400e}.p2t-tiles.five{grid-template-columns:repeat(5,1fr)}.p2t-tiles .tile{border:1px solid #dbe2ee;border-radius:10px;padding:10px 12px;font-size:13px;background:#fff}.p2t-tiles .tile b{display:block;font-size:20px}
+.p2t-tiles button.amber{border-left:4px solid #d97706}.p2t-tiles button.amber b{color:#b45309}.p2t-map td{vertical-align:top}.p2t-map td input{width:100%;min-width:190px}
+@media (max-width:760px){.p2t-tiles.five{grid-template-columns:repeat(2,1fr)}}

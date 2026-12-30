@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import LedgerMapping from "./LedgerMapping";
 import { back, Conn, day, History, live, money, Setup, today, when, type Any } from "./pactTallyUi";
 
 /**
@@ -85,6 +86,7 @@ export default function PactToTally() {
           {list.length > show && <p><button className="p2t-btn" onClick={() => setShow(show + PAGE)}>Show {Math.min(PAGE, list.length - show)} more of {(list.length - show).toLocaleString("en-IN")}</button></p>}
         </>}
       </section>
+      <LedgerMapping />
       {setup && st && <Setup api={live} st={st} reload={status} onClose={() => { setSetup(false); if (data) open(data.from, data.to, data.reg); }} />}
       {hist && <History id="" api={live} onClose={() => setHist(false)} />}
     </main>

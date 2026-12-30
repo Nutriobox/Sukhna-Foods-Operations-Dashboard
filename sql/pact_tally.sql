@@ -348,3 +348,109 @@ do $$ begin
     grant execute on function public.pact_tally_auto_claim() to service_role;
   end if;
 end $$;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Ledger mapping (owner, 30 Dec 2026): PACT parties and the Tally ledger each belongs to. A person's choice stays in pact_tally_settings (party:<key>);
+-- pact_tally_parties is the result of the last synchronisation and can always be made again. Nothing here writes to Tally or PACT.
+alter table public.pact_tally_commands drop constraint if exists pact_tally_commands_op_check;
+alter table public.pact_tally_commands add constraint pact_tally_commands_op_check check (op in ('check','masters','vouchers','reference','import','reconcile','imports','books','ledgers'));
+alter table public.pact_tally_config add column if not exists ledger_sync_at time not null default '04:00';   -- India time, every day
+create table if not exists public.pact_tally_parties (
+  company_guid text not null,
+  key          text not null,                 -- party:<PACT code>, or party:<name> when PACT sends no code
+  name         text not null,
+  gstin        text not null default '',
+  pan          text not null default '',
+  kinds        text[] not null default '{}',  -- customer | vendor | outlet
+  aliases      text[] not null default '{}',  -- other keys PACT uses for the same party
+  status       text not null check (status in ('matched','review','unmatched')),
+  confirmed    boolean not null default false,
+  ledger       text not null default '',
+  ledger_guid  text not null default '',
+  ledger_gstin text not null default '',
+  how          text not null default '',
+  reason       text not null default '',
+  hint         text not null default '',
+  run          uuid not null,
+  synced_at    timestamptz not null default now(),
+  primary key (company_guid, key)
+);
+-- one ledger belongs to one party. The only exception is the same business entered twice in PACT (same GSTIN), confirmed by a person.
+create unique index if not exists pact_tally_parties_one_ledger on public.pact_tally_parties (company_guid, ledger_guid) where status = 'matched' and ledger_guid <> '' and not confirmed;
+create table if not exists public.pact_tally_ledger_syncs (
+  id           uuid primary key default gen_random_uuid(),
+  company_guid text not null,
+  kind         text not null check (kind in ('automatic','manual')),
+  slot         date,                          -- the day whose 4:00 AM run this is
+  asked_by     text not null,
+  status       text not null default 'waiting' check (status in ('waiting','running','done')),
+  command_id   uuid,
+  tries        integer not null default 0,
+  error        text,
+  asked_at     timestamptz not null default now(),
+  next_try     timestamptz not null default now(),
+  started_at   timestamptz,
+  finished_at  timestamptz,
+  counts       jsonb
+);
+create unique index if not exists pact_tally_ledger_syncs_open on public.pact_tally_ledger_syncs (company_guid) where status <> 'done';
+create unique index if not exists pact_tally_ledger_syncs_slot on public.pact_tally_ledger_syncs (company_guid, slot) where slot is not null;
+create table if not exists public.pact_tally_ledger_base (company_guid text primary key, ledgers jsonb not null, feed_id bigint not null default 0, read_at timestamptz not null);
+alter table public.pact_tally_parties enable row level security;
+alter table public.pact_tally_ledger_syncs enable row level security;
+alter table public.pact_tally_ledger_base enable row level security;
+
+/* Called at every sign of life of the connector (about every 5 seconds) and by the 4:00 AM cron: makes today's run when it is due, starts what is
+   waiting, and puts a lost run back in the queue. The open-run index allows one at a time. p_ok = Tally answers with the right company. */
+create or replace function public.pact_tally_ledger_tick(p_guid text, p_ok boolean, p_error text) returns void language plpgsql set search_path = public as $$
+declare t time; due date; s pact_tally_ledger_syncs; c pact_tally_commands;
+begin
+  select ledger_sync_at into t from pact_tally_config where id = 1 and company_guid = p_guid;
+  if t is null then return; end if;
+  due := ((now() at time zone 'Asia/Kolkata') - t)::date;
+  if not exists (select 1 from pact_tally_ledger_syncs where company_guid = p_guid and slot >= due) then
+    update pact_tally_ledger_syncs set slot = due where company_guid = p_guid and status = 'waiting';     -- yesterday's run that never got through becomes today's
+    if not found then
+      insert into pact_tally_ledger_syncs (company_guid, kind, slot, asked_by) values (p_guid, 'automatic', due, '4:00 AM schedule') on conflict do nothing;
+    end if;
+  end if;
+  select * into s from pact_tally_ledger_syncs where company_guid = p_guid and status <> 'done' for update skip locked;
+  if s.id is null then return; end if;
+  if s.status = 'running' then
+    select * into c from pact_tally_commands where id = s.command_id;
+    if c.id is null or c.status in ('failed','expired') or (c.status = 'done' and c.finished_at < now() - interval '2 minutes') or s.started_at < now() - interval '12 minutes' then
+      update pact_tally_ledger_syncs set status = 'waiting', error = 'The connector did not finish the reading. It is tried again.', next_try = now() + interval '1 minute' where id = s.id;
+    end if;
+    return;
+  end if;
+  if not p_ok then
+    update pact_tally_ledger_syncs set error = left(p_error, 500), next_try = now() where id = s.id and (error is distinct from left(p_error, 500) or next_try > now());
+    return;
+  end if;
+  if s.next_try > now() then return; end if;
+  insert into pact_tally_commands (op, params, asked_by) values ('ledgers', jsonb_build_object('sync', s.id), s.asked_by) returning * into c;
+  update pact_tally_ledger_syncs set status = 'running', command_id = c.id, started_at = now(), tries = tries + 1 where id = s.id;
+end $$;
+/* "Sync from Tally". Pressed twice, or while the 4:00 AM run is open: the same run, started at once. */
+create or replace function public.pact_tally_ledger_ask(p_guid text, p_actor text) returns jsonb language plpgsql set search_path = public as $$
+declare s pact_tally_ledger_syncs;
+begin
+  insert into pact_tally_ledger_syncs (company_guid, kind, asked_by) values (p_guid, 'manual', p_actor) on conflict do nothing returning * into s;
+  if s.id is not null then return jsonb_build_object('id', s.id, 'already', false); end if;
+  update pact_tally_ledger_syncs set next_try = now() where company_guid = p_guid and status = 'waiting';
+  select * into s from pact_tally_ledger_syncs where company_guid = p_guid and status <> 'done';
+  return jsonb_build_object('id', s.id, 'already', true);
+end $$;
+/* Vendors of the older purchase history (names and GSTIN only). */
+create or replace function public.pact_tally_old_vendors() returns jsonb language sql stable set search_path = public as $$
+  select coalesce(jsonb_agg(x), '[]'::jsonb) from (select distinct trim(vendor) as name, upper(trim(coalesce(vendor_gstin, ''))) as gstin from stock_inward_history where coalesce(trim(vendor), '') <> '') x $$;
+revoke all on public.pact_tally_parties, public.pact_tally_ledger_syncs, public.pact_tally_ledger_base from public;
+revoke all on function public.pact_tally_ledger_tick(text, boolean, text), public.pact_tally_ledger_ask(text, text), public.pact_tally_old_vendors() from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke all on public.pact_tally_parties, public.pact_tally_ledger_syncs, public.pact_tally_ledger_base from anon, authenticated;
+    revoke all on function public.pact_tally_ledger_tick(text, boolean, text), public.pact_tally_ledger_ask(text, text), public.pact_tally_old_vendors() from anon, authenticated;
+    grant all on public.pact_tally_parties, public.pact_tally_ledger_syncs, public.pact_tally_ledger_base to service_role;
+    grant execute on function public.pact_tally_ledger_tick(text, boolean, text), public.pact_tally_ledger_ask(text, text), public.pact_tally_old_vendors() to service_role;
+  end if;
+end $$;

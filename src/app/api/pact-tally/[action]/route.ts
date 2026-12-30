@@ -1,6 +1,6 @@
 import core from "../../../../../connector/pact-tally/core.js";
 import { CHECKS, next, OLD_WHY, OUT_WHY } from "@/lib/pactTally/auto";
-import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
+import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
 import { toImported } from "@/lib/pactTally/imports";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, months, REGISTERS, regOf } from "@/lib/pactTally/registers";
@@ -61,6 +61,7 @@ export const GET = wrap(async (req, a) => {
     if (reg !== "sales" && reg !== "outward") throw new Fail(400, "Choose Sales Invoice or Stock Outward.");
     return json({ ok: true, ...(await records(reg, from, to, await link())) });
   }
+  if (a === "ledgers") { const l = await link(); if (!mayLook(me, l.cfg?.company_name)) throw new Fail(403, LOCKED); return json({ ok: true, now: new Date().toISOString(), me, ...(await ledgerView(l)) }); }
   if (a === "pull") return json({ ok: true, job: await pullState(q.get("register") === "all" ? "sales" : q.get("register") || "") });
   if (a === "imports") {
     const id = q.get("id") || ""; if (!UUID.test(id)) throw new Fail(400, "Bad request.");
@@ -76,7 +77,8 @@ export const GET = wrap(async (req, a) => {
   if (a === "invoice") {
     const id = q.get("id") || ""; if (!DOC.test(id)) throw new Fail(400, "Bad invoice number.");
     const other = regOf(id);
-    if (other) { const x = await fetchDoc(other, id); if (!x) throw new Fail(404, "PACT has not sent the items of this voucher."); return json({ ok: true, green: false, why: other === "outward" ? [OUT_WHY] : [], view: { type: REGISTERS[other].one, stock: REGISTERS[other].group === "stock", billNo: x.billNo, billDate: x.billDate, ref: x.ref === "no-price" ? "" : x.ref, noPrice: x.ref === "no-price", invoice: x.inv } }); }
+    if (other) { const x = await fetchDoc(other, id); if (!x) throw new Fail(404, "PACT has not sent the items of this voucher."); const lk = await link(), map = mayLook(me, lk.cfg?.company_name) ? await ledgerFor(lk.cfg?.company_guid || undefined, x.inv.party) : null;
+      return json({ ok: true, green: false, why: other === "outward" ? [OUT_WHY, ...(map?.status === "matched" ? [] : [`The party ledger is not settled: ${map?.reason || "this outlet is not in the ledger mapping yet."}`])] : [], ledger: map, view: { type: REGISTERS[other].one, stock: REGISTERS[other].group === "stock", billNo: x.billNo, billDate: x.billDate, ref: x.ref === "no-price" ? "" : x.ref, noPrice: x.ref === "no-price", invoice: x.inv } }); }
     const l = await link(), inv = await fetchOne(id);
     if (!inv) { const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (p) { const l2 = l, bk = (await context(l2, "", { from: p.date, to: p.date })).book?.get(id)?.in; return json({ ok: true, green: !!bk, why: bk ? [] : [OLD_WHY], voucherNo: bk?.number || null, past: p }); } }
     if (!inv) throw new Fail(404, "PACT has not sent this invoice.");
@@ -127,6 +129,10 @@ export const POST = wrap(async (req, a) => {
     const list = months(b.from, b.to).map(([x]) => x.slice(0, 7)); await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify([{ op: "books", params: { months: list }, asked_by: me.email }, { op: "masters", params: {}, asked_by: me.email }]) });
     return json({ ok: true });
   }
+  if (a === "ledgers") {                                                // "Sync from Tally": reads ledgers only. Offline: the run waits and starts by itself
+    const g = l.cfg?.company_guid; if (!g) throw new Fail(409, "No Tally company is set for this page."); if (!mayLook(me, l.cfg?.company_name)) throw new Fail(403, LOCKED);
+    return json({ ok: true, ...(await rpc<any>("pact_tally_ledger_ask", { p_guid: g, p_actor: me.email })) });
+  }
   if (a === "refresh") {
     if (l.status !== "connected") throw new Fail(409, `${l.message} ${l.next || ""}`.trim());
     if (!DAY.test(b.from) || !DAY.test(b.to) || b.from > b.to || Date.parse(b.to) - Date.parse(b.from) > MAX_DAYS * 86400000) throw new Fail(400, "Choose a correct From and To date, 6 months or less.");
@@ -151,7 +157,8 @@ export const POST = wrap(async (req, a) => {
     const d = destOf(l); if (!d) throw new Fail(409, "Connect Tally first: links are saved for the open company.");
     const M = l.masters?.companyGuid === d.guid ? l.masters : null; if (!M) throw new Fail(409, "Read Tally's ledgers and items first (Test connection).");
     const key = String(b.key || ""), v = b.value || {}, name = String(v.tally || ""); let value: any;
-    if (/^party:.{1,200}$/.test(key) || (key.startsWith("role:") && ROLES[key.slice(5)])) { if (!M.ledgers.some((x: any) => x.name === name)) throw new Fail(400, "Choose a ledger that exists in Tally."); value = { tally: name }; }
+    if (/^party:.{1,200}$/.test(key)) { await saveLink(d.guid, key, v.clear === true ? null : name, me.email); return json({ ok: true }); }
+    if (key.startsWith("role:") && ROLES[key.slice(5)]) { if (!M.ledgers.some((x: any) => x.name === name)) throw new Fail(400, "Choose a ledger that exists in Tally."); value = { tally: name }; }
     else if (/^item:.{1,200}$/.test(key)) {
       const f = Number(v.factor); if (!M.items.some((x: any) => x.name === name)) throw new Fail(400, "Choose an item that exists in Tally.");
       if (!(f > 0) || f > 1e6 || !["pack", "base"].includes(v.basis)) throw new Fail(400, "Write how much one PACT unit is in the Tally unit.");

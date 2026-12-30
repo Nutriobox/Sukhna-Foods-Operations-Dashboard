@@ -12,6 +12,7 @@ import { check, fingerprintText, mapping, onlyUnread, itemKey, parseDate, partyK
 import { matcher, type Matcher } from "./automatch";
 import { bookStop, compareBooks, evidence, type Book, type PairSetting, type Src } from "./books";
 import { next, type Auto } from "./auto";
+import { decide, joinParties, ledgerChanges, linkStop, nameKey, nextRun, type Ledger, type MapRow, type Party } from "./ledgerMap";
 import { historyPost, months, readReport, REGISTERS, type LiveDoc, type Reg } from "./registers";
 
 const SB = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
@@ -59,7 +60,7 @@ export function sameOrigin(req: Request) {
   let h = ""; try { h = new URL(o).host; } catch { /* refused below */ }
   if (h !== (req.headers.get("x-forwarded-host") || req.headers.get("host"))) throw new Fail(403, "Refused: the request came from another site.");
 }
-export type Config = { write_mode: "off" | "test" | "live"; company_guid: string | null; company_name: string | null; connector_key_hash: string | null; approvers: string[] };
+export type Config = { write_mode: "off" | "test" | "live"; company_guid: string | null; company_name: string | null; connector_key_hash: string | null; approvers: string[]; ledger_sync_at?: string };
 export async function config(): Promise<Config> {
   return (await db<Config[]>("pact_tally_config?id=eq.1&select=*"))[0] || { write_mode: "off", company_guid: null, company_name: null, connector_key_hash: null, approvers: [] };
 }
@@ -129,11 +130,12 @@ export async function postedList(): Promise<Posted> {
 // ---- the other registers (view only, read only) -----------------------------------------------------------
 /** PACT's own report API, the same one the first Windows app used. Asked on every Fetch, so this list is live. */
 const REPORT_API = () => process.env.PACT_REPORT_API_URL || "http://140.245.255.130:8443/PACTALLSUREDOCAPI/PactRevenUService.asmx/GetReport";
-async function report(name: string, from: string, to: string): Promise<LiveDoc[]> {
+async function reportText(name: string, from: string, to: string): Promise<string> {
   const ask = JSON.stringify({ GetReport: { ReportName: name, FROMDATE: from, TODATE: to } });
   const r = await fetch(REPORT_API(), { method: "POST", cache: "no-store", signal: AbortSignal.timeout(20000), headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ Request: ask, Authorization: "" }) });
-  if (!r.ok) throw new Error("PACT answered " + r.status); return readReport(await r.text());
+  if (!r.ok) throw new Error("PACT answered " + r.status); return r.text();
 }
+const report = async (name: string, from: string, to: string): Promise<LiveDoc[]> => readReport(await reportText(name, from, to));
 /** Every Stock Inward voucher PACT has now for these dates, or null when PACT did not answer. */
 export async function liveInward(from: string, to: string): Promise<LiveDoc[] | null> {
   const parts = months(from, to), out: LiveDoc[][] = []; let at = 0;
@@ -262,8 +264,8 @@ export async function settings(guid: string | undefined): Promise<Settings> {
 }
 export async function context(l: Link, approver = "", near?: { from: string; to: string }): Promise<Ctx> {
   const shown = lastDest(l), fits = (x: any) => (shown && x && x.companyGuid === shown.guid ? x : null), v = fits(l.vouchers);
-  const S = await settings(shown?.guid), M = fits(l.masters);
-  return { ...(shown && !/\btest\b/i.test(shown.name) ? { book: near ? await bookCheck(shown.guid, near.from, near.to, S, M) : new Map() } : {}), masters: M, settings: S, vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
+  const [S, parties] = await Promise.all([settings(shown?.guid), partyMap(shown?.guid)]), M = fits(l.masters);
+  return { ...(shown && !/\btest\b/i.test(shown.name) ? { book: near ? await bookCheck(shown.guid, near.from, near.to, S, M) : new Map() } : {}), masters: M, settings: S, parties, vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
 }
 export const fingerprint = (inv: Invoice, c: Checked, dest: { guid: string } | null) => createHash("sha256").update(fingerprintText(inv, c, dest)).digest("hex");
 const matchers = new WeakMap<object, Matcher>();
@@ -272,7 +274,10 @@ export const matcherOf = (M: Ctx["masters"]): Matcher | null => { if (!M) return
 export function evaluate(inv: Invoice, ctx: Ctx) {
   const S: Settings = { ...ctx.settings }, m = matcherOf(ctx.masters);
   if (m) {
-    if (!S[partyKey(inv)]) { const x = m.party(inv.party); if (x?.sure) S[partyKey(inv)] = { tally: x.tally, auto: x.how }; }
+    const pk = partyKey(inv), row = ctx.parties?.get(pk) || (ctx.parties?.size ? soloMatch(inv, ctx) : null);   // the Ledger Mapping decides; a party that is newer than the last sync is decided by the same rules
+    if (row?.status === "matched") S[pk] = { ...S[pk], tally: row.ledger, ...(row.confirmed ? {} : { auto: row.how }) };
+    else if (row) { if (S[pk]) S[pk] = { ...S[pk], stop: row.reason }; else S["why:" + pk] = row.reason; }
+    else if (!S[pk]) { const x = m.party(inv.party); if (x?.sure) S[pk] = { tally: x.tally, auto: x.how }; }
     for (const l of inv.lines) if (!S[itemKey(l)]) { const x = m.item(l); if (x?.sure) S[itemKey(l)] = { tally: x.tally, factor: 1, basis: "pack", pactUnit: l.unit, auto: x.how }; }
   }
   const c = check(inv, { ...ctx, settings: S }); return { ...c, fingerprint: fingerprint(inv, c, ctx.dest), S };
@@ -447,3 +452,101 @@ export async function records(reg: "sales" | "outward", from: string, to: string
   return { rows, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, auto: pub(a) };
 }
 export const pub = (a: Auto) => ({ enabled: a.enabled, since: a.since, edu: a.edu, by: a.changed_by || null, lastRun: a.last_run || null, lastResult: a.last_result || null });
+
+// ---- ledger mapping (ledgerMap.ts decides, this reads and stores) ---------------------------------------------------
+const at = (g: string) => `company_guid=eq.${encodeURIComponent(g)}`, REP = { Prefer: "return=minimal" };
+export async function partyRows(guid: string): Promise<(MapRow & { synced_at: string })[]> {
+  const out: any[] = []; for (let off = 0; ; off += 1000) { const p = await db<any[]>(`pact_tally_parties?${at(guid)}&order=key.asc&limit=1000&offset=${off}`); out.push(...p); if (p.length < 1000) return out; }
+}
+/** Every key PACT uses for a party -> its row. */
+async function partyMap(guid?: string): Promise<Map<string, MapRow>> { const m = new Map<string, MapRow>(); if (guid) for (const r of await partyRows(guid)) for (const k of [...r.aliases, r.key]) m.set(k, r); return m; }
+/** A party PACT sent after the last sync. A ledger that already belongs to someone is never given to it. */
+function soloMatch(inv: Invoice, ctx: Ctx): MapRow | null {
+  const p = joinParties([{ ...inv.party, kind: "customer" }])[0], rows = [...new Set(ctx.parties!.values())]; if (!p) return null;
+  const r = decide([p], (ctx.masters?.ledgers || []) as Ledger[], ctx.settings)[0], o = r.status === "matched" && !r.confirmed && rows.find((x) => x.status !== "unmatched" && x.ledger === r.ledger);
+  return o ? { ...r, status: "review", ledger: "", reason: `Tally ledger "${r.ledger}" is already used for the PACT party "${o.name}".` } : r;
+}
+const partyIn = (p: any) => ({ code: String(p?.code ?? ""), name: String(p?.name ?? ""), gstin: String(p?.gstin ?? "") });
+/** Everybody PACT knows: customers, vendors and outlets from its feed, older vendors and customers from its reports, PAN from its Stock Inward report. Reads only. */
+async function pactParties(guid: string, test: boolean): Promise<{ raw: Parameters<typeof joinParties>[0]; notes: string[] }> {
+  const notes: string[] = [], KIND: [RegExp, string][] = [[/SALE(S)?_(INVOICE|ORDER)/, "customer"], [/INWARD|GRN/, "vendor"], [/OUTWARD|OUTLET/, "outlet"]], seen = new Map<string, any>();
+  const EV = ["FACTORY_SALE_INVOICE", "FACTORY_SALES_INVOICE", "FACTORY_SALES_ORDER", "STOCK_INWARD", "GRN_RETURN", "STOCK_OUTWARD_OUTLET", "OUTLET_STOCK_RECEIPT", "OUTLET_SALES_RETURN"];
+  const top = (await feed<{ id: number }[]>("pact_events?select=id&order=id.desc&limit=1"))[0]?.id || 0, low0 = (await feed<{ id: number }[]>(`pact_events?select=id&event=in.(${EV.join(",")})&order=id.asc&limit=1`))[0]?.id || 0, lanes = 6, step = Math.ceil((top - low0 + 1) / lanes);
+  const lane = async (k: number) => { const out: any[] = []; let from = low0 + k * step; const end = Math.min(top, from + step - 1); for (;;) { const p = await feed<any[]>(`pact_events?select=id,event,p:raw->party&event=in.(${EV.join(",")})&id=gte.${from}&id=lte.${end}&order=id.asc&limit=1000`); out.push(...p); if (p.length < 1000) return out; from = p[p.length - 1].id + 1; } };
+  for (const x of (await Promise.all(Array.from({ length: lanes }, (_, k) => lane(k)))).flat()) { const p = partyIn(x.p), kind = KIND.find(([re]) => re.test(x.event))![1]; if (!p.name) continue; const k = JSON.stringify([p, kind]); seen.delete(k); seen.set(k, { ...p, kind }); }   // newest last
+  const old: any[] = [], [vendors, posted] = await Promise.all([rpc<{ name: string; gstin: string }[]>("pact_tally_old_vendors", {}), postedList()]);
+  for (const v of vendors) old.push({ ...v, kind: "vendor" }); for (const n of new Set([...(posted?.docs.values() || [])].map((x) => x.party.trim()))) if (n) old.push({ name: n, kind: "customer" });
+  if (test) for (const t of await db<any[]>("pact_tally_samples?select=p:raw->party&order=id.asc")) old.push({ ...partyIn(t.p), kind: "test" });
+  const raw = [...old, ...seen.values()];
+  try { const d = new Date().toISOString().slice(0, 10), pan = await pans(plus(d, -60), d); for (const r of raw) { const x = pan.get(String(r.gstin || "").toUpperCase()); if (x) r.pan = x; } } catch { notes.push("PACT's PAN report did not answer; the PAN inside the GSTIN was used."); }
+  return { raw, notes };
+}
+async function pans(from: string, to: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  for (const part of await Promise.all(months(from, to).map(([a, b]) => reportText("StockInwardAPI", a, b)))) for (const m of part.matchAll(/"PANno"\s*:\s*"([^"]*)"\s*,\s*"GSTNo"\s*:\s*"([^"]*)"/g)) if (/^[A-Z]{5}\d{4}[A-Z]$/i.test(m[1].trim()) && m[2].trim()) out.set(m[2].trim().toUpperCase(), m[1].trim().toUpperCase());
+  return out;
+}
+/** Decide again and store. The rows are replaced only after the new ones are complete. */
+async function storeMap(guid: string, parties: Party[], ledgers: Ledger[], synced: string | null): Promise<MapRow[]> {
+  const [S, old] = await Promise.all([settings(guid), partyRows(guid)]), prev = new Map(old.map((r) => [r.key, r])), rows = decide(parties, ledgers, S, prev), run = crypto.randomUUID();
+  if (!rows.length) throw new Fail(502, "PACT sent no parties.");
+  const put = rows.map((r) => ({ ...r, company_guid: guid, run, synced_at: synced || prev.get(r.key)?.synced_at || new Date().toISOString() }));
+  // rows that let go of a ledger first, so the one-ledger rule of the table never stops a correct exchange
+  put.sort((a, b) => Number(a.status === "matched") - Number(b.status === "matched")); const n = put.filter((r) => r.status !== "matched").length, moved = put.filter((r) => r.status === "matched" && prev.get(r.key)?.status === "matched" && prev.get(r.key)!.ledger_guid !== r.ledger_guid);
+  const save = (l: any[]) => (l.length ? db("pact_tally_parties?on_conflict=company_guid,key", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(l) }) : null);
+  const now = new Set(rows.map((r) => r.key)); for (const o of old) if (!now.has(o.key) && o.ledger_guid) await db(`pact_tally_parties?${at(guid)}&key=eq.${encodeURIComponent(o.key)}`, { method: "PATCH", headers: REP, body: JSON.stringify({ status: "review", ledger_guid: "" }) });   // now part of another row
+  await save(put.slice(0, n)); await save(moved.map((r) => ({ ...r, status: "review", ledger_guid: "" }))); for (let i = n; i < put.length; i += 500) await save(put.slice(i, i + 500));
+  await db(`pact_tally_parties?${at(guid)}&run=neq.${run}`, { method: "DELETE", headers: REP });
+  // a confirmed link learns the ledger's id, and follows a rename by that id
+  for (const r of rows) if (r.confirmed && r.status === "matched") { const k = [r.key, ...r.aliases].find((x) => S[x]?.tally)!, c = S[k]; if (r.ledger_guid.startsWith("name:") || (c.guid === r.ledger_guid && c.tally === r.ledger)) continue;
+    await db(`pact_tally_settings?dest_${at(guid)}&key=eq.${encodeURIComponent(k)}`, { method: "PATCH", headers: REP, body: JSON.stringify({ value: { ...c, tally: r.ledger, guid: r.ledger_guid, ...(c.tally !== r.ledger ? { was: [...(c.was || []), c.tally].slice(-5) } : {}) } }) });
+    if (c.tally !== r.ledger) await audit("Ledger sync", "ledger renamed in Tally", { detail: { key: k, from: c.tally, to: r.ledger } }); }
+  return rows;
+}
+const count = (rows: MapRow[], L: Ledger[]) => ({ ledgers: L.filter((l) => l.party).length, all: L.length, parties: rows.length, matched: rows.filter((r) => r.status === "matched").length, review: rows.filter((r) => r.status === "review").length, unmatched: rows.filter((r) => r.status === "unmatched").length });
+/** The ledgers of a synchronisation have arrived. A problem keeps every mapping as it is and the run is tried again by itself. */
+export async function ledgersArrived(command: string, r: any) {
+  const run = (await db<any[]>(`pact_tally_ledger_syncs?command_id=eq.${command}&status=eq.running&select=*`))[0]; if (!run) return;
+  const patch = (o: object) => db(`pact_tally_ledger_syncs?id=eq.${run.id}&status=eq.running`, { method: "PATCH", headers: REP, body: JSON.stringify(o) });
+  try {
+    if (r.error || !Array.isArray(r.ledgers)) throw new Fail(502, String(r.message || "Tally sent no ledgers."));
+    const cfg = await config(); if (r.companyGuid !== run.company_guid || r.companyGuid !== cfg.company_guid) throw new Fail(409, "Another Tally company answered. Nothing was changed.");
+    const L = r.ledgers as Ledger[]; if (!L.length || L.some((l) => !l.name || !l.guid)) throw new Fail(502, "Tally's ledger list is not complete. Nothing was changed.");
+    const g = run.company_guid as string, now = new Date().toISOString(), before = (await db<any[]>(`pact_tally_ledger_base?${at(g)}&select=ledgers`))[0]?.ledgers || null, { raw, notes } = await pactParties(g, /\btest\b/i.test(cfg.company_name || ""));
+    const rows = await storeMap(g, joinParties(raw), L, now), ch = ledgerChanges(before, L);
+    const con = (await db<any[]>(`pact_tally_connector?id=eq.${CONNECTOR}&select=masters`))[0]; if (con?.masters?.companyGuid === g) await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: REP, body: JSON.stringify({ masters: { ...con.masters, ledgers: L } }) });
+    await db("pact_tally_ledger_base?on_conflict=company_guid", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ company_guid: g, ledgers: L, read_at: now }) });
+    const counts = { ...count(rows, L), added: ch.added.slice(0, 50), renamed: ch.renamed.slice(0, 50), gone: ch.gone.slice(0, 50), notes };
+    await patch({ status: "done", finished_at: new Date().toISOString(), error: null, counts }); await audit(run.asked_by, "ledgers synchronised", { dest_company: cfg.company_name, detail: counts });
+  } catch (e) {
+    const why = e instanceof Fail ? e.message : "The mapping could not be refreshed on the server."; if (!(e instanceof Fail)) console.error("pact-tally ledgers", e instanceof Error ? e.message : e);
+    await patch({ status: "waiting", error: why.slice(0, 500), next_try: new Date(Date.now() + Math.min(15, 2 ** Math.min(4, run.tries - 1)) * 60000).toISOString() });
+  }
+}
+/** After an edit, or when Tally's ledgers were read for another reason: decide again with the parties already known. Not counted as a synchronisation. */
+export async function remap(guid: string, ledgers?: Ledger[]) {
+  const rows = await partyRows(guid); if (!rows.length) return; const L = ledgers || (await db<any[]>(`pact_tally_ledger_base?${at(guid)}&select=ledgers`))[0]?.ledgers; if (!L?.length || L.some((l: Ledger) => !l.guid)) return;
+  await storeMap(guid, rows.map(({ key, name, gstin, pan, kinds, aliases }) => ({ key, name, gstin, pan, kinds, aliases })), L, null);
+}
+export const tick = (l: { guid: string; ok: boolean; message: string }) => rpc("pact_tally_ledger_tick", { p_guid: l.guid, p_ok: l.ok, p_error: l.message });
+/** What the Ledger Mapping section shows. */
+export async function ledgerView(l: Link) {
+  const g = l.cfg?.company_guid; if (!g) throw new Fail(409, "No Tally company is set for this page.");
+  const S = "pact_tally_ledger_syncs?" + at(g), [rows, last, open, base] = await Promise.all([partyRows(g), db<any[]>(`${S}&status=eq.done&order=finished_at.desc&limit=1`), db<any[]>(`${S}&status=neq.done&limit=1`), db<any[]>(`pact_tally_ledger_base?${at(g)}&select=ledgers`)]);
+  const L: Ledger[] = base[0]?.ledgers || [], o = open[0], down = l.status !== "connected" ? `${l.message} ${l.next || ""}`.trim() : !l.tally?.ok ? String(l.tally?.message || "Tally is not ready.") : l.tally.company.guid !== g ? "Another company is open in Tally." : "";
+  const rank = { review: 0, unmatched: 1, matched: 2 } as Record<string, number>;
+  return { company: l.cfg!.company_name, counts: count(rows, L), last: last[0] ? { at: last[0].finished_at, kind: last[0].kind, added: last[0].counts?.added || [], renamed: last[0].counts?.renamed || [], gone: last[0].counts?.gone || [], notes: last[0].counts?.notes || [] } : null, next: nextRun(l.cfg!.ledger_sync_at || "04:00"), down,
+    open: o ? { status: o.status, kind: o.kind, error: (o.status === "waiting" && (down || o.error)) || null, tries: o.tries, nextTry: o.next_try } : null, options: L.filter((x) => x.party).map((x) => ({ name: x.name, gstin: x.gstin || "" })).sort((a, b) => a.name.localeCompare(b.name)),
+    rows: rows.map((r) => ({ key: r.key, code: r.key === nameKey(r.name) ? "" : r.key.slice(6), name: r.name, gstin: r.gstin, kinds: r.kinds, ledger: r.ledger, ledgerGstin: r.ledger_gstin, status: r.status, confirmed: r.confirmed, how: r.how, reason: r.reason, hint: r.hint, at: r.synced_at })).sort((a, b) => rank[a.status] - rank[b.status] || a.name.localeCompare(b.name)) };
+}
+/** A person links a party, or takes the link away again. */
+export async function saveLink(guid: string, key: string, tally: string | null, by: string) {
+  const [rows, base] = await Promise.all([partyRows(guid), db<any[]>(`pact_tally_ledger_base?${at(guid)}&select=ledgers`)]), p = rows.find((r) => r.key === key || r.aliases.includes(key)); if (!base[0]) throw new Fail(409, "Press Sync from Tally first."); if (!p) throw new Fail(404, "This PACT party is not in the mapping yet. Press Sync from Tally first.");
+  const l = (base[0].ledgers as Ledger[]).find((x) => x.name === tally), S = await settings(guid), keys = [p.key, ...p.aliases].filter((k) => S[k]), was = keys.map((k) => S[k]?.tally)[0] || null;
+  if (tally !== null) { const stop = linkStop(p, l, rows); if (stop) throw new Fail(409, stop); }
+  for (const k of keys) if (tally === null || k !== p.key) await db(`pact_tally_settings?dest_${at(guid)}&key=eq.${encodeURIComponent(k)}`, { method: "DELETE", headers: REP });
+  if (tally !== null) await db("pact_tally_settings?on_conflict=dest_company_guid,key", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ dest_company_guid: guid, key: p.key, value: { tally, guid: l!.guid }, updated_by: by, updated_at: new Date().toISOString() }) });
+  await audit(by, tally === null ? "ledger mapping removed" : "ledger mapping changed", { detail: { party: p.name, key: p.key, from: was || p.ledger || null, to: tally } }); await remap(guid);
+}
+/** The mapped ledger of a document that is only looked at (Stock Outward). */
+export async function ledgerFor(guid: string | undefined, party: { code: string; name: string }) { const m = await partyMap(guid), r = (party.code && m.get("party:" + party.code)) || m.get(nameKey(party.name)); return r ? { status: r.status, ledger: r.status === "matched" ? r.ledger : "", reason: r.reason } : null; }

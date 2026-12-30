@@ -1,6 +1,10 @@
 {
   "crons": [
     {
+      "path": "/api/pact-tally/ledger-cron",
+      "schedule": "30 22 * * *"
+    },
+    {
       "path": "/api/sync-costing?report=pm,bom",
       "schedule": "20 * * * *"
     },
