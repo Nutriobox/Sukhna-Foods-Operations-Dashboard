@@ -1198,7 +1198,10 @@
           + (WK === 'fg' && editable ? '<div class="stk">Type <select class="jlay" id="jlay-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker type in PACT (Barcode > Print Layout)">'
              + FG_TYPES.map(function(t){ return '<option value="' + t + '"' + (t === 'FG Label' ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></div>'
              + '<div class="stk">Size <select class="jsmall" id="jsmall-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker roll size">'
-             + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>' : '')
+             + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>'
+             // owner 2026-12-30: Sample stickers ON / OFF of this screen, beside the sticker choices (where the 2 sample stickers were)
+             + (fgSmpShown() ? '<div class="stk">Sample <select class="jsmp" onchange="fgSmpSet(this.value === \'on\')" title="ON: after PACT posts the FG, 2 sample stickers of that receipt print first; the rest prints after you approve them. OFF: all print at once. Same for every batch on this screen.">'
+               + '<option value="off"' + (fgSmpOn === true ? '' : ' selected') + '>OFF</option><option value="on"' + (fgSmpOn === true ? ' selected' : '') + '>ON</option></select></div>' : '') : '')
           + (smWait ? '<div class="fgsm" id="jsm-' + idx + '">' + fgSmCell(date, key, idx) + '</div>' : '');
           // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
@@ -1288,9 +1291,8 @@
   // FG inside our app: which device prints (stays on the page, not in Settings)
   function fgPrintsOn(){
     var dev = WK === 'fg' ? fgDevice() : null;
-    document.getElementById('wipPrintsOn').innerHTML = (dev ? '<span class="tag" title="This page is open in our app on this device: FG stickers you submit here print on this device">Prints on: ' + String(dev.name || 'this device').replace(/[&<>"]/g, '') + '</span>' : '')
-      + (fgSmpShown() ? ' <span class="rsw" id="fgSmpSw"></span>' : '');
-    if (fgSmpShown()){ fgSmpPaint(); if (fgSmpKey !== fgSmpLoadedFor) fgSmpLoad(); }
+    document.getElementById('wipPrintsOn').innerHTML = dev ? '<span class="tag" title="This page is open in our app on this device: FG stickers you submit here print on this device">Prints on: ' + String(dev.name || 'this device').replace(/[&<>"]/g, '') + '</span>' : '';
+    if (fgSmpShown() && (fgSmpKey !== fgSmpDev() || fgSmpLoadedFor === null)) fgSmpLoad();   // owner 2026-12-30: the Sample choice in the batch rows
   }
   /* ---- Sample stickers ON / OFF (owner 2026-12-30), FG only, one switch per screen (kept on the server) ----
      ON : PACT gets exactly the typed quantity; 2 sample stickers of that NEW receipt print first; after Approve all the
@@ -1299,12 +1301,10 @@
   var fgSmpOn = null, fgSmpBusy = false, fgSmpMsg = '', fgSmpKey = '', fgSmpLoadedFor = null, FG_SMP_LS = 'sukhna_fg_sample_v1';
   function fgSmpShown(){ return WK === 'fg' && !wipIsSample && wipQueueOn(); }
   function fgSmpDev(){ return (fgDevice() || {}).id || 'web'; }
-  function fgSmpPaint(){
-    var el = document.getElementById('fgSmpSw'); if (!el) return;
-    el.innerHTML = 'Sample stickers:'
-      + '<button type="button" class="' + (fgSmpOn === true ? 'on' : '') + '"' + (fgSmpBusy ? ' disabled' : '') + ' onclick="fgSmpSet(true)" title="After PACT posts the FG, 2 sample stickers of that receipt print first; the rest prints after you approve them">ON</button>'
-      + '<button type="button" class="' + (fgSmpOn === false ? 'on' : '') + '"' + (fgSmpBusy ? ' disabled' : '') + ' onclick="fgSmpSet(false)" title="All stickers print at once after PACT posts the FG (no sample)">OFF</button>'
-      + '<span class="rmsg">' + fgStEsc(fgSmpMsg) + '</span>';
+  function fgSmpPaint(){   // the Sample choice in every FG batch row shows this screen's switch
+    Array.prototype.forEach.call(document.querySelectorAll('select.jsmp'), function(el){
+      el.value = fgSmpOn === true ? 'on' : 'off'; el.disabled = fgSmpBusy; el.title = fgSmpMsg || el.title;
+    });
   }
   function fgSmpLoad(){
     var key = fgSmpDev(); fgSmpKey = key; fgSmpLoadedFor = key;
@@ -1326,7 +1326,7 @@
       .then(function(d){
         fgSmpBusy = false;
         if (d && d.ok){ fgSmpOn = d.on === true; fgSmpMsg = fgSmpOn ? 'ON: 2 samples first, the rest after approval (next Submit on)' : 'OFF: all stickers print at once (next Submit on)'; try { localStorage.setItem(FG_SMP_LS, JSON.stringify({ key: key, on: fgSmpOn })); } catch(e){} }
-        else fgSmpMsg = 'Could not save; try again.';
+        else { fgSmpMsg = 'Could not save; try again.'; window.alert('Sample stickers: could not save; try again. Nothing changed.'); }
         fgSmpPaint();
       });
   }
