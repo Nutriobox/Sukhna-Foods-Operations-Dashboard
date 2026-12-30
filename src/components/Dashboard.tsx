@@ -2,9 +2,10 @@
 
 import React, { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bill, Item } from "@/lib/types";
+import { byPrice, fromEarlier, fromLines, type Bought } from "@/lib/knownUnits";
 import { expiryFor, provenByLife, type ShelfLife } from "@/lib/shelfLife";
 import DateInput from "@/components/DateInput";
-import { addDates, expState, fromVoucher, isStamp, stampDates, voucherDates, localDay, mfgState, readDates, rowQty, rowsToSave, sameLine, startBatches, type BatchRow, type DateState } from "@/lib/billDates";
+import { addDates, expState, fromVoucher, isStamp, pairLines, stampDates, voucherDates, localDay, mfgState, readDates, rowQty, rowsToSave, sameLine, startBatches, type BatchRow, type DateState } from "@/lib/billDates";
 import { isoDate } from "@/lib/purchaseInvoice";
 import { validate, allUploaded, canUpload, billChecksOff, cleared, BUYER_GST, BUYER_NAME } from "@/lib/validate";
 import type { BillHistory } from "@/lib/stockHistory";
@@ -469,9 +470,12 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       const doc = billVoucher(b.items);
       const got = await ask(doc ? { doc } : { vendor: pactSupplierOf(b), gst: b.vendorGst, invoice: b.invoice, date: isoDate(b.dateFull) });
       const taken = billsNow.current.filter((x) => x.id !== id).map((x) => billVoucher(x.items)).filter(Boolean);
-      const v = !got ? null : doc ? got[0] || null : surelyThis(b.invoice, b.items, got, itemCode, taken);
+      const v = !got ? null : doc ? got[0] || null : surelyThis(b.invoice, b.items, got, itemCode, []);
+      if (v && !doc && taken.includes(v.docNo)) return { voucher: v, read: true, like: [v.docNo] };   // another copy of this bill was posted as it: its labels can be printed, this copy stays as it is
       if (!v) return { voucher: null, read: !!got, like: doc ? [] : (got || []).filter((x) => !x.gone).map((x) => x.docNo) };
       const patches = patchesFrom(b.items, v, itemCode);
+      // The product, unit and quantity PACT has, on an item that had no product or unit of its own.
+      b.items.forEach((it, i) => { const l = patches[i]?.pactLines, k = l && !unitSettled(it) ? fromLines(l, productByCode) : null; if (k && (!itemCode(it) || itemCode(it).toUpperCase() === k.code.toUpperCase())) patches[i] = { ...patches[i], ...knownPatch(it, k) }; });
       if (Object.keys(patches).length || !b.voided) {
         const now = (await fresh()) || b;   // what somebody changed while PACT's record was read stays
         const nb: Bill = { ...now, voided: true, items: now.items.map((it, i) => ({ ...it, ...patches[i], ...(i ? {} : { pactSaving: undefined, pactFailed: undefined }) })) };
@@ -899,7 +903,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
       {active && <BillDetail b={active} tab={modalTab} setTab={setModalTab} onClose={() => setModalId(null)} uploadItem={uploadItem} openPact={(id) => { setModalId(null); setPactId(id); }} voidBill={voidBill} setChecks={setChecks} downloadTxt={downloadTxt} onEdit={(id) => { setModalId(null); setEditId(id); }} saveDrive={(x) => storeBillFile(x, "")} replaceScan={replaceScan} setBillNo={setBillNo} />}
 
       {/* PACT upload form */}
-      {pactActive && <PactUpload b={pactActive} bills={bills} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} patchFresh={patchFresh} claimPost={claimPost} setBillNo={setBillNo} onConfirm={(labels) => {
+      {pactActive && <PactUpload b={pactActive} bills={bills} onSync={syncPosted} onClose={() => setPactId(null)} uploadItem={uploadItem} patchItem={patchItem} patchItems={patchItems} patchFresh={patchFresh} claimPost={claimPost} setBillNo={setBillNo} onConfirm={(labels) => {
         uploadAll(pactActive.id); setPactId(null);
         // The stickers of a bill just posted: printed = noted; not printed = its print window opens, so it is not missed (owner 2026-12-25).
         if (labels === "printed") setPrintedIds((prev) => new Set(prev).add(pactActive.id)); else if (labels === "failed") setPrintId(pactActive.id);
@@ -1392,7 +1396,7 @@ const likeNames = (billName: string) => [...new Set(candidates(billName, 0.5, 40
 const NO_PRODUCT: PactProduct = { name: "", units: [], levels: {}, printLevel: null };
 // The PACT unit of a bill line: the one saved on it, else worked out from the product's pack sizes, else the bill's own.
 const unitFor = (it: Item, prod: PactProduct, own: string | null): string =>
-  it.pactUnit || (it.pactCode ? pactPack(prod, it.qty, it.uom, it.name)?.unit : "") || (it.pactUnit === "" ? "" : own || "");
+  it.pactUnit || pactPack(prod, it.qty, it.uom, it.name)?.unit || (it.pactUnit === "" || !own ? "" : prod.units.find((u) => canonUnit(u) === canonUnit(own)) || "");
 
 // The expiry read from the bill. Bills added before 24 Dec 2026 have it only in the note: used when it can only be this item's.
 // The note has them in the order of the lines, so with several lines there must be one for each.
@@ -1415,7 +1419,7 @@ async function postedElsewhere(id: number, looked: boolean): Promise<{ why: stri
   } catch { return { why: "Not posted: the bill could not be read from the database. Check the internet and press it again." }; }
 }
 const readingDates = new Set<number>();   // bills whose photo is being read again for the dates
-function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patchItems, patchFresh, claimPost, setBillNo }: { claimPost: (b: Bill, supplier: string, looked: boolean, cancelled: string[]) => Promise<{ why: string; unsure?: boolean; held?: boolean }>; patchFresh: (id: number, patch: Partial<Item>) => Promise<unknown>; setBillNo: (id: number, invoice: string) => void; b: Bill; bills: Bill[]; onClose: () => void; onConfirm: (labels?: "printed" | "failed") => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
+function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchItem, patchItems, patchFresh, claimPost, setBillNo }: { claimPost: (b: Bill, supplier: string, looked: boolean, cancelled: string[]) => Promise<{ why: string; unsure?: boolean; held?: boolean }>; patchFresh: (id: number, patch: Partial<Item>) => Promise<unknown>; setBillNo: (id: number, invoice: string) => void; b: Bill; bills: Bill[]; onSync: (id: number) => Promise<PactLook>; onClose: () => void; onConfirm: (labels?: "printed" | "failed") => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
   const [vEdit, setVEdit] = useState<string | null>(null);   // PACT voucher correction (posted bills)
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
   const sup = useMemo(() => matchSupplier(b.vendorGst, b.vendor), [b]);
@@ -1531,7 +1535,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   useEffect(() => { if (!unsaved.current.size) return; const t = setTimeout(() => saveRows.current(), 900); return () => clearTimeout(t); }, [batchRows]);
   useEffect(() => () => saveRows.current(), []);
   // Dates that arrive while this window is open (read from the photo, or found in PACT) go into the lines nobody has changed.
-  useEffect(() => { setBatches((m) => Object.fromEntries(b.items.map((it, i) => [i, typed.current.has(i) || it.uploaded ? m[i] : startBatches(it, noteExp(b, i))]))); }, [b.items]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setBatches((m) => Object.fromEntries(b.items.map((it, i) => [i, !it.pactLines?.length && (typed.current.has(i) || it.uploaded) ? m[i] : startBatches(it, noteExp(b, i))]))); }, [b.items]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // A bill saved without dates: its photo is read once more, and the dates go to the same lines.
   const open = !b.voided && !b.items.every((it) => it.uploaded);
@@ -1567,6 +1571,43 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
     if (Object.keys(out).length) patchItems(b.id, out);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [b.id, b.items, inPact]);
+  // The product and unit picked here follow the bill when they are filled in from PACT.
+  const itemsWere = useRef(b.items);
+  useEffect(() => {
+    b.items.forEach((it, i) => { const w = itemsWere.current[i];
+      if (it.pactProduct && it.pactProduct !== w?.pactProduct) setSelProduct((m) => ({ ...m, [i]: it.pactProduct! }));
+      if (it.pactUnit !== undefined && (it.pactUnit !== w?.pactUnit || it.pactProduct !== w?.pactProduct)) setSelUnit((m) => ({ ...m, [i]: it.pactUnit! })); });
+    itemsWere.current = b.items;
+  }, [b.items]);
+  // First of all: is this very bill in PACT already? Then it is shown as posted, with everything PACT has, and not posted again.
+  const [looked, setLooked] = useState(!open);
+  useEffect(() => { if (!open || !checkOn("inPact")) { setLooked(true); return; } let on = true; onSync(b.id).finally(() => { if (on) setLooked(true); }); return () => { on = false; }; }, [b.id]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // Products and units nobody has settled, from what PACT holds (knownUnits.ts). What is not known stays open for a person.
+  const [bought, setBought] = useState<Bought[] | null>(null);
+  useEffect(() => {
+    if (!open || !looked || !pactAsked || b.items.every((it) => it.skip || it.uploaded || unitSettled(it))) return;
+    const own = inPact.filter((v) => !v.gone && !!keyOf(b.invoice) && keyOf(v.billNo) === keyOf(b.invoice)), pair = own.length === 1 ? pairLines(b.items.map((it) => ({ qty: it.qty, skip: it.skip, code: itemCode(it) })), own[0].lines).of : [];
+    const out: Record<number, Partial<Item>> = {};
+    b.items.forEach((it, i) => {
+      if (it.skip || it.uploaded || it.confirmed || unitSettled(it)) return;
+      const v = pair[i] ? fromLines(pair[i]!, productByCode) : null, k = v || fromEarlier(bills, { id: b.id, vendor: b.vendor, vendorGst: b.vendorGst, dateFull: b.dateFull }, it, productByCode, pactSupplierOf);
+      const has = itemCode(it).toUpperCase();
+      if (k && (!has || has === k.code.toUpperCase())) { const d = knownPatch(it, k); if (d.pactCode && (d.pactCode !== it.pactCode || d.pactUnit !== it.pactUnit || d.pactQty !== it.pactQty)) out[i] = { ...d, review: undefined, autoPick: true }; return; }
+      // Sold to us by this supplier at exactly this price: offered, and approved by Confirm & Post like any suggestion.
+      const m = !has && bought ? byPrice(it, bought, productByCode) : null;
+      if (m) out[i] = { ...knownPatch(it, m), review: true };
+    });
+    if (Object.keys(out).length) patchItems(b.id, out);
+    // A suggestion that has only a word in common and was never bought from this supplier is no suggestion ("Coconut Milk Can" for "T20 MILK").
+    if (bought && bought.length >= 3) b.items.forEach((it, i) => { if (it.review && !itemCode(it) && !out[i] && selProduct[i] === lines[i].product && lines[i].confidence < 75 && !bought.some((x) => x.code.toUpperCase() === productCode(lines[i].product).toUpperCase())) { setSelProduct((x) => ({ ...x, [i]: "" })); setSelUnit((x) => ({ ...x, [i]: "" })); } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [b.items, looked, pactAsked, inPact, bought]);
+  useEffect(() => {
+    if (!open || !b.items.some((it) => !it.skip && !itemCode(it))) return;
+    let on = true;
+    fetch("/api/vendor-products?" + new URLSearchParams({ vendor: selSupplierName || b.vendor, gst: selSupplierName ? "" : b.vendorGst })).then((x) => x.json()).then((d) => { if (on && d?.ok) setBought(d.products); }).catch(() => { /* picked by hand */ });
+    return () => { on = false; };
+  }, [b.id, selSupplierName]);   // eslint-disable-line react-hooks/exhaustive-deps
   // Still no date: this very bill in PACT, or another copy of it here. Never another purchase of the product. A date equal
   // to or after the bill's own is left out: that is how a filled-in "today" looks.
   useEffect(() => {
@@ -1656,7 +1697,8 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   // Lines whose number of packs still has to be counted: the bill gives only a weight.
   const uncounted = b.items.filter((it, i) => { const p = prodFor(i, lines[i].billName); return !it.skip && needsCount(p, it.uom, selUnit[i] || "", it.name) && lineFactor(p, it, selUnit[i]) == null; }).length;
   const left = b.items.filter((it) => it.skip), allLeft = left.length === b.items.length;   // lines not going to PACT
-  const unmatched = b.items.filter((it, i) => !it.skip && !selUnit[i]).length + uncounted;
+  const inMaster = (i: number) => prodFor(i, lines[i].billName).units.some((u) => canonUnit(u) === canonUnit(selUnit[i]));   // "Nos" is no unit of a product PACT weighs
+  const unmatched = b.items.filter((it, i) => !it.skip && !it.uploaded && (!selUnit[i] || !inMaster(i))).length + uncounted;
   // Expiry date by itself (owner 2026-12-24): from the bill if it is printed there, else from the product's past purchases.
   const [life, setLife] = useState<Record<string, ShelfLife>>({});
   const codeAt = (i: number) => { const p = prodFor(i, lines[i].billName); return selProduct[i] ? String(p.code || "").toUpperCase() : ""; };
@@ -1715,7 +1757,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
   const approvable = (i: number) => { const it = b.items[i], p = selProduct[i]; return !!it.review && !it.uploaded && !it.skip && !!p && !!productCode(p) && !!selUnit[i] && lines[i].confidence >= 50 && shareWord(lines[i].billName, p) && !isMade(p, prodFor(i, lines[i].billName).code); };
   const toApprove = checkOn("review") ? b.items.map((_, i) => i).filter(approvable) : [];
   const toReview = odd + (checkOn("review") ? b.items.filter((it, i) => it.review && !it.uploaded && !it.skip && !approvable(i)).length : 0);
-  const canConfirm = noEdit === null && !allLeft && !postedTwice && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && (!unsure || ackUnsure) && toReview === 0 && unmatched === 0 && datesOk && !allUp && qtyAllOK && supplierOk;
+  const canConfirm = looked && noEdit === null && !allLeft && !postedTwice && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && (!unsure || ackUnsure) && toReview === 0 && unmatched === 0 && datesOk && !allUp && qtyAllOK && supplierOk;
 
   // Everything that still stops the posting, said at once (one at a time, the next reason only showed after the first was fixed).
   const todo = [
@@ -1953,7 +1995,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
             const count = needsCount(prod, it.uom, unit, it.name);
             const dispQty = l.qty != null && (factor != null || !count) ? l.qty * (factor ?? 1) : null;
             const packSize = convFactor(prod, unit, l1Uom);            // L1 base units per purchase unit
-            const receiptQty = dispQty != null ? dispQty * (packSize ?? 1) : null;  // Packing Size x Purchase Qty (L1)
+            const receiptQty = dispQty != null && (done || unitInMaster) ? dispQty * (packSize ?? 1) : null;  // Packing Size x Purchase Qty (L1)
             const effQty = dispQty;
             const dispRate = l.rate != null && (factor != null || !count) ? l.rate / (factor ?? 1) : null;
             const splitMode = bs.length > 1;
@@ -1981,7 +2023,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
                       {done
                         ? <span className="pmatch ok"><Icon n="check" size={11} />Uploaded to PACT</span>
                         : none
-                          ? <span className="pmatch bad"><Icon n="alert" size={11} />Not in PACT&rsquo;s item list</span>
+                          ? <span className="pmatch bad"><Icon n="alert" size={11} />{it.review ? "Pick the PACT product below" : <>Not in PACT&rsquo;s item list</>}</span>
                         : matched
                           ? approvable(i)
                             ? <span className="pmatch warn" title="Not in past purchases, but the name fits. Confirm & Post in PACT approves it, and it is remembered for this supplier."><Icon n="alert" size={11} />Suggested product. Confirm &amp; Post approves it, or pick another below</span>
@@ -2035,7 +2077,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
                   const rPrintUom = rLvl ? rLvl.u : "—";
                   const rPackNum = rLvl && rLvl.s != null ? String(rLvl.s) : "—";
                   const rPackVal = packEdit[rk] !== undefined ? (packEdit[rk] || "—") : rPackNum;
-                  const exp = expOf(i, bt), ms = done ? "" : mfgState(bt.mfg, today), es = done || (!bt.mfg && !exp && !bt.expMonth) ? "" : expState(exp, bt.mfg, today), calc = !done && !bt.exp && !!exp;
+                  const exp = expOf(i, bt), ms = done ? "" : mfgState(bt.mfg, today), es0 = done || (!bt.mfg && !exp && !bt.expMonth) ? "" : expState(exp, bt.mfg, today), es = es0 === "expired" && /^STI-/.test(it.datesFrom || "") ? "" : es0, calc = !done && !bt.exp && !!exp;
                   const mfgWord = ms !== "missing" ? "" : bt.month ? `${monthWord(bt.month)}: pick the day` : reading ? "reading the photo" : "", expWord = es === "missing" && bt.expMonth ? `${monthWord(bt.expMonth)}: pick the day` : "";
                   const fromPact = !done && !ms && !typed.current.has(i) && /^STI-/.test(it.datesFrom || "") ? it.datesFrom! : "";
                   const mfgHint = done || ms || fromPact ? "" : it.datesFrom && !typed.current.has(i) ? `from ${it.datesFrom}, check` : bt.mfg && bt.mfg === it.mfg && bt.mfg === isoDate(b.dateFull) ? "same as bill date, check" : "";
@@ -2223,6 +2265,15 @@ function labelRowFor(it: Item) {
     return { product: prod.name, ok, purchaseUnit: ok ? (masterUnit as string) : "", purchaseQty, pkgUom, pkgSize: packYnum != null ? String(packYnum) : "", l1, labels };
 }
 
+/** Has the line a PACT product, and a unit its quantity can be turned into? */
+const unitSettled = (it: Item) => { const p = productByCode(itemCode(it)), u = it.pactUnit || (p && pactPack(p, it.qty, it.uom, it.name)?.unit) || ""; return !!p && !!u && p.units.some((x) => canonUnit(x) === canonUnit(u)) && !(needsCount(p, it.uom, u, it.name) && lineFactor(p, it, u) == null); };
+/** Product, unit and quantity known from PACT, as they are kept on the item. */
+function knownPatch(it: Item, k: { code: string; unit?: string; qty?: number }): Partial<Item> {
+  const p = productByCode(k.code);
+  if (!p) return {};
+  const unit = k.unit || pactPack(p, it.qty, it.uom, it.name)?.unit || "";
+  return { pactProduct: p.name, pactCode: p.code, pactUnit: unit, pactQty: k.unit && k.qty && canonUnit(it.uom) !== canonUnit(unit) && convFactor(p, it.uom, unit) == null ? k.qty : undefined };
+}
 /** What PACT's record says of a bill. `like` = vouchers with this bill number that are not surely this bill, or belong to another copy of it. */
 type PactLook = { voucher: PactVoucher | null; read: boolean; like?: string[] };
 /** The PACT code of a bill line: the one saved on it, else the one of the product picked on it. */
@@ -2234,7 +2285,7 @@ function PrintLabel({ b: bill, printed, onSync, onFix, onClose, onPrinted }: { b
   // time this window opens, so a voucher changed in PACT is right here too. Only a bill not in PACT yet is worked out from the paper.
   const [pact, setPact] = useState<PactLook | null>(null);   // null = being read
   useEffect(() => { let on = true; onSync(bill.id).then((x) => { if (on) setPact(x); }); return () => { on = false; }; }, [bill.id]);   // eslint-disable-line react-hooks/exhaustive-deps
-  const doc = billVoucher(b.items), inPact = !!doc || b.items.every((it) => it.uploaded);
+  const doc = billVoucher(b.items) || pact?.voucher?.docNo || "", inPact = !!doc || b.items.every((it) => it.uploaded);
   const v = pact?.voucher || null;
   const on = useMemo(() => (v ? linesOnItems(b.items, v.lines, itemCode) : { of: b.items.map((it) => (it.pactLines?.length ? it.pactLines : null)), extra: [] as PostedLine[] }), [b, v]);
   const rows = useMemo(() => [...b.items.map((it, i) => { const l = on.of[i]; return l ? postedRow(l, productByCode(l[0].code)) : { ...labelRowFor(it), ...(v ? { ok: false } : {}) }; }), ...on.extra.map((l) => postedRow([l], productByCode(l.code)))], [b, on, v]);
@@ -2267,7 +2318,7 @@ function PrintLabel({ b: bill, printed, onSync, onFix, onClose, onPrinted }: { b
   const status: { bad?: boolean; text: string } = reading ? { text: "Looking this bill up in PACT…" }
     : lost.length ? { bad: true, text: `${lost.map((i) => b.items[i].name).join(", ")}: not on PACT voucher ${doc}. ${on.extra.length ? "Pick its PACT line in the table." : `The voucher has ${v!.lines.length} line${v!.lines.length === 1 ? "" : "s"}, all shown here.`} The other labels can be printed.` }
     : doc && rows.some((r) => !r.ok) ? { text: pact ? `${doc} is in PACT. Its details could not be read just now; PACT still prints its labels.` : `Reading ${doc} from PACT's record…` }
-    : pact?.like?.length ? { bad: true, text: `PACT already has this bill number as ${pact.like.join(", ")}. Do not post it again. If that is this bill, print its labels from PACT Stock Inward, Reprint labels.` }
+    : !doc && pact?.like?.length ? { bad: true, text: `PACT already has this bill number as ${pact.like.join(", ")}. Do not post it again. If that is this bill, print its labels from PACT Stock Inward, Reprint labels.` }
     : notInPact && inPact ? { bad: true, text: "This bill is in PACT, but its PACT voucher number was not recorded here, so labels cannot be printed from this page. Use PACT Stock Inward, Reprint labels." }
     : notInPact ? { bad: true, text: (pact?.read ? "Not in PACT yet: post this bill in PACT first. " : "PACT's record could not be read now, and this bill is not marked as posted here. ") + (anyReview ? `Upload to PACT will ask for the purchase unit of ${open.map((it) => `${it.pactProduct || it.name} (bill: ${fmtQty(it.qty)} ${it.uom})`).join(", ")}.` : "The labels carry the PACT batch number.") }
     : { text: "" };

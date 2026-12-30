@@ -118,25 +118,34 @@ type Stamped = { mfg?: string; exp?: string; expMonth?: boolean; batches?: unkno
 /** An expiry read alone that is a stamp's date, or not after the bill's own date, is no expiry (bill 125042: "STORE CHECKED 04/06/26"). */
 export const isStamp = (it: Stamped, stamps: Set<string>, billDate: string) => !it.batches && !it.mfg && !!it.exp && !it.expMonth && (stamps.has(it.exp) || (!!billDate && it.exp <= billDate));
 
-/** Which lines of the bill's own PACT voucher are which item: the product code, or the same quantity when both have as many lines. */
-export function voucherDates(items: { qty: number; skip?: boolean; code: string }[], lines: { code: string; qty?: number; mfg?: string; exp?: string }[]): ({ mfg: string; exp: string; qty: number }[] | null)[] {
-  type L = { code: string; qty: number; mfg: string; exp: string };
-  const left: L[] = lines.map((l) => ({ code: l.code.toUpperCase(), qty: Number(l.qty) || 0, mfg: l.mfg || "", exp: l.exp || "" })), all = left.slice();
-  const out: (L[] | null)[] = items.map(() => null), live = items.map((_, i) => i).filter((i) => !items[i].skip), even = live.length === all.length;
-  const code = (i: number) => items[i].code.toUpperCase(), take = (i: number, ls: L[]) => { out[i] = ls; ls.forEach((l) => left.splice(left.indexOf(l), 1)); };
+type PairItem = { qty: number; skip?: boolean; code: string };
+/**
+ * Which lines of the bill's own PACT voucher are which item: the same quantity when both have as many lines, the product code, or the
+ * only one left on both sides. `left`: voucher lines no item stands for. An item with a product never gets a line of another product.
+ */
+export function pairLines<T extends { code: string; qty?: number }>(items: PairItem[], lines: T[]): { of: (T[] | null)[]; left: T[] } {
+  const left = lines.slice(), out: (T[] | null)[] = items.map(() => null), live = items.map((_, i) => i).filter((i) => !items[i].skip), even = live.length === lines.length;
+  const code = (i: number) => items[i].code.toUpperCase(), take = (i: number, ls: T[]) => { out[i] = ls; ls.forEach((l) => left.splice(left.indexOf(l), 1)); };
   if (even) for (const i of live) {
-    const fit = left.filter((l) => l.qty === items[i].qty && (!code(i) || code(i) === l.code));
+    const fit = left.filter((l) => Number(l.qty) === items[i].qty && (!code(i) || code(i) === l.code.toUpperCase()));
     if (fit.length === 1 && live.filter((k) => items[k].qty === items[i].qty).length === 1) take(i, fit);
   }
   for (const i of live) {
     if (out[i] || !code(i) || live.filter((k) => code(k) === code(i)).length > 1) continue;
-    const mine = left.filter((l) => l.code === code(i)), open = live.some((k) => !out[k] && !code(k));
+    const mine = left.filter((l) => l.code.toUpperCase() === code(i)), open = live.some((k) => !out[k] && !code(k));
     if (mine.length === 1 || (mine.length > 1 && !(even && open))) take(i, mine);
   }
   const bare = live.filter((i) => !out[i] && !code(i));
   if (bare.length === 1 && left.length === 1) take(bare[0], left.slice());
-  // Every line of the voucher has the same dates: it does not matter which one an item is.
-  if (all.length && all.every((l) => l.mfg === all[0].mfg && l.exp === all[0].exp)) live.forEach((i) => { if (!out[i] && (!code(i) || all.some((l) => l.code === code(i)))) out[i] = [all[0]]; });
+  // A line whose quantity is exactly that of one item ended up on another: a product saved on the bill is wrong, so nothing is sure.
+  const only = (q: number) => live.filter((k) => items[k].qty === q).length === 1 && lines.filter((l) => Number(l.qty) === q).length === 1;
+  if (even && live.some((i) => only(items[i].qty) && out[i] && !out[i]!.some((l) => Number(l.qty) === items[i].qty))) return { of: items.map(() => null), left: lines.slice() };
+  return { of: out, left };
+}
+/** The dates of those lines. When every line of the voucher has the same ones, it does not matter which line an item is. */
+export function voucherDates(items: PairItem[], lines: { code: string; qty?: number; mfg?: string; exp?: string }[]): ({ mfg: string; exp: string; qty: number }[] | null)[] {
+  const all = lines.map((l) => ({ code: l.code.toUpperCase(), qty: Number(l.qty) || 0, mfg: l.mfg || "", exp: l.exp || "" })), out = pairLines(items, all).of;
+  if (all.length && all.every((l) => l.mfg === all[0].mfg && l.exp === all[0].exp)) items.forEach((it, i) => { if (!out[i] && !it.skip && (!it.code || all.some((l) => l.code === it.code.toUpperCase()))) out[i] = [all[0]]; });
   return out.map((ls) => (ls && ls.every((l) => l.mfg) ? ls.map(({ mfg, exp, qty }) => ({ mfg, exp, qty })) : null));
 }
 /**

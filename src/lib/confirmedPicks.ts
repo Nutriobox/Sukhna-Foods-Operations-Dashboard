@@ -13,12 +13,12 @@ export type PastItem = { name: string; pactCode?: string; pactDocNo?: string; up
 export type PastBill = { id?: number; vendor: string; vendorGst?: string; voided?: boolean; items: PastItem[] };
 
 /** Capitals, spaces and punctuation do not matter; everything else does. "" for a name with hardly any letters. */
-const nameKey = (s: string) => { const k = keyOf(s); return (k.match(/[A-Z]/g) || []).length >= 3 ? k : ""; };
+export const nameKey = (s: string) => { const k = keyOf(s); return (k.match(/[A-Z]/g) || []).length >= 3 ? k : ""; };
 const gstKey = (s?: string) => { const g = keyOf(s); return g.length === 15 ? g : ""; };
 const only = (list: string[]) => { const u = Array.from(new Set(list)); return u.length === 1 ? u[0] : undefined; };
 
 /** Is it a bill of the same supplier? By GSTIN, by the name printed on the bill, or by the PACT supplier it stands for. */
-function sameSupplier(x: PastBill, me: { vendor: string; vendorGst?: string }, supplierOf: (b: PastBill) => string): boolean {
+export function sameSupplier(x: PastBill, me: { vendor: string; vendorGst?: string }, supplierOf: (b: PastBill) => string): boolean {
   const g = gstKey(me.vendorGst), v = nameKey(me.vendor), s = nameKey(supplierOf({ ...me, items: [] }));
   if (g && g === gstKey(x.vendorGst)) return true;
   const theirs = [nameKey(x.vendor), nameKey(supplierOf(x))].filter(Boolean);

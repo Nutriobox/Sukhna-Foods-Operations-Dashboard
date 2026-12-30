@@ -135,7 +135,8 @@ const UNIT_ALIASES: Record<string, string> = {
   bunch: "Bunch", bunches: "Bunch",
   roll: "Roll", rolls: "Roll",
   crate: "Crate", crates: "Crate",
-  bag: "Bag", bags: "Bag", sack: "Bag",
+  bag: "Bag", bags: "Bag", sack: "Bag", katta: "Bag", kattas: "Bag", bori: "Bag", boris: "Bag",
+  ea: "Nos", each: "Nos", pac: "Pkt", pk: "Pkt",
   ream: "Ream", rim: "Ream", rm: "Ream", reams: "Ream",
 };
 
@@ -159,10 +160,10 @@ export function canonUnit(u: string | null | undefined): string {
     mg: ["mg"],
     ml: ["ml", "mls"],
     ltr: ["ltr", "ltrs", "litre", "liter", "litres", "liters", "l", "lt", "lts"],
-    pkt: ["pkt", "pkts", "packet", "packets", "pack", "packs"],
-    bag: ["bag", "bags", "sack", "sacks"],
+    pkt: ["pkt", "pkts", "packet", "packets", "pack", "packs", "pac", "pk"],
+    bag: ["bag", "bags", "sack", "sacks", "katta", "kattas", "bori", "boris"],
     box: ["box", "boxes"],
-    pcs: ["pcs", "pc", "piece", "pieces", "pces", "nos", "no", "number", "unit", "units", "count", "counts"],
+    pcs: ["pcs", "pc", "piece", "pieces", "pces", "nos", "no", "number", "unit", "units", "count", "counts", "ea", "each"],
     carton: ["carton", "cartons", "ctn", "cartoon"],
     bottle: ["bottle", "bottles", "btl"],
     can: ["can", "cans"],

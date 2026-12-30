@@ -35,6 +35,9 @@ function unitGrams(prod: { levels: LevelMap }, u: string): { g: number; fam: str
 // Multipack names (Carton/Box/Bag/Roll) are deliberately excluded — those must come
 // from a named packaging level so their pack size is respected.
 const COUNT_UNITS = new Set(["pc", "pcs", "piece", "pieces", "no", "nos", "number", "numbers", "unit", "units", "ea", "each", "count", "counts", "pkt", "pkts", "packet", "packets", "qty", "quantity"]);
+// One pack a customer would hold: its size is the one printed in the name. And packs of packs, by canonUnit.
+const PIECES = new Set([...Array.from(COUNT_UNITS), "pack", "packs", "pac", "bottle", "bottles", "btl", "btls", "tin", "tins", "can", "cans", "jar", "jars", "pouch", "pouches", "pk"]);
+const BIG = new Set(["carton", "box", "bag", "crate", "bundle", "bunch", "case"]);
 // Size of `u` in the product's L1 base units, via the master's packaging levels
 // (L1/L2/L3). Works for count-based products (no weight/volume). A generic count unit
 // maps to the L1 base only when the product itself is count-based (its L1 is not a
@@ -74,7 +77,13 @@ export function convFactor(prod: { levels: LevelMap }, from: string, to: string)
  */
 export function needsCount(prod: { levels: LevelMap }, from: string, to: string, name?: string): boolean {
   if (!to || !from || canonUnit(from) === canonUnit(to) || convFactor(prod, from, to) != null) return false;
-  return !!stdGrams(from) || (!!stdGrams(to) && pieceFactor(prod, { name, uom: from }, to) == null);
+  if (stdGrams(from)) return true;
+  if (pieceFactor(prod, { name, uom: from }, to) != null) return false;
+  // A pack is only taken as one of ours when nothing speaks against it: pieces are not cartons, and a box is not one packet of it
+  // (owner 2026-12-30: "30 Nos" stood there as 30 Gms, "1 Box" would have been 1 Pkt).
+  if (stdGrams(to)) return true;
+  const packs = Object.values(prod.levels).filter((l) => l.u && !stdGrams(l.u)).sort((x, y) => (x.s ?? 0) - (y.s ?? 0)), at = packs.findIndex((l) => normU(l.u) === normU(to));
+  return BIG.has(canonUnit(from)) ? at >= 0 && at < packs.length - 1 : PIECES.has(normU(from)) && (at > 0 || BIG.has(canonUnit(to)));
 }
 
 /**
@@ -83,7 +92,7 @@ export function needsCount(prod: { levels: LevelMap }, from: string, to: string,
  * 15 Kg ("12 x 100 g" and "100 ml / 1 L" stay unclear).
  */
 function pieceSize(prod: { levels: LevelMap }, name: string | undefined, uom: string, to: string): { n: number; u: string } | null {
-  if (!name || !COUNT_UNITS.has(normU(uom)) || /\d\s*[x×*]\s*\d|[x×*]\s*\d+\s*$/i.test(name)) return null;
+  if (!name || !PIECES.has(normU(uom)) || /\d\s*[x×*]\s*\d|[x×*]\s*\d+\s*$/i.test(name)) return null;
   const sizes = Array.from(name.matchAll(/(\d+(?:\.\d+)?)\s*(kgs?|gms?|grams?|g|ml|ltrs?|litres?|liters?|l)\b/gi)).filter((m) => convFactor(prod, m[2], to) != null);
   return sizes.length === 1 && Number(sizes[0][1]) > 0 ? { n: Number(sizes[0][1]), u: sizes[0][2] } : null;
 }
@@ -96,7 +105,7 @@ function pieceFactor(prod: { levels: LevelMap }, it: { name?: string; uom: strin
 
 /** convFactor for one bill line, using the counted quantity when there is one. */
 export function lineFactor(prod: { levels: LevelMap }, it: { name?: string; qty: number; uom: string; pactUnit?: string; pactQty?: number }, to: string): number | null {
-  if (it.pactQty && it.pactQty > 0 && it.qty > 0 && it.pactUnit === to && needsCount(prod, it.uom, to, it.name)) return it.pactQty / it.qty;
+  if (it.pactQty && it.pactQty > 0 && it.qty > 0 && it.pactUnit === to && convFactor(prod, it.uom, to) == null) return it.pactQty / it.qty;
   return convFactor(prod, it.uom, to) ?? pieceFactor(prod, it, to);
 }
 

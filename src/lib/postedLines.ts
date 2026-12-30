@@ -5,13 +5,14 @@
  * Pure functions only. Test: node --experimental-strip-types --test tests/posted-lines.test.mjs
  */
 import { keyOf } from "./historyMatch";
+import { pairLines } from "./billDates";
 
 /** One line of the voucher as PACT has it (dates yyyy-mm-dd). */
 export type VoucherLine = { code: string; name: string; uom?: string; qty?: number; baseQty: number; batch?: string; mfg?: string; exp?: string };
 export type PactVoucher = { docNo: string; date: string; supplier: string; billNo: string; lines: VoucherLine[]; gone?: boolean /* not in PACT's own list any more */ };
 /** What is kept on the bill item for good once it is in PACT. */
 export type PostedLine = { code: string; name: string; unit: string; qty: number; base: number; batch: string; mfg: string; exp: string };
-type ItemRef = { name: string; skip?: boolean; uploaded?: boolean; pactCode?: string; pactProduct?: string; pactBatch?: string; pactMfg?: string; pactExp?: string; pactDocNo?: string; pactLines?: PostedLine[] };
+type ItemRef = { name: string; qty?: number; skip?: boolean; uploaded?: boolean; pactCode?: string; pactProduct?: string; pactBatch?: string; pactMfg?: string; pactExp?: string; pactDocNo?: string; pactLines?: PostedLine[] };
 type Prod = { units: string[]; levels: Record<string, { u: string; s: number | null }>; printLevel?: string | null };
 
 const up = (s: unknown) => String(s ?? "").trim().toUpperCase();
@@ -26,6 +27,10 @@ export function linesOnItems(items: ItemRef[], lines: VoucherLine[], codeOf: (it
   const left = lines.map(keep), of: PostedLine[][] = items.map(() => []);
   const take = (i: number, l: PostedLine) => { of[i].push(l); left.splice(left.indexOf(l), 1); };
   const live = items.map((_, i) => i).filter((i) => !items[i].skip);
+  if (!live.some((i) => items[i].pactBatch)) {
+    const p = pairLines(items.map((it) => ({ qty: Number(it.qty) || 0, skip: it.skip, code: codeOf(it) })), left);
+    if (!p.left.length && live.every((i) => p.of[i])) return { of: p.of, extra: [] };
+  }
   for (const i of live) {
     const mine = (items[i].pactBatch || "").split(",").map(up).filter(Boolean);
     for (const l of left.filter((x) => x.batch && mine.includes(up(x.batch)))) take(i, l);
@@ -61,12 +66,15 @@ const same = (a: unknown, b: unknown) => flat(a) === flat(b);
 
 /**
  * The one voucher that surely is this bill although the bill does not say so: the same bill number letter for letter, exactly the
- * same products, still in PACT, and no other bill of the dashboard was posted as it. Otherwise null: a person decides.
+ * same products (or, before they are picked, line for line), still in PACT, and no other bill of the dashboard was posted as it. Otherwise null: a person decides.
  */
 export function surelyThis(invoice: string, items: ItemRef[], vouchers: PactVoucher[], codeOf: (it: ItemRef) => string, taken: string[]): PactVoucher | null {
-  const want = [...new Set(items.filter((it) => !it.skip).map((it) => up(codeOf(it))))].sort().join();
-  if (!keyOf(invoice) || !want || items.some((it) => !it.skip && !codeOf(it))) return null;
-  const fit = vouchers.filter((v) => !v.gone && !taken.includes(v.docNo) && keyOf(v.billNo) === keyOf(invoice) && [...new Set(v.lines.map((l) => up(l.code)))].sort().join() === want);
+  const live = items.filter((it) => !it.skip);
+  if (!keyOf(invoice) || !live.length) return null;
+  const want = live.every((it) => codeOf(it)) ? [...new Set(live.map((it) => up(codeOf(it))))].sort().join() : "";
+  // A product not picked yet: then every line of the voucher must be one item of the bill, and every item a line.
+  const whole = (v: PactVoucher) => { const p = pairLines(live.map((it) => ({ qty: Number(it.qty) || 0, code: codeOf(it) })), v.lines); return !p.left.length && p.of.every((l) => l?.length === 1); };
+  const fit = vouchers.filter((v) => !v.gone && v.lines.some((l) => Number(l.baseQty) > 0) && !taken.includes(v.docNo) && keyOf(v.billNo) === keyOf(invoice) && (want ? [...new Set(v.lines.map((l) => up(l.code)))].sort().join() === want : whole(v)));
   return fit.length === 1 ? fit[0] : null;
 }
 

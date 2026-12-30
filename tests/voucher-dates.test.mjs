@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 registerHooks({ resolve: (s, c, next) => next(s === "./billDates" ? "./billDates.ts" : s, c) });
-const { fromVoucher, isStamp, stampDates, startBatches, voucherDates } = await import("../src/lib/billDates.ts");
+const { fromVoucher, isStamp, pairLines, stampDates, startBatches, voucherDates } = await import("../src/lib/billDates.ts");
 const { checkDates } = await import("../src/lib/dateCheck.ts");
 const { expiryFor, provenByLife } = await import("../src/lib/shelfLife.ts");
 
@@ -57,4 +57,9 @@ test("expiry from the product's shelf life; the same days apart proves a reading
   assert.equal(expiryFor(life, "2026-06-04", "2026-12-30", "2026-06-04"), "2026-06-06"); assert.equal(expiryFor(life, "2026-06-03", "2026-12-30", "2026-06-04"), "2027-03-03");
   assert.equal(expiryFor({ usual: 2 }, "2026-06-03", "2026-12-30", "2026-06-04"), "");
   assert.ok(provenByLife(life, "2026-12-05", "2027-09-04")); assert.ok(!provenByLife(life, "2026-12-05", "2027-09-05")); assert.ok(!provenByLife(undefined, "2026-12-05", "2027-09-04"));
+});
+test("a wrong product saved on the bill never crosses two lines (bill 1250791)", () => {
+  const L = [{ code: "RM0042", qty: 20 }, { code: "RM0043", qty: 180940 }, { code: "RM0024", qty: 42 }];
+  assert.deepEqual(pairLines([{ qty: 20, code: "RM0043" }, { qty: 436, code: "" }, { qty: 42, code: "RM0024" }], L).of, [null, null, null]);
+  assert.deepEqual(pairLines([{ qty: 20, code: "" }, { qty: 436, code: "" }, { qty: 42, code: "RM0024" }], L).of.map((x) => x[0].code), ["RM0042", "RM0043", "RM0024"]);
 });

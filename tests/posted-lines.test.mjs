@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-registerHooks({ resolve: (s, c, next) => next(/^\.\/historyMatch$/.test(s) ? s + ".ts" : s, c) });
+registerHooks({ resolve: (s, c, next) => next(/^\.\/(historyMatch|billDates)$/.test(s) ? s + ".ts" : s, c) });
 const { linesOnItems, patchesFrom, postedRow, surelyThis } = await import("../src/lib/postedLines.ts");
 
 const codeOf = (it) => it.pactCode || "";
@@ -38,7 +38,10 @@ test("not marked as posted when it is not sure", () => {
   assert.equal(sure("ZBSUP27-00337424", [{ ...V3028, gone: true }]), null);                // cancelled in PACT
   assert.equal(sure("ZBSUP27-00337424", [V3028, { ...V3028, docNo: "STI-26-27/3029" }]), null);   // two vouchers
   assert.equal(sure("ZBSUP27-00337424", [{ ...V3028, lines: V3028.lines.slice(1) }]), null);      // a product is missing
-  assert.equal(sure("ZBSUP27-00337424", [V3028], [], [{ ...items[0], pactCode: "" }, items[1]]), null);   // a product not picked yet
+  // A product not picked yet: only when the bill and the voucher are the same line for line (bill 125042).
+  assert.equal(sure("ZBSUP27-00337424", [V3028], [], [{ ...items[0], pactCode: "" }, items[1]]), V3028);
+  assert.equal(sure("ZBSUP27-00337424", [V3028], [], [{ ...items[0], pactCode: "" }]), null);
+  assert.equal(sure("ZBSUP27-00337424", [V3028], [], [{ ...items[0], pactCode: "", qty: 1 }, { ...items[1], pactCode: "", qty: 2 }]), null);
 });
 
 test("a voucher corrected in PACT wins: 1 Carton posted, 40 Pkt now (STI-26-27/3000)", () => {

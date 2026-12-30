@@ -1,0 +1,29 @@
+// node --experimental-strip-types --test tests/known-units.test.mjs
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+registerHooks({ resolve: (s, c, next) => next(/^\.\/(confirmedPicks|historyMatch)$/.test(s) ? s + ".ts" : s, c) });
+const { byPrice, fromEarlier, fromLines } = await import("../src/lib/knownUnits.ts");
+const P = { RM0042: ["Milk (1 Ltr.)", "ML", "Lts", 1000], RM0043: ["Milk (Supreme)", "ML", "Ltr", 1000], RM0041: ["Milk (1 Ltr Tetra)", "ML", "Lts", 1000], RM0557: ["Coconut Milk Can", "Gms", "Can", 400], RM9: ["Musk Melon Seeds", "Gms", "Kg", 1000] };
+const prod = (c) => P[c] && { name: P[c][0], code: c, levels: { L1: { u: P[c][1], s: 1 }, L2: { u: P[c][2], s: P[c][3] } } }, sup = (b) => b.vendor;
+const V = "Anada Dairy", bill = (id, day, name, qty, l, uom = "Nos") => ({ id, vendor: V, dateFull: day, items: [{ name, uom, qty, uploaded: true, pactLines: [l] }] });
+test("the bill's own voucher: product, unit and quantity", () => {
+  assert.deepEqual(fromLines([{ code: "RM0043", uom: "ML", qty: 97200, baseQty: 97200 }], prod), { code: "RM0043", unit: "ML", qty: 97200 });
+  assert.deepEqual(fromLines([{ code: "RM0043", unit: "Ltr", qty: 2, base: 2000 }, { code: "RM0043", unit: "ML", qty: 500, base: 500 }], prod), { code: "RM0043", unit: "ML", qty: 2500 });
+  assert.equal(fromLines([{ code: "RM0043", unit: "Ltr", qty: 2 }, { code: "RM0042", unit: "Lts", qty: 1 }], prod), null); assert.equal(fromLines([], prod), null);
+});
+test("an earlier bill with the same wording gives product, unit and size; sizes that differ give the product only", () => {
+  const me = { id: 9, vendor: V, dateFull: "20-Dec-2026" }, it = { name: "SUPREME MILK A2", uom: "Nos", qty: 200 }, ml = (q) => ({ code: "RM0043", unit: "ML", qty: q, base: q });
+  const dec = bill(1, "10-Dec-2026", "Supreme Milk A2", 100, ml(46800));
+  assert.deepEqual(fromEarlier([dec], me, it, prod, sup), { code: "RM0043", unit: "ML", qty: 93600 });
+  assert.deepEqual(fromEarlier([dec, bill(2, "01-Oct-2026", "SUPREME MILK A2", 100, ml(45000))], me, it, prod, sup), { code: "RM0043" });
+  assert.equal(fromEarlier([bill(2, "04-Jun-2026", "SUPREME MILK A2", 216, ml(97200))], me, it, prod, sup), null);   // too long ago
+  assert.equal(fromEarlier([{ ...dec, vendor: "Other Dairy Farm" }], me, it, prod, sup), null); assert.equal(fromEarlier([dec], me, { ...it, uom: "Box" }, prod, sup), null);
+  assert.equal(fromEarlier([bill(1, "10-Dec-2026", "Melon Seeds 5 Kg", 2, { code: "RM9", unit: "Gms", qty: 2, base: 2 }, "Count")], me, { name: "Melon Seeds 5 Kg", uom: "Count", qty: 3 }, prod, sup), null);   // 2 bags booked as 2 Gms
+});
+test("the supplier's product at exactly this price", () => {
+  const b = [{ code: "RM0042", rate: 0.0545 }, { code: "RM0043", rate: 0.072 }, { code: "RM0041", rate: 0.07952 }];
+  assert.deepEqual(byPrice({ name: "T20 MILK", price: 54.5 }, b, prod), { code: "RM0042", unit: "Lts" });
+  assert.equal(byPrice({ name: "T20 MILK", price: 55 }, b, prod), null); assert.equal(byPrice({ name: "SUPREME MILK A2", price: 31 }, b, prod), null);
+  assert.equal(byPrice({ name: "Paneer", price: 54.5 }, b, prod), null); assert.equal(byPrice({ name: "Milk", price: 54.5 }, [...b, { code: "RM0043", rate: 0.0545 }], prod), null);
+});
