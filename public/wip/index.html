@@ -2063,7 +2063,9 @@
     // Owner chose to skip this challan (2026-12-04): never posted, no Retry / Edit.
     if (q.status === 'done' && /skipped by owner/i.test(q.note || '')) return ' <span class="qs qn" title="' + esc(q.note) + '">PACT: Skipped (not posted)</span>';
     var doc = (q.pact_doc && !onRfp) ? ' &middot; ' + wipRfpShort(q.pact_doc) : '';
-    if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + doc + ' (not posted again)</span>';
+    // Owner 2026-12-30 ("reprint option all time"): a receipt entered by hand in PACT also gets the Preview / Reprint
+    // stickers / Reprint slip line (the robot reprints PACT's own sticker for this FGRN; nothing is posted again).
+    if (q.status === 'done' && /entered by hand/i.test(q.note || '')) return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: Entered by hand' + doc + ' (not posted again)</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : WK === 'wip' ? wipPrintBadge(e.id) : '');
     // FG: the robot does not edit a saved FG receipt, so no Edit once it is in PACT.
     if (q.status === 'done') return ' <span class="qs qd" title="' + esc(q.note) + '">PACT: ' + (WK === 'fg' || WK === 'sp' ? 'Posted' : 'Done') + doc + '</span>' + (WK === 'fg' ? fgPrintBadge(e.id) : WK === 'wip' ? edit + wipPrintBadge(e.id) : '');
     // Owner 2026-12-05: manual Retry only (the robot never tries a Failed challan again by itself).
