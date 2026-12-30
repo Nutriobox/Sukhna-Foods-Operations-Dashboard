@@ -74,7 +74,7 @@ test("one voucher, once: posted, read back, and a repeat finds it instead of pos
 });
 test("same unit keeps the quantity exactly; three parties give three vouchers, several items stay in one", async () => {
   const c = ctx(); c.masters.items = ["Veg Momos", "Chicken Momos", "Paneer Momos"].map((name) => ({ name, unit: "Box", gst: 5 })); c.masters.ledgers.push(...["A", "B", "C"].map((x) => ({ name: "Party " + x, parent: "", gstin: "", state: "Haryana" })));
-  const box = (n, q) => ({ code: n, name: n + " Momos", qty: q, unit_name: "Box", base_qty: q * 1000, rate: 0.2, amount: q * 200, igsttax_amount: q * 10, cgsttax_amount: 0, sgsttax_amount: 0 });
+  const box = (n, q) => ({ code: n, name: n + " Momos", hsn: "20049000", qty: q, unit_name: "Box", base_qty: q * 1000, rate: 0.2, amount: q * 200, igsttax_amount: q * 10, cgsttax_amount: 0, sgsttax_amount: 0 });
   for (const n of ["Veg", "Chicken", "Paneer"]) c.settings["item:" + n] = { tally: n + " Momos", basis: "pack", factor: 1, pactUnit: "Box" };
   const T = mockTally(), want = [["A", [box("Veg", 3)]], ["B", [box("Chicken", 1)]], ["C", [box("Paneer", 1), box("Veg", 2)]]];
   for (const [i, [p, items]] of want.entries()) { const id = "FSIV-TEST/26-27/" + (i + 1); c.settings["party:" + p] = { tally: "Party " + p };

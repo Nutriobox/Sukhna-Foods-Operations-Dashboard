@@ -57,14 +57,16 @@
   }
 
   /** Names only (plus unit / GST / state): what the page needs to check a mapping. */
+  /** Address lines, PIN and credit days of a party, for the printed invoice. Left out when Tally has none. */
+  const where = b => { const a = [...b.matchAll(/<ADDRESS[^>.]*>([^<]*)<\/ADDRESS>/g)].map(m => unesc(m[1]).trim()).filter(Boolean), o = {}, p = tg(b, 'PINCODE'), t = tg(b, 'BILLCREDITPERIOD'); if (a.length) o.addr = a.slice(0, 8); if (p) o.pin = p; if (t) o.terms = t; return o; };
   async function masters(send, company) {
     const q = async (id, t, f) => blocks(await send(collection(id, t, f, '', company)), t.toUpperCase());
-    const L = await q('PTLed', 'Ledger', 'Name, Parent, PartyGSTIN, LedGSTRegDetails.GSTIN, LedStateName');
+    const L = await q('PTLed', 'Ledger', 'Name, Parent, PartyGSTIN, LedGSTRegDetails.GSTIN, LedStateName, Address, PinCode, BillCreditPeriod');
     const I = await q('PTItm', 'StockItem', 'Name, Parent, BaseUnits, GSTDetails');
     const V = await q('PTVt', 'VoucherType', 'Name, Parent, NumberingMethod');
     const U = await q('PTUn', 'Unit', 'Name');
     return {
-      ledgers: L.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), gstin: (tg(b, 'PARTYGSTIN') || tg(b, 'GSTIN')).toUpperCase(), state: tg(b, 'LEDSTATENAME') })),
+      ledgers: L.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), gstin: (tg(b, 'PARTYGSTIN') || tg(b, 'GSTIN')).toUpperCase(), state: tg(b, 'LEDSTATENAME'), ...where(b) })),
       items: I.map(b => ({ name: nameOf(b), unit: tg(b, 'BASEUNITS'), gst: gstOf(b) })),
       voucherTypes: V.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), numbering: tg(b, 'NUMBERINGMETHOD') })),
       units: U.map(nameOf)
@@ -130,7 +132,7 @@
     if (!DOC_RE.test(docNo)) throw new Error('This document number cannot be searched in Tally.');
     const got = new Map();
     for (const f of ['$Narration CONTAINS "' + tagOf(register, docNo) + '"', '$PACTDocNo = "' + docNo + '"', '$VoucherNumber = "' + docNo + '"'])
-      for (const b of blocks(await send(collection('PTFnd', 'Voucher', VFETCH + ', AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Amount', f, company)), 'VOUCHER')) { const v = Object.assign(readVoucher(b), { items: readItems(b) }); got.set(v.guid || v.masterId, v); }
+      for (const b of blocks(await send(collection('PTFnd', 'Voucher', VFETCH + ', AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Amount, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllInventoryEntries.AccountingAllocations.LedgerName', f, company)), 'VOUCHER')) { const v = readVoucher(b); Object.assign(v, { items: readItems(b), ledgers: detail(b, v).ledgers }); got.set(v.guid || v.masterId, v); }
     const all = [...got.values()];
     const marked = all.filter(v => (v.tagDoc === docNo && v.tagRegister === register) || (v.udfDoc === docNo && (!v.udfKind || norm(v.udfKind) === 'sales')));
     return { marked: marked.filter(v => !v.cancelled), cancelled: marked.filter(v => v.cancelled), sameNumber: all.filter(v => !marked.includes(v) && v.number === docNo && !v.cancelled) };
@@ -216,6 +218,10 @@
       const sum = (l, n, q) => { const m = {}; for (const x of l) { const k = norm(x[n]) + ' | ' + norm(x.unit); m[k] = m[k] || [0, 0]; m[k][0] += +x[q]; m[k][1] += +x.amount; } return m; };
       const a = sum(f.items, 'item', 'qty'), b = sum(v.lines, 'item', 'qty');
       for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (!a[k] || !b[k] || Math.abs(a[k][0] - b[k][0]) > 0.0005 || Math.abs(a[k][1] - b[k][1]) > 0.005) d.push('item ' + k.split(' | ')[0]);
+    }
+    if (v.entry === 'inventory' && f.ledgers && f.ledgers.length) {   // GST, round-off: every ledger with its amount
+      const a = {}, b = {}; for (const x of f.ledgers) a[norm(x.ledger)] = (a[norm(x.ledger)] || 0) + x.amount; for (const x of v.ledgers || []) b[norm(x.ledger)] = (b[norm(x.ledger)] || 0) + x.amount;
+      for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) if (Math.abs((a[k] || 0) - (b[k] || 0)) > 0.005) d.push('ledger ' + k + ' ' + amt(a[k] || 0));
     }
     return d.join(', ');
   }

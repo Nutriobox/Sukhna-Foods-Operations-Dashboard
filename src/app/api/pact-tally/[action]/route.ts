@@ -1,5 +1,6 @@
 import core from "../../../../../connector/pact-tally/core.js";
-import { audit, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pull, pullState, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
+import { CHECKS, next, OLD_WHY, OUT_WHY } from "@/lib/pactTally/auto";
+import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
 import { toImported } from "@/lib/pactTally/imports";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, months, REGISTERS, regOf } from "@/lib/pactTally/registers";
@@ -45,7 +46,7 @@ export const GET = wrap(async (req, a) => {
       locked: !look && !!l.masters && l.masters.companyGuid === d?.guid,
       masters: look && l.masters && l.masters.companyGuid === d?.guid ? { at: l.mastersAt, ledgers: l.masters.ledgers, items: l.masters.items, voucherTypes: l.masters.voucherTypes } : null,
       vouchersAt: l.vouchersAt, settings: look ? await settings(d?.guid) : {}, roles: ROLES, reference: (look && ref?.result?.reference) || null, reading: open.some((x) => ["queued", "running"].includes(x.status) && Date.now() - Date.parse(x.created_at) < 300000), readError: (lastRead?.result?.error && lastRead.result.message) || null,
-      writeMode: writeMode(l), writeStop: writeStop(l) });
+      writeMode: writeMode(l), writeStop: writeStop(l), auto: pub(await autoRow()) });
   }
   if (a === "invoices") {
     const from = q.get("from") || "", to = q.get("to") || "", reg = q.get("register") || "sales";
@@ -53,6 +54,12 @@ export const GET = wrap(async (req, a) => {
     if (!isReg(reg)) throw new Fail(400, "Choose an invoice type from the list.");
     if (Date.parse(to) - Date.parse(from) > MAX_DAYS * 86400000) throw new Fail(400, LONG);
     return json({ ok: true, ...(await listDocs(reg, from, to, await link())) });
+  }
+  if (a === "records") {
+    const from = q.get("from") || "", to = q.get("to") || "", reg = q.get("register") || "sales";
+    if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Fail(400, "Choose a correct From and To date."); if (Date.parse(to) - Date.parse(from) > MAX_DAYS * 86400000) throw new Fail(400, LONG);
+    if (reg !== "sales" && reg !== "outward") throw new Fail(400, "Choose Sales Invoice or Stock Outward.");
+    return json({ ok: true, ...(await records(reg, from, to, await link())) });
   }
   if (a === "pull") return json({ ok: true, job: await pullState(q.get("register") === "all" ? "sales" : q.get("register") || "") });
   if (a === "imports") {
@@ -69,13 +76,17 @@ export const GET = wrap(async (req, a) => {
   if (a === "invoice") {
     const id = q.get("id") || ""; if (!DOC.test(id)) throw new Fail(400, "Bad invoice number.");
     const other = regOf(id);
-    if (other) { const x = await fetchDoc(other, id); if (!x) throw new Fail(404, "PACT has not sent the items of this voucher."); return json({ ok: true, view: { type: REGISTERS[other].one, stock: REGISTERS[other].group === "stock", billNo: x.billNo, billDate: x.billDate, ref: x.ref === "no-price" ? "" : x.ref, noPrice: x.ref === "no-price", invoice: x.inv } }); }
+    if (other) { const x = await fetchDoc(other, id); if (!x) throw new Fail(404, "PACT has not sent the items of this voucher."); return json({ ok: true, green: false, why: other === "outward" ? [OUT_WHY] : [], view: { type: REGISTERS[other].one, stock: REGISTERS[other].group === "stock", billNo: x.billNo, billDate: x.billDate, ref: x.ref === "no-price" ? "" : x.ref, noPrice: x.ref === "no-price", invoice: x.inv } }); }
     const l = await link(), inv = await fetchOne(id);
-    if (!inv) { const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (p) return json({ ok: true, past: p }); }
+    if (!inv) { const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (p) { const l2 = l, bk = (await context(l2, "", { from: p.date, to: p.date })).book?.get(id)?.in; return json({ ok: true, green: !!bk, why: bk ? [] : [OLD_WHY], voucherNo: bk?.number || null, past: p }); } }
     if (!inv) throw new Fail(404, "PACT has not sent this invoice.");
     const ctx = await context(l, me.email, { from: inv.date, to: inv.date }), e = evaluate(inv, ctx), j = (await jobs(l, [id])).get(id), S = e.S, m = matcherOf(ctx.masters);
     const bad = e.voucher ? core.voucherProblems(e.voucher) : ["-"];
-    return json({ ok: true, row: shown(inv, e, j, !!ctx.dest), partyLink: S[partyKey(inv)] || null, partyHint: S[partyKey(inv)] ? null : m?.party(inv.party) || null, invoice: { ...inv, partyKey: partyKey(inv), lines: inv.lines.map((x) => ({ ...x, key: itemKey(x), link: S[itemKey(x)] || null, hint: S[itemKey(x)] ? null : m?.item(x) || null })) }, notes: e.notes, supply: e.supply, roundOff: e.roundOff, voucher: e.voucher, xml: bad.length ? null : core.voucherXml(e.voucher), dest: destOf(l) || lastDest(l), writeStop: writeStop(l) });
+    const au = await autoRow(), n = next(inv, e, j, au, ctx.posted, writeStop(l)), led = ctx.masters?.ledgers.find((x) => x.name === S[partyKey(inv)]?.tally), roleOf = (r: string) => String(S["role:" + r]?.tally || "");
+    const checks = CHECKS.map(([t, codes]) => { const bad2 = e.issues.filter((x) => codes.includes(x.code)).map((x) => x.message); return { t, ok: e.status === "in_tally" || !bad2.length, why: bad2 }; });
+    return json({ ok: true, green: n.green, why: n.why, checks, auto: pub(au), voucherNo: j?.status === "verified" ? j.tally_voucher_no : e.inTally?.number || null, voucherType: e.inTally?.type || S["choice:voucher_type"]?.value || "", posted: j ? { status: j.status, by: j.approved_by, at: j.updated_at, company: j.dest_company, tries: j.attempts } : null,
+      buyer: led && mayLook(me, lastDest(l)?.name) ? { addr: led.addr || [], pin: led.pin || "", state: led.state || "", terms: led.terms || "" } : null, taxNames: { cgst: roleOf("cgst"), sgst: roleOf("sgst"), igst: roleOf("igst"), round: roleOf("round_off") },
+      row: shown(inv, e, j, !!ctx.dest), partyLink: S[partyKey(inv)] || null, partyHint: S[partyKey(inv)] ? null : m?.party(inv.party) || null, invoice: { ...inv, partyKey: partyKey(inv), lines: inv.lines.map((x) => ({ ...x, key: itemKey(x), link: S[itemKey(x)] || null, hint: S[itemKey(x)] ? null : m?.item(x) || null })) }, notes: e.notes, supply: e.supply, roundOff: e.roundOff, voucher: e.voucher, xml: bad.length ? null : core.voucherXml(e.voucher), dest: destOf(l) || lastDest(l), writeStop: writeStop(l) });
   }
   if (a === "compare" || a === "books") {
     const l = await link(); if (!mayLook(me, l.cfg?.company_name) || !mayLook(me, lastDest(l)?.name)) throw new Fail(403, LOCKED);
@@ -131,6 +142,11 @@ export const POST = wrap(async (req, a) => {
   }
   if (!me.canApprove && !me.signedIn) throw new Fail(401, "Sign in to approve or post.");
   if (!me.canApprove) throw new Fail(403, "You can view this page. Approving and changing links needs an admin.");
+  if (a === "auto") {                                                   // switch automatic posting on or off; the starting day never moves back
+    const patch: Record<string, unknown> = {}; if (typeof b.enabled === "boolean") patch.enabled = b.enabled; if (typeof b.edu === "boolean") patch.edu = b.edu; if (!Object.keys(patch).length) throw new Fail(400, "Nothing to change.");
+    await db("pact_tally_auto?id=eq.1", { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ ...patch, changed_by: me.email, changed_at: new Date().toISOString() }) });
+    await audit(me.email, "automatic posting changed", { detail: patch }); return json({ ok: true });
+  }
   if (a === "setting") {
     const d = destOf(l); if (!d) throw new Fail(409, "Connect Tally first: links are saved for the open company.");
     const M = l.masters?.companyGuid === d.guid ? l.masters : null; if (!M) throw new Fail(409, "Read Tally's ledgers and items first (Test connection).");
