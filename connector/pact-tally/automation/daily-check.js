@@ -13,7 +13,8 @@ function playwright() {
 (async () => {
   if (!lock('daily-check')) { log('Already running.'); return; }
   const cfg = config(), base = new URL(cfg.dashboardUrl).origin, now = process.argv.includes('--now'), items = [], t0 = Date.now(), api = async p => { const r = await fetch(base + '/api/pact-tally/' + p, { signal: AbortSignal.timeout(60000) }), j = await r.json(); if (!r.ok || j.ok === false) throw new Error(j.error || 'The server answered ' + r.status); return j; };
-  const check = async (name, fn) => { try { const note = await fn(); items.push({ name, ok: true, note: String(note || '').slice(0, 200) }); } catch (e) { items.push({ name, ok: false, note: String(e.message || e).split('\n')[0].slice(0, 200) }); } };
+  /** A failed check is tried once more after a minute: the server or the internet can be slow for a moment. */
+  const check = async (name, fn) => { for (let i = 1; ; i++) { try { const note = await fn(); items.push({ name, ok: true, note: (String(note || '') + (i > 1 ? ' (second try)' : '')).slice(0, 200) }); return; } catch (e) { const why = String(e.message || e).split('\n')[0].slice(0, 200); if (i > 1) { items.push({ name, ok: false, note: why }); return; } log('Trying again in a minute: ' + name + ': ' + why); await wait(60000); } } };
   const day = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10); let run = null;
   for (let i = 0; i < (now ? 1 : 120); i++) { try { run = (await api('daily')).run; if (run && run.day >= day && run.status !== 'running') break; } catch (e) { if (i % 15 === 0) log('Waiting: ' + e.message); } if (!now) await wait(60000); }   // up to two hours
   let br, page;
