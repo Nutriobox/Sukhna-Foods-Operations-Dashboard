@@ -11,6 +11,7 @@ import { nextForDrive, type Tries } from "@/lib/driveRetry";
 import { confirmedCode, confirmedSupplier, exactProduct } from "@/lib/confirmedPicks";
 import { BILL_NAMES, aliasOf, keyOf, shareWord, type LineMatch } from "@/lib/historyMatch";
 import { billOfVoucher, billsWithoutVoucher, photoName, photoOf, photoPage, vouchersOfBill, PHOTO_DIR, type Found } from "@/lib/voucherBill";
+import { linesOnItems, patchesFrom, postedRow, surelyThis, type PactVoucher, type PostedLine } from "@/lib/postedLines";
 import { resolveLine, productByName, productByCode, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, setCatalog, fromLiveMaster, catalogVersion, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
 import { chargeGstRate } from "@/lib/charges";
 import { vendorGstin } from "@/lib/buyer";
@@ -451,6 +452,38 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     if (bad && n < 6) setTimeout(() => persist(billsNow.current.find((x) => x.id === b.id) || b, n + 1), 3000 * (n + 1));
   }
 
+  // The bill brought up to date for its labels (owner 2026-12-30): first as the database has it (it may have been posted on another
+  // computer), then as PACT has it. What PACT says is kept on the bill for good. A bill PACT has although it was not marked here is
+  // marked as posted, but only when it surely is that voucher (postedLines.ts). Nothing is written to PACT.
+  async function syncPosted(id: number): Promise<PactLook> {
+    const ask = (p: Record<string, string>) => fetch("/api/in-pact?" + new URLSearchParams(p), { cache: "no-store", signal: AbortSignal.timeout(20000) }).then((x) => x.json()).then((d) => (d?.ok ? (d.vouchers as PactVoucher[]) : null)).catch(() => null);
+    const fresh = async (): Promise<Bill | undefined> => {
+      if (supabase) { const { data } = await supabase.from("bills").select("*").eq("id", id).maybeSingle(); if (data) return rowToBill(data); }
+      return billsNow.current.find((x) => x.id === id);
+    };
+    const p = saves.current.then(async () => {
+      const b = await fresh();
+      if (!b) return { voucher: null, read: false };
+      setBills((prev) => prev.map((x) => (x.id === id ? b : x)));
+      const doc = billVoucher(b.items);
+      const got = await ask(doc ? { doc } : { vendor: pactSupplierOf(b), gst: b.vendorGst, invoice: b.invoice, date: isoDate(b.dateFull) });
+      const taken = billsNow.current.filter((x) => x.id !== id).map((x) => billVoucher(x.items)).filter(Boolean);
+      const v = !got ? null : doc ? got[0] || null : surelyThis(b.invoice, b.items, got, itemCode, taken);
+      if (!v) return { voucher: null, read: !!got, like: doc ? [] : (got || []).filter((x) => !x.gone).map((x) => x.docNo) };
+      const patches = patchesFrom(b.items, v, itemCode);
+      if (Object.keys(patches).length || !b.voided) {
+        const now = (await fresh()) || b;   // what somebody changed while PACT's record was read stays
+        const nb: Bill = { ...now, voided: true, items: now.items.map((it, i) => ({ ...it, ...patches[i], ...(i ? {} : { pactSaving: undefined, pactFailed: undefined }) })) };
+        if (supabase) await supabase.from("bills").update({ items: nb.items, voided: true }).eq("id", id);
+        setBills((prev) => prev.map((x) => (x.id === id ? nb : x)));
+        if (!doc) ping(`${b.vendor} · ${b.invoice} is in PACT already as ${v.docNo}. It is now marked as posted here too.`);
+      }
+      return { voucher: v, read: true };
+    }).catch(() => ({ voucher: null, read: false }));
+    saves.current = p.then(() => {}, () => {});
+    return p;
+  }
+
   // Save the product/unit fix (chosen in the Upload-to-PACT modal) onto the item
   // so the Print popup and future re-opens reflect it, and it persists to Supabase.
   function patchItem(id: number, idx: number, patch: Partial<Item>) { patchItems(id, { [idx]: patch }); }
@@ -873,7 +906,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
 
       {/* Product master list */}
       {/* Print labels popup */}
-      {printActive && <PrintLabel b={printActive} printed={printedIds.has(printActive.id)} onClose={() => setPrintId(null)} onPrinted={(id) => { setPrintedIds((prev) => new Set(prev).add(id)); }} />}
+      {printActive && <PrintLabel key={printActive.id} b={printActive} onSync={syncPosted} onFix={(i, l) => patchItem(printActive.id, i, { pactCode: l.code, pactProduct: l.name, pactUnit: l.unit, pactLines: [l] })} printed={printedIds.has(printActive.id)} onClose={() => setPrintId(null)} onPrinted={(id) => { setPrintedIds((prev) => new Set(prev).add(id)); }} />}
 
       {pmOpen && <ProductMaster onClose={() => setPmOpen(false)} />}
       {smOpen && <SupplierMaster onClose={() => setSmOpen(false)} />}
@@ -1736,15 +1769,20 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
 
   // After PACT confirms: keep each line's PACT batch on the bill. The labels are printed by PACT itself
   // (the robot reopens the voucher and presses Save & Barcode), not by this page.
-  function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string; qty?: number }[] | null | undefined, labels?: "printed" | "failed") {
+  function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string; qty?: number }[] | null | undefined, labels: "printed" | "failed" | undefined, sent: PactStockInwardItem[]) {
     const byLine = new Map((batches || []).map((x) => [Number(x.line), x]));
     // Marked as posted at once and in one save: closing the page now must not leave it looking unposted.
     const patches: Record<number, Partial<Item>> = Object.fromEntries(b.items.map((_, i) => [i, { uploaded: true, ...(i ? {} : { pactSaving: undefined, pactFailed: undefined }) }]));
     try {
       let line = 0;   // PACT numbers only the lines it was given
       b.items.forEach((it, i) => { if (it.skip) return;
+        const from = line;
         const xs = pactRows(i, 0).map(() => byLine.get(++line)).filter(Boolean) as { batch: string; mfg: string; exp: string; qty?: number }[], x = xs[0];
         patches[i] = { ...patches[i], ...(doc ? { pactDocNo: doc } : {}), ...(x ? { pactBatch: x.batch, pactMfg: x.mfg, pactExp: x.exp } : {}), ...(xs.length > 1 ? { pactBatches: xs.map(({ batch, mfg, exp, qty }) => ({ batch, mfg, exp, qty })) } : {}) };
+        // The unit and quantity as posted stay on the bill for good: labels never ask for them again.
+        const iso = (d?: string) => (d || "").replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, "$3-$2-$1");
+        const ls = sent.slice(from, line).map((j, k) => { const y = byLine.get(from + k + 1); return { code: j.code, name: j.name, unit: j.unit, qty: j.qty, base: j.baseQty, batch: y?.batch || "", mfg: iso(y?.mfg || j.mfgDate), exp: iso(y?.exp || j.expDate) }; });
+        if (ls.length) patches[i].pactLines = ls;
       });
     } catch { /* ignore */ }
     patchItems(b.id, patches);
@@ -1801,7 +1839,7 @@ function PactUpload({ b, bills, onClose, onConfirm, uploadItem, patchItem, patch
       const sure = fin.docNoConfirmed !== false && !!fin.docNo;
       const lab = fin.labels === "printed" ? (fin.labelVia === "bridge" ? ` ${fin.labelCount && fin.labelCount > 0 ? fin.labelCount + " labels" : "Labels"} sent to ${fin.labelTo || "the printer"}.` : " The label print box is open, set to your sticker roll: choose the label printer and press Print.") : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): the print window opens now.` : "";
       setPushDone(sure ? (fin.verified ? `Posted in PACT as Stock Inward ${fin.docNo} and checked there (took ${took}).${lab}` : `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}). It could not be opened again to check it${fin.verifyWhy ? ` (${fin.verifyWhy})` : ""}: look at it in PACT.${lab}`) : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
-      afterPosted(sure ? fin.docNo || "" : "", fin.batches, fin.labels === "printed" ? "printed" : sure ? "failed" : undefined);
+      afterPosted(sure ? fin.docNo || "" : "", fin.batches, fin.labels === "printed" ? "printed" : sure ? "failed" : undefined, job.bill.items);
       return;
     }
     if (fin.unsure) { markUnsure(true); setPushErr(`PACT did not confirm this bill (after ${took}), so it may or may not be saved. ${fin.error || ""}. Search bill ${b.invoice} in PACT's Stock Inward list before you post it again.`); return; }
@@ -2139,29 +2177,27 @@ function labelRowFor(it: Item) {
     return { product: prod.name, ok, purchaseUnit: ok ? (masterUnit as string) : "", purchaseQty, pkgUom, pkgSize: packYnum != null ? String(packYnum) : "", l1, labels };
 }
 
-function PrintLabel({ b: bill, printed, onClose, onPrinted }: { b: Bill; printed?: boolean; onClose: () => void; onPrinted: (id: number) => void }) {
-  // Per-item label data, with the invoice qty auto-converted into the PACT
-  // packaging unit (same convFactor logic as the Upload to PACT modal).
+/** What PACT's record says of a bill. `like` = vouchers with this bill number that are not surely this bill, or belong to another copy of it. */
+type PactLook = { voucher: PactVoucher | null; read: boolean; like?: string[] };
+/** The PACT code of a bill line: the one saved on it, else the one of the product picked on it. */
+const itemCode = (it: { pactCode?: string; pactProduct?: string }) => it.pactCode || (it.pactProduct ? productByName(it.pactProduct)?.code || "" : "");
+
+function PrintLabel({ b: bill, printed, onSync, onFix, onClose, onPrinted }: { b: Bill; onSync: (id: number) => Promise<PactLook>; onFix: (item: number, l: PostedLine) => void; printed?: boolean; onClose: () => void; onPrinted: (id: number) => void }) {
   const b = useMemo(() => ({ ...bill, items: bill.items.filter((it) => !it.skip) }), [bill]);   // no labels for lines left out of PACT
-  const rows = useMemo(() => b.items.map((it) => labelRowFor(it)), [b]);
-  // PACT batch numbers for the stickers: on the bill already, or from the robot's record of this bill.
-  const [pb, setPb] = useState<Record<number, { batch: string; mfg: string; exp: string }>>({});
-  const [pbDoc, setPbDoc] = useState("");
-  useEffect(() => {
-    if (b.items.every((it) => it.pactBatch)) return;
-    fetch(`/api/si-inbox?ids=${b.id}`, { cache: "no-store" }).then((r) => r.json()).then((d) => {
-      const q = d && d.items && d.items[b.id];
-      if (!q || q.status !== "done" || !Array.isArray(q.batches)) return;
-      setPb(Object.fromEntries((q.batches as { line: number; batch: string; mfg: string; exp: string }[]).map((x) => [x.line - 1, x])));
-      setPbDoc(q.pact_doc || "");
-    }).catch(() => {});
-  }, [b]);
+  // A bill in PACT shows what its voucher says (owner 2026-12-30): kept on the bill since posting, and read from PACT's own record each
+  // time this window opens, so a voucher changed in PACT is right here too. Only a bill not in PACT yet is worked out from the paper.
+  const [pact, setPact] = useState<PactLook | null>(null);   // null = being read
+  useEffect(() => { let on = true; onSync(bill.id).then((x) => { if (on) setPact(x); }); return () => { on = false; }; }, [bill.id]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const doc = billVoucher(b.items), inPact = !!doc || b.items.every((it) => it.uploaded);
+  const v = pact?.voucher || null;
+  const on = useMemo(() => (v ? linesOnItems(b.items, v.lines, itemCode) : { of: b.items.map((it) => (it.pactLines?.length ? it.pactLines : null)), extra: [] as PostedLine[] }), [b, v]);
+  const rows = useMemo(() => [...b.items.map((it, i) => { const l = on.of[i]; return l ? postedRow(l, productByCode(l[0].code)) : { ...labelRowFor(it), ...(v ? { ok: false } : {}) }; }), ...on.extra.map((l) => postedRow([l], productByCode(l.code)))], [b, on, v]);
+  const lost = inPact && v ? b.items.map((_, i) => i).filter((i) => !on.of[i]) : [];   // on the bill, not on the voucher
   // Print labels (owner 2026-12-16): PACT prints its own labels. Ask the Stock Inward robot to load this
   // voucher in PACT and press Save & Barcode; show how it went.
   const [lblMsg, setLblMsg] = useState("");
   const [lblBusy, setLblBusy] = useState(false);
   async function askPactLabels() {
-    const doc = billVoucher(b.items);
     if (!doc) { setLblMsg("No PACT voucher number on this bill."); return; }
     if (!getLabelLayout()) { setLblMsg("Choose the label layout first (the \"Label layout\" box)."); return; }
     if (labelPrinterMissing()) { setLblMsg(labelPrinterMissing()); return; }
@@ -2169,22 +2205,26 @@ function PrintLabel({ b: bill, printed, onClose, onPrinted }: { b: Bill; printed
     if (!w) { setLblMsg("Chrome blocked the PACT window. Click the pop-up icon at the right of the address bar, choose \"Always allow pop-ups\" for this site, and press it again."); return; }
     setLblBusy(true); setLblMsg("Opening PACT in this Chrome…");
     const t0 = Date.now();
-    const first = b.items.find((it) => it.pactCode);
-    const r = await runInPact(w, { jobId: `lbl-${b.id}-${t0}`, dryRun: false, mode: "labels", docNo: doc, bill: { billNo: b.invoice, items: first ? [{ code: first.pactCode }] : [] } },
+    const first = v?.lines[0]?.code || on.of.find(Boolean)?.[0].code || b.items.find((it) => it.pactCode)?.pactCode;
+    const r = await runInPact(w, { jobId: `lbl-${b.id}-${t0}`, dryRun: false, mode: "labels", docNo: doc, bill: { billNo: v?.billNo || b.invoice, items: first ? [{ code: first }] : [] } },
       (st) => setLblMsg(`${st} (${Math.round((Date.now() - t0) / 1000)} s)`));
     setLblBusy(false);
     if (r.ok && r.labels === "printed") { setLblMsg(r.labelVia === "bridge" ? `${r.labelCount && r.labelCount > 0 ? r.labelCount + " labels" : "Labels"} sent to ${r.labelTo || "the printer"} (${Math.round((Date.now() - t0) / 1000)} s). Nothing came out? Choose the other printer and press Print again.` : `Labels ready for your sticker roll: choose the label printer and press Print (${Math.round((Date.now() - t0) / 1000)} s).`); onPrinted(b.id); }
     else setLblMsg("Labels not printed: " + String(r.error || r.labels || "PACT stopped").replace(/^not printed: ?/, ""));
   }
   // Stickers carry the PACT batch number, so a bill must be in PACT first.
-  const [pbLoaded, setPbLoaded] = useState(b.items.every((it) => !!it.pactBatch));
-  useEffect(() => { if (Object.keys(pb).length) setPbLoaded(true); }, [pb]);
-  useEffect(() => { const t = setTimeout(() => setPbLoaded(true), 2500); return () => clearTimeout(t); }, []);
-  const notInPact = pbLoaded && b.items.some((it, i) => !(it.pactBatch || pb[i]));
-  const billForPrint = (): Bill => ({ ...b, items: b.items.map((it, i) => (it.pactBatch || !pb[i] ? it : { ...it, pactBatch: pb[i].batch, pactMfg: pb[i].mfg, pactExp: pb[i].exp, pactDocNo: it.pactDocNo || pbDoc })) });
-  const anyReview = rows.some((r) => !r.ok);
-  const [counts, setCounts] = useState<Record<number, number | "">>(() =>
-    Object.fromEntries(rows.map((r, i) => [i, r.ok ? (r.labels as number) : ""])));
+  const reading = !pact && !doc, notInPact = !reading && !doc;
+  const anyReview = !inPact && rows.some((r) => !r.ok);
+  const [typedCounts, setCounts] = useState<Record<number, number | "">>({});
+  const counts: Record<number, number | ""> = Object.fromEntries(rows.map((r, i) => [i, i in typedCounts ? typedCounts[i] : r.ok ? (r.labels as number) : ""]));
+  const open = b.items.filter((_, i) => !rows[i].ok);
+  const status: { bad?: boolean; text: string } = reading ? { text: "Looking this bill up in PACT…" }
+    : lost.length ? { bad: true, text: `${lost.map((i) => b.items[i].name).join(", ")}: not on PACT voucher ${doc}. ${on.extra.length ? "Pick its PACT line in the table." : `The voucher has ${v!.lines.length} line${v!.lines.length === 1 ? "" : "s"}, all shown here.`} The other labels can be printed.` }
+    : doc && rows.some((r) => !r.ok) ? { text: pact ? `${doc} is in PACT. Its details could not be read just now; PACT still prints its labels.` : `Reading ${doc} from PACT's record…` }
+    : pact?.like?.length ? { bad: true, text: `PACT already has this bill number as ${pact.like.join(", ")}. Do not post it again. If that is this bill, print its labels from PACT Stock Inward, Reprint labels.` }
+    : notInPact && inPact ? { bad: true, text: "This bill is in PACT, but its PACT voucher number was not recorded here, so labels cannot be printed from this page. Use PACT Stock Inward, Reprint labels." }
+    : notInPact ? { bad: true, text: (pact?.read ? "Not in PACT yet: post this bill in PACT first. " : "PACT's record could not be read now, and this bill is not marked as posted here. ") + (anyReview ? `Upload to PACT will ask for the purchase unit of ${open.map((it) => `${it.pactProduct || it.name} (bill: ${fmtQty(it.qty)} ${it.uom})`).join(", ")}.` : "The labels carry the PACT batch number.") }
+    : { text: "" };
   const totalLabels = rows.reduce((a, _r, i) => a + (typeof counts[i] === "number" ? (counts[i] as number) : 0), 0);
   return (
     <div className="overlay show" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -2213,7 +2253,8 @@ function PrintLabel({ b: bill, printed, onClose, onPrinted }: { b: Bill; printed
                       <td><input type="number" min={0} className="pnuminp tnum" style={{ width: 84 }} value={counts[i]} onChange={(e) => setCounts((c) => ({ ...c, [i]: e.target.value === "" ? "" : Number(e.target.value) }))} /></td>
                     </tr>
                   : <tr key={i} className="lblrev">
-                      <td className="nm div">{r.product} <span className="ureview"><Icon n="alert" size={10} />unit in review</span></td>
+                      <td className="nm div">{r.product || b.items[i]?.name} {!inPact ? <span className="ureview"><Icon n="alert" size={10} />unit in review</span> : lost.includes(i) && <span className="ureview"><Icon n="alert" size={10} />not on the voucher</span>}
+                        {lost.includes(i) && on.extra.length > 0 && <select value="" style={{ marginLeft: 8 }} title="Which line of the PACT voucher is this? Saved on this bill; nothing is posted again" onChange={(e) => { const l = on.extra[Number(e.target.value)]; if (l) onFix(bill.items.indexOf(b.items[i]), l); }}><option value="">Its line in PACT…</option>{on.extra.map((l, k) => <option key={k} value={k}>{l.name} · {fmtQty(l.qty)} {l.unit}{l.batch ? " · " + l.batch : ""}</option>)}</select>}</td>
                       <td></td><td className="div"></td><td></td><td className="tnum"></td><td className="div"></td><td></td>
                     </tr>
               ))}
@@ -2223,11 +2264,11 @@ function PrintLabel({ b: bill, printed, onClose, onPrinted }: { b: Bill; printed
         <div className="pfoot">
           <LabelLayoutSelect />
           {lblMsg && <span className="pstatus" style={{ maxWidth: 360 }}><Icon n="printer" size={16} />{lblMsg}</span>}
-          <span className={"pstatus " + (anyReview || notInPact ? "bad" : "ok")}>{!anyReview && notInPact ? <><Icon n="alert" size={16} />{b.items.every((it) => it.uploaded) ? "This bill is in PACT, but its PACT batch number was not recorded here, so labels cannot be printed from this page." : "Not in PACT yet: post this bill in PACT first. The labels carry the PACT batch number."}</> : anyReview ? <><Icon n="alert" size={16} />A product's purchase unit is in review — fix it in Upload to PACT before printing</> : printed ? <><Icon n="check" size={16} />Already printed · {totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</> : <><Icon n="printer" size={16} />{totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</>}</span>
+          <span className={"pstatus " + (status.bad ? "bad" : "ok")}>{status.text ? <><Icon n={status.bad ? "alert" : "printer"} size={16} />{status.text}</> : <><Icon n={printed ? "check" : "printer"} size={16} />{printed ? "Already printed · " : ""}{totalLabels} label{totalLabels === 1 ? "" : "s"} across {b.items.length} product{b.items.length > 1 ? "s" : ""}</>}</span>
           <button className="btn btn-ghost" style={{ padding: "10px 15px" }} onClick={onClose}>Close</button>
           {printed
-            ? <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title="Already printed: PACT prints them again" onClick={() => { if (!lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing…" : "Print again"}</button>
-            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={notInPact || !pbLoaded || lblBusy} title={notInPact ? "Post this bill in PACT first" : "PACT prints the labels on its label printer (Save & Barcode on this voucher)"} onClick={() => { if (!notInPact && !lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing…" : "Print labels"}</button>}
+            ? <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={!doc || lblBusy} title="Already printed: PACT prints them again" onClick={() => { if (!lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing…" : "Print again"}</button>
+            : <button className="btn btn-print" style={{ padding: "10px 15px" }} disabled={!doc || lblBusy} title={!doc ? "Post this bill in PACT first" : "PACT prints the labels on its label printer (Save & Barcode on this voucher)"} onClick={() => { if (doc && !lblBusy) askPactLabels(); }}><Icon n="printer" size={14} />{lblBusy ? "Printing…" : "Print labels"}</button>}
         </div>
       </div>
     </div>

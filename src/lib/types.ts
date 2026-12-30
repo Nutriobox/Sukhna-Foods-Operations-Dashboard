@@ -38,6 +38,7 @@ export type Item = {
   batches?: { mfg: string; exp: string; qty?: number; mfgMonth?: boolean; expMonth?: boolean }[];   // several manufactured dates read for this line (qty in the bill's unit); mfg/exp are the first
   pactDocNo?: string;
   pactBatch?: string;   // PACT batch number made at posting (for the 50 x 50 stickers)
+  pactLines?: import("./postedLines").PostedLine[];   // this item as it is on the PACT voucher (unit, quantity, batch, dates): what the labels show
   pactBatches?: { batch: string; mfg: string; exp: string; qty?: number }[];   // all of them when the line was split into batches (pactBatch is the first)
   pactMfg?: string;     // DD/MM/YYYY
   pactExp?: string;     // DD/MM/YYYY   // PACT Stock Inward voucher this line was posted in
