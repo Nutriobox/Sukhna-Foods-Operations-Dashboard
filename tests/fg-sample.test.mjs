@@ -286,23 +286,20 @@ const fn = (name) => {
   return /\}\s*(\/\/.*)?$/.test(one) && one.split("{").length === one.split("}").length ? one : html.slice(at, end + 4);
 };
 const needs = (WK, state, o = {}) => new Function("WK", "wipIsSample", "fgSm",
-  "var fgSmpOn = " + JSON.stringify(o.sw ?? null) + ";\n" + fn("fgSmFirstOn") + fn("fgSmOf") + fn("fgSmNeeds") + "\nreturn fgSmNeeds('D', 'J1', bn, issued, inPact, punched, entries);".replace("bn", o.bn ?? 1).replace("issued", o.issued ?? true)
+  "var fgSmpOn = " + JSON.stringify(o.sw ?? null) + ";\n" + fn("fgSmFirstOn") + fn("fgSmOf") + fn("fgSmNeeds") + "\nreturn fgSmNeeds('D', 'J1', bn, issued, inPact, punched, entries, ANY);".replace("ANY", o.any ? "true" : "false").replace("bn", o.bn ?? 1).replace("issued", o.issued ?? true)
     .replace("inPact", o.inPact ?? false).replace("punched", o.punched ?? null).replace("entries", JSON.stringify(o.entries ?? [])))(WK, !!o.demo, state);
 const ON = { D: { on: true, items: {}, at: 1 } };
 
-test("FG page: Batch 1 with no FG yet waits for its sample; everything else is as before", () => {
-  assert.equal(needs("fg", ON), true);
-  // owner 2026-12-30: this screen's Sample switch next to the button: OFF = no sample step; ON / not read = as before
-  assert.equal(needs("fg", ON, { sw: false }), false); assert.equal(needs("fg", ON, { sw: true }), true);
-  assert.equal(needs("fg", { D: { on: true, items: { J1: { state: "waiting", open: false } }, at: 1 } }), true);
-  for (const how of ["printed", "skipped", "none"]) assert.equal(needs("fg", { D: { on: true, items: { J1: { state: how, open: true } }, at: 1 } }), false, how);
-  for (const bn of [2, 3, 4, 10]) assert.equal(needs("fg", ON, { bn }), false, "Batch " + bn + " follows the existing FG workflow");
-  assert.equal(needs("fg", ON, { issued: false }), false, "WIP not done: the existing lock, no sample button");
-  assert.equal(needs("fg", ON, { inPact: true }), false); assert.equal(needs("fg", ON, { punched: 50 }), false);
-  assert.equal(needs("fg", ON, { entries: [{ qty: 5 }] }), false, "a second challan on Batch 1 needs no second sample");
-  assert.equal(needs("fg", ON, { demo: true }), false);
-  // switch off, not read yet, or the read failed: nothing is locked by the sample step
-  for (const st of [{}, { D: { on: false, items: {}, at: 1 } }, { D: { error: true, at: 1 } }]) assert.equal(needs("fg", st), false, JSON.stringify(st));
+test("FG page: Batch 1 before any FG shows the Sample choice; nothing locks the quantity any more", () => {
+  // owner 2026-12-30 (third word): samples print AFTER PACT posts Batch 1 (from that new receipt): no lock before the quantity
+  for (const st of [ON, { D: { on: true, items: { J1: { state: "waiting", open: false } }, at: 1 } }, {}]) assert.equal(needs("fg", st), false, JSON.stringify(st));
+  // where the Sample ON / OFF shows: Batch 1, WIP done, no FG yet (whatever the old sample record says)
+  assert.equal(needs("fg", ON, { any: true }), true); assert.equal(needs("fg", {}, { any: true }), true);
+  for (const bn of [2, 3, 4, 10]) assert.equal(needs("fg", ON, { bn, any: true }), false, "Batch " + bn + ": no sample choice");
+  assert.equal(needs("fg", ON, { issued: false, any: true }), false, "WIP not done: the existing lock, no sample choice");
+  assert.equal(needs("fg", ON, { inPact: true, any: true }), false); assert.equal(needs("fg", ON, { punched: 50, any: true }), false);
+  assert.equal(needs("fg", ON, { entries: [{ qty: 5 }], any: true }), false, "after the first FG of Batch 1: no sample choice again");
+  assert.equal(needs("fg", ON, { demo: true, any: true }), false);
 });
 
 test("WIP and Secondary pages: the sample step never applies", () => {
@@ -310,7 +307,7 @@ test("WIP and Secondary pages: the sample step never applies", () => {
   // every call of the new code sits behind the FG check
   assert.match(html, /if \(WK === 'fg' && !wipIsSample && fgSmFirst\(date, /);
   assert.match(html, /var smElig = WK === 'fg' && fgSmNeeds\(date, key, bn, issued, !!chal, pact, entries, true\);/);
-  assert.match(html, /var smWait = smElig && fgSmFirstOn\(\);/);
+  assert.match(html, /var smWait = false;/);
   for (const name of ["fgSmApply", "fgSmGo", "fgSmSkip"]) assert.match(fn(name), /if \(WK !== 'fg' \|\| /, name);
   assert.match(html, /setInterval\(function\(\)\{\n    if \(WK !== 'fg' \|\| wipIsSample \|\| document\.hidden/);
 });

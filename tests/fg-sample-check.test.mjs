@@ -276,6 +276,8 @@ test("Batch 1 sample step switch: OFF per screen, not listed = ON as before", ()
   assert.match(p, /fgSampleSetOn\(v, key, body\.on !== true\)/);
   const h = src("public/wip/index.html");
   assert.match(h, /function fgSmFirstOn\(\)\{ return fgSmpOn !== false; \}/);
-  assert.match(h, /function fgSmpForSubmit\(\)\{ return false; \}/);
-  assert.match(h, /if \(!anySwitch && !fgSmFirstOn\(\)\) return false;/);
+  assert.match(h, /function fgSmpForSubmit\(\)\{ return WK === 'fg' && fgSmpShown\(\) && fgSmFirstOn\(\); \}/);
+  assert.match(h, /if \(smpNow && t\.r\.smpElig\) ent\.sample = true;/);
+  assert.match(h, /sample: \(smpNow && t\.r\.smpElig\) \|\| undefined/);
+  assert.match(h, /if \(!anySwitch\) return false;/);
 });

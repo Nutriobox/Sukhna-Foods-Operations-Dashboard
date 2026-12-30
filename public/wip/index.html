@@ -1182,8 +1182,8 @@
         if (editable) anyEditable = true;
         // FG only (owner 2026-12-26): Batch 1 with no FG yet keeps its quantity box locked until 2 sample stickers printed
         var smElig = WK === 'fg' && fgSmNeeds(date, key, bn, issued, !!chal, pact, entries, true);   // owner 2026-12-30: Batch 1 before any FG
-        var smWait = smElig && fgSmFirstOn();
-        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, sample: smWait, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
+        var smWait = false;   // owner 2026-12-30 (third word): no lock before the quantity; the samples print after posting
+        wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, sample: smWait, smpElig: smElig, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
                           spMax: WK === 'sp' ? spMaxOf(b) : null, spCalc: WK === 'sp' && b.sp_cartons && b.sp_cartons.status === 'ok' ? spCalcText(b.sp_cartons) : '',
                           pact: (pact !== null && isFinite(pact)) ? pact : null, pactDocs: F.docs || 0, locked: false,
                           docSet: (chal || []).reduce(function(o, c){ if (c && c.doc) o[wipDocKey(c.doc)] = true; return o; }, {}),
@@ -1334,7 +1334,7 @@
       });
   }
   /** What a challan submitted now gets: ON only when this screen's switch was read as ON. */
-  function fgSmpForSubmit(){ return false; }   // owner 2026-12-30 (second word): keep the existing sample workflow; no sample after posting
+  function fgSmpForSubmit(){ return WK === 'fg' && fgSmpShown() && fgSmFirstOn(); }   // owner 2026-12-30 (third word): Batch 1 rows only (smpElig)
 
   /* ---- PACT robot window switch (owner 2026-12-04): "while I submit, open Chrome so I can see
      where the PACT entry goes wrong and fix it; and an option to turn it off". Saved on the server
@@ -1755,24 +1755,18 @@
   function fgSmOf(date, key){ var d = fgSm[date]; return d && d.on && d.items ? (d.items[key] || { state: 'new', open: false }) : null; }
   function fgSmNeeds(date, key, bn, issued, inPact, punched, entries, anySwitch){
     if (WK !== 'fg' || wipIsSample || bn !== 1 || !issued) return false;
-    if (!anySwitch && !fgSmFirstOn()) return false;   // owner 2026-12-30: this screen's Sample switch is OFF: no sample step
+    // owner 2026-12-30 (third word): the sample stickers are printed AFTER PACT posts Batch 1, from that new receipt,
+    // so nothing waits before the quantity any more (no lock). anySwitch = "may this row show the Sample choice?"
+    if (!anySwitch) return false;
     if (inPact || (punched !== null && punched > 0) || (entries && entries.length)) return false;   // Batch 1 already has FG
-    var v = fgSmOf(date, key);
-    return !!v && !v.open;
+    return true;
   }
   function fgSmCell(date, key, idx){
     // owner 2026-12-30: the ON / OFF of the sample step, next to its button (Batch 1, before any FG only)
-    var sw = '<div class="stk">Sample <select class="jsmp" onchange="fgSmpSet(this.value === \'on\')" title="ON: print 2 sample stickers before the Batch 1 quantity (as before). OFF: no sample on this screen.">'
+    var sw = '<div class="stk">Sample <select class="jsmp" onchange="fgSmpSet(this.value === \'on\')" title="ON: PACT posts the quantity, then 2 sample stickers of that new receipt print; all the stickers print after you approve them. OFF: all the stickers print at once.">'
       + '<option value="on"' + (fgSmFirstOn() ? ' selected' : '') + '>ON</option><option value="off"' + (fgSmFirstOn() ? '' : ' selected') + '>OFF</option></select></div>';
     if (!fgSmFirstOn()) return sw;
-    var v = fgSmOf(date, key) || {}, wait = v.state === 'waiting', failed = v.state === 'failed';
-    var note = wait || failed ? fgRpEsc(v.step || '') : 'The quantity box opens after the 2 sample stickers print. Nothing is posted in PACT.';
-    return '<div class="stk"><button type="button" class="btn" style="padding:7px 10px;font-size:13px" onclick="fgSmGo(' + idx + ')"' + (wait ? ' disabled' : '')
-        + ' title="Prints 2 of PACT\'s own stickers of this product\'s last receipt, to check the printer and the label. Nothing is posted.">'
-        + (wait ? 'Sample is printing&hellip;' : failed ? 'Print 2 sample stickers again' : 'Print 2 sample stickers') + '</button></div>'
-      + '<div class="stk" style="white-space:normal;max-width:230px;margin-left:auto;margin-right:auto' + (failed ? ';color:#a3262b' : '') + '">' + note + '</div>'
-      + (v.can_skip ? '<div class="stk"><button type="button" class="qbtn" onclick="fgSmSkip(' + idx + ')" title="The sample did not print. Go on without it; this is written down with your name.">Go on without sample</button></div>' : '')
-      + sw;
+    return '<div class="stk" style="white-space:normal;max-width:230px;margin-left:auto;margin-right:auto">2 sample stickers print after PACT posts this batch, from the new receipt; all the stickers print after you approve them.</div>' + sw;
   }
   // After a fresh read: rows that waited are opened or their note is refreshed in place (no redraw: nothing typed is lost)
   function fgSmApply(date){
@@ -3463,7 +3457,7 @@
   }
   function fgStStart(ids, date){
     var f = wipRowOfEntry(ids[0]);
-    var rec = { date: date, ids: ids.slice(), t0: Date.now(), at: new Date().toISOString(), printAt: null, sample: fgSmpForSubmit() || undefined,
+    var rec = { date: date, ids: ids.slice(), t0: Date.now(), at: new Date().toISOString(), printAt: null, sample: ids.some(function(id){ var g = wipRowOfEntry(id); return !!(g && g.e && g.e.sample === true); }) || undefined,
       name: f ? wipProductName(f.r.name) + (ids.length > 1 ? ' (' + ids.length + ' batches)' : ' · Batch ' + f.r.batch) + ' · ' + Number(f.e.qty) + ' ' + (f.r.unit || '') : '' };
     fgStRun(rec);
   }
@@ -4134,7 +4128,7 @@
     var smpNow = fgSmpForSubmit();
     touched.forEach(function(t){
       var ent = { qty: t.v, at: now, pact: t.r.pact }; if (t.sm) ent.small = t.sm; if (t.lay) ent.layout = t.lay; if (printer) ent.printer = printer;
-      if (smpNow) ent.sample = true;   // owner 2026-12-30: this challan's Sample stickers ON, kept with it
+      if (smpNow && t.r.smpElig) ent.sample = true;   // owner 2026-12-30: Batch 1 before any FG, Sample ON: kept with the challan
       t.ck = ent.ck = txKey(); ent.nm = t.r.name;   // owner 2026-12-26: this challan line's key, made once and kept with it
       t.r.entries.push(ent); t.r.dirty = false;
       entries.push({ item_code: t.r.key, item_name: t.r.name, batch: t.r.batch, challan_wip: t.v, punched_wip: wipJobSum(t.r) });
@@ -4158,7 +4152,7 @@
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
     var date = wipCurrentDate;
-    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay, printer: printer || null, ck: t.ck, fresh: true, sample: smpNow || undefined }; }), function(ok, refused){
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay, printer: printer || null, ck: t.ck, fresh: true, sample: (smpNow && t.r.smpElig) || undefined }; }), function(ok, refused){
       refused = refused || [];
       touched.forEach(function(t){
         var k = t.r.key + '|' + t.r.batch;
