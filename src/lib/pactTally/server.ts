@@ -493,7 +493,7 @@ export async function runAuto(): Promise<string> {
       if (n.recheck && j?.status === "verified" && e.proposal && !core.voucherProblems(e.proposal).length) { await rpc("pact_tally_recheck", { p_job: j.id, p_actor: SYS, p_voucher: e.proposal }); again = true; }   // compares only, never posts
       if (j?.status === "verified" && ago(l.vouchersAt || "") > 10 * 60000) reread = true;
       if (e.issues.some((x) => x.code === "existing" && x.message.startsWith("Tally has not been checked"))) { reread = true; again = true; }
-      if (e.issues.some((x) => ["party", "item", "ledger", "masters"].includes(x.code) || (x.code === "tax" && /Tally item/.test(x.message)))) names = true;
+      if (e.issues.some((x) => ["party", "item", "ledger", "masters", "choice"].includes(x.code) || (x.code === "tax" && /Tally item/.test(x.message)))) names = true;
       const why = n.why.join(" | ").slice(0, 900);
       if (!n.go) { if (told[inv.documentId] !== why) { told[inv.documentId] = why; await audit(SYS, "checked, not posted", { document_id: inv.documentId, dest_company: d.name, error: why }); } continue; }
       if (!l.vouchersAt || ago(l.vouchersAt) > 5 * 60000) { reread = true; again = true; continue; }     // look at Tally just before posting
