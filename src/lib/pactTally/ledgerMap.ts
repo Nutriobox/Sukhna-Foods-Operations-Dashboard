@@ -9,6 +9,8 @@ export type MapRow = Party & { status: "matched" | "review" | "unmatched"; confi
 export type Link = { tally: string; guid?: string; was?: string[] };
 
 const GST = /^\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/, PAN = /^[A-Z]{5}\d{4}[A-Z]$/;
+/** Our own GSTIN. PACT has it on a few vendors by mistake, so it says nothing about them. */
+export const OWN_GSTIN = "09AANCA9064A1ZL";
 const up = (s?: string) => String(s || "").replace(/\s+/g, "").toUpperCase();
 export const validGst = (s?: string) => (GST.test(up(s)) ? up(s) : "");
 /** The PAN itself, or the ten letters a valid GSTIN holds. */
@@ -45,8 +47,9 @@ export function decide(parties: Party[], all: Ledger[], S: Record<string, any>, 
   const L = all.filter(isParty), group = (k: (l: Ledger) => string) => { const m = new Map<string, Ledger[]>(); for (const l of L) { const x = k(l); if (x) m.set(x, [...(m.get(x) || []), l]); } return m; };
   const gst = group((l) => validGst(l.gstin)), name = group((l) => plain(l.name)), pan = group((l) => panOf(l.pan, l.gstin)), guid = new Map(L.map((l) => [idOf(l), l])), names = new Map(L.map((l) => [l.name, l]));
   const list = (l: Ledger[]) => l.slice(0, 4).map((x) => `"${x.name}"`).join(", ");
-  const rows = parties.map((p): MapRow => {
-    const row = (status: MapRow["status"], l: Ledger | null, how: string, reason = "", hint = "", confirmed = false): MapRow => ({ ...p, status, confirmed, ledger: l?.name || "", ledger_guid: l ? idOf(l) : "", ledger_gstin: up(l?.gstin), how, reason, hint });
+  const rows = parties.map((q): MapRow => {
+    const own = validGst(q.gstin) === OWN_GSTIN, p = own ? { ...q, gstin: "" } : q, odd = own ? "PACT has our own GSTIN for this party." : q.gstin && !validGst(q.gstin) ? `GSTIN in PACT ${q.gstin} is not a valid GSTIN.` : "";
+    const row = (status: MapRow["status"], l: Ledger | null, how: string, reason = "", hint = "", confirmed = false): MapRow => ({ ...q, status, confirmed, ledger: l?.name || "", ledger_guid: l ? idOf(l) : "", ledger_gstin: up(l?.gstin), how, reason, hint });
     const g = validGst(p.gstin), pp = panOf(p.pan, p.gstin);
     const against = (l: Ledger) => { const lg = validGst(l.gstin), lp = panOf(l.pan, l.gstin); return g && lg && g !== lg ? `GSTIN in PACT ${g} is not the one on the Tally ledger "${l.name}" (${lg}).` : pp && lp && pp !== lp ? `PAN in PACT is not the one on the Tally ledger "${l.name}".` : ""; };
     // 1. a person's choice stays, also when the ledger was renamed in Tally
@@ -63,13 +66,14 @@ export function decide(parties: Party[], all: Ledger[], S: Record<string, any>, 
     // 3. the same name
     const N = name.get(plain(p.name)) || [], free = N.filter((l) => !against(l));
     if (N.length > 1) return row("review", null, "", `${N.length} Tally ledgers have this name: ${list(N)}.`, free.length === 1 ? free[0].name : "");
+    if (N.length === 1 && odd) return row("review", null, "", `Same name, but ${odd}`, N[0].name);
     if (N.length === 1) return free.length ? row("matched", N[0], validGst(N[0].gstin) || g ? "same name, GSTIN only on one side" : "same name") : row("review", null, "", "Same name, but " + against(N[0]));
     // 4. a ledger this party already had, renamed in Tally
     const was = prev.get(p.key), old = was?.status === "matched" ? guid.get(was.ledger_guid) : undefined;
     if (old && !against(old)) return row("matched", old, `renamed in Tally, before "${was!.ledger}"`);
     // 5. PAN, never against a different GSTIN
     const P = (pp && pan.get(pp)) || [], ok = P.filter((l) => !against(l));
-    if (P.length === 1 && ok.length === 1 && alike(p.name, P[0].name) >= 0.6) return row("matched", P[0], "same PAN and similar name");
+    if (P.length === 1 && ok.length === 1 && alike(p.name, P[0].name) >= 0.6 && !odd) return row("matched", P[0], "same PAN and similar name");
     if (P.length) return row("review", null, "", `Same PAN as ${list(P)}${ok.length ? "" : ", but another GSTIN (other state)"}.`, ok.length === 1 ? ok[0].name : "");
     // 6. only alike
     const near = L.map((l) => ({ l, s: alike(p.name, l.name) })).filter((x) => x.s >= 0.6 && !against(x.l)).sort((a, b) => b.s - a.s);

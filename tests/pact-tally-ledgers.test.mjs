@@ -24,6 +24,11 @@ test("doubt goes to a person", () => {
   assert.equal(one(P(1, "Nobody"), [L("a", "Om")]).status, "unmatched");
   assert.equal(one(P(1, "Sales"), [L("a", "Sales", "", { party: false, parent: "Sales Accounts" })]).status, "unmatched", "only party ledgers");
 });
+test("a wrong GSTIN in PACT, or our own, is not enough even with the same name; a person can still confirm", () => {
+  let r = one(P(1, "Novasol", "09AANCA9064A1ZL"), [L("a", "Novasol")]); assert.deepEqual([r.status, r.hint, r.gstin], ["review", "Novasol", "09AANCA9064A1ZL"]); assert.match(r.reason, /our own GSTIN/);
+  r = one(P(1, "GG", "07AAPMPHM4192Q1Z9"), [L("a", "GG")]); assert.equal(r.status, "review"); assert.match(r.reason, /not a valid GSTIN/);
+  assert.equal(one(P(1, "Novasol", "09AANCA9064A1ZL"), [L("a", "Novasol")], { "party:1": { tally: "Novasol" } }).status, "matched");
+});
 test("one ledger is never given to two parties; a confirmed link keeps it", () => {
   let r = decide([P(1, "Om", G1), P(2, "Om two", G1)], [L("a", "Om", G1)], {}); assert.deepEqual(r.map((x) => x.status), ["review", "review"]); assert.ok(r.every((x) => !x.ledger_guid));
   r = decide([P(1, "Om", G1), P(2, "Om two", G1)], [L("a", "Om", G1)], { "party:2": { tally: "Om" } }); assert.deepEqual(r.map((x) => x.status), ["review", "matched"]); assert.equal(r[1].confirmed, true);
