@@ -43,7 +43,7 @@ export function joinParties(raw: { code?: string; name: string; gstin?: string; 
   return [...by.values()];
 }
 
-export function decide(parties: Party[], all: Ledger[], S: Record<string, any>, prev: Map<string, Pick<MapRow, "status" | "ledger_guid" | "ledger">> = new Map()): MapRow[] {
+export function decide(parties: Party[], all: Ledger[], S: Record<string, any>, prev: Map<string, Pick<MapRow, "status" | "ledger_guid" | "ledger"> & { confirmed?: boolean }> = new Map()): MapRow[] {
   const L = all.filter(isParty), group = (k: (l: Ledger) => string) => { const m = new Map<string, Ledger[]>(); for (const l of L) { const x = k(l); if (x) m.set(x, [...(m.get(x) || []), l]); } return m; };
   const gst = group((l) => validGst(l.gstin)), name = group((l) => plain(l.name)), pan = group((l) => panOf(l.pan, l.gstin)), guid = new Map(L.map((l) => [idOf(l), l])), names = new Map(L.map((l) => [l.name, l]));
   const list = (l: Ledger[]) => l.slice(0, 4).map((x) => `"${x.name}"`).join(", ");
@@ -69,7 +69,7 @@ export function decide(parties: Party[], all: Ledger[], S: Record<string, any>, 
     if (N.length === 1 && odd) return row("review", null, "", `Same name, but ${odd}`, N[0].name);
     if (N.length === 1) return free.length ? row("matched", N[0], validGst(N[0].gstin) || g ? "same name, GSTIN only on one side" : "same name") : row("review", null, "", "Same name, but " + against(N[0]));
     // 4. a ledger this party already had, renamed in Tally
-    const was = prev.get(p.key), old = was?.status === "matched" ? guid.get(was.ledger_guid) : undefined;
+    const was = prev.get(p.key), old = was?.status === "matched" && !was.confirmed ? guid.get(was.ledger_guid) : undefined;
     if (old && !against(old)) return row("matched", old, `renamed in Tally, before "${was!.ledger}"`);
     // 5. PAN, never against a different GSTIN
     const P = (pp && pan.get(pp)) || [], ok = P.filter((l) => !against(l));

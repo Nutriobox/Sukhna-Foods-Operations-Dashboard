@@ -40,7 +40,8 @@ test("a confirmed link stays, follows a rename by the ledger's id, and warns whe
   assert.match(one(P(1, "Om", G1), [L("a", "Old name", G2)], S).reason, /GSTIN/); assert.match(one(P(1, "Om"), [L("z", "Old name")], S).reason, /made again/);
   assert.equal(one(P(1, "Om", "", { aliases: ["party:om"] }), [L("a", "X")], { "party:om": { tally: "X" } }).confirmed, true, "a link saved under the name is found");
 });
-test("an automatic match by name survives a rename in Tally", () => { const r = one(P(1, "Om"), [L("a", "Totally different")], {}, new Map([["party:1", { status: "matched", ledger_guid: "a", ledger: "Om" }]])); assert.equal(r.status, "matched"); assert.match(r.how, /renamed/); });
+test("an automatic match by name survives a rename in Tally", () => { const r = one(P(1, "Om"), [L("a", "Totally different")], {}, new Map([["party:1", { status: "matched", ledger_guid: "a", ledger: "Om" }]])); assert.equal(r.status, "matched"); assert.match(r.how, /renamed/);
+  assert.equal(one(P(1, "Om"), [L("a", "Totally different")], {}, new Map([["party:1", { status: "matched", confirmed: true, ledger_guid: "a", ledger: "X" }]])).status, "unmatched", "a link that a person took away does not stay"); });
 test("PACT posts with and without a code are one party", () => {
   const p = joinParties([{ name: "nutriobox (dwarka)", kind: "outlet" }, { code: "NB1", name: "Nutriobox (Dwarka)", kind: "outlet" }, { code: "7", name: "A", gstin: "-", kind: "vendor" }, { code: "7", name: "A new", gstin: G1, kind: "vendor" }, { name: "B", kind: "vendor" }]);
   assert.equal(p.length, 3); assert.deepEqual(p.find((x) => x.key === "party:NB1").aliases, ["party:nutriobox (dwarka)"]); const a = p.find((x) => x.key === "party:7"); assert.deepEqual([a.name, a.gstin], ["A new", G1]);
