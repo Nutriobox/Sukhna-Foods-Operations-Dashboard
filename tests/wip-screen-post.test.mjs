@@ -23,9 +23,10 @@ const API = `http://${HOST}/PACTALLUSUREAPI/api/`;
 const req = (method, path, body = "") => ({ method: () => method, url: () => API + path, postData: () => body });
 const b64 = (s) => Buffer.from(s).toString("base64");
 
-test("switch ships OFF: no screen posts its own challans", () => {
-  assert.deepEqual(SCREEN_POSTERS, {});
-  assert.equal(screenOf("b7cd0ab9-ce0c-4e9e-aa5e-a85f5cb8e075"), null);
+test("switch: only Momo Area posts its own challans", () => {
+  assert.deepEqual(SCREEN_POSTERS, { "b7cd0ab9-ce0c-4e9e-aa5e-a85f5cb8e075": "Momo Area" });
+  assert.equal(screenOf("b7cd0ab9-ce0c-4e9e-aa5e-a85f5cb8e075"), "Momo Area");
+  assert.equal(screenOf("d0abeb26-bd90-4842-98bd-8ba1ffce3e34"), null);   // MIS Section stays with the office robot
 });
 
 test("screenOf: only listed ids, any case, never junk", () => {

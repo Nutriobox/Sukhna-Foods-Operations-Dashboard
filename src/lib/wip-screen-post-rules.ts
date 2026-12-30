@@ -6,7 +6,8 @@
 /** print_devices.id -> name of the screens that post their own WIP challans. EMPTY = off: every challan goes to the
  *  office robot exactly as before. Go-live for Momo (after its no-save test passes and the owner watches the first post):
  *  "b7cd0ab9-ce0c-4e9e-aa5e-a85f5cb8e075": "Momo Area" */
-export const SCREEN_POSTERS: Record<string, string> = {};
+// owner 2026-12-30 "I WANT HIT SAME THE MOMO SCREEN NOT IN ME Screen": Momo Area ON
+export const SCREEN_POSTERS: Record<string, string> = { "b7cd0ab9-ce0c-4e9e-aa5e-a85f5cb8e075": "Momo Area" };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const screenTag = (name: string) => `screen:${name}`;
