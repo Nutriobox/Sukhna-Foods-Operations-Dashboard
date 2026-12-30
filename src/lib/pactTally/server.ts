@@ -431,16 +431,19 @@ export async function runAuto(): Promise<string> {
 }
 /** The simple table of the page: two statuses only, the reasons are in View. */
 export type Row = { id: string; type: string; date: string; party: string; gstin: string; total: number | null; green: boolean };
+const newestFirst = (a: Row, b: Row) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id, "en", { numeric: true });
 export async function records(reg: "sales" | "outward", from: string, to: string, l: Link) {
   const [a, posted] = await Promise.all([autoRow(), postedList()]);
   if (reg === "outward") {
     const [r, read] = await Promise.all([fetchOutward(from, to), lastPull("outward")]);
     const rows: Row[] = [...r.rep.docs, ...r.newer].map((x) => ({ id: x.id, type: "Stock Outward", date: x.date, party: x.party, gstin: "", total: null, green: false }));
+    rows.sort(newestFirst);
     return { rows, readAt: read || r.rep.last, sentAt: r.last, auto: pub(a) };
   }
   const [list, ctx, old] = await Promise.all([fetchInvoices(from, to), context(l, "", { from, to }), fetchPast(from, to)]), js = await jobs(l, list.map((x) => x.documentId)), has = new Set(list.map((x) => x.documentId)), stop = writeStop(l);
   const rows: Row[] = list.map((i) => { const e = evaluate(i, ctx), n = next(i, e, js.get(i.documentId), a, ctx.posted, stop); return { id: i.documentId, type: "Sales Invoice", date: i.date, party: i.party.name, gstin: i.party.gstin, total: e.total, green: n.green }; });
   for (const x of old) if (!has.has(x.id)) rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: null, green: !!ctx.book?.get(x.id)?.in });
+  rows.sort(newestFirst);
   return { rows, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, auto: pub(a) };
 }
 export const pub = (a: Auto) => ({ enabled: a.enabled, since: a.since, edu: a.edu, by: a.changed_by || null, lastRun: a.last_run || null, lastResult: a.last_result || null });

@@ -12,8 +12,8 @@ export const RED = "Pending for Tally", GREEN = "Tally Updated";
 export default function PactToTally() {
   const [st, setSt] = useState<Any>(null), [reg, setReg] = useState("sales"), [from, setFrom] = useState(""), [to, setTo] = useState(""), [data, setData] = useState<Any>(null);
   const [tab, setTab] = useState<"all" | "red" | "green">("all"), [find, setFind] = useState(""), [show, setShow] = useState(PAGE), [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState(""), [at, setAt] = useState(""), [setup, setSetup] = useState(false), [hist, setHist] = useState(false);
-  const run = useRef(0), status = useCallback(async () => { const s = await live("GET", "status"); setSt(s); return s; }, []);
-  const load = useCallback(async (f: string, t: string, r: string, mine: () => boolean = () => true) => { const d = await live("GET", `records?from=${f}&to=${t}&register=${r}`); if (!mine()) return; setData({ ...d, from: f, to: t, reg: r }); setAt(new Date().toISOString()); }, []);
+  const run = useRef(0), seen = useRef({ key: "", at: 0 }), status = useCallback(async () => { const s = await live("GET", "status"); setSt(s); return s; }, []);
+  const load = useCallback(async (f: string, t: string, r: string, mine: () => boolean = () => true) => { const d = await live("GET", `records?from=${f}&to=${t}&register=${r}`); if (!mine()) return; setData({ ...d, from: f, to: t, reg: r }); setAt(new Date().toISOString()); if (r === "sales") seen.current = { key: `${d.sentAt}|${d.auto?.lastResult}`, at: Date.now() }; else seen.current = { key: seen.current.key, at: Date.now() }; }, []);
   /** One action at a time; a newer one takes over. */
   const go = useCallback(async (name: string, fn: (mine: () => boolean) => Promise<void>) => { const id = ++run.current, mine = () => run.current === id; setBusy(name); setErr(""); setMsg(""); try { await fn(mine); } catch (e) { if (mine()) setErr((e as Error).message); } finally { if (mine()) setBusy(""); } }, []);
   const open = useCallback((f: string, t: string, r: string) => {
@@ -26,7 +26,10 @@ export default function PactToTally() {
   }, [open, status]);
   useEffect(() => {   // the list stays current by itself
     if (!data || busy || setup || hist) return;
-    const k = setInterval(() => { if (document.visibilityState !== "visible") return; const id = run.current; load(data.from, data.to, data.reg, () => run.current === id).catch(() => undefined); status().catch(() => undefined); }, REFRESH_MS);
+    const k = setInterval(async () => {   // a light look every minute; the whole list only when something changed, or after five minutes
+      if (document.visibilityState !== "visible") return; const id = run.current;
+      try { const s = await status(), now = `${s.pact?.last}|${s.auto?.lastResult}`; if (now === seen.current.key && Date.now() - seen.current.at < 5 * 60000) return; await load(data.from, data.to, data.reg, () => run.current === id); } catch { /* the next look tries again */ }
+    }, REFRESH_MS);
     return () => clearInterval(k);
   }, [data, busy, setup, hist, load, status]);
 
@@ -70,7 +73,7 @@ export default function PactToTally() {
         <label>From date<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label><label>To date<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         <label>Invoice type<select value={reg} onChange={(e) => { setTab("all"); setFind(""); setData(null); open(from || back(6), to || today(), e.target.value); }}>{REGS.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
         <button className="p2t-btn pri" onClick={fetchPact} disabled={!!busy || !from || !to}>{busy === "fetch" ? "Fetching…" : "Fetch from PACT"}</button></div>
-        <div className="p2t-quick">{([["Today", today()], ["Last month", back(1)], ["Last 3 months", back(3)], ["Last 6 months", back(6)]] as [string, string][]).map(([t, f]) => <button key={t} className="p2t-btn" disabled={off} aria-pressed={data?.from === f && data?.to === today()} onClick={() => open(f, today(), reg)}>{t}</button>)}{at && <span className="p2t-small">Updated {when(at)}. Refreshes itself every minute.{data?.readAt && ` PACT's own list was read ${when(data.readAt)}.`}</span>}</div>
+        <div className="p2t-quick">{([["Today", today()], ["Last month", back(1)], ["Last 3 months", back(3)], ["Last 6 months", back(6)]] as [string, string][]).map(([t, f]) => <button key={t} className="p2t-btn" disabled={off} aria-pressed={data?.from === f && data?.to === today()} onClick={() => open(f, today(), reg)}>{t}</button>)}{at && <span className="p2t-small">Updated {when(at)}. Refreshes itself.{data?.readAt && ` PACT's own list was read ${when(data.readAt)}.`}</span>}</div>
         {err && <p className="p2t-err" role="alert">{err}</p>}{msg && <p className="p2t-ok" role="status">{msg}</p>}
         {!data && !err && <p className="p2t-empty">Reading from PACT. Six months can take up to half a minute.</p>}
         {data && <>

@@ -15,7 +15,7 @@ export const SELLER = { name: "Allsure Services Pvt Ltd", addr: ["Plot A-181, Se
 const DECLARE = "We declare that this invoice shows the actual price of the goods described and that all particulars are true and correct.";
 const TERMS = ["Terms and Conditions:", "1.Interest @ 1% per month will be charged if the bill remains unpaid after the due date.", "2.All disputes/transactions are subject to Noida jurisdiction only."];
 export const PAGE = { w: 21.59, h: 27.94 };
-const L = 1.23, R = 17.79, MID = 9.66, COL2 = 13.71, C = [L, 1.75, 8.52, 10.2, 11.85, 13.52, 14.27, 15.37, R], BOTTOM = 26.4;
+const L = 1.23, R = 17.79, MID = 9.66, COL2 = 13.71, C = [L, 1.75, 8.52, 10.2, 11.85, 13.52, 14.5, 15.37, R], BOTTOM = 26.4;
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 export const inr = (n: number) => Math.abs(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -51,14 +51,14 @@ export function layout(d: TaxDoc, m: Measure): Sheet[] {
   };
   const cols = (y: number) => {
     T((C[0] + C[1]) / 2, y + 0.3, "Sl", "R", 9, "c"); T((C[0] + C[1]) / 2, y + 0.68, "No.", "R", 8, "c");
-    ([["Description of Goods", 1], ["HSN/SAC", 2], ["Quantity", 3], ["Rate", 4], ["per", 5], ["Disc. %", 6], ["Amount", 7]] as [string, number][]).forEach(([s, k]) => T((C[k] + C[k + 1]) / 2, y + 0.3, s, "R", 9, "c")); H(y + 0.81); return y + 0.81;
+    ([["Description of Goods", 1], ["HSN/SAC", 2], ["Quantity", 3], ["Rate", 4], ["per", 5], ["Amount", 7]] as [string, number][]).forEach(([s, k]) => T((C[k] + C[k + 1]) / 2, y + 0.3, s, "R", 9, "c")); N(C[7] - 0.04, y + 0.3, "Disc. %", "R", 9, 0.8); H(y + 0.81); return y + 0.81;
   };
   const box = (a: number, b: number) => { for (const x of C) V(x, a, b); };
   let top = head(), y = cols(top); y += 0.5;
   const turn = () => { T(C[2] - 0.1, y, "continued ...", "I", 9, "r"); y += 0.25; box(top, y); H(y); pages.push(p); p = []; top = head(); y = cols(top) + 0.5; };
   d.lines.forEach((l, k) => {
     const n = wrap(l.name, C[2] - C[1] - 0.2, "B", 10, m); if (y + n.length * 0.42 > BOTTOM - 1) turn();
-    N(C[1] - 0.09, y, String(k + 1), "R", 10, 0.38); N(C[3] - 0.1, y, /\d/.test(l.hsn) ? l.hsn : "", "R", 9, 1.5); N(C[4] - 0.09, y, `${l.qty.toLocaleString("en-IN")} ${l.unit}`, "B", 10, 1.48); if (l.amount) { N(C[5] - 0.09, y, inr(l.qty ? l.amount / l.qty : 0), "R", 10, 1.5); N(C[5] + 0.07, y, l.unit, "R", 10, 0.62, "l"); N(C[8] - 0.1, y, inr(l.amount), "B", 10, 2.25); }
+    N(C[1] - 0.09, y, String(k + 1), "R", 10, 0.38); N(C[3] - 0.1, y, /\d/.test(l.hsn) ? l.hsn : "", "R", 9, 1.5); N(C[4] - 0.09, y, `${l.qty.toLocaleString("en-IN")} ${l.unit}`, "B", 10, 1.48); if (l.amount) { N(C[5] - 0.09, y, inr(l.qty ? l.amount / l.qty : 0), "R", 10, 1.5); N(C[5] + 0.07, y, l.unit, "R", 10, 0.87, "l"); N(C[8] - 0.1, y, inr(l.amount), "B", 10, 2.25); }
     for (const x of n) { T(C[1] + 0.09, y, x, "B"); y += 0.42; }
   });
   const taxable = r2(d.lines.reduce((s, l) => s + l.amount, 0)), extra = ([[d.names.cgst || "CGST", d.cgst], [d.names.sgst || "SGST", d.sgst], [d.names.igst || "IGST", d.igst], [d.names.round || "Round Off", d.roundOff]] as [string, number][]).filter((x) => x[1]);
