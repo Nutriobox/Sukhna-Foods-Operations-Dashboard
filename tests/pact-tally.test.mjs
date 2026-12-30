@@ -174,3 +174,19 @@ test("books: one month, only sales, purchase and notes, nothing written", async 
   const r = await C.books(async (x) => { sent = x; return `<ENVELOPE>${v("20261105")}${v("20261201")}</ENVELOPE>`; }, "Allsure PACT Import", "2026-11"); assert.equal(r.length, 1); assert.deepEqual([r[0].r, r[0].a, r[0].d], ["B/7", 105, "2026-11-05"]);
   for (const k of ["IsSales", "IsPurchase", "IsCreditNote", "IsDebitNote"]) assert.ok(sent.includes("$$" + k)); assert.ok(!/Import Data/.test(sent)); await assert.rejects(C.books(async () => "", "x", "2026-13"));
 });
+
+// ---- Stock Outward (owner, 30 Dec 2026): same state = branch transfer, other state = sale
+const outPost = (gst = 0, o = {}) => ({ ...post({ voucher_no: "SOT-AF/26-27/5300", party: { code: "NB06", name: "Nutriobox (Noida)", gstin: "" }, ...o }, [item({ igsttax_amount: gst, hsn: "" })]), voucher_no: "SOT-AF/26-27/5300" });
+const outCtx = (state) => { const c = ctx(); c.masters.ledgers.push({ name: "Branch", parent: "Sundry Debtors", gstin: "", state }, { name: "Branch Transfer", parent: "Sales Accounts", gstin: "", state: "" }); c.masters.voucherTypes.push({ name: "Branch Transfer-Frozen", parent: "Sales", numbering: "" }); Object.assign(c.settings, { "party:NB06": { tally: "Branch" }, "role:transfer": { tally: "Branch Transfer" }, "choice:transfer_type": { value: "Branch Transfer-Frozen" } }); return c; };
+const outInv = (p, o = {}) => ({ ...V.toInvoice(p, "outward"), ...o });
+test("outward in the same state is a Branch Transfer without GST, posted once", async () => {
+  const c = outCtx("Uttar Pradesh"), r = V.check(outInv(outPost()), c); assert.equal(r.status, "ready", why(r)); const v = r.voucher;
+  assert.deepEqual([v.register, v.voucherType, v.party, v.lines[0].ledger, v.ledgers.length, v.total], ["outward", "Branch Transfer-Frozen", "Branch", "Branch Transfer", 0, 2400]);
+  const x = C.voucherXml(v); assert.match(x, /\[PACT:outward:SOT-AF\/26-27\/5300\]/); assert.match(x, />Outward to Outlets</);
+  const old = { guid: "g", date: "2026-12-07", type: "Branch Transfer-Frozen", number: "1", party: "Branch", amount: 2400, optional: false, cancelled: false, tagRegister: "outward", tagDoc: "SOT-AF/26-27/5300", udfDoc: "SOT-AF/26-27/5300", udfKind: "Outward to Outlets" }; assert.equal(V.check(outInv(outPost()), { ...c, vouchers: [old] }).status, "in_tally");
+  const zero = outPost(); zero.raw.items.push(item({ code: "FG1", rate: 0, amount: 0, igsttax_amount: 0 })); assert.match(why(V.check(outInv(zero), c)), /have no price/);
+});
+test("outward to another state waits for sale price and GST, then it is a Sale with IGST", () => {
+  const c = outCtx("Delhi"); assert.match(why(V.check(outInv(outPost()), c)), /no sale price and no GST/); const p = outPost(120); p.raw.items[0].hsn = "2106"; const r = V.check(outInv(p), c); assert.equal(r.status, "ready", why(r)); assert.deepEqual([r.voucher.voucherType, r.voucher.lines[0].ledger, r.voucher.total], ["Sales", "Sale Interstate", 2520]);
+});
+test("a document that is not proven finished is never ready", () => { const r = V.check({ ...V.toInvoice(post()), hold: "Dispatch is not finished." }, ctx()); assert.equal(r.status, "review"); assert.deepEqual(r.issues.map((x) => x.code), ["final"]); });

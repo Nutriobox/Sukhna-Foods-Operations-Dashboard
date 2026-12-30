@@ -17,6 +17,8 @@
     .replace(/&#(\d+);/g, (a, n) => (+n < 32 ? '' : String.fromCharCode(+n))).replace(/&amp;/g, '&');
   const num = v => { const n = parseFloat(String(v == null ? '' : v).replace(/,/g, '').replace(/[^\d.\-]/g, '')); return isFinite(n) ? n : 0; };
   const tagOf = (register, docNo) => '[PACT:' + register + ':' + docNo + ']';
+  /** The registers this PC may post, and how AllsurePACTImport.tdl names them in PACTKind. */
+  const KIND = { sales: 'Sales', outward: 'Outward to Outlets' };
   const DOC_RE = /^[A-Za-z0-9][A-Za-z0-9\/_\-. ]{0,59}$/;         // the only document numbers ever put into a Tally filter
 
   // ------------------------------------------------------------------ reading Tally
@@ -140,7 +142,7 @@
     for (const f of ['$Narration CONTAINS "' + tagOf(register, docNo) + '"', '$PACTDocNo = "' + docNo + '"', '$VoucherNumber = "' + docNo + '"'])
       for (const b of blocks(await send(collection('PTFnd', 'Voucher', VFETCH + ', AllInventoryEntries.StockItemName, AllInventoryEntries.BilledQty, AllInventoryEntries.Amount, AllLedgerEntries.LedgerName, AllLedgerEntries.Amount, AllInventoryEntries.AccountingAllocations.LedgerName', f, company)), 'VOUCHER')) { const v = readVoucher(b); Object.assign(v, { items: readItems(b), ledgers: detail(b, v).ledgers }); got.set(v.guid || v.masterId, v); }
     const all = [...got.values()];
-    const marked = all.filter(v => (v.tagDoc === docNo && v.tagRegister === register) || (v.udfDoc === docNo && (!v.udfKind || norm(v.udfKind) === 'sales')));
+    const marked = all.filter(v => (v.tagDoc === docNo && v.tagRegister === register) || (v.udfDoc === docNo && (!v.udfKind || norm(v.udfKind) === norm(KIND[register]))));
     return { marked: marked.filter(v => !v.cancelled), cancelled: marked.filter(v => v.cancelled), sameNumber: all.filter(v => !marked.includes(v) && v.number === docNo && !v.cancelled) };
   }
   /** Known Sales vouchers of this company, to compare how they are entered (item invoice or accounts only). */
@@ -165,7 +167,7 @@
   function voucherProblems(v) {
     const p = [];
     if (!v || typeof v !== 'object') return ['No voucher.'];
-    if (v.register !== 'sales') p.push('Only the sales register is allowed.');
+    if (v.register !== 'sales' && v.register !== 'outward') p.push('Only sales invoices and stock outward are allowed.');
     if (!DOC_RE.test(String(v.docNo || ''))) p.push('Bad PACT document number.');
     if (!/^\d{4}-\d\d-\d\d$/.test(String(v.date || ''))) p.push('Bad date.');
     for (const k of ['party', 'voucherType', 'approvedBy']) if (!v[k]) p.push('Missing ' + k + '.');
@@ -202,7 +204,7 @@
         '<AMOUNT>' + a + '</AMOUNT><ACTUALQTY>' + q + '</ACTUALQTY><BILLEDQTY>' + q + '</BILLEDQTY>' +
         '<ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>' + esc(l.ledger) + '</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>' + a + '</AMOUNT></ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST>');
     }
-    x.push(udf('PACTDocNo', v.docNo) + udf('PACTKind', 'Sales') + udf('PACTApprBy', v.approvedBy) + '</VOUCHER>');
+    x.push(udf('PACTDocNo', v.docNo) + udf('PACTKind', KIND[v.register]) + udf('PACTApprBy', v.approvedBy) + '</VOUCHER>');
     return x.join('');
   }
   const envelope = (inner, company) => '<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>Vouchers</REPORTNAME>' +
@@ -251,7 +253,7 @@
     if (cfg.writeMode !== 'test' && cfg.writeMode !== 'live') return 'Posting is switched off on this PC (writeMode in config.json).';
     const testCo = /\btest\b/i.test(cfg.companyName || '');
     if (cfg.writeMode === 'test' && !isDemo(cfg.companyName)) return 'In test mode, posting is allowed only into a demo company (the word TEST in its name, or Allsure PACT Import).';
-    if (!testCo && /^(FSIV-TEST|MOCK-)/.test(docNo || '')) return 'A made-up test invoice can only go into a TEST company.';
+    if (!testCo && /^((FSIV|SOT)-TEST|MOCK-)/.test(docNo || '')) return 'A made-up test invoice can only go into a TEST company.';
     if (!cfg.companyGuid || cfg.companyGuid !== companyGuid) return 'This job is for another company.';
     return '';
   }

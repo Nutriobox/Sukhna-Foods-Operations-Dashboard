@@ -9,10 +9,12 @@
  */
 export type Line = { code: string; name: string; hsn: string; unit: string; qty: number; baseQty: number; rate: number; amount: number; cgst: number; sgst: number; igst: number; cartons: number; batches: number; batchNos: string[] };
 export type Invoice = {
-  documentId: string; branch: string; financialYear: string; company: string; register: "sales"; date: string; rawDate: string;
+  documentId: string; branch: string; financialYear: string; company: string; register: "sales" | "outward"; date: string; rawDate: string;
   party: { code: string; name: string; gstin: string }; warehouse: string; lines: Line[]; sourceLines: number;
   taxable: number; cgst: number; sgst: number; igst: number; total: number;
   receivedAt: string; timesSent: number; authentic: boolean; badRows: string[]; amountErrors: string[];
+  /** From the one current record (hits.ts): hold = why it is not proven finished; how = the proof; content = what was sent, to notice a correction. */
+  hold?: string; how?: string; content?: string; log?: { id: number; at: string; n: number; kind: string }[];
 };
 export type Issue = { code: string; message: string; action?: "party" | "item" | "role" | "choice" | "reference" };
 export type Masters = { ledgers: { name: string; parent: string; gstin: string; state: string; addr?: string[]; pin?: string; terms?: string }[]; items: { name: string; unit: string; gst: number | null }[]; voucherTypes: { name: string; parent: string; numbering: string }[]; units: string[] };
@@ -23,9 +25,9 @@ export type Posted = { docs: Map<string, { party: string; date: string; items: n
 export type Ctx = { masters: Masters | null; settings: Settings; vouchers: TallyVoucher[] | null; vouchersFrom?: string; vouchersTo?: string; posted: Posted; dest: { name: string; guid: string } | null; companyState: string; approver?: string; testMode?: boolean; parties?: Map<string, MapRow> | null;
   /** Books that people also fill by hand: what the comparison (books.ts) says about each sales invoice. Missing for the TEST company, whose vouchers all carry a PACT number. */
   book?: Map<string, { stop: string; in?: { type: string; number: string; date: string; amount: number; party: string; guid: string; how: string } }> };
-export type Voucher = { register: "sales"; docNo: string; date: string; voucherType: string; number: string; party: string; gstin: string; state: string; entry: "inventory" | "accounting"; lines: { item: string; qty: number; unit: string; amount: number; ledger: string; free?: boolean }[]; ledgers: { ledger: string; amount: number; role: string }[]; total: number; approvedBy: string; testNote?: string };
+export type Voucher = { register: "sales" | "outward"; src?: string; docNo: string; date: string; voucherType: string; number: string; party: string; gstin: string; state: string; entry: "inventory" | "accounting"; lines: { item: string; qty: number; unit: string; amount: number; ledger: string; free?: boolean }[]; ledgers: { ledger: string; amount: number; role: string }[]; total: number; approvedBy: string; testNote?: string };
 export type Status = "ready" | "review" | "in_tally";
-export type Checked = { status: Status; issues: Issue[]; notes: string[]; voucher: Voucher | null; supply: "intra" | "inter" | ""; roundOff: number; total: number; inTally: TallyVoucher | null };
+export type Checked = { status: Status; issues: Issue[]; notes: string[]; voucher: Voucher | null; supply: "intra" | "inter" | ""; roundOff: number; total: number; inTally: TallyVoucher | null; /** what Tally should hold, also when it is there already */ proposal?: Voucher };
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const num = (v: unknown) => { const n = Number(String(v ?? "").replace(/,/g, "")); return Number.isFinite(n) ? n : 0; };
@@ -56,13 +58,13 @@ export function financialYear(iso: string): string {
 }
 /** "FSIV-AF/26-27/1388" -> branch AF, year 26-27. */
 export function readDocId(id: string): { branch: string; fy: string } {
-  const m = /^FSIV-([A-Z0-9]+)\/(\d{2}-\d{2})\/\d+$/.exec(id);
+  const m = /^(?:FSIV|SOT)-([A-Z0-9]+)\/(\d{2}-\d{2})\/\d+$/.exec(id);
   return m ? { branch: m[1], fy: m[2] } : { branch: "", fy: "" };
 }
 
 export type Post = { voucher_no: string; received_at: string; token_ok: boolean; raw: any; times?: number };
 /** One stored post -> one invoice, its carton lines grouped by item, unit and rate. */
-export function toInvoice(p: Post): Invoice {
+export function toInvoice(p: Post, register: Invoice["register"] = "sales"): Invoice {
   const raw = p.raw || {}, id = txt(raw.voucher_no || p.voucher_no), doc = readDocId(id);
   const by = new Map<string, Line & { b: Set<string> }>(), badRows: string[] = [], amountErrors: string[] = [];
   const items: any[] = Array.isArray(raw.items) ? raw.items : [];
@@ -79,7 +81,7 @@ export function toInvoice(p: Post): Invoice {
   const lines = [...by.values()].map(({ b, ...l }) => ({ ...l, qty: Math.round(l.qty * 1e4) / 1e4, amount: r2(l.amount), cgst: r2(l.cgst), sgst: r2(l.sgst), igst: r2(l.igst), batches: b.size, batchNos: [...b] }));
   for (const l of lines) { taxable += l.amount; cgst += l.cgst; sgst += l.sgst; igst += l.igst; }
   const date = parseDate(raw.voucher_date);
-  return { documentId: id, branch: doc.branch, financialYear: doc.fy, company: txt(raw.company), register: "sales", date, rawDate: txt(raw.voucher_date),
+  return { documentId: id, branch: doc.branch, financialYear: doc.fy, company: txt(raw.company), register, date, rawDate: txt(raw.voucher_date),
     party: { code: txt(raw.party?.code), name: txt(raw.party?.name), gstin: txt(raw.party?.gstin).toUpperCase() }, warehouse: txt(raw.warehouse), lines, sourceLines: items.length,
     taxable: r2(taxable), cgst: r2(cgst), sgst: r2(sgst), igst: r2(igst), total: r2(taxable + cgst + sgst + igst),
     receivedAt: p.received_at, timesSent: p.times || 1, authentic: p.token_ok === true, badRows, amountErrors };
@@ -88,7 +90,9 @@ export function toInvoice(p: Post): Invoice {
 export const partyKey = (i: Invoice) => "party:" + (i.party.code || norm(i.party.name));
 export const itemKey = (l: Line) => "item:" + (l.code || norm(l.name));
 /** Ledger roles and choices a person has to confirm once per Tally company. */
-export const ROLES: Record<string, string> = { sales_intra: "Sales ledger, same state", sales_inter: "Sales ledger, other state", cgst: "CGST output ledger", sgst: "SGST output ledger", igst: "IGST output ledger", round_off: "Round-off ledger" };
+export const ROLES: Record<string, string> = { sales_intra: "Sales ledger, same state", sales_inter: "Sales ledger, other state", cgst: "CGST output ledger", sgst: "SGST output ledger", igst: "IGST output ledger", round_off: "Round-off ledger", transfer: "Branch transfer ledger" };
+/** What the PACT import writes in PACTKind, as AllsurePACTImport.tdl lists it. */
+export const KIND = { sales: "Sales", outward: "Outward to Outlets" } as const;
 
 /** One invoice may be let through for a test, as the owner decided for that invoice (a row "test:<doc no>" that no page can write).
  *  Only while posting is limited to a TEST company; for a live company the row is ignored. Each use is written on the review as TEST ONLY. */
@@ -103,9 +107,11 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   if (vDate !== inv.date) notes.push(`${TEST_ONLY}the Tally entry is dated ${vDate}, because this Tally is in Educational mode. The real invoice date is ${inv.date}; it is written in the narration.`);
   const led = (n: string) => M?.ledgers.find((l) => l.name === n);
 
+  const out = inv.register === "outward";
   // ---- the source document
+  if (inv.hold) add("final", inv.hold); else if (inv.how) notes.push(`Confirmed as finished: ${inv.how}.`);
   if (!inv.authentic) add("source", "PACT sent this only with the old key, so it is not a verified copy. Ask PACT to send it again.");
-  if (!inv.branch || !inv.financialYear) add("source", `Invoice number "${inv.documentId}" is not in the usual form FSIV-<branch>/<year>/<number>.`);
+  if (!inv.branch || !inv.financialYear) add("source", `Invoice number "${inv.documentId}" is not in the usual form ${out ? "SOT" : "FSIV"}-<branch>/<year>/<number>.`);
   if (!inv.date) add("date", `Invoice date "${inv.rawDate}" could not be read.`);
   else if (inv.financialYear && financialYear(inv.date) !== inv.financialYear) add("date", `Date ${inv.date} is not in financial year ${inv.financialYear} of the invoice number.`);
   if (/^\d{1,2}\//.test(inv.rawDate)) notes.push(`PACT sent the date as ${inv.rawDate}; read as day/month/year.`);
@@ -117,17 +123,21 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   if (inv.sourceLines && zero.length === inv.lines.length) add("amount", "PACT sent no price: every line is 0.");
   else if (zero.length) add("amount", `${zero.length} item(s) have no price in PACT: ${zero.slice(0, 3).map((l) => l.name).join("; ")}`);
   const noHsn = inv.lines.filter((l) => l.amount && !/^(\d{4}|\d{6}|\d{8})$/.test(l.hsn)), noCode = inv.lines.filter((l) => !l.code);
-  if (noHsn.length) add("hsn", `${noHsn.length} item(s) have no correct HSN code in PACT: ${noHsn.slice(0, 3).map((l) => l.name).join("; ")}`);
+  const partySet = S[partyKey(inv)]?.tally as string | undefined, partyLed = partySet ? led(partySet) : undefined;
+  const g = inv.party.gstin || (out ? partyLed?.gstin || "" : ""), gOk = !!g && gstinOk(g), stName = partyLed?.state || "", st = gOk ? g.slice(0, 2) : Object.keys(STATES).find((k) => norm(STATES[k]) === norm(stName)) || "";
+  const transfer = out && st === ctx.companyState, noTax = !(inv.cgst + inv.sgst + inv.igst);   // same state = the same GST registration: a branch transfer, no GST (owner, 30 Dec 2026)
+  if (noHsn.length && !transfer) add("hsn", `${noHsn.length} item(s) have no correct HSN code in PACT: ${noHsn.slice(0, 3).map((l) => l.name).join("; ")}`);
   if (noCode.length) add("lines", `${noCode.length} item(s) have no product code in PACT: ${noCode.slice(0, 3).map((l) => l.name).join("; ")}`);
-  if (inv.timesSent > 1) notes.push(`PACT sent this invoice ${inv.timesSent} times. The latest copy is used.`);
+  if (inv.timesSent > 1) notes.push(`PACT sent this document ${inv.timesSent} times. They are kept as one record, and only the finished copy can be posted.`);
   notes.push("PACT does not send an invoice total, so the total here is the sum of the lines and tax.");
 
   if (inv.branch === "TEST" && ctx.dest && !/\btest\b/i.test(ctx.dest.name)) add("company", "This is a made-up test invoice. It can only go into a TEST company.");
   // ---- posted in PACT? (its own "Detail Factory Sales Invoices" list, read by the existing sync)
-  const P = ctx.posted;
+  const P = out ? null : ctx.posted;
   const flat = inv.lines.filter((l) => l.rate === 1 && l.amount > 0);
   if (flat.length) notes.push(`PACT's rate is exactly 1 for ${flat.length} item(s): ${flat.slice(0, 3).map((l) => l.name).join("; ")}. That can be a filler price. Compare it with the real price before approving.`);
   if (inv.branch === "TEST") notes.push("Made-up test invoice, not from PACT.");
+  else if (out) { /* its proof is the outward report, in inv.hold */ }
   else if (!P) add("posted", "PACT's posted invoice list could not be read, so posted / cancelled is not confirmed.");
   else if (inv.date && inv.date > P.to && X.notInListYet) notes.push(`${TEST_ONLY}PACT's posted invoice list is read only up to ${P.to}, so posted / cancelled is not confirmed.`);
   else if (inv.date && (inv.date > P.to || inv.date < P.from)) add("posted", `PACT's posted invoice list is read only up to ${P.to}. Wait for the next sync.`);
@@ -142,15 +152,14 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   }
 
   // ---- place of supply and tax
-  const g = inv.party.gstin, gOk = !!g && gstinOk(g);
   if (g && !gOk) add("gstin", `Customer GSTIN ${g} is not a valid GSTIN. Correct it in PACT.`);
-  const partySet = S[partyKey(inv)]?.tally as string | undefined, partyLed = partySet ? led(partySet) : undefined;
-  const stName = partyLed?.state || "", st = gOk ? g.slice(0, 2) : Object.keys(STATES).find((k) => norm(STATES[k]) === norm(stName)) || "";
   const supply: Checked["supply"] = !st ? X.supply || "" : st === ctx.companyState ? "intra" : "inter";
   if (!st && X.supply) notes.push(`${TEST_ONLY}the customer's state is not known. ${X.supply === "inter" ? "IGST" : "CGST / SGST"} is used, as PACT charged it.`);
   else if (!st) add("tax", "The customer's state is not known (no valid GSTIN in PACT, no state on the linked Tally ledger), so the GST type cannot be checked.");
   const cs = inv.cgst + inv.sgst;
   if (cs && inv.igst) add("tax", "PACT charged both IGST and CGST / SGST.");
+  if (transfer && !noTax) add("tax", "PACT charged GST on a branch transfer in the same state.");
+  if (out && supply === "inter" && noTax) add("tax", "This outlet is in another state, so it is a sale with IGST. PACT sends only the cost of the goods, no sale price and no GST. It is posted when PACT sends both.");
   if (supply === "intra" && inv.igst) add("tax", `Same-state customer (${STATES[st] || "state not known"}) but PACT charged IGST.`);
   if (supply === "inter" && cs) add("tax", `Other-state customer (${STATES[st] || "state not known"}) but PACT charged CGST / SGST.`);
   if (Math.abs(inv.cgst - inv.sgst) > 0.05) add("tax", `CGST ${money(inv.cgst)} and SGST ${money(inv.sgst)} are not equal.`);
@@ -163,13 +172,13 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   if (!partySet) add("party", `Customer "${inv.party.name}" is not linked to a Tally ledger.${partyWhy ? " " + partyWhy : ""}`, "party");
   else if (M && !partyLed) add("party", `Tally ledger "${partySet}" does not exist any more.`, "party");
   else if (gOk && partyLed?.gstin && partyLed.gstin !== g) add("party", `GSTIN in PACT ${g} is not the one on the Tally ledger ${partyLed.gstin}.`, "party");
-  else if (!g && partyLed?.gstin) add("gstin", `PACT sent no GSTIN, but the Tally ledger "${partySet}" has ${partyLed.gstin}.`);
+  else if (!inv.party.gstin && partyLed?.gstin && !out) add("gstin", `PACT sent no GSTIN, but the Tally ledger "${partySet}" has ${partyLed.gstin}.`);
   const role = (r: string) => {
     const n = S["role:" + r]?.tally as string | undefined;
     if (!n) add("ledger", `${ROLES[r]} is not chosen.`, "role"); else if (M && !led(n)) add("ledger", `Tally ledger "${n}" (${ROLES[r]}) does not exist.`, "role");
     return n || "";
   };
-  const salesLed = supply ? role(supply === "intra" ? "sales_intra" : "sales_inter") : "";
+  const salesLed = transfer ? role("transfer") : supply ? role(supply === "intra" ? "sales_intra" : "sales_inter") : "";
   const ledgers: Voucher["ledgers"] = [];
   if (inv.cgst) ledgers.push({ ledger: role("cgst"), amount: inv.cgst, role: "CGST" });
   if (inv.sgst) ledgers.push({ ledger: role("sgst"), amount: inv.sgst, role: "SGST" });
@@ -177,10 +186,10 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
 
   const ref = S.reference, entry: "inventory" | "accounting" = ref?.entry === "accounting" ? "accounting" : "inventory";
   if (!ref?.entry) add("reference", "No correct Sales voucher from this Tally company has been confirmed as the pattern yet.", "reference");
-  const vt = S["choice:voucher_type"]?.value as string | undefined, numbering = S["choice:numbering"]?.value as string | undefined, rounding = S["choice:round_off"]?.value as string | undefined;
-  if (!vt) add("choice", "The Tally voucher type for sales is not chosen.", "choice");
+  const vt = S[transfer ? "choice:transfer_type" : "choice:voucher_type"]?.value as string | undefined, numbering = S["choice:numbering"]?.value as string | undefined, rounding = S["choice:round_off"]?.value as string | undefined;
+  if (!vt) add("choice", transfer ? "The Tally voucher type for branch transfers is not chosen." : "The Tally voucher type for sales is not chosen.", "choice");
   else if (M && !M.voucherTypes.some((v) => v.name === vt)) add("choice", `Voucher type "${vt}" is not in Tally.`, "choice");
-  else if (ref?.type && ref.type !== vt) add("reference", `The confirmed pattern is a "${ref.type}" voucher, not "${vt}".`, "reference");
+  else if (ref?.type && ref.type !== vt && !transfer) add("reference", `The confirmed pattern is a "${ref.type}" voucher, not "${vt}".`, "reference");
   if (!numbering) add("choice", "Voucher numbering is not chosen (PACT number or Tally's own).", "choice");
   const vtNo = M?.voucherTypes.find((v) => v.name === vt)?.numbering || "";
   if (numbering === "pact" && vtNo && !/manual/i.test(vtNo)) add("choice", `Tally's "${vt}" voucher type gives its own numbers, so the PACT number would not be kept. Choose Tally numbering, or a voucher type with manual numbering.`, "choice");
@@ -195,7 +204,7 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
     else if (m.pactUnit && norm(m.pactUnit) !== norm(l.unit)) add("item", `${l.name}: linked for unit ${m.pactUnit}, but PACT sent ${l.unit}.`, "item");
     else if (it && norm(it.unit) === norm(l.unit) && !(m.factor === 1 && m.basis === "pack")) add("item", `${l.name}: PACT and Tally both use ${l.unit}, so the quantity must stay the same. Link it again.`, "item");
     const tax = l.cgst + l.sgst + l.igst, pct = l.amount ? (tax / l.amount) * 100 : 0;
-    if (it && l.amount) {
+    if (it && l.amount && !transfer && !(out && noTax)) {
       if (it.gst === null || it.gst === undefined) add("tax", `Tally item "${it.name}" has no GST rate, so the tax on it cannot be checked.`);
       else if (Math.abs((l.amount * it.gst) / 100 - tax) > Math.max(0.05, 0.01 * l.cartons)) add("tax", `${l.name}: PACT GST is ${Math.round(pct * 100) / 100}%, Tally item has ${it.gst}%.`);
     }
@@ -216,7 +225,7 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   if (!ctx.vouchers) add("existing", `${UNREAD} for this invoice yet.`);
   else if (inv.date && ((ctx.vouchersFrom || "9999") > inv.date || (ctx.vouchersTo || "") < inv.date)) add("existing", `${UNREAD} for this date yet.`);
   else {
-    const hits = ctx.vouchers.filter((v) => (v.tagDoc === inv.documentId && v.tagRegister === "sales") || (v.udfDoc === inv.documentId && (!v.udfKind || norm(v.udfKind) === "sales")));
+    const hits = ctx.vouchers.filter((v) => (v.tagDoc === inv.documentId && v.tagRegister === inv.register) || (v.udfDoc === inv.documentId && (!v.udfKind || norm(v.udfKind) === norm(KIND[inv.register]))));
     const live = hits.filter((v) => !v.cancelled);
     if (live.length > 1) add("existing", `${live.length} vouchers in Tally carry this PACT number.`);
     else if (live.length === 1) {
@@ -238,9 +247,9 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
     if (b?.in) { inTally = { guid: b.in.guid, masterId: "", date: b.in.date, type: b.in.type, number: b.in.number, party: b.in.party, amount: b.in.amount, optional: false, cancelled: false, tagRegister: "", tagDoc: "", udfDoc: "", udfKind: "" }; notes.push(`Entered in Tally by hand as ${b.in.type} ${b.in.number} of ${b.in.date}, ${money(b.in.amount)} (${b.in.how.toLowerCase()}). It must not be posted again.`); }
     else if (!b || b.stop) add("books", b ? b.stop : "It has not been compared with the Tally books yet.");
   }
-  if (inTally) return { status: "in_tally", issues: [], notes, voucher: null, supply, roundOff, total, inTally };
-  const voucher: Voucher = { register: "sales", docNo: inv.documentId, date: vDate, voucherType: vt || "", number: numbering === "pact" ? inv.documentId : "", party: partySet || "", gstin: gOk ? g : "", state: st ? STATES[st] : "", entry, lines, ledgers, total, approvedBy: ctx.approver || "", ...(vDate !== inv.date ? { testNote: `TEST entry. PACT invoice date ${inv.date}.` } : {}) };
-  return { status: issues.length ? "review" : "ready", issues, notes, voucher, supply, roundOff, total, inTally: null };
+  const voucher: Voucher = { register: inv.register, ...(inv.content ? { src: inv.content } : {}), docNo: inv.documentId, date: vDate, voucherType: vt || "", number: numbering === "pact" ? inv.documentId : "", party: partySet || "", gstin: gOk ? g : "", state: st ? STATES[st] : "", entry, lines, ledgers, total, approvedBy: ctx.approver || "", ...(vDate !== inv.date ? { testNote: `TEST entry. PACT invoice date ${inv.date}.` } : {}) };
+  if (inTally) return { status: "in_tally", issues: [], notes, voucher: null, supply, roundOff, total, inTally, proposal: voucher };
+  return { status: issues.length ? "review" : "ready", issues, notes, voucher, supply, roundOff, total, inTally: null, proposal: voucher };
 }
 
 /** Is every name on the invoice linked to Tally? */
@@ -258,6 +267,6 @@ export function readWindow(want: { from: string; to: string }, had: { from?: str
 
 /** What a person reviews. Any change in the invoice, the links or the company gives another text, so the approval ends. */
 export function fingerprintText(inv: Invoice, c: Checked, dest: { guid: string } | null): string {
-  const { receivedAt, timesSent, ...src } = inv; const v = c.voucher ? { ...c.voucher, approvedBy: "" } : null;
+  const { receivedAt, timesSent, hold, how, log, ...src } = inv; const v = c.voucher ? { ...c.voucher, approvedBy: "" } : null;
   return JSON.stringify([dest?.guid || "", src, v]);
 }

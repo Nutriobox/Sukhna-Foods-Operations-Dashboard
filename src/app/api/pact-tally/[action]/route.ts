@@ -1,5 +1,5 @@
 import core from "../../../../../connector/pact-tally/core.js";
-import { CHECKS, next, OLD_WHY, OUT_WHY } from "@/lib/pactTally/auto";
+import { CHECKS, next, OLD_WHY, outOld } from "@/lib/pactTally/auto";
 import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop } from "@/lib/pactTally/server";
 import { toImported } from "@/lib/pactTally/imports";
 import { listDocs } from "@/lib/pactTally/list";
@@ -25,6 +25,8 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/, DOC = /^[A-Za-z0-9][A-Za-z0-9\/_\-. ]{0,59}$/
 const MAX_DAYS = 190, LONG = "Choose 6 months or less.";
 const VOUCHERS_FRESH_MS = 30 * 60_000;
 const shift = (d: string, n: number) => new Date(Date.parse(d + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+
+const checksOf = (e: ReturnType<typeof evaluate>) => CHECKS.map(([t, codes]) => { const bad = e.issues.filter((x) => codes.includes(x.code)).map((x) => x.message); return { t, ok: e.status === "in_tally" || !bad.length, why: bad }; });
 
 const wrap = (fn: (req: Request, a: string) => Promise<Response>) => async (req: Request, c: { params: { action: string } }) => {
   try { return await fn(req, c.params.action); }
@@ -78,15 +80,21 @@ export const GET = wrap(async (req, a) => {
     const id = q.get("id") || ""; if (!DOC.test(id)) throw new Fail(400, "Bad invoice number.");
     const other = regOf(id);
     if (other) { const x = await fetchDoc(other, id); if (!x) throw new Fail(404, "PACT has not sent the items of this voucher."); const lk = await link(), map = mayLook(me, lk.cfg?.company_name) ? await ledgerFor(lk.cfg?.company_guid || undefined, x.inv.party) : null;
-      return json({ ok: true, green: false, why: other === "outward" ? [OUT_WHY, ...(map?.status === "matched" ? [] : [`The party ledger is not settled: ${map?.reason || "this outlet is not in the ledger mapping yet."}`])] : [], ledger: map, view: { type: REGISTERS[other].one, stock: REGISTERS[other].group === "stock", billNo: x.billNo, billDate: x.billDate, ref: x.ref === "no-price" ? "" : x.ref, noPrice: x.ref === "no-price", invoice: x.inv } }); }
+      const cur = other === "outward" ? await fetchOne(id) : null; let state: Record<string, unknown> = { green: false, why: [] };
+      if (other === "outward") {
+        const au = await autoRow(); if (!cur) state.why = [x.inv.date < au.since ? outOld(au.since) : "PACT's newest message about it is still being read. It is checked again in a minute, while the Tally PC is on."];
+        else { const ctx = await context(lk, me.email, { from: cur.date, to: cur.date }), e = evaluate(cur, ctx), j = (await jobs(lk, [id])).get(id), n = next(cur, e, j, au, null, writeStop(lk));
+          state = { green: n.green, why: n.why, checks: checksOf(e), log: cur.log, voucherNo: j?.tally_voucher_no || e.inTally?.number || null, voucherType: e.proposal?.voucherType || "", posted: j ? { status: j.status, by: j.approved_by, at: j.updated_at, company: j.dest_company, tries: j.attempts } : null }; }
+      }
+      return json({ ok: true, ...state, ledger: map, view: { type: REGISTERS[other].one, stock: REGISTERS[other].group === "stock", billNo: x.billNo, billDate: x.billDate, ref: x.ref === "no-price" ? "" : x.ref, noPrice: x.ref === "no-price", invoice: cur || x.inv } }); }
     const l = await link(), inv = await fetchOne(id);
     if (!inv) { const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (p) { const l2 = l, bk = (await context(l2, "", { from: p.date, to: p.date })).book?.get(id)?.in; return json({ ok: true, green: !!bk, why: bk ? [] : [OLD_WHY], voucherNo: bk?.number || null, past: p }); } }
     if (!inv) throw new Fail(404, "PACT has not sent this invoice.");
     const ctx = await context(l, me.email, { from: inv.date, to: inv.date }), e = evaluate(inv, ctx), j = (await jobs(l, [id])).get(id), S = e.S, m = matcherOf(ctx.masters);
     const bad = e.voucher ? core.voucherProblems(e.voucher) : ["-"];
     const au = await autoRow(), n = next(inv, e, j, au, ctx.posted, writeStop(l)), led = ctx.masters?.ledgers.find((x) => x.name === S[partyKey(inv)]?.tally), roleOf = (r: string) => String(S["role:" + r]?.tally || "");
-    const checks = CHECKS.map(([t, codes]) => { const bad2 = e.issues.filter((x) => codes.includes(x.code)).map((x) => x.message); return { t, ok: e.status === "in_tally" || !bad2.length, why: bad2 }; });
-    return json({ ok: true, green: n.green, why: n.why, checks, auto: pub(au), voucherNo: j?.status === "verified" ? j.tally_voucher_no : e.inTally?.number || null, voucherType: e.inTally?.type || S["choice:voucher_type"]?.value || "", posted: j ? { status: j.status, by: j.approved_by, at: j.updated_at, company: j.dest_company, tries: j.attempts } : null,
+    const checks = checksOf(e);
+    return json({ ok: true, green: n.green, why: n.why, checks, log: inv.log || null, auto: pub(au), voucherNo: j?.status === "verified" ? j.tally_voucher_no : e.inTally?.number || null, voucherType: e.inTally?.type || S["choice:voucher_type"]?.value || "", posted: j ? { status: j.status, by: j.approved_by, at: j.updated_at, company: j.dest_company, tries: j.attempts } : null,
       buyer: led && mayLook(me, lastDest(l)?.name) ? { addr: led.addr || [], pin: led.pin || "", state: led.state || "", terms: led.terms || "" } : null, taxNames: { cgst: roleOf("cgst"), sgst: roleOf("sgst"), igst: roleOf("igst"), round: roleOf("round_off") },
       row: shown(inv, e, j, !!ctx.dest), partyLink: S[partyKey(inv)] || null, partyHint: S[partyKey(inv)] ? null : m?.party(inv.party) || null, invoice: { ...inv, partyKey: partyKey(inv), lines: inv.lines.map((x) => ({ ...x, key: itemKey(x), link: S[itemKey(x)] || null, hint: S[itemKey(x)] ? null : m?.item(x) || null })) }, notes: e.notes, supply: e.supply, roundOff: e.roundOff, voucher: e.voucher, xml: bad.length ? null : core.voucherXml(e.voucher), dest: destOf(l) || lastDest(l), writeStop: writeStop(l) });
   }

@@ -41,6 +41,12 @@ Switch: "Ledgers and choices" on the page (table `pact_tally_auto`: `enabled`, `
 A failed post is tried again after 2, 5, 15 and 60 minutes, five tries at most. An unclear one is only looked up, never sent again.
 Undo: switch it off there, or put back connector 1.3.1 from `Backup 2026-12-30`.
 
+## Many messages, one voucher; Stock Outward (1.6.0, 30 Dec 2026)
+
+- The dashboard keeps one record per PACT document (`pact_tally_records`) and joins every message into it. This PC only ever gets a finished one.
+- Two registers may be posted: `sales`, and `outward` (PACTKind "Outward to Outlets", tag `[PACT:outward:<doc>]`). An outlet in our own state is a Branch Transfer without GST, another state is a sale with IGST.
+- A correction from PACT after posting is only compared (`reconcile`). A second voucher is never made.
+
 ## Ledger mapping (1.5.0, 30 Dec 2026)
 The `ledgers` operation reads every ledger with its Tally id (GUID), group, GSTIN and PAN. It only exports; it never writes. The dashboard then decides (`src/lib/pactTally/ledgerMap.ts`) and stores `pact_tally_parties`.
 When: every day at 4:00 AM India time (`pact_tally_config.ledger_sync_at`), and at once with "Sync from Tally". One run at a time (`pact_tally_ledger_syncs`). The PC must be on with TallyPrime and this connector open; a missed run starts by itself when they are back.

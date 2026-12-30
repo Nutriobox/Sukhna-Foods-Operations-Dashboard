@@ -6,7 +6,7 @@ import * as A from "../src/lib/pactTally/auto.ts";
 import * as T from "../src/lib/pactTally/taxInvoice.ts";
 const C = createRequire(import.meta.url)("../connector/pact-tally/core.js");
 
-const now = Date.parse("2026-12-31T12:00:00Z"), inv = (o = {}) => ({ documentId: "FSIV-AF/26-27/2000", branch: "AF", date: "2026-12-31", receivedAt: "2026-12-31T10:00:00Z", ...o });
+const now = Date.parse("2026-12-31T12:00:00Z"), inv = (o = {}) => ({ documentId: "FSIV-AF/26-27/2000", branch: "AF", register: "sales", date: "2026-12-31", receivedAt: "2026-12-31T10:00:00Z", ...o });
 const auto = (o = {}) => ({ enabled: true, since: "2026-12-30", edu: true, ...o }), posted = { from: "2026-04-01", to: "2026-12-31", syncedAt: "2026-12-31T11:00:00Z", docs: new Map() }, ready = { status: "ready", issues: [], inTally: null };
 const go = (o = {}) => A.next(o.inv || inv(), o.e || ready, o.job, o.auto || auto(), "posted" in o ? o.posted : posted, o.stop || "", now);
 
@@ -14,7 +14,7 @@ test("goes by itself only when everything is right", () => {
   assert.equal(go().go, true); assert.equal(go().green, false);
   for (const [o, re] of [
     [{ auto: auto({ enabled: false }) }, /switched off/], [{ inv: inv({ date: "2026-12-29" }) }, /Older invoices are never posted/], [{ inv: inv({ date: "2027-01-05" }) }, /1st, 2nd or 31st/],
-    [{ inv: inv({ receivedAt: "2026-12-31T11:30:00Z" }) }, /posted list to be read again/], [{ inv: inv({ receivedAt: "2026-12-31T11:55:00Z" }), posted: { ...posted, syncedAt: "2026-12-31T11:58:00Z" } }, /waits 15 minutes/],
+    [{ inv: inv({ receivedAt: "2026-12-31T11:30:00Z" }) }, /posted list to be read again/],
     [{ stop: "Offline." }, /Waiting for Tally: Offline/], [{ e: { status: "review", inTally: null, issues: [{ code: "hsn", message: "no HSN" }] } }, /no HSN/]]) { const r = go(o); assert.equal(r.go, false); assert.equal(r.green, false); assert.match(r.why.join(), re); }
   assert.equal(go({ inv: inv({ date: "2027-01-05" }), auto: auto({ edu: false }) }).go, true);
 });
@@ -23,6 +23,12 @@ test("never twice: a sent, unclear or verified invoice is not sent again", () =>
   assert.equal(go({ job: { status: "verified", attempts: 1 } }).green, true);
   const ch = go({ job: { status: "verified", attempts: 1, tally_voucher_no: "7" }, e: { status: "review", inTally: null, issues: [{ code: "existing", message: "Already in Tally (Sales 7) but different: total" }] } }); assert.deepEqual([ch.go, ch.green], [false, false]); assert.match(ch.why[0], /changed after that/);
   assert.equal(go({ e: { status: "in_tally", issues: [], inTally: { number: "5", optional: false } } }).green, true); assert.equal(go({ e: { status: "in_tally", issues: [], inTally: { number: "5", optional: true } } }).green, false);
+});
+test("a correction after posting: flagged and compared, never a second voucher", () => {
+  const j = (o = {}) => ({ status: "verified", attempts: 1, tally_voucher_no: "129", src: "a", ...o }), r = go({ inv: inv({ content: "b" }), job: j() });
+  assert.deepEqual([r.go, r.green, r.recheck], [false, false, true]); assert.match(r.why[0], /correction after this was posted as voucher 129/);
+  assert.equal(go({ inv: inv({ content: "b", hold: "not finished" }), job: j() }).recheck, false, "an unfinished correction is not compared yet"); assert.equal(go({ inv: inv({ content: "a" }), job: j() }).green, true);
+  assert.equal(go({ inv: inv({ content: "b" }), job: j({ status: "failed", tally_master_id: null }) }).go, true, "never reached Tally: the new content goes"); const gone = go({ job: { status: "failed", attempts: 1, tally_master_id: "9", updated_at: "2026-12-30T00:00:00Z" } }); assert.equal(gone.go, false); assert.match(gone.why[0], /is not there now/);
 });
 test("a refused invoice is tried again with longer waits, five times at most", () => {
   const f = (attempts, min) => go({ job: { status: "failed", attempts, error: "busy", updated_at: new Date(now - min * 60000).toISOString() } });

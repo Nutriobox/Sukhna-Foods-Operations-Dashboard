@@ -454,3 +454,63 @@ do $$ begin
     grant execute on function public.pact_tally_ledger_tick(text, boolean, text), public.pact_tally_ledger_ask(text, text), public.pact_tally_old_vendors() to service_role;
   end if;
 end $$;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- One current record per PACT document (owner, 30 Dec 2026). PACT sends a document many times; src/lib/pactTally/hits.ts joins the messages.
+create table if not exists public.pact_tally_records (
+  company        text not null,
+  financial_year text not null,
+  document_id    text not null,
+  register       text not null check (register in ('sales','outward','order')),
+  branch         text not null default '',
+  doc_date       date,
+  party_code     text not null default '',
+  party_name     text not null default '',
+  hits           integer not null default 0,
+  log            jsonb not null default '[]'::jsonb,    -- every message: id, time, lines, what it changed
+  first_at       timestamptz not null,
+  last_at        timestamptz not null,                  -- the message of the current copy
+  raw            jsonb not null,                        -- the current copy
+  alt            jsonb,                                 -- the other possible copy while in doubt
+  mode           text not null,
+  doubt          text not null default '',
+  sig            text not null default '',              -- quantities, to compare with sales orders
+  content_key    text not null,
+  updated_at     timestamptz not null default now(),
+  primary key (company, financial_year, register, document_id)
+);
+create index if not exists pact_tally_records_date_idx on public.pact_tally_records (register, doc_date);
+create index if not exists pact_tally_records_doc_idx on public.pact_tally_records (document_id);
+create table if not exists public.pact_tally_feed (id text primary key, last_id bigint not null default 0, at timestamptz not null default now());
+insert into public.pact_tally_feed (id) values ('pact'), ('test') on conflict do nothing;
+-- made-up messages for end-to-end tests. Read only while the Tally company is a TEST company.
+create table if not exists public.pact_tally_test_hits (
+  id bigserial primary key, event text not null, voucher_no text not null check (voucher_no ~ '^(FSIV|SOT|FSOD)-TEST/'), received_at timestamptz not null default now(), raw jsonb not null
+);
+alter table public.pact_tally_records enable row level security;
+alter table public.pact_tally_feed enable row level security;
+alter table public.pact_tally_test_hits enable row level security;
+/* After a correction: compare the voucher in Tally with the new content. Only looks; a voucher is never made here. */
+create or replace function public.pact_tally_recheck(p_job uuid, p_actor text, p_voucher jsonb) returns jsonb language plpgsql set search_path = public as $$
+declare j pact_tally_jobs; c uuid;
+begin
+  update pact_tally_jobs set status = 'review', voucher = p_voucher, error = 'PACT sent a correction after this voucher was posted. Tally is being compared with it.', updated_at = now()
+    where id = p_job and status in ('verified','review') returning * into j;
+  if j.id is null then return jsonb_build_object('ok', false); end if;
+  insert into pact_tally_commands (op, job_id, params, asked_by) values ('reconcile', j.id, jsonb_build_object('voucher', p_voucher, 'companyGuid', j.dest_company_guid), p_actor)
+    on conflict do nothing returning id into c;
+  insert into pact_tally_audit (actor, event, document_id, dest_company, job_id, status, voucher_ref, error)
+    values (p_actor, 'correction from PACT, not posted again', j.document_id, j.dest_company, j.id, 'review', j.tally_voucher_no, j.error);
+  return jsonb_build_object('ok', c is not null);
+end $$;
+revoke all on public.pact_tally_records, public.pact_tally_feed, public.pact_tally_test_hits from public;
+revoke all on function public.pact_tally_recheck(uuid, text, jsonb) from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke all on public.pact_tally_records, public.pact_tally_feed, public.pact_tally_test_hits from anon, authenticated;
+    revoke all on function public.pact_tally_recheck(uuid, text, jsonb) from anon, authenticated;
+    grant all on public.pact_tally_records, public.pact_tally_feed, public.pact_tally_test_hits to service_role;
+    grant usage, select on sequence public.pact_tally_test_hits_id_seq to service_role;
+    grant execute on function public.pact_tally_recheck(uuid, text, jsonb) to service_role;
+  end if;
+end $$;
