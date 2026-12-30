@@ -167,7 +167,7 @@ globalThis.fetch = async (url, init = {}) => {
 };
 function fresh(on = true) {
   db.files = {}; db.entries = []; db.prints = []; db.log = []; db.down = ""; db.receipts = RECEIPTS;
-  process.env.FG_SAMPLE_FIRST = on ? "on" : ""; process.env.FG_PACT_QUEUE = "on";
+  process.env.FG_SAMPLE_FIRST_LAST_RECEIPT = on ? "on" : ""; process.env.FG_PACT_QUEUE = "on";   // 2026-12-30: old step now reads this unset setting (fg-sample-check replaced it)
 }
 const ASK = { action: "sample", date: TODAY, job_key: "J1", job_name: JOB, batch: 1, device_id: SCREEN, layout: "AllSure Label", small: true, operator: "Ravi" };
 const REC = `_print/samples/${TODAY}/J1.json`;
@@ -331,5 +331,5 @@ test("FG page: the sample asks for 2 stickers through its own action and never t
   const send = fn("fgSmSend");
   assert.match(send, /action: 'sample', date: date, job_key: r\.key, job_name: r\.name, batch: 1,/);
   assert.doesNotMatch(send + fn("fgSmGo") + fn("fgSmSkip"), /wipJobSubmit|wipPostEntries|fg-inbox|wip-inbox|wip-entries|rpOtpGate/);
-  for (const name of ["wipJobSubmitPrint", "wipJobSubmitGo", "wipJobSubmit", "wipPostEntries"]) assert.doesNotMatch(fn(name), /fgSm(Go|Send|Skip|Load|First|Of|Needs|Cell|Apply)\b|\.sample\b|smWait/, name + " is not changed by the sample step");
+  for (const name of ["wipJobSubmitPrint", "wipJobSubmitGo", "wipJobSubmit", "wipPostEntries"]) assert.doesNotMatch(fn(name), /fgSm(Go|Send|Skip|Load|First|Of|Needs|Cell|Apply)\b|smWait/, name + " is not changed by the sample step");   // 2026-12-30: `.sample` is now the Sample stickers ON flag (fg-sample-check)
 });

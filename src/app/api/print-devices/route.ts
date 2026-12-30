@@ -27,12 +27,14 @@ import { USE_FILE, canChoose, choiceFits, cleanUse, isStickerRef, printerForJob,
 import { readChoice } from "@/lib/printer-choice";
 import { doubleLabels, doubleOn, doubledPath, isSpCartonSticker } from "@/lib/sp-sticker-double";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
+import { heldIdOf as fgSampleHeldId, inScope as fgSampleInScope } from "@/lib/fg-sample-check";
+import { firstJob as fgSampleFirst, holdForSample, txOn as fgSampleTxOn, type SJob } from "@/lib/fg-sample-check-server";
 
 export const dynamic = "force-dynamic";
 const BUCKET = "fg-robot";
 
 type Device = { id: string; name: string; kind: string; active: boolean; last_seen: string | null; printers: unknown; app_version: string | null };
-type Job = { id: number; device_id: string; kind: string; ref: string | null; size: string; file_path: string; bytes: number | null; copies: number; status: string; updated_at: string; attempts: number; created_at: string };
+type Job = { id: number; device_id: string; kind: string; ref: string | null; size: string; file_path: string; bytes: number | null; copies: number; status: string; updated_at: string; attempts: number; created_at: string; note?: string | null; entry_id?: number | null };
 
 async function rows<T>(path: string): Promise<T[] | null> {
   const r = await sb(path);
@@ -138,9 +140,20 @@ export async function GET(req: Request) {
         if (!use) return json({ ok: true, jobs: [] });   // not readable this time: the app asks again in 5 s
       }
       for (const j of send) {
-        const choice = await choiceFor(j);
+        // owner 2026-12-30 (FG sample stickers): a sample / full print of a held FG job uses the printer chosen for the job
+        const hid = fgSampleHeldId(j.note);
+        const [orig] = hid ? (await rows<Job>(`${REQUESTS}?select=created_at&id=eq.${hid}`)) || [] : [];
+        const choice = await choiceFor(orig ? { ...j, created_at: orig.created_at } : j);
         if (choice === undefined) continue;   // not readable this time: asked again, never printed on a guess
         if (choice && choice.device_id !== dev.id) { await moveJob(j, choice.device_id); continue; }
+        // owner 2026-12-30: an FG challan submitted with Sample stickers ON prints 2 samples of its new receipt first;
+        // the whole job prints after approval (src/lib/fg-sample-check.ts). OFF / no record = exactly as before.
+        if (fgSampleInScope(j)) {
+          const on = await fgSampleTxOn(String(j.ref));
+          const first = on ? await fgSampleFirst(j) : false;   // a reprint of the challan prints as it is
+          if (on === undefined || first === undefined) continue;   // not readable now: asked again in 5 s, never printed on a guess
+          if (on && first) { await holdForSample(j as unknown as SJob); continue; }
+        }
         const twice = await doubledUrl(j);
         if (twice === null) continue;   // not readable this time: asked again in 5 s
         const url = twice || (await signedUrl(j.file_path));

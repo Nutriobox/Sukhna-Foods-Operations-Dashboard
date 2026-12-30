@@ -14,7 +14,10 @@ const BUCKET = "fg-robot";
 const auth = (extra: Record<string, string> = {}) => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}`, ...extra });
 
 /** On only with the server setting FG_SAMPLE_FIRST=on, and only while FG challans go to the robot at all. */
-export const samplesOn = (): boolean => sampleOn(process.env.FG_SAMPLE_FIRST) && fgQueueOn();
+// Owner 2026-12-30: replaced by the Sample stickers switch (samples of the NEW receipt after posting, fg-sample-check.ts);
+// "never use previous batch details". This step (last receipt's stickers before the quantity) is off: it now reads a setting that is not set (rollback = the old line).
+// export const samplesOn = (): boolean => sampleOn(process.env.FG_SAMPLE_FIRST) && fgQueueOn();
+export const samplesOn = (): boolean => sampleOn(process.env.FG_SAMPLE_FIRST_LAST_RECEIPT) && fgQueueOn();
 
 /** A stored file: the document, null = not there, undefined = could not be read now. */
 async function getJson(path: string): Promise<unknown | null | undefined> {

@@ -39,6 +39,9 @@ import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 import { slipQty, withSlipQty } from "@/lib/slip-qty";
 import { otpDone, otpStep } from "@/lib/reprint-otp-server";
 import { sampleOf, samplesFor, skipSample, startSample } from "@/lib/fg-sample-server";
+import { cleanWho, cleanWhy, isOn as fgSampleIsOn, setOn as fgSampleSetOn, switchKey } from "@/lib/fg-sample-check";
+import { approve as fgSampleApprove, awaitingSample, printAll as fgSamplePrintAll, readSettings as fgSampleRead, reject as fgSampleReject,
+  resample as fgSampleAgain, samplesFor as fgSamplesFor, saveSettings as fgSampleSave } from "@/lib/fg-sample-check-server";
 
 export const dynamic = "force-dynamic";
 
@@ -143,6 +146,11 @@ export async function GET(req: Request) {
   const sp = new URL(req.url).searchParams;
   try {
     if (sp.get("settings")) return json({ ok: true, settings: await loadSettings() });
+    // owner 2026-12-30: this screen's Sample stickers ON / OFF switch (src/lib/fg-sample-check.ts)
+    if (sp.get("fgsample") !== null) {
+      const v = await fgSampleRead();
+      return v === undefined ? json({ ok: false, error: "unavailable" }) : json({ ok: true, on: fgSampleIsOn(v, switchKey(sp.get("device"))) });
+    }
 
     // Owner 2026-12-26: 2 sample stickers before the FG Batch 1 quantity (src/lib/fg-sample.ts); read only here
     if (sp.get("samples") !== null) return json(await samplesFor(sp.get("samples") || ""));
@@ -278,6 +286,12 @@ export async function GET(req: Request) {
         const it = items[q.entry_id] as Record<string, unknown> | undefined;
         if (r && it) it.screen = { device: devs.get(r.device_id) || "screen", status: r.status, note: r.note, at: r.printed_at || r.updated_at };
       }
+      // owner 2026-12-30: a challan whose stickers print 2 samples first and the whole job after approval
+      const held = await fgSamplesFor(refs);
+      for (const q of qs) {
+        const c = held.get(q.ref), it = items[q.entry_id] as Record<string, unknown> | undefined;
+        if (c && it) it.sample = { ...c, device: devs.get(c.device_id) || "screen" };
+      }
     }
     return json({ ok: true, enabled: true, items });
   } catch {
@@ -291,13 +305,28 @@ export async function POST(req: Request) {
   if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
   let body: { action?: unknown; entry_id?: unknown; stickers?: unknown; settings?: unknown; ok?: unknown; error?: unknown; device_id?: unknown;
     what?: unknown; doc?: unknown; job_name?: unknown; batch?: unknown; count?: unknown; layout?: unknown; small?: unknown; id?: unknown; printer?: unknown; slip_qty?: unknown;
-    otp?: unknown; otp_id?: unknown; otp_code?: unknown; origin?: unknown; operator?: unknown; first_print?: unknown };
+    otp?: unknown; otp_id?: unknown; otp_code?: unknown; origin?: unknown; operator?: unknown; first_print?: unknown; on?: unknown; why?: unknown };
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const now = new Date().toISOString();
   const entryId = Number(body?.entry_id);
   try {
     // Owner 2026-12-26: 2 sample stickers before the FG Batch 1 quantity. PACT's own sticker of the product's last
     // receipt, through the robot's existing receipt reprint step; never posts, no challan or print job is touched.
+    // owner 2026-12-30: Sample stickers ON / OFF of one screen, and the buttons of a challan's sample check
+    if (body?.action === "fgsample_set") {
+      const v = await fgSampleRead();
+      if (v === undefined) return json({ ok: false, error: "unavailable" });
+      const key = switchKey(body.device_id), doc = fgSampleSetOn(v, key, body.on === true);
+      return (await fgSampleSave(doc)) ? json({ ok: true, on: fgSampleIsOn(doc, key) }) : json({ ok: false, error: "unavailable" });
+    }
+    if (typeof body?.action === "string" && /^fgsample_(approve|again|reject|all)$/.test(body.action)) {
+      const id = Number(body.id);
+      if (!Number.isInteger(id) || id < 1) return json({ ok: false, error: "bad_input" }, 400);
+      const who = cleanWho(body.operator);
+      const a = body.action === "fgsample_approve" ? await fgSampleApprove(id, who) : body.action === "fgsample_again" ? await fgSampleAgain(id)
+        : body.action === "fgsample_reject" ? await fgSampleReject(id, who, cleanWhy(body.why)) : await fgSamplePrintAll(id, who);
+      return json(a);
+    }
     if (body?.action === "sample" || body?.action === "sample_skip") {
       const a = body.action === "sample" ? await startSample(body as Record<string, unknown>) : await skipSample(body as Record<string, unknown>);
       return json(a.body, a.status);
@@ -453,6 +482,8 @@ export async function POST(req: Request) {
       const stuck = !!job && job.status === "pending" && !/^reprint/i.test(job.note || "")
         && !!q.finished_at && Date.now() - Date.parse(q.finished_at) > 3 * 60 * 1000;
       if (job && job.status === "pending" && !stuck) return json({ ok: true, status: "pending", unchanged: true, at: now });
+      // owner 2026-12-30: stickers waiting for their sample check are not printed around it (Approve prints them)
+      if (await awaitingSample(q.ref)) return json({ ok: false, error: "awaiting_sample" });
       // owner 2026-12-24: the printer chosen in the popup; the reprint then goes to that screen and printer
       const pick = cleanPick(body.printer);
       // owner 2026-12-29 (FG live processing popup): "Retry printing" of a challan whose first stickers never printed

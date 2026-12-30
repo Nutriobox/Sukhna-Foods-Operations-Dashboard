@@ -22,6 +22,7 @@ import { layoutOf, smallOf } from "@/lib/fg-print";
 import { deviceIdOf } from "@/lib/print-devices";
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
+import { noteTx as noteSampleTx } from "@/lib/fg-sample-check-server";
 import { txApplies, txEditGate, txRetryEnd, txRetryGate, txSave, txStopped } from "@/lib/production-tx-server";
 import { loadServers } from "@/lib/screen-servers";
 import {
@@ -64,7 +65,7 @@ export async function POST(req: Request) {
 
   const date = typeof body?.date === "string" ? body.date : "";
   if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
-  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { stickers?: unknown; small_stickers?: unknown; device_id?: unknown; sticker_layout?: unknown; printer?: unknown })[]) : [];
+  const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { stickers?: unknown; small_stickers?: unknown; device_id?: unknown; sticker_layout?: unknown; printer?: unknown; sample?: unknown })[]) : [];
   const rows = toRows(date, "fg", raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
   const stickers = raw.map((e) => stickersOf(e.stickers));
@@ -87,6 +88,9 @@ export async function POST(req: Request) {
   if (!saved) return json({ ok: true, saved: false, source: "not_connected" });
   // owner 2026-12-24: the printer chosen in the popup, noted before the challan is queued so the robot cannot be first
   await Promise.all(saved.map((r, i) => { const pick = !tx || tx.fresh[i] ? cleanPick(raw[i]?.printer) : null; return pick ? noteChoice(fgRefFor(r.id), pick) : null; }));
+  // owner 2026-12-30: the Sample stickers ON / OFF this challan was submitted with, kept for it (refresh, switch changed
+  // later) and written before it is queued. Only ON is written; no record = printed in full as before.
+  await Promise.all(saved.map((r, i) => (!tx || tx.fresh[i]) && raw[i]?.sample === true ? noteSampleTx(fgRefFor(r.id), true, typeof devices[i] === "string" ? devices[i] as string : null) : null));
   // owner 2026-12-23 (stage 1, record only): the robot box of the submitting screen goes on the queue row
   const queued = fgQueueOn() ? await queueFgEntries(saved, tx && !tx.loose ? tx.servers : servers || await loadServers(devices as (string | null)[], sb)) : false;
   if (queued) await addFgPrintJobs(saved, stickers as (number | null)[], smalls as (number | null)[], devices as (string | null)[], layouts as (string | null)[]);
