@@ -3609,7 +3609,7 @@
       : 'The printer is printing' + (prog ? ' ' + prog : '') + '. The printer reports only when the whole job is done, not each sticker.';
     if (slow && smpRun) det += '<br><b>No answer from the screen for ' + Math.round(FG_ST_SLOW / 60000) + ' minutes.</b> Check the printer and the screen there; the stickers print by themselves when it is back. This screen stays locked until they are printed.';
     else if (slow) det += '<br><b>No answer from the ' + (worst === 4 ? 'robot' : 'screen') + ' for ' + Math.round(FG_ST_SLOW / 60000) + ' minutes.</b> Check the printer and the screen. You can retry printing (never posts again) or close this box.';
-    fgStPaint({ step: worst, t0: rec.t0, name: name, prog: worst === 6 && prog ? prog + ' sent' : '', detail: det,
+    fgStPaint({ step: worst, t0: rec.t0, name: name, prog: smpRun && smpRun.view === 'sample_printing' ? '2 sample stickers sent' : worst === 6 && prog ? prog + ' sent' : '', detail: det,
       buttons: slow && !smpRun ? [['Retry printing', 'fgStRetry()'], ['Close', 'fgStEnd()']] : [] });
     fgStAgain(4000);
   }
