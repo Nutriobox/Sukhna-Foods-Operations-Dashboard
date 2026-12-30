@@ -39,6 +39,15 @@ export function next(inv: Invoice, e: Pick<Checked, "status" | "issues" | "inTal
   return { go: true, green: false, why: ["All checks passed. It is posted within about a minute."] };
 }
 
+/** What the Review icon says. failed = PACT's own data is wrong or missing; review = something is still open (mapping, a choice, a confirmation). */
+export type Review = { status: "ok" | "review" | "failed"; issues: string[] };
+const DATA = ["source", "date", "lines", "amount", "hsn", "gstin", "tax", "balance"];
+export function review(e: Pick<Checked, "status" | "issues">): Review {
+  if (e.status === "in_tally" || !e.issues.length) return { status: "ok", issues: [] };
+  const wrong = e.issues.some((x) => DATA.includes(x.code) && !/^Tally item|state is not known/.test(x.message));
+  return { status: wrong ? "failed" : "review", issues: e.issues.map((x) => x.message) };
+}
+
 export const OLD_WHY = "PACT started sending prices and GST on 27 October 2026. This invoice is older, so its amounts cannot be checked and it is not posted.";
 export const outOld = (since: string) => `This dispatch is dated before ${dmy(since)}, when automatic posting started. Older dispatches are not posted by themselves.`;
 /** The checks as a person reads them: which part of the document each reason belongs to. */

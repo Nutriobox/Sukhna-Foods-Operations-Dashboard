@@ -46,3 +46,8 @@ test("the tax invoice shows only what is known and keeps every line over several
   const one = T.layout(d(1, "-"), m), txt = (p) => p.flat().filter((x) => x.k === "t").map((x) => x.s); assert.equal(one.length, 1); assert.ok(txt(one).includes("105.00")); assert.ok(!txt(one).includes("undefined")); assert.ok(!/bank/i.test(txt(one).join()));
   const many = T.layout(d(90), m); assert.ok(many.length > 1); for (let i = 0; i < 90; i++) assert.equal(txt(many).filter((x) => x === "Item " + i).length, 1); assert.ok(many.flat().every((x) => (x.y ?? x.y2) < T.PAGE.h - 0.5));
 });
+test("review icon: wrong PACT data is red, open links or confirmations are orange, nothing open is green", () => {
+  const R = (...i) => A.review({ status: i.length ? "review" : "ready", issues: i.map(([code, message = code]) => ({ code, message })) }).status;
+  assert.equal(R(), "ok"); assert.equal(R(["party"], ["item"], ["final"], ["posted"], ["existing"]), "review"); assert.equal(R(["party"], ["amount"]), "failed"); for (const c of ["hsn", "gstin", "lines", "tax"]) assert.equal(R([c]), "failed", c);
+  assert.equal(R(["tax", 'Tally item "X" has no GST rate, so the tax on it cannot be checked.']), "review"); assert.equal(A.review({ status: "in_tally", issues: [] }).status, "ok");
+});

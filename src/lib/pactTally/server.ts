@@ -13,7 +13,7 @@ import { check, financialYear, fingerprintText, mapping, onlyUnread, itemKey, pa
 import { matcher, type Matcher } from "./automatch";
 import { contentText, fold, need, outwardFinal, salesFinal, settle, sign, unsign, type Final, type Fold, type Log, type Order, type Other } from "./hits";
 import { bookStop, compareBooks, evidence, type Book, type PairSetting, type Src } from "./books";
-import { next, outOld, type Auto } from "./auto";
+import { next, OLD_WHY, outOld, review, type Auto, type Next, type Review } from "./auto";
 import { decide, joinParties, ledgerChanges, linkStop, nameKey, nextRun, type Ledger, type MapRow, type Party } from "./ledgerMap";
 import { historyPost, months, readReport, REGISTERS, type LiveDoc, type Reg } from "./registers";
 
@@ -515,23 +515,35 @@ export async function runAuto(): Promise<string> {
   finally { await db("pact_tally_auto?id=eq.1", { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ lease_until: null, last_run: new Date().toISOString(), ...(say ? { last_result: say.slice(0, 500) } : {}), state: keep }) }).catch(() => undefined); }
 }
 /** The simple table of the page: two statuses only, the reasons are in View. */
-export type Row = { id: string; type: string; date: string; party: string; gstin: string; total: number | null; green: boolean };
+export type Row = { id: string; type: string; date: string; party: string; gstin: string; total: number | null; green: boolean; led?: string; review?: Review; push?: { state: string; why: string[]; at: string | null; voucher: string | null; error: string | null } };
+/** The Ledger Mapping of the parties in a list, once each. Outlets come from PACT's outward report as "Noida" and from its feed as "Nutriobox (Noida)". */
+export type LedView = { key: string; name: string; code: string; gstin: string; status: MapRow["status"]; confirmed: boolean; ledger: string; ledgerGstin: string; how: string; reason: string; hint: string; hintGstin: string };
+const outletKey = (n: string) => n.toLowerCase().replace(/^nutriobox/, "").replace(/[^a-z0-9]/g, "");
+function ledgerBook(parties: Map<string, MapRow>, solo: ((i: Invoice) => MapRow | null) | null, L: Ledger[]) {
+  const out: Record<string, LedView> = {}, gst = new Map(L.map((l) => [l.name, l.gstin || ""])), outlets = new Map<string, MapRow>(); for (const p of parties.values()) if (p.kinds.includes("outlet")) outlets.set(outletKey(p.name), p);
+  const add = (p: MapRow | null | undefined) => { if (!p) return undefined; out[p.key] ||= { key: p.key, name: p.name, code: p.key === nameKey(p.name) ? "" : p.key.slice(6), gstin: p.gstin, status: p.status, confirmed: p.confirmed, ledger: p.ledger, ledgerGstin: p.ledger_gstin, how: p.how, reason: p.reason, hint: p.hint, hintGstin: gst.get(p.hint) || "" }; return p.key; };
+  return { out, sale: (i: Invoice) => add(parties.get(partyKey(i)) || parties.get(nameKey(i.party.name)) || solo?.(i)), name: (n: string) => add(parties.get(nameKey(n))), outlet: (n: string) => add(parties.get(nameKey(n)) || outlets.get(outletKey(n))) };
+}
+const pushOf = (n: Next, j: Job | undefined, e: Eval): Row["push"] => ({ state: n.green ? "updated" : j && ["queued", "posting"].includes(j.status) ? "sending" : j && ["failed", "unknown", "review"].includes(j.status) ? "problem" : "pending", why: n.green ? [] : n.why,
+  at: j && (j.status === "verified" || j.tally_master_id) ? j.updated_at : null, voucher: j?.tally_voucher_no || e.inTally?.number || null, error: !n.green && j && ["failed", "unknown", "review"].includes(j.status) ? j.error : null });
 const newestFirst = (a: Row, b: Row) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id, "en", { numeric: true });
 export async function records(reg: "sales" | "outward", from: string, to: string, l: Link) {
-  const [a, posted] = await Promise.all([autoRow(), postedList()]);
+  const [a, posted, parties] = await Promise.all([autoRow(), postedList(), partyMap(l.cfg?.company_guid || undefined)]), M: Ledger[] = l.masters?.companyGuid === l.cfg?.company_guid ? l.masters?.ledgers || [] : [];
   if (reg === "outward") {
     const [r, read] = await Promise.all([fetchOutward(from, to), lastPull("outward")]);
     const cur = a.since <= to ? (await current(await records1(`register=eq.outward&doc_date=gte.${from > a.since ? from : a.since}&doc_date=lte.${to}`))).filter((x) => x.branch !== "TEST") : [], ctx = cur.length ? await context(l, "", { from, to }) : null, js = await jobs(l, cur.map((x) => x.documentId)), stop = writeStop(l);
-    const done = new Map(cur.map((i) => { const e = evaluate(i, ctx!), n = next(i, e, js.get(i.documentId), a, null, stop); return [i.documentId, { total: e.voucher?.voucherType && !e.issues.some((x) => x.code === "tax") ? e.total : null, green: n.green }]; }));
-    const rows: Row[] = [...r.rep.docs, ...r.newer].map((x) => ({ id: x.id, type: "Stock Outward", date: x.date, party: x.party, gstin: "", total: null, green: false, ...done.get(x.id) }));
+    const B = ledgerBook(parties, null, M), old = (d: string): string => (d < a.since ? outOld(a.since) : "PACT's newest message about it is still being read. It is checked again in a minute, while the Tally PC is on.");
+    const done = new Map(cur.map((i) => { const e = evaluate(i, ctx!), n = next(i, e, js.get(i.documentId), a, null, stop); return [i.documentId, { total: e.voucher?.voucherType && !e.issues.some((x) => x.code === "tax") ? e.total : null, green: n.green, led: B.sale(i), review: review(e), push: pushOf(n, js.get(i.documentId), e) }]; }));
+    const rows: Row[] = [...r.rep.docs, ...r.newer].map((x) => ({ id: x.id, type: "Stock Outward", date: x.date, party: x.party, gstin: "", total: null, green: false, led: B.outlet(x.party), review: { status: "review", issues: ["Not checked. " + old(x.date)] }, push: { state: "pending", why: [old(x.date)], at: null, voucher: null, error: null }, ...done.get(x.id) }));
     rows.sort(newestFirst);
-    return { rows, readAt: read || r.rep.last, sentAt: r.last, auto: pub(a) };
+    return { rows, ledgers: B.out, readAt: read || r.rep.last, sentAt: r.last, auto: pub(a) };
   }
   const [list, ctx, old] = await Promise.all([fetchInvoices(from, to), context(l, "", { from, to }), fetchPast(from, to)]), js = await jobs(l, list.map((x) => x.documentId)), has = new Set(list.map((x) => x.documentId)), stop = writeStop(l);
-  const rows: Row[] = list.map((i) => { const e = evaluate(i, ctx), n = next(i, e, js.get(i.documentId), a, ctx.posted, stop); return { id: i.documentId, type: "Sales Invoice", date: i.date, party: i.party.name, gstin: i.party.gstin, total: e.total, green: n.green }; });
-  for (const x of old) if (!has.has(x.id)) rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: null, green: !!ctx.book?.get(x.id)?.in });
+  const B = ledgerBook(parties, ctx.parties?.size ? (i) => soloMatch(i, ctx) : null, M);
+  const rows: Row[] = list.map((i) => { const e = evaluate(i, ctx), n = next(i, e, js.get(i.documentId), a, ctx.posted, stop); return { id: i.documentId, type: "Sales Invoice", date: i.date, party: i.party.name, gstin: i.party.gstin, total: e.total, green: n.green, led: B.sale(i), review: review(e), push: pushOf(n, js.get(i.documentId), e) }; });
+  for (const x of old) if (!has.has(x.id)) { const b = ctx.book?.get(x.id)?.in; rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: null, green: !!b, led: B.name(x.party), review: b ? { status: "ok", issues: [] } : { status: "review", issues: [OLD_WHY] }, push: { state: b ? "updated" : "pending", why: b ? [] : [OLD_WHY], at: null, voucher: b?.number || null, error: null } }); }
   rows.sort(newestFirst);
-  return { rows, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, auto: pub(a) };
+  return { rows, ledgers: B.out, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, auto: pub(a) };
 }
 export const pub = (a: Auto) => ({ enabled: a.enabled, since: a.since, edu: a.edu, by: a.changed_by || null, lastRun: a.last_run || null, lastResult: a.last_result || null });
 

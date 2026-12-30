@@ -21,10 +21,41 @@ export async function live(method: "GET" | "POST", path: string, body?: Any) {
 export function Conn({ t, s, m, next, at }: { t: string; s?: string; m?: Any; next?: string | null; at?: string | null }) {
   return <div><div className="p2t-small">{t}</div><div className={"p2t-dot " + (s || "")}>{s ? CONN[s] : "Checking…"}</div>{m && <div className="p2t-small">{m}</div>}{next && <div className="p2t-next">Next step: {next}</div>}{at && <div className="p2t-small">Last checked {when(at)}</div>}</div>;
 }
-export function Box({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+export function Box({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean | "x" }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { ref.current?.focus(); const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
-  return <div className="p2t-over" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}><div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className={"p2t-box" + (wide ? " wide" : "")}><div className="p2t-bar"><h2>{title}</h2><span className="p2t-gap" /><button className="p2t-btn" onClick={onClose}>Close</button></div>{children}</div></div>;
+  useEffect(() => { ref.current?.focus(); }, []);   // once: a refresh behind the window must not take the cursor out of a field
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, [onClose]);
+  return <div className="p2t-over" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}><div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className={"p2t-box" + (wide === "x" ? " xwide" : wide ? " wide" : "")}><div className="p2t-bar"><h2>{title}</h2><span className="p2t-gap" /><button className="p2t-btn" onClick={onClose}>Close</button></div>{children}</div></div>;
+}
+/** Go to the email sign-in and come back to this list, with this party's mapping open. */
+export function signInFor(key: string) { const q = new URLSearchParams(window.location.search); if (window.location.pathname !== "/pact-to-tally") for (const k of [...q.keys()]) q.delete(k); q.set("map", key); window.location.href = "/tools-login?next=" + encodeURIComponent("/pact-to-tally?" + q); }
+export type Tone = "ok" | "warn" | "bad" | "clock";
+export function Icon({ t }: { t: Tone }) {
+  const s = { fill: "none", stroke: "#fff", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" } as const;
+  return <svg className={"p2t-ic " + t} viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">{t === "warn" ? <><path className="f" d="M10 1.8 19 17.6H1z" /><path {...s} d="M10 7.4v4.4M10 14.6v.1" /></> : <><circle className="f" cx="10" cy="10" r="9" />{t === "ok" ? <path {...s} d="m6 10.3 2.7 2.7L14 7.4" /> : t === "bad" ? <path {...s} d="m7 7 6 6m0-6-6 6" /> : <path {...s} d="M10 5.2V10l3.1 2" />}</>}</svg>;
+}
+/** An icon with a small arrow. The details open below it, over the table, so the row stays one line high. */
+export function Pop({ tone, label, title, children }: { tone: Tone; label: string; title: string; children: React.ReactNode }) {
+  const [at, setAt] = useState<React.CSSProperties | null>(null), btn = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null);
+  const toggle = () => { if (at) return setAt(null); const r = btn.current!.getBoundingClientRect(), W = window.innerWidth, H = window.innerHeight, w = Math.min(360, W - 24), below = H - r.bottom - 16, up = below < 260 && r.top > below; setAt({ width: w, left: Math.max(12, Math.min(r.left - 8, W - w - 12)), maxHeight: Math.max(160, up ? r.top - 16 : below), ...(up ? { bottom: H - r.top + 6 } : { top: r.bottom + 6 }) }); };
+  const open = !!at;
+  useEffect(() => {
+    if (!open) return; box.current?.focus({ preventScroll: true }); const inside = (e: Event) => e.target instanceof Node && (box.current?.contains(e.target) || btn.current?.contains(e.target)), shut = (e: Event) => { if (!inside(e)) setAt(null); }, resize = () => setAt(null);
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setAt(null); btn.current?.focus(); } };
+    document.addEventListener("mousedown", shut, true); window.addEventListener("scroll", shut, true); window.addEventListener("resize", resize); window.addEventListener("keydown", key, true);
+    return () => { document.removeEventListener("mousedown", shut, true); window.removeEventListener("scroll", shut, true); window.removeEventListener("resize", resize); window.removeEventListener("keydown", key, true); };
+  }, [open]);
+  return <><button ref={btn} type="button" className="p2t-pb" aria-expanded={open} aria-haspopup="dialog" aria-label={`${title}: ${label}`} title={label} onClick={toggle}><Icon t={tone} /><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="m2 3.5 3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg></button>
+    {at && <div ref={box} tabIndex={-1} role="dialog" aria-label={title} className="p2t-pop" style={at}><div className={"p2t-ph " + tone}><Icon t={tone} /><b>{label}</b></div>{children}</div>}</>;
+}
+export const Facts = ({ rows }: { rows: [string, React.ReactNode][] }) => <dl className="p2t-fl">{rows.map(([a, b]) => <div key={a}><dt>{a}</dt><dd>{b || "-"}</dd></div>)}</dl>;
+export const MAP_ST: Record<string, [Tone, string]> = { matched: ["ok", "Matched"], review: ["warn", "Review Required"], unmatched: ["bad", "Unmatched"] };
+/** All about one party's mapping: used in the invoice table and in the Ledger Mapping. */
+export function MapInfo({ m, onEdit }: { m: Any; onEdit: () => void }) {
+  const other = m.ledger ? m.ledgerGstin : m.hintGstin, clash = m.gstin && other && m.gstin !== other;
+  return <><p className="p2t-why2">{m.status === "matched" ? `Matched: ${m.how || "confirmed by a person"}.` : m.reason}</p>
+    <Facts rows={[["PACT party", <>{m.name}{m.code && <small>Code {m.code}</small>}</>], ["PACT GSTIN", m.gstin], m.ledger ? ["Tally ledger", m.ledger] : ["Suggested Tally ledger", m.hint || "No suggestion"], ["Tally GSTIN", other]]} />
+    {clash && <p className="p2t-err">GSTIN mismatch: PACT has {m.gstin}, Tally has {other}.</p>}<button className="p2t-btn pri" onClick={onEdit}>Edit Mapping</button></>;
 }
 export function Pick({ label, value, options, onSave, disabled }: { label: string; value?: string; options: string[]; onSave: (v: string) => void; disabled?: boolean }) {
   const [v, setV] = useState(value || ""), id = "dl" + label.replace(/\W/g, ""); useEffect(() => setV(value || ""), [value]);

@@ -61,7 +61,7 @@ export const GET = wrap(async (req, a) => {
     const from = q.get("from") || "", to = q.get("to") || "", reg = q.get("register") || "sales";
     if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Fail(400, "Choose a correct From and To date."); if (Date.parse(to) - Date.parse(from) > MAX_DAYS * 86400000) throw new Fail(400, LONG);
     if (reg !== "sales" && reg !== "outward") throw new Fail(400, "Choose Sales Invoice or Stock Outward.");
-    return json({ ok: true, ...(await records(reg, from, to, await link())) });
+    const l = await link(), d = await records(reg, from, to, l); return json({ ok: true, ...d, ledgers: mayLook(me, l.cfg?.company_name) ? d.ledgers : null });
   }
   if (a === "ledgers") { const l = await link(); if (!mayLook(me, l.cfg?.company_name)) throw new Fail(403, LOCKED); return json({ ok: true, now: new Date().toISOString(), me, ...(await ledgerView(l)) }); }
   if (a === "pull") return json({ ok: true, job: await pullState(q.get("register") === "all" ? "sales" : q.get("register") || "") });
