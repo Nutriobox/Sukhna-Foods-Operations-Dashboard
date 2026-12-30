@@ -471,7 +471,9 @@ export async function runAuto(): Promise<string> {
   const a = await rpc<any>("pact_tally_auto_claim", {}); if (!a) return "";
   const st = a.state || {}, now = Date.now(), ago = (t?: string) => now - (Date.parse(t || "") || 0); let say = "", keep: any = st;
   try {
-    const l = await link(), d = destOf(l), stop = writeStop(l), test = /\btest\b/i.test(l.cfg?.company_name || ""), fresh = await catchUp(a.since, test);   // PACT's messages are kept up to date also while Tally is not ready
+    const l = await link(), d = destOf(l), stop = writeStop(l), test = /\btest\b/i.test(l.cfg?.company_name || ""), fresh = await catchUp(a.since, test), cg = l.cfg?.company_guid || "";   // PACT's messages are kept up to date also while Tally is not ready
+    if (cg) { try { await newParties(cg, test); if (ago(st.full) >= 10 * 60000) await remap(cg); } catch (e) { console.error("pact-tally auto-match", (e as Error).message); } }   // new parties now; everything unresolved again every ten minutes
+    const mapAt = (await db<any[]>("pact_tally_feed?id=eq.mapping&select=at"))[0]?.at || "";
     if (!d || stop) { say = stop || "Tally is not ready."; return say; }
     if (!isDemo(d.name)) { say = "Automatic posting is allowed only for a demo company."; return say; }
     const queue = async (op: string, params: object) => { const open = await db<any[]>(`pact_tally_commands?select=id&op=eq.${op}&status=in.(queued,running)&limit=1`); if (!open.length) await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify([{ op, params, asked_by: SYS }]) }); };
@@ -480,9 +482,9 @@ export async function runAuto(): Promise<string> {
     // one that a person must look at: seen again every hour, so it turns green by itself after the correction in Tally
     for (const j of await db<any[]>(`pact_tally_jobs?select=id&status=eq.review&dest_company_guid=eq.${encodeURIComponent(d.guid)}&updated_at=lt.${new Date(now - 3600000).toISOString()}&limit=5`)) await rpc("pact_tally_reconcile", { p_job: j.id, p_actor: SYS, p_params: {} });
     // nothing new from PACT and nothing waiting: the full check every 10 minutes is enough
-    if (!fresh.changed && !fresh.more && !st.again && ago(st.full) < 10 * 60000) return "";
+    if (!fresh.changed && !fresh.more && !st.again && st.mapAt === mapAt && ago(st.full) < 10 * 60000) return "";
     const to = new Date(now + 35 * 86400000).toISOString().slice(0, 10), list = await openDocs(a.since, to, test);
-    if (!list.length) { keep = { ...st, full: new Date(now).toISOString(), again: fresh.more }; say = `No document dated ${a.since} or later yet.`; return say; }
+    if (!list.length) { keep = { ...st, mapAt, full: new Date(now).toISOString(), again: fresh.more }; say = `No document dated ${a.since} or later yet.`; return say; }
     const days = list.map((x) => x.date).filter(Boolean).sort(), from = days[0], end = days[days.length - 1];
     const by = `AUTO (switched on by ${a.changed_by || "the owner"})`, ctx = await context(l, by, { from, to: end }), js = await jobs(l, list.map((x) => x.documentId)), told: Record<string, string> = { ...(st.told || {}) };
     let sent = 0, green = 0, again = fresh.more, reread = false; const relist = new Set<string>(); let names = false; const problems: string[] = [];
@@ -508,7 +510,7 @@ export async function runAuto(): Promise<string> {
     if (reread) await queue("vouchers", readWindow({ from: plus(from, -15), to: plus(end, 15) }, l.vouchers?.companyGuid === d.guid ? l.vouchers : null));
     if (names && ago(l.mastersAt || "") > 30 * 60000) await queue("masters", {});                      // a new ledger or item in Tally is found by itself
     for (const r of relist) { const p = await pullState(r); if (!p || Date.now() - Date.parse(p.at) > 10 * 60000) await pull(r); }
-    keep = { full: new Date(now).toISOString(), again, told: Object.fromEntries(Object.entries(told).slice(-300)) };
+    keep = { mapAt, full: new Date(now).toISOString(), again, told: Object.fromEntries(Object.entries(told).slice(-300)) };
     say = `${list.length} document(s) since ${a.since}: ${green} in Tally, ${sent} sent now, ${list.length - green - sent} pending.${problems.length ? " " + problems.join(" ") : ""}`;
     return say;
   } catch (x) { say = "Problem: " + (x instanceof Fail ? x.message : "server error") + " It is tried again in a minute."; console.error("pact-tally auto", x instanceof Error ? x.message : x); return say; }
@@ -517,11 +519,11 @@ export async function runAuto(): Promise<string> {
 /** The simple table of the page: two statuses only, the reasons are in View. */
 export type Row = { id: string; type: string; date: string; party: string; gstin: string; total: number | null; green: boolean; led?: string; review?: Review; push?: { state: string; why: string[]; at: string | null; voucher: string | null; error: string | null } };
 /** The Ledger Mapping of the parties in a list, once each. Outlets come from PACT's outward report as "Noida" and from its feed as "Nutriobox (Noida)". */
-export type LedView = { key: string; name: string; code: string; gstin: string; status: MapRow["status"]; confirmed: boolean; ledger: string; ledgerGstin: string; how: string; reason: string; hint: string; hintGstin: string };
+export type LedView = { key: string; name: string; code: string; gstin: string; status: MapRow["status"]; confirmed: boolean; ledger: string; ledgerGstin: string; how: string; reason: string; hint: string; hintGstin: string; evidence: string[] };
 const outletKey = (n: string) => n.toLowerCase().replace(/^nutriobox/, "").replace(/[^a-z0-9]/g, "");
 function ledgerBook(parties: Map<string, MapRow>, solo: ((i: Invoice) => MapRow | null) | null, L: Ledger[]) {
   const out: Record<string, LedView> = {}, gst = new Map(L.map((l) => [l.name, l.gstin || ""])), outlets = new Map<string, MapRow>(); for (const p of parties.values()) if (p.kinds.includes("outlet")) outlets.set(outletKey(p.name), p);
-  const add = (p: MapRow | null | undefined) => { if (!p) return undefined; out[p.key] ||= { key: p.key, name: p.name, code: p.key === nameKey(p.name) ? "" : p.key.slice(6), gstin: p.gstin, status: p.status, confirmed: p.confirmed, ledger: p.ledger, ledgerGstin: p.ledger_gstin, how: p.how, reason: p.reason, hint: p.hint, hintGstin: gst.get(p.hint) || "" }; return p.key; };
+  const add = (p: MapRow | null | undefined) => { if (!p) return undefined; out[p.key] ||= { key: p.key, name: p.name, code: p.key === nameKey(p.name) ? "" : p.key.slice(6), gstin: p.gstin, status: p.status, confirmed: p.confirmed, ledger: p.ledger, ledgerGstin: p.ledger_gstin, how: p.how, reason: p.reason, hint: p.hint, hintGstin: gst.get(p.hint) || "", evidence: p.evidence || [] }; return p.key; };
   return { out, sale: (i: Invoice) => add(parties.get(partyKey(i)) || parties.get(nameKey(i.party.name)) || solo?.(i)), name: (n: string) => add(parties.get(nameKey(n))), outlet: (n: string) => add(parties.get(nameKey(n)) || outlets.get(outletKey(n))) };
 }
 const pushOf = (n: Next, j: Job | undefined, e: Eval): Row["push"] => ({ state: n.green ? "updated" : j && ["queued", "posting"].includes(j.status) ? "sending" : j && ["failed", "unknown", "review"].includes(j.status) ? "problem" : "pending", why: n.green ? [] : n.why,
@@ -558,7 +560,7 @@ async function partyMap(guid?: string): Promise<Map<string, MapRow>> { const m =
 function soloMatch(inv: Invoice, ctx: Ctx): MapRow | null {
   const p = joinParties([{ ...inv.party, kind: "customer" }])[0], rows = [...new Set(ctx.parties!.values())]; if (!p) return null;
   const r = decide([p], (ctx.masters?.ledgers || []) as Ledger[], ctx.settings)[0], o = r.status === "matched" && !r.confirmed && rows.find((x) => x.status !== "unmatched" && x.ledger === r.ledger);
-  return o ? { ...r, status: "review", ledger: "", reason: `Tally ledger "${r.ledger}" is already used for the PACT party "${o.name}".` } : r;
+  return o && !(r.outlet && o.outlet === r.outlet) ? { ...r, status: "review", ledger: "", reason: `Tally ledger "${r.ledger}" is already used for the PACT party "${o.name}".` } : r;
 }
 const partyIn = (p: any) => ({ code: String(p?.code ?? ""), name: String(p?.name ?? ""), gstin: String(p?.gstin ?? "") });
 /** Everybody PACT knows: customers, vendors and outlets from its feed, older vendors and customers from its reports, PAN from its Stock Inward report. Reads only. */
@@ -580,10 +582,18 @@ async function pans(from: string, to: string): Promise<Map<string, string>> {
   for (const part of await Promise.all(months(from, to).map(([a, b]) => reportText("StockInwardAPI", a, b)))) for (const m of part.matchAll(/"PANno"\s*:\s*"([^"]*)"\s*,\s*"GSTNo"\s*:\s*"([^"]*)"/g)) if (/^[A-Z]{5}\d{4}[A-Z]$/i.test(m[1].trim()) && m[2].trim()) out.set(m[2].trim().toUpperCase(), m[1].trim().toUpperCase());
   return out;
 }
-/** Decide again and store. The rows are replaced only after the new ones are complete. */
-async function storeMap(guid: string, parties: Party[], ledgers: Ledger[], synced: string | null): Promise<MapRow[]> {
+/** Decide again and store. One at a time for the company: a sync, a new party and a person's choice never write over each other. */
+async function storeMap(guid: string, parties: Party[] | null, ledgers: Ledger[], synced: string | null): Promise<MapRow[]> {
+  const mine = crypto.randomUUID(); for (let i = 0; !(await rpc<boolean>("pact_tally_map_lock", { p_guid: guid, p_by: mine })); i++) { if (i > 25) throw new Fail(409, "The mapping is being updated just now. Try again in a minute."); await new Promise((k) => setTimeout(k, 600)); }
+  try { return await writeMap(guid, parties || (await partyRows(guid)).map(({ key, name, gstin, pan, kinds, aliases }) => ({ key, name, gstin, pan, kinds, aliases })), ledgers, synced); }
+  finally { await rpc("pact_tally_map_unlock", { p_guid: guid, p_by: mine }).catch(() => undefined); }
+}
+/** The rows are replaced only after the new ones are complete. */
+async function writeMap(guid: string, parties: Party[], ledgers: Ledger[], synced: string | null): Promise<MapRow[]> {
   const [S, old] = await Promise.all([settings(guid), partyRows(guid)]), prev = new Map(old.map((r) => [r.key, r])), rows = decide(parties, ledgers, S, prev), run = crypto.randomUUID();
   if (!rows.length) throw new Fail(502, "PACT sent no parties.");
+  const face = (r: MapRow) => JSON.stringify([r.key, r.name, r.gstin, r.pan, r.kinds, r.aliases, r.status, r.confirmed, r.ledger, r.ledger_guid, r.ledger_gstin, r.how, r.reason, r.hint, r.outlet, r.evidence]), learn = rows.some((r) => r.confirmed && r.status === "matched" && !S[[r.key, ...r.aliases].find((x) => S[x]?.tally)!]?.seen);
+  if (!synced && !learn && rows.length === old.length && rows.every((r) => { const o = prev.get(r.key); return o && face(o) === face(r); })) return rows;   // nothing new: nothing is written
   const put = rows.map((r) => ({ ...r, company_guid: guid, run, synced_at: synced || prev.get(r.key)?.synced_at || new Date().toISOString() }));
   // rows that let go of a ledger first, so the one-ledger rule of the table never stops a correct exchange
   put.sort((a, b) => Number(a.status === "matched") - Number(b.status === "matched")); const n = put.filter((r) => r.status !== "matched").length, moved = put.filter((r) => r.status === "matched" && prev.get(r.key)?.status === "matched" && prev.get(r.key)!.ledger_guid !== r.ledger_guid);
@@ -592,9 +602,13 @@ async function storeMap(guid: string, parties: Party[], ledgers: Ledger[], synce
   await save(put.slice(0, n)); await save(moved.map((r) => ({ ...r, status: "review", ledger_guid: "" }))); for (let i = n; i < put.length; i += 500) await save(put.slice(i, i + 500));
   await db(`pact_tally_parties?${at(guid)}&run=neq.${run}`, { method: "DELETE", headers: REP });
   // a confirmed link learns the ledger's id, and follows a rename by that id
-  for (const r of rows) if (r.confirmed && r.status === "matched") { const k = [r.key, ...r.aliases].find((x) => S[x]?.tally)!, c = S[k]; if (r.ledger_guid.startsWith("name:") || (c.guid === r.ledger_guid && c.tally === r.ledger)) continue;
-    await db(`pact_tally_settings?dest_${at(guid)}&key=eq.${encodeURIComponent(k)}`, { method: "PATCH", headers: REP, body: JSON.stringify({ value: { ...c, tally: r.ledger, guid: r.ledger_guid, ...(c.tally !== r.ledger ? { was: [...(c.was || []), c.tally].slice(-5) } : {}) } }) });
+  for (const r of rows) if (r.confirmed && r.status === "matched") { const k = [r.key, ...r.aliases].find((x) => S[x]?.tally)!, c = S[k]; if (r.ledger_guid.startsWith("name:") || (c.guid === r.ledger_guid && c.tally === r.ledger && c.seen)) continue;
+    await db(`pact_tally_settings?dest_${at(guid)}&key=eq.${encodeURIComponent(k)}`, { method: "PATCH", headers: REP, body: JSON.stringify({ value: { ...c, tally: r.ledger, guid: r.ledger_guid, seen: c.seen || { name: r.name, gstin: r.gstin, ledgerGstin: r.ledger_gstin }, ...(c.tally !== r.ledger ? { was: [...(c.was || []), c.tally].slice(-5) } : {}) } }) });
     if (c.tally !== r.ledger) await audit("Ledger sync", "ledger renamed in Tally", { detail: { key: k, from: c.tally, to: r.ledger } }); }
+  // solved, lost or changed: the open invoices are checked again in the next round (runAuto), and the history says what happened
+  const turned = rows.filter((r) => { const o = prev.get(r.key); return (o?.status === "matched" ? o.ledger_guid : "") !== (r.status === "matched" ? r.ledger_guid : ""); });
+  if (turned.length) { await db("pact_tally_feed?id=eq.mapping", { method: "PATCH", headers: REP, body: JSON.stringify({ at: new Date().toISOString() }) });
+    for (const r of turned.slice(0, 40)) await audit("Auto-match", r.status === "matched" ? (r.confirmed ? "ledger mapping confirmed" : "ledger matched by itself") : "ledger mapping needs a person", { detail: { key: r.key, party: r.name, ledger: r.ledger || r.hint, how: r.how, reason: r.reason } }); }
   return rows;
 }
 const count = (rows: MapRow[], L: Ledger[]) => ({ ledgers: L.filter((l) => l.party).length, all: L.length, parties: rows.length, matched: rows.filter((r) => r.status === "matched").length, review: rows.filter((r) => r.status === "review").length, unmatched: rows.filter((r) => r.status === "unmatched").length });
@@ -619,8 +633,23 @@ export async function ledgersArrived(command: string, r: any) {
 }
 /** After an edit, or when Tally's ledgers were read for another reason: decide again with the parties already known. Not counted as a synchronisation. */
 export async function remap(guid: string, ledgers?: Ledger[]) {
-  const rows = await partyRows(guid); if (!rows.length) return; const L = ledgers || (await db<any[]>(`pact_tally_ledger_base?${at(guid)}&select=ledgers`))[0]?.ledgers; if (!L?.length || L.some((l: Ledger) => !l.guid)) return;
-  await storeMap(guid, rows.map(({ key, name, gstin, pan, kinds, aliases }) => ({ key, name, gstin, pan, kinds, aliases })), L, null);
+  const L = ledgers || (await db<any[]>(`pact_tally_ledger_base?${at(guid)}&select=ledgers`))[0]?.ledgers; if (!L?.length || L.some((l: Ledger) => !l.guid)) return;
+  if (!(await db<any[]>(`pact_tally_parties?${at(guid)}&select=key&limit=1`)).length) return; await storeMap(guid, null, L, null);
+}
+/** Parties that PACT's new messages bring, or that now come with another name or GSTIN, are matched at once and not only at the next sync. */
+async function newParties(guid: string, test: boolean): Promise<void> {
+  const EV = "event=in.(FACTORY_SALE_INVOICE,FACTORY_SALES_INVOICE,FACTORY_SALES_ORDER,STOCK_INWARD,GRN_RETURN,STOCK_OUTWARD_OUTLET,OUTLET_STOCK_RECEIPT,OUTLET_SALES_RETURN)", from = Number((await db<any[]>("pact_tally_feed?id=eq.parties&select=last_id"))[0]?.last_id || 0);
+  if (!from) { const top = (await feed<{ id: number }[]>("pact_events?select=id&order=id.desc&limit=1"))[0]?.id || 0; await db("pact_tally_feed?id=eq.parties", { method: "PATCH", headers: REP, body: JSON.stringify({ last_id: top }) }); return; }   // the last sync knows everybody until now
+  const news = await feed<{ id: number; p: any }[]>(`pact_events?select=id,p:raw->party&${EV}&id=gt.${from}&order=id.asc&limit=1000`); if (!news.length) return;
+  const known = await partyMap(guid), last = new Map<string, ReturnType<typeof partyIn>>(); for (const x of news) { const p = partyIn(x.p); if (p.name) last.set(p.code && p.code !== "-" ? "party:" + p.code : nameKey(p.name), p); }
+  const same = (a: string, b: string) => a.replace(/[\s-]/g, "").toUpperCase() === b.replace(/[\s-]/g, "").toUpperCase();
+  if (known.size && [...last].some(([k, p]) => { const r = known.get(k); return !r || (p.gstin && p.gstin !== "-" && !same(p.gstin, r.gstin)) || (k === r.key && nameKey(p.name) !== nameKey(r.name)); })) { const L = (await db<any[]>(`pact_tally_ledger_base?${at(guid)}&select=ledgers`))[0]?.ledgers; if (L?.length) await storeMap(guid, joinParties((await pactParties(guid, test)).raw), L, null); }
+  await db("pact_tally_feed?id=eq.parties", { method: "PATCH", headers: REP, body: JSON.stringify({ last_id: news[news.length - 1].id, at: new Date().toISOString() }) });
+}
+/** The connector is back after a break: the ledgers may have changed meanwhile. Not more than one run in ten minutes, and never beside another one. */
+export async function reconnected(guid: string) {
+  const s = (await db<any[]>(`pact_tally_ledger_syncs?${at(guid)}&select=status,finished_at&order=asked_at.desc&limit=1`))[0]; if (s && (s.status !== "done" || Date.now() - Date.parse(s.finished_at) < 600000)) return;
+  await db("pact_tally_ledger_syncs", { method: "POST", headers: REP, body: JSON.stringify({ company_guid: guid, kind: "automatic", asked_by: "Connector reconnected" }) }).catch(() => undefined);   // the open-run index refuses a second one
 }
 export const tick = (l: { guid: string; ok: boolean; message: string }) => rpc("pact_tally_ledger_tick", { p_guid: l.guid, p_ok: l.ok, p_error: l.message });
 /** What the Ledger Mapping section shows. */
@@ -629,9 +658,9 @@ export async function ledgerView(l: Link) {
   const S = "pact_tally_ledger_syncs?" + at(g), [rows, last, open, base] = await Promise.all([partyRows(g), db<any[]>(`${S}&status=eq.done&order=finished_at.desc&limit=1`), db<any[]>(`${S}&status=neq.done&limit=1`), db<any[]>(`pact_tally_ledger_base?${at(g)}&select=ledgers`)]);
   const L: Ledger[] = base[0]?.ledgers || [], o = open[0], down = l.status !== "connected" ? `${l.message} ${l.next || ""}`.trim() : !l.tally?.ok ? String(l.tally?.message || "Tally is not ready.") : l.tally.company.guid !== g ? "Another company is open in Tally." : "";
   const rank = { review: 0, unmatched: 1, matched: 2 } as Record<string, number>;
-  return { company: l.cfg!.company_name, counts: count(rows, L), last: last[0] ? { at: last[0].finished_at, kind: last[0].kind, added: last[0].counts?.added || [], renamed: last[0].counts?.renamed || [], gone: last[0].counts?.gone || [], notes: last[0].counts?.notes || [] } : null, next: nextRun(l.cfg!.ledger_sync_at || "04:00"), down,
+  return { company: l.cfg!.company_name, auto: { on: true, matched: rows.filter((r) => r.status === "matched" && !r.confirmed).length }, counts: count(rows, L), last: last[0] ? { at: last[0].finished_at, kind: last[0].kind, added: last[0].counts?.added || [], renamed: last[0].counts?.renamed || [], gone: last[0].counts?.gone || [], notes: last[0].counts?.notes || [] } : null, next: nextRun(l.cfg!.ledger_sync_at || "04:00"), down,
     open: o ? { status: o.status, kind: o.kind, error: (o.status === "waiting" && (down || o.error)) || null, tries: o.tries, nextTry: o.next_try } : null, options: L.filter((x) => x.party).map((x) => ({ name: x.name, gstin: x.gstin || "" })).sort((a, b) => a.name.localeCompare(b.name)),
-    rows: rows.map((r) => ({ key: r.key, code: r.key === nameKey(r.name) ? "" : r.key.slice(6), name: r.name, gstin: r.gstin, kinds: r.kinds, ledger: r.ledger, ledgerGstin: r.ledger_gstin, status: r.status, confirmed: r.confirmed, how: r.how, reason: r.reason, hint: r.hint, at: r.synced_at })).sort((a, b) => rank[a.status] - rank[b.status] || a.name.localeCompare(b.name)) };
+    rows: rows.map((r) => ({ key: r.key, code: r.key === nameKey(r.name) ? "" : r.key.slice(6), name: r.name, gstin: r.gstin, kinds: r.kinds, ledger: r.ledger, ledgerGstin: r.ledger_gstin, status: r.status, confirmed: r.confirmed, how: r.how, reason: r.reason, hint: r.hint, evidence: r.evidence || [], at: r.synced_at })).sort((a, b) => rank[a.status] - rank[b.status] || a.name.localeCompare(b.name)) };
 }
 /** A person links a party, or takes the link away again. */
 export async function saveLink(guid: string, key: string, tally: string | null, by: string) {
@@ -639,7 +668,7 @@ export async function saveLink(guid: string, key: string, tally: string | null, 
   const l = (base[0].ledgers as Ledger[]).find((x) => x.name === tally), S = await settings(guid), keys = [p.key, ...p.aliases].filter((k) => S[k]), was = keys.map((k) => S[k]?.tally)[0] || null;
   if (tally !== null) { const stop = linkStop(p, l, rows); if (stop) throw new Fail(409, stop); }
   for (const k of keys) if (tally === null || k !== p.key) await db(`pact_tally_settings?dest_${at(guid)}&key=eq.${encodeURIComponent(k)}`, { method: "DELETE", headers: REP });
-  if (tally !== null) await db("pact_tally_settings?on_conflict=dest_company_guid,key", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ dest_company_guid: guid, key: p.key, value: { tally, guid: l!.guid }, updated_by: by, updated_at: new Date().toISOString() }) });
+  if (tally !== null) await db("pact_tally_settings?on_conflict=dest_company_guid,key", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ dest_company_guid: guid, key: p.key, value: { tally, guid: l!.guid, seen: { name: p.name, gstin: p.gstin, ledgerGstin: l!.gstin || "" } }, updated_by: by, updated_at: new Date().toISOString() }) });
   await audit(by, tally === null ? "ledger mapping removed" : "ledger mapping changed", { detail: { party: p.name, key: p.key, from: was || p.ledger || null, to: tally } }); await remap(guid);
 }
 /** The mapped ledger of a document that is only looked at (Stock Outward). */

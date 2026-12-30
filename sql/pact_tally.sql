@@ -514,3 +514,25 @@ do $$ begin
     grant execute on function public.pact_tally_recheck(uuid, text, jsonb) to service_role;
   end if;
 end $$;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Auto-match (owner, 30 Dec 2026): one outlet under two PACT names may share its ledger; what was compared; one writer at a time.
+alter table public.pact_tally_parties add column if not exists outlet text not null default '';
+alter table public.pact_tally_parties add column if not exists evidence text[] not null default '{}';
+drop index if exists public.pact_tally_parties_one_ledger;
+create unique index pact_tally_parties_one_ledger on public.pact_tally_parties (company_guid, ledger_guid) where status = 'matched' and ledger_guid <> '' and not confirmed and outlet = '';
+insert into public.pact_tally_feed (id) values ('mapping'), ('parties') on conflict do nothing;
+create table if not exists public.pact_tally_map_locks (company_guid text primary key, by uuid, until timestamptz not null);
+alter table public.pact_tally_map_locks enable row level security;
+create or replace function public.pact_tally_map_lock(p_guid text, p_by uuid) returns boolean language plpgsql set search_path = public as $$
+begin
+  insert into pact_tally_map_locks as t values (p_guid, p_by, now() + interval '60 seconds') on conflict (company_guid) do update set by = excluded.by, until = excluded.until where t.until < now();
+  return found;
+end $$;
+create or replace function public.pact_tally_map_unlock(p_guid text, p_by uuid) returns void language sql set search_path = public as $$ update pact_tally_map_locks set until = now() - interval '1 second' where company_guid = p_guid and by = p_by $$;
+revoke all on public.pact_tally_map_locks from public;
+revoke all on function public.pact_tally_map_lock(text, uuid), public.pact_tally_map_unlock(text, uuid) from public;
+do $$ begin if exists (select 1 from pg_roles where rolname = 'service_role') then
+  revoke all on public.pact_tally_map_locks from anon, authenticated; revoke all on function public.pact_tally_map_lock(text, uuid), public.pact_tally_map_unlock(text, uuid) from anon, authenticated;
+  grant all on public.pact_tally_map_locks to service_role; grant execute on function public.pact_tally_map_lock(text, uuid), public.pact_tally_map_unlock(text, uuid) to service_role;
+end if; end $$;

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { decide, joinParties, ledgerChanges, linkStop, nextRun, plain } from "../src/lib/pactTally/ledgerMap.ts";
+import { decide, joinParties, ledgerChanges, linkStop, nextRun, outletOf, plain } from "../src/lib/pactTally/ledgerMap.ts";
 const C = createRequire(import.meta.url)("../connector/pact-tally/core.js");
 const G1 = "06AAACO5022H1ZU", G1b = "07AAACO5022H1ZS", G2 = "09AAICK4821A1ZT";
 const P = (code, name, gstin = "", o = {}) => ({ key: "party:" + code, name, gstin, pan: "", kinds: ["customer"], aliases: [], ...o }), L = (guid, name, gstin = "", o = {}) => ({ guid, name, gstin, party: true, parent: "Sundry Debtors", ...o });
@@ -58,3 +58,25 @@ test("the connector reads ledgers with id, PAN and party group, and only asks Ta
   const asked = [], send = async (x) => { asked.push(x); return /<TYPE>Group</.test(x) ? '<GROUP NAME="Sundry Debtors" R=""><PARENT TYPE="String">Current Assets</PARENT></GROUP><GROUP NAME="Delhi Parties" R=""><PARENT>Sundry Debtors</PARENT></GROUP><GROUP NAME="Sales Accounts" R=""><PARENT>&#4; Primary</PARENT></GROUP>' : `<LEDGER NAME="Om &amp; Co" R=""><GUID TYPE="String">g-1</GUID><PARENT>Delhi Parties</PARENT><PARTYGSTIN>${G1}</PARTYGSTIN><INCOMETAXNUMBER>AAACO5022H</INCOMETAXNUMBER></LEDGER><LEDGER NAME="Sales" R=""><GUID>g-2</GUID><PARENT>Sales Accounts</PARENT></LEDGER>`; };
   const l = await C.ledgers(send, "PACT Test Company"); assert.deepEqual([l[0].name, l[0].guid, l[0].party, l[0].pan, l[0].gstin], ["Om & Co", "g-1", true, "AAACO5022H", G1]); assert.equal(l[1].party, false); assert.ok(asked.every((x) => /<TALLYREQUEST>Export</.test(x) && !/Import/.test(x)));
 });
+
+const A = "07AANCA9064A1ZP", OUT = [L("jp", "Allsure Services Pvt Ltd-Janakpuri", A), L("kkd", "Allsure Services Pvt Ltd-KKD", A), L("roh", "Allsure Services Pvt. Ltd (Rohini)", A), L("142", "Allsure Services Pvt Ltd- Sector 142", "09AANCA9064A1ZL"), L("63", "Allsure Services Pvt Ltd-Sector63"), L("dlf", "EVUANNA ENTERPRISE LLP-DLF", "06AALFE1487C1ZK"), L("s15", "EVUANNA ENTERPRISE LLP-Sector15", "06AALFE1487C1ZK")];
+const N = (name, o) => ({ ...P("x", name, "", o), key: "party:" + name.toLowerCase() });
+test("outlets: the place decides, both PACT names of one outlet share its ledger, different outlets never do", () => {
+  const S = { "party:NB03": { tally: "Allsure Services Pvt Ltd-Janakpuri", guid: "jp" } }, r = decide([P("NB03", "Nutriobox (Janakpuri)"), N("Allsure Services Pvt Ltd-Janakpuri"), N("Allsure Services Private Limited - KKD"), P("NB02", "Nutriobox (Karkardooma)"), N("Allsure Services Pvt Ltd-Rohini"), N("Allsure Services Pvt Ltd-Noida"), N("Nutriobox (Sector 63 Noida)"), N("Evuanna Enterprise LLP- DLF PH 2"), N("Evuanna Enterprise LLP-Sector 15")], OUT, S);
+  assert.deepEqual(r.map((x) => [x.status, x.ledger_guid]), ["jp", "jp", "kkd", "kkd", "roh", "142", "63", "dlf", "s15"].map((g) => ["matched", g])); assert.match(r[1].how, /same outlet: Janakpuri/); assert.ok(r[1].evidence.some((x) => /Janakpuri on both sides/.test(x)));
+});
+test("outlets: no ledger, an unknown place, a second ledger or another company is never matched", () => {
+  let r = one(P("NB04", "NutrioBox (Dwarka)"), OUT); assert.equal(r.status, "unmatched"); assert.match(r.reason, /no ledger for the outlet Dwarka/); r = one(N("Allsure Services Pvt Ltd-Advant"), OUT); assert.deepEqual([r.status, r.ledger, r.hint], ["review", "", "Allsure Services Pvt Ltd- Sector 142"]);
+  r = one(N("Allsure Services Pvt Ltd-Saket"), OUT); assert.equal(r.status, "review"); assert.match(r.reason, /not a known outlet/); assert.match(one(N("Allsure Services Pvt Ltd-KKD"), [...OUT, L("k2", "Allsure Services Pvt Ltd (Karkardooma)")]).reason, /2 Tally ledgers/);
+  assert.equal(outletOf("Sharma Janakpuri Stores"), null); assert.equal(outletOf("Evuanna Enterprise LLP-Janakpuri").outlet, undefined, "Janakpuri is not an Evuanna outlet"); assert.equal(one(N("Allsure Services Pvt Ltd-Janakpuri", { gstin: "06AALFE1487C1ZK" }), OUT).status, "review", "another GSTIN");
+});
+test("a person may give a second name of our outlet the same ledger, and it stays", () => {
+  const adv = N("Allsure Services Pvt Ltd-Advant"), nb = P("NB06", "Nutriobox (Noida)"), S = { "party:NB06": { tally: "Allsure Services Pvt Ltd- Sector 142", guid: "142" } }; assert.equal(linkStop(adv, OUT[3], decide([adv, nb], OUT, S)), ""); assert.match(linkStop(N("Someone else"), OUT[3], decide([nb], OUT, S)), /already linked/); assert.match(linkStop(N("Allsure Services Pvt Ltd-KKD"), OUT[3], decide([nb], OUT, S)), /already linked/, "KKD is not Sector 142");
+  const r = decide([adv, nb, N("Allsure Services Pvt Ltd-Noida")], OUT, { ...S, [adv.key]: { tally: "Allsure Services Pvt Ltd- Sector 142", guid: "142" } }); assert.deepEqual(r.map((x) => x.status), ["matched", "matched", "matched"]);
+});
+test("memory: a confirmed link is flagged only when somebody else stands behind the code or the ledger", () => {
+  const seen = { name: "Om Sweets", gstin: G1, ledgerGstin: "" }, S = { "party:1": { tally: "Om", guid: "a", seen } }; assert.equal(one(P(1, "Om Sweets Pvt Ltd", G1), [L("a", "Om renamed")], S).status, "matched");
+  let r = one(P(1, "Om Sweets", G2), [L("a", "Om")], S); assert.equal(r.status, "review"); assert.match(r.reason, /changed the GSTIN of this party/); assert.equal(r.ledger, "Om"); r = one(P(1, "Zenith Plastics", G1), [L("a", "Om")], S); assert.match(r.reason, /changed the name/);
+  assert.match(one(P(1, "Om Sweets"), [L("a", "Om", G2)], { "party:1": { tally: "Om", guid: "a", seen: { ...seen, gstin: "", ledgerGstin: G1 } } }).reason, /Tally changed the GSTIN/);
+});
+test("a spelling mistake gives a suggestion, never a match", () => { const r = one(P(1, "Subhash Sales Privates Lemited"), [L("a", "Subhas Sales Private Limited")]); assert.deepEqual([r.status, r.hint], ["review", "Subhas Sales Private Limited"]); });

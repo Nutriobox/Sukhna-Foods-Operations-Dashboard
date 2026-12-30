@@ -14,7 +14,7 @@ const Points = ({ l }: { l: string[] }) => <ul className="p2t-pl">{l.map((x) => 
 
 export default function PactToTally() {
   const [st, setSt] = useState<Any>(null), [reg, setReg] = useState("sales"), [from, setFrom] = useState(""), [to, setTo] = useState(""), [data, setData] = useState<Any>(null);
-  const [tab, setTab] = useState<"all" | "red" | "green">("all"), [find, setFind] = useState(""), [show, setShow] = useState(PAGE), [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState(""), [at, setAt] = useState(""), [setup, setSetup] = useState(false), [hist, setHist] = useState(false), [map, setMap] = useState<{ sync: boolean; focus: string } | null>(null);
+  const [tab, setTab] = useState<"all" | "red" | "green">("all"), [find, setFind] = useState(""), [show, setShow] = useState(PAGE), [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState(""), [at, setAt] = useState(""), [setup, setSetup] = useState(false), [hist, setHist] = useState(false), [map, setMap] = useState<{ sync: boolean; focus: string; choose?: boolean } | null>(null);
   const run = useRef(0), seen = useRef({ key: "", at: 0 }), status = useCallback(async () => { const s = await live("GET", "status"); setSt(s); return s; }, []);
   const load = useCallback(async (f: string, t: string, r: string, mine: () => boolean = () => true) => { const d = await live("GET", `records?from=${f}&to=${t}&register=${r}`); if (!mine()) return; setData({ ...d, from: f, to: t, reg: r }); setAt(new Date().toISOString()); if (r === "sales") seen.current = { key: `${d.sentAt}|${d.auto?.lastResult}`, at: Date.now() }; else seen.current = { key: seen.current.key, at: Date.now() }; }, []);
   /** One action at a time; a newer one takes over. */
@@ -55,7 +55,7 @@ export default function PactToTally() {
     if (mine()) setMsg("Read fresh from PACT.");
   });
 
-  const editMap = (key: string) => { if (st && !st.me.signedIn) signInFor(key); else setMap({ sync: false, focus: key }); };
+  const editMap = (key: string, choose?: boolean) => { if (st && !st.me.signedIn) signInFor(key); else setMap({ sync: false, focus: key, choose }); };
   const closeMap = useCallback(() => { setMap(null); if (data) go("map", (mine) => load(data.from, data.to, data.reg, mine)); }, [data, go, load]);
   const rows: Any[] = useMemo(() => data?.rows || [], [data]), green = rows.filter((r) => r.green).length, auto = data?.auto, off = busy === "load" || busy === "fetch";
   const list = useMemo(() => { const w = find.trim().toLowerCase(); return rows.filter((r) => (tab === "all" || (tab === "green") === r.green) && (!w || `${r.id} ${r.party} ${r.gstin}`.toLowerCase().includes(w))); }, [rows, tab, find]);
@@ -90,16 +90,16 @@ export default function PactToTally() {
           {list.length > show && <p><button className="p2t-btn" onClick={() => setShow(show + PAGE)}>Show {Math.min(PAGE, list.length - show)} more of {(list.length - show).toLocaleString("en-IN")}</button></p>}
         </>}
       </section>
-      {map && <Box wide="x" title="Ledger Mapping" onClose={closeMap}><LedgerMapping autoSync={map.sync} focus={map.focus} /></Box>}
+      {map && <Box wide="x" title="Ledger Mapping" onClose={closeMap}><LedgerMapping autoSync={map.sync} focus={map.focus} choose={map.choose} /></Box>}
       {setup && st && <Setup api={live} st={st} reload={status} onClose={() => { setSetup(false); if (data) open(data.from, data.to, data.reg); }} />}
       {hist && <History id="" api={live} onClose={() => setHist(false)} />}
     </main>
   );
 }
 
-function LedgerCell({ r, m, locked, onEdit }: { r: Any; m?: Any; locked: boolean; onEdit: (key: string) => void }) {
+function LedgerCell({ r, m, locked, onEdit }: { r: Any; m?: Any; locked: boolean; onEdit: (key: string, choose?: boolean) => void }) {
   const [tone, label] = locked ? ["warn", "Sign in to see it"] as [Tone, string] : MAP_ST[m?.status || "unmatched"];
-  return <Pop tone={tone} label={label} title={`Ledger Match of ${r.id}`}>{m ? <MapInfo m={m} onEdit={() => onEdit(m.key)} /> : <p className="p2t-why2">{locked ? "The ledgers of this Tally company are shown only after you sign in." : `"${r.party}" is not in the Ledger Mapping yet. Press Sync from Tally.`}</p>}</Pop>;
+  return <Pop tone={tone} label={label} title={`Ledger Match of ${r.id}`}>{m ? <MapInfo m={m} onEdit={(c) => onEdit(m.key, c)} /> : <p className="p2t-why2">{locked ? "The ledgers of this Tally company are shown only after you sign in." : `"${r.party}" is not in the Ledger Mapping yet. Press Sync from Tally.`}</p>}</Pop>;
 }
 function ReviewCell({ r }: { r: Any }) {
   const v = r.review, [tone, label] = REV[v.status];
