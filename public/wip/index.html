@@ -369,6 +369,9 @@
   .jtab tr.jrow.ok.sel,.jtab tr.jrow.no.sel{background:#fff7cc}
   .jtab .issue-yes{display:inline-flex;align-items:center;gap:8px;font-weight:700;color:#14653a}
   .jtab .issue-no{font-weight:700;color:#a3262b}
+  .jtab tr.jrow.done{background:#f1f5f2;cursor:default}
+  .jtab tr.jrow.done:hover{background:#e9efea}
+  .jtab .issue-done{font-weight:700;color:#14653a}
   .jtab .editpost{font-size:11.5px;font-weight:800;color:#fff;background:#14653a;border:0;border-radius:6px;padding:3px 9px;cursor:pointer}
   .jtab .editpost:hover{background:#0f5030}
   .jtab .alljobs{font:inherit;font-size:11.5px;font-weight:700;color:var(--mut);background:#fff;border:1px solid var(--line);border-radius:6px;padding:2px 9px;cursor:pointer}
@@ -1810,6 +1813,15 @@
   /* FG (owner 2026-12-24: "WIP not done (locked) is okay but ... PM not issued (locked) so remove this validation"):
      packing material not issued no longer locks an FG batch. The small "PM issued / PM not issued" tag stays as
      information only. "WIP not done" and "Not issued" lock as before. */
+  /* Owner 2026-12-30 ("Yes, show Done", "fetch automatically"): a carton job whose cartons are all in PACT already
+     (Punched = Ideal, read from PACT's own Secondary Packing vouchers on every sync) says "Done (in PACT)" instead of
+     the red "No (locked)". Only the label of a row that is locked anyway: it stays closed, so it is never entered twice;
+     an open (green) job is not touched. Pure. */
+  function spJobDone(j){
+    var n = function(v){ return (v === null || v === undefined || v === '' || !isFinite(Number(v))) ? null : Number(v); };
+    var ideal = n(j && j.ideal_fg), punched = n(j && j.punched_sp), left = n(j && j.sp_pending);
+    return !!(ideal && ideal > 0 && punched !== null && punched >= ideal - 1e-9 && (left === null || left <= 1e-9));
+  }
   function wkOpen(b){ return WK === 'sp' ? (wkIssued(b) || spFgPassed(b)) : wkIssued(b) && (WK === 'fg' ? wkWipDone(b) : wkProduced(b)); }
   function wkHash(rest){ return '#' + (WK !== 'wip' ? WK + (rest ? '&' : '') : '') + (rest || ''); }
   function wipSetKind(k){
@@ -4281,6 +4293,7 @@
         var merged = [], byKey = {};
         (q ? jobMatches : wkJobs(g)).forEach(function(j){
           var iss = wkOpen(j), why = iss ? '' : WK === 'sp' && j.sp_fg_lot ? 'fg' : !wkIssued(j) ? 'issue' : WK === 'fg' ? (wkWipDone(j) ? 'pm' : 'wip') : 'prod';
+          if (WK === 'sp' && !iss && spJobDone(j)) why = 'done';   // owner 2026-12-30 "Yes, show Done": only a locked row; an open one keeps Edit Post (Reprint stickers)
           var green = wipRowGreen(j, iss);
           var k = (j.name || '') + '|' + (iss ? 1 : 0) + why + '|' + (green ? 'g' : 'r');
           if (!byKey[k]){ byKey[k] = { code: j.code, name: j.name, issue_to_production: iss, green: green, why: why, batches: [] }; merged.push(byKey[k]); }
@@ -4296,13 +4309,14 @@
           // Missing flag => locked, so nothing is editable unless the source says Yes.
           var issued = j.issue_to_production === true;
           var jr = document.createElement('tr');
-          jr.className = 'jrow ' + (j.green ? 'ok' : 'no') + (sel ? ' sel' : '');
+          jr.className = 'jrow ' + (j.why === 'done' ? 'done' : j.green ? 'ok' : 'no') + (sel ? ' sel' : '');
           jr.innerHTML =
             '<td><span class="codecell indent"><span class="fic j">'+ICO_FILE+'</span><span class="jcode">'+(j.code || '&mdash;')+'</span></span></td>'
             + '<td>'+j.name+'</td>'
             + '<td class="batchno">'+wipBatchLabel(j.batches)+'</td>'
             + '<td>' + (issued
                 ? '<span class="issue-yes">Yes <button type="button" class="editpost">Edit Post</button></span>'
+                : j.why === 'done' ? '<span class="issue-done" title="PACT already has every carton of this job">Done (in PACT)</span>'
                 : '<span class="issue-no">' + (j.why === 'fg' ? 'FG not passed (locked)' : j.why === 'wip' ? 'WIP not done (locked)' : j.why === 'pm' ? 'PM not issued (locked)' : j.why === 'prod' ? 'No Stock Production (locked)' : 'No (locked)') + '</span>') + '</td>'
             + '<td>'+fmtDate(g.date)+'</td>';
           if (issued){
