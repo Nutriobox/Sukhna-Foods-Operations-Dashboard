@@ -272,6 +272,7 @@ def name_like(job, shown):
     return round(difflib.SequenceMatcher(None, want[:n], got[:n]).ratio(), 3)
 
 
+OK_WAIT = 30.0        # 30 Dec DASH-SP-1247: the Search window's Ok stays grey while PACT is busy after the row click
 SEARCH_RECT = []      # the Search window rect of this run (set by search_pick_sp), for a re-read
 SEARCH_WAIT = 15.0    # 16 Dec 11:56 / 12:03: with the 17 Dec jobs loaded, PACT took longer than FG's fixed
                       # 2.5 s to filter the list; the code was not shown yet (2a picture: list unfiltered)
@@ -480,10 +481,20 @@ def make_search_pick(FD):
         D.shot(os.path.join(out_dir, "2b-search-row-picked.jpg"), R)
         if col is not None and not picked:
             log("Search: row %s still not shown selected after 4 clicks (colour %s); Ok pressed as before" % (code, col))
-        ok = next((wd2 for l in D.ocr(R.left + (R.right - R.left) // 2, R.top, R.right, R.top + 90) for wd2 in l["words"]
-                   if re.fullmatch(r"[O0]k", wd2["text"].strip(), re.I)), None)
+        # 30 Dec DASH-SP-1247: right after the row click PACT showed Ok greyed out (busy) and the reader did not see
+        # it: the run stopped. Now Ok is read again every second (up to OK_WAIT s) until PACT shows it; nothing is
+        # pressed meanwhile.
+        t_ok = time.time()
+        while True:
+            ok = next((wd2 for l in D.ocr(R.left + (R.right - R.left) // 2, R.top, R.right, R.top + 90) for wd2 in l["words"]
+                       if re.fullmatch(r"[O0]k", wd2["text"].strip(), re.I)), None)
+            if ok or time.time() - t_ok >= OK_WAIT:
+                break
+            time.sleep(1.0)
         if not ok:
-            raise Stop("Search window: Ok button not read")
+            raise Stop("Search window: Ok button not read, also after %d s" % OK_WAIT)
+        if time.time() - t_ok > 0.5:
+            log("Search: Ok shown after %.0f s (PACT was busy)" % (time.time() - t_ok))
         log("Search: job %s picked%s, pressing the Search window's Ok (selection only)"
             % (code, " (row shown selected)" if picked else ""))
         D.click(*D.center(ok))
@@ -512,17 +523,40 @@ def make_search_pick(FD):
     return search_pick_sp
 
 
+JOB_LOOK = str.maketrans("OQDIL|SBZ", "000111582")
+
+
+def _job_key(text):
+    """Pure, tested. 30 Dec DASH-SP-1245 (Lal Mirch Paratha, A004449): the row was on the screen in the run's own
+    picture but its code was never matched in 15 s of reads. A job code as the screen reader may return it, with
+    the characters it mixes up (O/Q/D = 0, I/L/| = 1, S = 5, B = 8, Z = 2) counted as one (as FG's job_code_key)."""
+    return re.sub(r"[^A-Z0-9]", "", str(text or "").upper()).translate(JOB_LOOK)
+
+
+def _code_words(line):
+    """Pure, tested. The words of one screen line that may hold the job code: each word, and two neighbouring
+    words joined (the reader can split "A004449" into "A00 4449"). -> [(word box, text)]"""
+    ws = line["words"]
+    out = [(wd, wd["text"]) for wd in ws]
+    for a, b in zip(ws, ws[1:]):
+        if b["x"] - (a["x"] + a["w"]) < max(a["h"], b["h"]):
+            out.append(({"text": a["text"] + b["text"], "x": a["x"], "y": min(a["y"], b["y"]),
+                         "w": b["x"] + b["w"] - a["x"], "h": max(a["h"], b["h"])}, a["text"] + b["text"]))
+    return out
+
+
 def _search_hit_sp(lines, code, job, header_y):
     """Pure, tested. As fg_desktop.search_hit: the Search window's screen lines -> the one row whose
     Code is `code` (its word box), and the name on that row must be the job's. Differs only in
     the name check (name_like): a misread letter does not stop the run, another product does."""
     NAME_READ.clear()
     hits = []
+    want = _job_key(code)
     for l in lines:
         if l["y"] <= header_y:
             continue
-        for wd in l["words"]:
-            if wd["text"].strip().upper() == str(code).upper():
+        for wd, text in _code_words(l):
+            if want and _job_key(text) == want:
                 cy = wd["y"] + wd["h"] / 2
                 right = sorted((x for l2 in lines for x in l2["words"]
                                 if abs(x["y"] + x["h"] / 2 - cy) < 7 and x["x"] > wd["x"] + wd["w"]), key=lambda x: x["x"])

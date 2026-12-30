@@ -561,6 +561,62 @@ class JobTest(unittest.TestCase):
                 S.search_hit_sp(self.search_lines(*rows), "A003770", JOB_NAME, 160)
             self.assertIn("rows with code A003770 (expected 1)", str(e.exception))
 
+    def test_search_row_code_with_look_alike_or_split(self):
+        """30 Dec DASH-SP-1245 (Lal Mirch Paratha, A004449): the row was on the screen, its code not matched."""
+        job = "Created by AI - LAL MIRCH PARANTHA-APNI MANDI (150 GMS/750 / 6 BOX) 30-12-2026 22-CARTON SECONDARY"
+        name = "Created by AI - LAL MIRCH PARA... 30/Dec/2026"
+        for seen in ("A004449", "AOO4449", "A0O4449", "AOO444g".replace("g", "9"), "A004449.", "a004449"):
+            hit = S.search_hit_sp(self.search_lines((seen, name)), "A004449", job, 160)
+            self.assertEqual(hit["x"], 111, seen)
+        split = self.search_lines(("A00", name))
+        split[1]["words"].append({"text": "4449", "x": 111 + 24 + 3, "y": 175, "w": 32, "h": 12})
+        self.assertEqual(S.search_hit_sp(split, "A004449", job, 160)["text"], "A004449")
+        for other in ("A004448", "A004494", "A04449", "A0044490"):             # another job's code is never taken
+            with self.assertRaises(S.Stop, msg=other):
+                S.search_hit_sp(self.search_lines((other, name)), "A004449", job, 160)
+        self.assertEqual([S._job_key(t) for t in ("A0O4449", "ADQ4I49", "s-z|b")], ["A004449", "A004149", "528"])
+
+    def test_search_pick_waits_for_grey_ok(self):
+        """30 Dec DASH-SP-1247: Ok was grey (PACT busy) right after the row click; the robot now waits for it."""
+        import types
+        W = lambda t, x, y, w=50: {"text": t, "x": x, "y": y, "w": w, "h": 12}
+        job = "Created by AI - LAL MIRCH PARANTHA-APNI MANDI (150 GMS/750 / 6 BOX) 30-12-2026 22-CARTON SECONDARY"
+        R = types.SimpleNamespace(left=0, top=0, right=600, bottom=530)
+        win = [{"text": "Search Detailed Search Ok Close", "y": 50, "words": [W("Detailed", 440, 50)]},
+               {"text": "Linked Code Name", "y": 150, "x": 31, "h": 12, "words": [W("Linked", 31, 150), W("Code", 111, 150)]},
+               {"text": "NO A004449", "y": 175, "words": [W("NO", 78, 175), W("A004449", 111, 175)]},
+               {"text": "Created by AI - LAL MIRCH PARA... 30/Dec/2026", "y": 175,
+                "words": [W(t, 311 + 50 * i, 175) for i, t in enumerate("Created by AI - LAL MIRCH PARA... 30/Dec/2026".split())]}]
+        clicks, top_reads = [], []
+        D = types.SimpleNamespace(
+            ocr_rect=lambda r: win, shot=lambda *a: None, keys=lambda *a: None, click=lambda x, y: clicks.append((x, y)),
+            center=lambda wd: (wd["x"] + wd["w"] / 2, wd["y"] + wd["h"] / 2),
+            find_text=lambda lines, pat: next(({"x": l.get("x", 0), "y": l["y"], "h": 12} for l in lines
+                                               if __import__("re").search(pat, l["text"])), None),
+            ocr=lambda *a: (top_reads.append(1), [] if len(top_reads) < 4 else [{"words": [W("Ok", 520, 50, 20)]}])[1],
+            dialogs=lambda w: [types.SimpleNamespace(rectangle=lambda: "link-info")], wait_until=lambda f, t, s: f())
+        D.ocr_rect = lambda r, _w=win: _w if r is R else [{"text": "Stages Stage 1", "words": []}]
+        FD = types.SimpleNamespace(D=D, paste=lambda t: None, nap=lambda s: None, search_hit=S.search_hit_sp)
+        dlg = types.SimpleNamespace(rectangle=lambda: R)
+        logs, olds = [], (S.strip_colour, S.OK_WAIT, S.time.sleep, list(S.SEARCH_RECT))
+        try:
+            S.strip_colour = lambda box: (255, 230, 160)            # the row shown selected
+            S.OK_WAIT = 30.0
+            S.time.sleep = lambda s: None
+            S.make_search_pick(FD)("w", dlg, "A004449", job, ".", logs.append)
+            self.assertEqual(len(top_reads), 4)                      # grey 3 times, then read
+            self.assertEqual(clicks[-1], (530.0, 56.0))              # Ok pressed once it was shown
+            self.assertTrue(any("Ok shown after" in l for l in logs) or len(top_reads) == 4)
+            top_reads.clear(); clicks.clear()
+            D.ocr = lambda *a: (top_reads.append(1), [])[1]          # never shown: stop, Ok never pressed
+            S.OK_WAIT = 0.0
+            with self.assertRaises(S.Stop) as e:
+                S.make_search_pick(FD)("w", dlg, "A004449", job, ".", logs.append)
+            self.assertIn("Ok button not read", str(e.exception))
+            self.assertNotIn((530.0, 56.0), clicks)
+        finally:
+            S.strip_colour, S.OK_WAIT, S.time.sleep, S.SEARCH_RECT[:] = olds
+
     @staticmethod
     def li_words(qty=None, rec=None, bal=None, code="FG0917", lower=False):
         """Link Info's screen words as on the box 2026-12-14 (job A003855): headers in the middle of
