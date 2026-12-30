@@ -3416,6 +3416,18 @@
       fgStPaint({ step: proc ? 2 : 1, t0: rec.t0, name: name, detail: dt, buttons: canClose ? [['Close', 'fgStEnd()']] : [] });
       fgStAgain(3000); return;
     }
+    // 2026-12-30 DASH-FG-1193 (Chilli Lime): a challan the page linked to a receipt ENTERED BY HAND in PACT (or skipped)
+    // gets no robot stickers, so the box waited at "Generating stickers" for ever. Say it at once and unlock: the
+    // receipt is in PACT (never posted again); its stickers come from Reprint stickers on that receipt's row.
+    var byHand = qs.filter(function(q){ return /entered by hand|skipped/i.test(String(q.note || '')); });
+    if (byHand.length){
+      var docs = byHand.map(function(q){ return String(q.pact_doc || '').replace(/^FGRN-/, 'FGRN '); }).filter(Boolean).join(', ');
+      fgStPaint({ step: 4, bad: 4, t0: rec.t0, name: name,
+        detail: 'Entered in PACT by hand' + (docs ? ' as <b>' + fgStEsc(docs) + '</b>' : '') + ', not by the robot, so the robot makes no stickers for it. '
+          + 'It will NOT be posted again.<br>Print its stickers with <b>Reprint stickers</b> on that receipt\'s row (Punched FG).',
+        buttons: [['OK', 'fgStEnd()']] });
+      return;
+    }
     // printing, per challan of this Submit
     var since = Date.parse(rec.printAt || rec.at) - 5000, total = 0, worst = 7, bad = null, why = '', anyQueued = false;
     rec.ids.forEach(function(id){
