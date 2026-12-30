@@ -228,6 +228,8 @@ def now_iso():
 # A saved challan whose receipt number is not sure ("to confirm") or a run that ended "POSTED? check PACT" is
 # looked up by the robot itself on PACT's posted receipts (item + lot + qty on line 1), never by posting again.
 SELF_EXTRA = 3        # receipts past the robot's guess also looked at (DASH-FG-466: 8945, guess was 8943-8944)
+SELF_BACK = 3         # receipts BEFORE a "POSTED?" draft number also looked at (DASH-FG-1193, 2026-12-30: after Post
+                      # PACT showed its next blank draft 9405, the saved receipt was 9404, the look was 9405-9408)
 SELF_TRIES = 2        # self-checks per challan
 SELF_AFTER = 90       # s after the run ended before the robot looks (PACT settles, other users' saves land)
 
@@ -235,17 +237,20 @@ SELF_AFTER = 90       # s after the run ended before the robot looks (PACT settl
 def self_check_span(note):
     """Pure, tested. Queue note -> (prefix, first, last) receipt numbers to look at, else None.
     'receipt number to confirm: 26-27/8943-8944' -> ('26-27/', 8943, 8947);
-    'POSTED? check PACT: ... {"prefix": "26-27/", "no": "8957", "badge": "Draft"}' -> ('26-27/', 8957, 8960)."""
+    'POSTED? check PACT: ... {"prefix": "26-27/", "no": "8957", "badge": "Posted"}' -> ('26-27/', 8957, 8960);
+    the number of a Draft (PACT's next blank draft after Post) -> from SELF_BACK below it:
+    '... {"prefix": "26-27/", "no": "9405", "badge": "Draft"}' -> ('26-27/', 9402, 9408)."""
     n = str(note or "")
     m = re.search(r"receipt number to confirm:\s*(\d{2}-\d{2}/)(\d+)(?:-(\d+))?", n)
     if m:
         lo = int(m.group(2))
         return m.group(1), lo, int(m.group(3) or lo) + SELF_EXTRA
     if n.startswith("POSTED?"):
-        m = re.search(r'"prefix":\s*"(\d{2}-\d{2}/)",\s*"no":\s*"(\d+)"', n)
+        m = re.search(r'"prefix":\s*"(\d{2}-\d{2}/)",\s*"no":\s*"(\d+)"(?:,\s*"badge":\s*"(\w*)")?', n)
         if m:
-            lo = int(m.group(2))
-            return m.group(1), lo, lo + SELF_EXTRA
+            no = int(m.group(2))
+            lo = max(1, no - SELF_BACK) if (m.group(3) or "").lower() == "draft" else no
+            return m.group(1), lo, no + SELF_EXTRA
     return None
 
 

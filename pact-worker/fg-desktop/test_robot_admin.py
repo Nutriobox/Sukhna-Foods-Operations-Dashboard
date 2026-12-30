@@ -99,7 +99,11 @@ class SelfCheck(unittest.TestCase):
         self.assertEqual(RA.self_check_span("SAVED in PACT; receipt number to confirm: 26-27/8943-8944 (desktop robot)"), ("26-27/", 8943, 8947))
         self.assertEqual(RA.self_check_span("receipt number to confirm: 26-27/8553 x"), ("26-27/", 8553, 8556))
         self.assertEqual(RA.self_check_span('POSTED? check PACT: no FG receipt number read after Post ({"prefix": "26-27/", "no": "8957", "badge": "Draft"})'),
-                         ("26-27/", 8957, 8960))
+                         ("26-27/", 8954, 8960))
+        # 2026-12-30 DASH-FG-1193: after Post PACT showed its next blank draft 9405; the saved receipt was 9404
+        self.assertEqual(RA.self_check_span('POSTED? check PACT: no FG receipt number read after Post ({"prefix": "26-27/", "no": "9405", "badge": "Draft"})'), ("26-27/", 9402, 9408))
+        self.assertEqual(RA.self_check_span('POSTED? check PACT: x ({"prefix": "26-27/", "no": "9405", "badge": "Posted"})'), ("26-27/", 9405, 9408))
+        self.assertEqual(RA.self_check_span('POSTED? check PACT: x ({"prefix": "26-27/", "no": "9405"})'), ("26-27/", 9405, 9408))   # no badge: as before
         self.assertIsNone(RA.self_check_span("POSTED? check PACT: refusing to press 'Ok' (already pressed)"))   # no number
         self.assertIsNone(RA.self_check_span("PACT already has 95 of 94 received for this batch"))
         self.assertIsNone(RA.self_check_span(""))
