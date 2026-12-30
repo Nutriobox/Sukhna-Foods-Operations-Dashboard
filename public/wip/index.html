@@ -616,6 +616,8 @@
   </div>
 </div>
 
+<!-- Owner 2026-12-30: WIP from the screen's own PACT (test stage, Momo Area only; see /wip/screen-post.js) -->
+<script src="/wip/screen-post.js"></script>
 <script>
   /* ===== Material Return to Store: Dry Store balance to return via /api/pact-dry-store (read-only) =====
      Owner 2026-12-08: return to the dry store, "Balance to return", only after Stock Production,
@@ -2033,8 +2035,14 @@
   }
   function wipQBadge(e, onRfp){
     var t = txBadge(e);              // owner 2026-12-26: not sent yet / result not known / confirmed by MIS
-    if (t !== null) return t;
-    return wipQBadge0(e, onRfp) + txTag(e);
+    if (t !== null) return t + wipScreenBtn(e);
+    return wipQBadge0(e, onRfp) + txTag(e) + wipScreenBtn(e);
+  }
+  // Owner 2026-12-30: WIP from the screen's own PACT. Stage 1 = test only, on the screens /wip/screen-post.js lists
+  // (Momo Area). Nothing is saved; the office robot still posts the challan as before.
+  function wipScreenBtn(e){
+    if (WK !== 'wip' || !e || !e.id || !wipQueueOn() || !wipQ(e) || !(window.WipScreenPost && window.WipScreenPost.on())) return '';
+    return ' <button type="button" class="qbtn" onclick="wipScreenTest(' + e.id + ')" title="Fill this challan in the PACT on this screen and stop before saving (test only: nothing is saved, the office robot still posts it)">Screen test (no save)</button>';
   }
   function wipQBadge0(e, onRfp){
     if (!wipQueueOn() || !e || !e.id) return '';

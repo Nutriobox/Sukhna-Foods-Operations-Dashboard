@@ -29,6 +29,10 @@ export const dynamic = "force-dynamic";
 type QRow = { entry_id: number; status: string; pact_doc: string | null; note: string | null; qty: number; attempts: number };
 
 export async function GET(req: Request) {
+  // Owner 2026-12-30 (WIP posted from the screen's own PACT): one challan's queue row, for the in-page robot
+  // (/extension/pact-wip.js). Read only; ?entry_id=<id>.
+  const entryParam = new URL(req.url).searchParams.get("entry_id");
+  if (entryParam !== null) return challanRow(Number(entryParam));
   const date = new URL(req.url).searchParams.get("date") || "";
   if (!DATE_RE.test(date)) return json({ ok: false, error: "bad_date" }, 400);
   if (!pactQueueOn()) return json({ ok: true, enabled: false, items: {} });
@@ -41,6 +45,20 @@ export async function GET(req: Request) {
       items[q.entry_id] = { status: q.status, pact_doc: q.pact_doc, note: q.note, qty: Number(q.qty), attempts: q.attempts };
     }
     return json({ ok: true, enabled: true, items });
+  } catch {
+    return json({ ok: false, error: "unavailable" });
+  }
+}
+
+async function challanRow(id: number) {
+  if (!Number.isInteger(id) || id < 1) return json({ ok: false, error: "bad_entry_id" }, 400);
+  if (!SUPABASE_URL || !SERVICE_KEY) return json({ ok: false, error: "not_connected" });
+  try {
+    const r = await sb(`${QUEUE}?select=entry_id,ref,job_name,batch,qty,production_date,status,pact_doc&entry_id=eq.${id}`);
+    if (!r.ok) return json({ ok: false, error: "unavailable" });
+    const row = ((await r.json()) as Record<string, unknown>[])[0];
+    if (!row) return json({ ok: false, error: "not_queued" }, 404);
+    return json({ ok: true, row });
   } catch {
     return json({ ok: false, error: "unavailable" });
   }
