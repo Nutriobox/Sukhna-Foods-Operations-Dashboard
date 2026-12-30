@@ -5,6 +5,10 @@
       "schedule": "30 22 * * *"
     },
     {
+      "path": "/api/pact-tally/watch",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/sync-costing?report=pm,bom",
       "schedule": "20 * * * *"
     },

@@ -1,0 +1,31 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+import { day, Icon, live, money, when, type Any, type Tone } from "./pactTallyUi";
+
+/** The report of the daily run (src/lib/pactTally/daily.ts). Looks only. */
+const ST: Record<string, [Tone, string]> = { done: ["ok", "Finished"], warning: ["warn", "Finished with a warning"], failed: ["bad", "Failed"], missed: ["bad", "Not finished that day"], running: ["clock", "Running"], waiting: ["clock", "Waiting"], skipped: ["warn", "Left out"] };
+const time = (d?: string | null) => (d ? new Date(d).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Kolkata" }) : "-"), long = (s: number) => (s < 60 ? `${s} seconds` : s < 3600 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`);
+const Mark = ({ s }: { s: string }) => <span className="p2t-mark"><Icon t={ST[s][0]} />{ST[s][1]}</span>;
+function List({ t, head, rows, none }: { t: string; head: string[]; rows: Any[][]; none: string }) { return <section className="p2t-card"><h2>{t} ({rows.length})</h2>{!rows.length ? <p className="p2t-empty">{none}</p> : <div className="p2t-scroll"><table><thead><tr>{head.map((h) => <th key={h}>{h}</th>)}</tr></thead><tbody>{rows.map((r, k) => <tr key={k}>{r.map((c, i) => <td key={i}>{c ?? "-"}</td>)}</tr>)}</tbody></table></div>}</section>; }
+export default function PactDaily() {
+  const [d, setD] = useState<Any>(null), [id, setId] = useState(""), [err, setErr] = useState(""), load = useCallback(async (x: string) => { try { setD(await live("GET", "daily" + (x ? "?id=" + x : ""))); setErr(""); } catch (e) { setErr((e as Error).message); } }, []);
+  useEffect(() => { load(id); const k = setInterval(() => { if (document.visibilityState === "visible") load(id); }, 30000); return () => clearInterval(k); }, [id, load]);
+  const r = d?.run, p = r?.report, down = (d?.watch.last || []).filter((x: Any, i: number, l: Any[]) => l.findIndex((y) => y.item === x.item) === i && !x.ok);
+  return <main className="p2t"><a className="p2t-btn" href="/pact-to-tally">&larr; Back to PACT to Tally</a>
+    <header className="p2t-head"><div><h1>Daily report</h1><p>{d ? `${d.company}. The run starts at 4:00 am every day, also with every page closed.` : "Loading…"}</p></div>{!!d?.list.length && <label>Run<select value={r?.id || ""} onChange={(e) => setId(e.target.value)}>{d.list.map((x: Any) => <option key={x.id} value={x.id}>{day(x.day)}{x.kind === "test" ? `, test ${time(x.started_at)}` : ""}</option>)}</select></label>}</header>
+    {err && <p className="p2t-err" role="alert">{err}</p>}{d && !r && <p className="p2t-empty">No daily run yet. The first one starts at 4:00 am.</p>}
+    {d && <p className="p2t-small">Connections were last checked {when(d.watch.at)}. {down.length ? <b className="p2t-err">{down.map((x: Any) => `${x.item}: ${x.message}`).join(" | ")}</b> : "PACT, the connector and Tally answer."}</p>}
+    {r && <><section className="p2t-card"><div className="p2t-bar"><h2>{r.kind === "test" ? "Test run" : "Run"} of {day(r.day)}</h2><Mark s={r.status} /></div>
+      <div className="p2t-facts"><div><span>Started</span><b>{time(r.started_at)}</b></div><div><span>Finished</span><b>{r.finished_at ? time(r.finished_at) : "Still running"}</b></div><div><span>Duration</span><b>{long(Math.max(0, Math.round((Date.parse(r.finished_at || d.now) - Date.parse(r.started_at)) / 1000)))}</b></div></div>
+      <div className="p2t-scroll"><table><thead><tr><th>Due</th><th>Step</th><th>Result</th><th>Started</th><th>Finished</th><th>Details</th></tr></thead><tbody>{r.steps.map((s: Any) => <tr key={s.key}><td className="nw">{s.due}</td><td>{s.name}</td><td className="nw"><Mark s={s.status} /></td><td className="nw">{time(s.started)}</td><td className="nw">{time(s.finished)}</td><td>{s.note}{s.error && s.status !== "done" && <div className="p2t-err">{s.error}{s.tries > 0 && ` (try ${s.tries})`}</div>}</td></tr>)}
+        <tr><td className="nw">04:35</td><td>Check the live page with Playwright</td><td className="nw">{r.browser ? <Mark s={r.browser.ok ? "done" : "failed"} /> : <Mark s="waiting" />}</td><td>-</td><td className="nw">{time(r.browser?.at)}</td><td>{r.browser ? `${r.browser.items.filter((x: Any) => x.ok).length} of ${r.browser.items.length} checks passed.` : "Runs on the Tally PC after the report."}{r.browser?.items.filter((x: Any) => !x.ok).map((x: Any) => <div key={x.name} className="p2t-err">{x.name}: {x.note}</div>)}</td></tr></tbody></table></div></section>
+      {p && <>{!p.final && <p className="p2t-err">First report, before the run was finished. It is made again at the end.</p>}
+        <div className="p2t-tiles five">{([["Tally Ledgers", p.ledgers, ""], ["PACT Parties", p.parties, ""], ["Matched", p.matched, "green"], ["Review Required", p.review, "amber"], ["Unmatched", p.unmatched, "red"]] as [string, number, string][]).map(([t, n]) => <div key={t} className="p2t-box1"><b>{n}</b>{t}</div>)}</div>{p.before && <p className="p2t-small">Before this run: {p.before.matched} matched, {p.before.review} review required, {p.before.unmatched} unmatched.</p>}
+        <List t="Newly matched parties" head={["PACT party", "Tally ledger", "How"]} rows={p.fresh.map((x: Any) => [x.name, x.ledger, x.how])} none="No party was newly matched in this run." />
+        <List t="Posted to Tally in the last 24 hours" head={["Document", "Tally voucher", "Total", "Time"]} rows={p.posted.map((x: Any) => [x.id + (x.test ? " (made-up test)" : ""), x.voucher, money(x.total), when(x.at)])} none="Nothing was posted." />
+        <List t="Pending records" head={["Document", "Reason"]} rows={p.pending.map((x: Any) => [x.id, x.why.split(" | ").slice(0, 3).join(" ")])} none="Nothing is pending." />
+        <List t="Pending ledger mappings" head={["PACT party", "Status", "Reason"]} rows={p.open.map((x: Any) => [x.name, x.status === "review" ? "Review Required" : "Unmatched", x.reason])} none="Every party has its ledger." />
+        <List t="Failed processes in the last 24 hours" head={["What", "Reason", "Time"]} rows={p.problems.map((x: Any) => [x.what, x.why, x.at ? when(x.at) : "-"])} none="Nothing failed." />
+        <p className="p2t-small">Next scheduled synchronisation: {when(p.next)}.</p></>}</>}
+  </main>;
+}

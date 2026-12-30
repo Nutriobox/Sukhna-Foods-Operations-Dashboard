@@ -612,9 +612,16 @@ async function writeMap(guid: string, parties: Party[], ledgers: Ledger[], synce
   return rows;
 }
 const count = (rows: MapRow[], L: Ledger[]) => ({ ledgers: L.filter((l) => l.party).length, all: L.length, parties: rows.length, matched: rows.filter((r) => r.status === "matched").length, review: rows.filter((r) => r.status === "review").length, unmatched: rows.filter((r) => r.status === "unmatched").length });
+/** The 5-minute look: only when a ledger was added, renamed, removed or got another GSTIN is anything stored and matched again. */
+async function ledgersLook(r: any) {
+  const g = (await config()).company_guid, L = r.ledgers as Ledger[]; if (!g || r.error || r.companyGuid !== g || !Array.isArray(L) || !L.length || L.some((l) => !l.name || !l.guid)) return;
+  const had = (await db<any[]>(`pact_tally_ledger_base?${at(g)}&select=ledgers`))[0]?.ledgers as Ledger[] | undefined, face = (l: Ledger[]) => JSON.stringify(l.map((x) => [x.guid, x.name, x.gstin || "", x.pan || "", x.state || "", !!x.party]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))); if (!had || face(had) === face(L)) return;
+  const con = (await db<any[]>(`pact_tally_connector?id=eq.${CONNECTOR}&select=masters`))[0]; if (con?.masters?.companyGuid === g) await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: REP, body: JSON.stringify({ masters: { ...con.masters, ledgers: L } }) });
+  await storeMap(g, null, L, null); await db(`pact_tally_ledger_base?${at(g)}`, { method: "PATCH", headers: REP, body: JSON.stringify({ ledgers: L, read_at: new Date().toISOString() }) }); const ch = ledgerChanges(had, L); await audit("Change check", "ledgers changed in Tally", { detail: ch });
+}
 /** The ledgers of a synchronisation have arrived. A problem keeps every mapping as it is and the run is tried again by itself. */
 export async function ledgersArrived(command: string, r: any) {
-  const run = (await db<any[]>(`pact_tally_ledger_syncs?command_id=eq.${command}&status=eq.running&select=*`))[0]; if (!run) return;
+  const run = (await db<any[]>(`pact_tally_ledger_syncs?command_id=eq.${command}&status=eq.running&select=*`))[0]; if (!run) return ledgersLook(r);
   const patch = (o: object) => db(`pact_tally_ledger_syncs?id=eq.${run.id}&status=eq.running`, { method: "PATCH", headers: REP, body: JSON.stringify(o) });
   try {
     if (r.error || !Array.isArray(r.ledgers)) throw new Fail(502, String(r.message || "Tally sent no ledgers."));
@@ -636,8 +643,12 @@ export async function remap(guid: string, ledgers?: Ledger[]) {
   const L = ledgers || (await db<any[]>(`pact_tally_ledger_base?${at(guid)}&select=ledgers`))[0]?.ledgers; if (!L?.length || L.some((l: Ledger) => !l.guid)) return;
   if (!(await db<any[]>(`pact_tally_parties?${at(guid)}&select=key&limit=1`)).length) return; await storeMap(guid, null, L, null);
 }
+/** Everybody PACT knows, read again and matched. */
+export async function refreshParties(guid: string, test: boolean): Promise<number> {
+  const L = (await db<any[]>(`pact_tally_ledger_base?${at(guid)}&select=ledgers`))[0]?.ledgers; if (!L?.length) throw new Fail(409, "Tally's ledgers have not been read yet."); return (await storeMap(guid, joinParties((await pactParties(guid, test)).raw), L, null)).length;
+}
 /** Parties that PACT's new messages bring, or that now come with another name or GSTIN, are matched at once and not only at the next sync. */
-async function newParties(guid: string, test: boolean): Promise<void> {
+export async function newParties(guid: string, test: boolean): Promise<void> {
   const EV = "event=in.(FACTORY_SALE_INVOICE,FACTORY_SALES_INVOICE,FACTORY_SALES_ORDER,STOCK_INWARD,GRN_RETURN,STOCK_OUTWARD_OUTLET,OUTLET_STOCK_RECEIPT,OUTLET_SALES_RETURN)", from = Number((await db<any[]>("pact_tally_feed?id=eq.parties&select=last_id"))[0]?.last_id || 0);
   if (!from) { const top = (await feed<{ id: number }[]>("pact_events?select=id&order=id.desc&limit=1"))[0]?.id || 0; await db("pact_tally_feed?id=eq.parties", { method: "PATCH", headers: REP, body: JSON.stringify({ last_id: top }) }); return; }   // the last sync knows everybody until now
   const news = await feed<{ id: number; p: any }[]>(`pact_events?select=id,p:raw->party&${EV}&id=gt.${from}&order=id.asc&limit=1000`); if (!news.length) return;

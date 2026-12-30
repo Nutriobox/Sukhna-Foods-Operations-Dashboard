@@ -63,6 +63,10 @@ export const GET = wrap(async (req, a) => {
     if (reg !== "sales" && reg !== "outward") throw new Fail(400, "Choose Sales Invoice or Stock Outward.");
     const l = await link(), d = await records(reg, from, to, l); return json({ ok: true, ...d, ledgers: mayLook(me, l.cfg?.company_name) ? d.ledgers : null });
   }
+  if (a === "daily") {                                                 // the daily runs and their reports
+    const l = await link(); if (!mayLook(me, l.cfg?.company_name)) throw new Fail(403, LOCKED); const id = q.get("id") || "", list = await db<any[]>("pact_tally_daily?select=id,day,kind,status,started_at,finished_at&order=started_at.desc&limit=30"), pick = UUID.test(id) ? id : list[0]?.id;
+    return json({ ok: true, now: new Date().toISOString(), company: l.cfg?.company_name, list, run: pick ? (await db<any[]>(`pact_tally_daily?id=eq.${pick}&select=id,day,kind,status,steps,report,browser,started_at,finished_at`))[0] || null : null, watch: { at: (await db<any[]>("pact_tally_feed?id=eq.watch&select=at"))[0]?.at || null, last: await db<any[]>("pact_tally_watch?select=at,item,ok,message&order=id.desc&limit=10") } });
+  }
   if (a === "ledgers") { const l = await link(); if (!mayLook(me, l.cfg?.company_name)) throw new Fail(403, LOCKED); return json({ ok: true, now: new Date().toISOString(), me, ...(await ledgerView(l)) }); }
   if (a === "pull") return json({ ok: true, job: await pullState(q.get("register") === "all" ? "sales" : q.get("register") || "") });
   if (a === "imports") {

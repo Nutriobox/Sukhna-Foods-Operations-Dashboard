@@ -63,7 +63,7 @@ export default function PactToTally() {
     <main className="p2t">
       <a className="p2t-btn" href="/">&larr; Back to Dashboard</a>
       <header className="p2t-head"><div><h1>PACT to Tally</h1><p>PACT records are checked and posted to TallyPrime by themselves. Click an icon in the table to see the details.</p></div></header>
-      {auto && <div className="p2t-note"><b>Automatic posting is {auto.enabled ? "on" : "off"}.</b> {auto.enabled ? `Sales invoices and dispatches dated ${day(auto.since)} or later go to ${st?.tally?.company?.name || "the demo company"} when they are finished in PACT and every check passes. Older ones are never posted by themselves.` : "Records are checked, but nothing is posted."}{auto.enabled && auto.lastRun && <> Last run {when(auto.lastRun)}.</>}</div>}
+      {auto && <div className="p2t-note"><b>Automatic posting is {auto.enabled ? "on" : "off"}.</b> {auto.enabled ? `Sales invoices and dispatches dated ${day(auto.since)} or later go to ${st?.tally?.company?.name || "the demo company"} when they are finished in PACT and every check passes. Older ones are never posted by themselves.` : "Records are checked, but nothing is posted."}{auto.enabled && auto.lastRun && <> Last run {when(auto.lastRun)}.</>} <a href="/pact-to-tally/report">Daily report</a></div>}
 
       <section className="p2t-card"><div className="p2t-bar"><h2>Connection</h2><span className="p2t-gap" />
         <button className="p2t-btn" onClick={() => setSetup(true)} disabled={!st}>Ledgers and choices</button><button className="p2t-btn" onClick={() => setMap({ sync: true, focus: "" })}>Sync from Tally</button><button className="p2t-btn" onClick={() => setHist(true)}>Import history</button>

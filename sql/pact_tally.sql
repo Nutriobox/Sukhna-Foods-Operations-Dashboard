@@ -536,3 +536,33 @@ do $$ begin if exists (select 1 from pg_roles where rolname = 'service_role') th
   revoke all on public.pact_tally_map_locks from anon, authenticated; revoke all on function public.pact_tally_map_lock(text, uuid), public.pact_tally_map_unlock(text, uuid) from anon, authenticated;
   grant all on public.pact_tally_map_locks to service_role; grant execute on function public.pact_tally_map_lock(text, uuid), public.pact_tally_map_unlock(text, uuid) to service_role;
 end if; end $$;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Daily automation (owner, 30 Dec 2026): one run a day, step after step (src/lib/pactTally/daily.ts), and what the 5-minute watch saw.
+create table if not exists public.pact_tally_daily (
+  id          uuid primary key default gen_random_uuid(),
+  day         date not null,
+  kind        text not null default 'scheduled' check (kind in ('scheduled','test')),
+  status      text not null default 'running' check (status in ('running','done','warning','failed','missed')),
+  steps       jsonb not null default '[]'::jsonb,
+  before      jsonb,
+  report      jsonb,
+  browser     jsonb,                              -- result of the Playwright check on the Tally PC
+  started_at  timestamptz not null default now(),
+  finished_at timestamptz,
+  lease_until timestamptz not null default '2000-01-01'
+);
+create unique index if not exists pact_tally_daily_one_a_day on public.pact_tally_daily (day) where kind = 'scheduled';
+create unique index if not exists pact_tally_daily_one_open on public.pact_tally_daily ((true)) where status = 'running';
+create table if not exists public.pact_tally_watch (
+  id bigserial primary key, at timestamptz not null default now(), item text not null, ok boolean not null, message text not null default ''
+);
+create index if not exists pact_tally_watch_item_idx on public.pact_tally_watch (item, id desc);
+alter table public.pact_tally_daily enable row level security;
+alter table public.pact_tally_watch enable row level security;
+revoke all on public.pact_tally_daily, public.pact_tally_watch from public;
+insert into public.pact_tally_feed (id) values ('watch') on conflict do nothing;
+do $$ begin if exists (select 1 from pg_roles where rolname = 'service_role') then
+  revoke all on public.pact_tally_daily, public.pact_tally_watch from anon, authenticated;
+  grant all on public.pact_tally_daily, public.pact_tally_watch to service_role; grant usage, select on sequence public.pact_tally_watch_id_seq to service_role;
+end if; end $$;

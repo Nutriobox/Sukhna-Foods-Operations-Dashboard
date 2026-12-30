@@ -1,4 +1,5 @@
 import { audit, config, HEARTBEAT_MS, reconnected, ledgersArrived, remap, runAuto, tick, CONNECTOR, connectorTokenOk, context, db, destOf, evaluate, Fail, fetchDoc, fetchInvoices, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, pull, pullState, rpc, settings, shown, submitJob, writeStop, type Job } from "@/lib/pactTally/server";
+import { dailyTurn } from "@/lib/pactTally/daily";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, REGISTERS, regOf } from "@/lib/pactTally/registers";
 import { itemKey, partyKey } from "@/lib/pactTally/validate";
@@ -36,7 +37,11 @@ export async function POST(req: Request) {
       return json({ ok: true, command: await rpc("pact_tally_next", { p_connector: CONNECTOR }) });
     }
     if (b.action === "beat") { await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ seen_at: now }) }); return json({ ok: true }); }
-    if (b.action === "auto") return json({ ok: true, say: await runAuto() });   // automatic checking and posting, one round
+    if (b.action === "auto") { const t0 = Date.now(), say = await runAuto(); if (Date.now() - t0 < 25000) await dailyTurn().catch((e) => console.error("pact-tally daily", (e as Error).message)); return json({ ok: true, say }); }   // automatic checking and posting, one round
+    if (b.action === "browser_check") {                                  // what Playwright saw on the live page, from the Tally PC
+      const run = (await db<any[]>("pact_tally_daily?select=id&order=started_at.desc&limit=1"))[0]; if (!run || !Array.isArray(b.items)) throw new Fail(400, "Bad request.");
+      await db(`pact_tally_daily?id=eq.${run.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ browser: { ok: b.ok === true, at: now, seconds: Number(b.seconds) || 0, items: b.items.slice(0, 40).map((x: any) => ({ name: s(x?.name, 120), ok: x?.ok === true, note: s(x?.note, 200) })) } }) }); return json({ ok: true });
+    }
     if (b.action === "books") {
       if (!/^[0-9a-f-]{36}$/.test(b.command || "") || !/^\d{4}-\d{2}$/.test(b.month || "") || !Array.isArray(b.rows) || b.rows.length > 400) throw new Fail(400, "Bad request.");
       const c = (await db<any[]>(`pact_tally_commands?select=status&op=eq.books&id=eq.${b.command}`))[0], cfg = (await link()).cfg; if (c?.status !== "running" || !cfg?.company_guid || b.companyGuid !== cfg.company_guid) throw new Fail(409, "This reading is not expected.");

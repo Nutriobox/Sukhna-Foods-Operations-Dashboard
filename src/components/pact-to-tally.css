@@ -96,3 +96,4 @@
 @media (max-width:760px){.p2t-ed{grid-template-columns:1fr}.p2t-edit .p2t-ed{max-width:calc(100vw - 60px)}}
 .p2t .p2t-main th,.p2t .p2t-main td{padding-left:5px;padding-right:5px}.p2t-main .p2t-pn{max-width:210px}.p2t-main{font-size:13px}
 .p2t-auto{font-size:13px;color:#334155}.p2t-find .p2t-btn[aria-pressed=true]{border-color:#d97706;background:#fff7ed;color:#92400e}.p2t-find .p2t-btn{align-self:flex-end}.p2t-find .p2t-small{align-self:flex-end;padding-bottom:9px}
+.p2t-mark{display:inline-flex;gap:6px;align-items:center;font-weight:600}
