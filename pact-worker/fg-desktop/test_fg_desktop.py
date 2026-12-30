@@ -1117,6 +1117,82 @@ class QtyShown(unittest.TestCase):
         self.assertFalse(F.qty_shown([self.w("600", y=140)], 600, self.CELL))     # another row
         self.assertFalse(F.qty_shown([], 600, self.CELL))
 
+class DraftSample(unittest.TestCase):
+    """Owner 2026-12-28 "Yes, run the test": PACT's sticker from an unsaved draft. Post can never be pressed."""
+
+    def tearDown(self):
+        F.ARMED = False
+        F.ALLOWED.clear()
+        F.SAMPLE.clear()
+
+    def test_arm_sample_never_allows_post(self):
+        from unittest import mock
+        F.arm_sample()
+        with mock.patch.object(F, "D", mock.MagicMock()):
+            for label in ("Post", "Post & Print", "Submit", "Delete", "Approve", "Add Rows"):
+                with self.assertRaises(F.Stop, msg=label):
+                    F.press(1, 1, label=label)
+            F.press(1, 1, label="Save & Add")
+            F.press(1, 1, label="Save")
+            with self.assertRaises(F.Stop):
+                F.press(1, 1, label="Save")          # once only
+
+    def test_sample_ref_ties_to_no_challan(self):
+        import label_paper
+        ref = F.sample_ref("DASH-FG-975")
+        self.assertEqual(ref, "DRAFT-SAMPLE-975-T")
+        self.assertIsNone(label_paper.job_row("dev", ref, "big", "p", 10)["entry_id"])
+        self.assertNotRegex(ref, r"^(DASH-FG|FGRN)-")
+
+    def run_sticker(self, lot, direct, printed=None):
+        from unittest import mock
+        F.SAMPLE.update(device="911d2096-2405-43e9-bc19-c84346ae85c7", layout="FG Label", count=2)
+        res = {"lot_save": {"lot": lot, "saved": True}, "line_before_post": {"Product Code": "FGO586"}}
+        desk = mock.MagicMock()
+        desk.dialogs.return_value = []
+        spq = mock.MagicMock(return_value=printed or {"seconds": 9.5})
+        logs = []
+        state = {"prefix": "26-27/", "no": "9351", "badge": "Draft"}
+        with mock.patch.object(F, "D", desk), mock.patch.object(F, "nap", lambda *a: None), \
+                mock.patch.object(F, "doc_state_ocr", lambda w: dict(state)), \
+                mock.patch.object(F, "direct_printer_for", lambda *a, **k: direct), \
+                mock.patch.object(F, "sticker_print_qty", spq), \
+                mock.patch.dict(sys.modules, {"pact_explore": mock.MagicMock(DEFAULT_LAYOUT="FG Label")}):
+            out = F.draft_sticker(mock.MagicMock(), {"ref": "DASH-FG-975"}, res, "out", logs.append)
+        return out, spq, logs
+
+    QUEUE = {"printer": "SF-Landi-Label", "host": "queue", "port": 0, "queue": True}
+
+    def test_sticker_asked_from_the_draft(self):
+        out, spq, logs = self.run_sticker("FN0586/28122601", dict(self.QUEUE))
+        self.assertTrue(out["ok"])
+        self.assertEqual((out["count"], out["lot"]), (2, "FN0586/28122601"))
+        self.assertEqual(spq.call_args[0][1:4], (2, "FG Label", "FGO586"))
+        self.assertEqual(spq.call_args[1]["printer"], "SF-Landi-Label")
+        self.assertEqual(out["doc_before"], out["doc_after"])
+        self.assertEqual(out["doc_after"]["badge"], "Draft")
+
+    def test_no_lot_or_no_queue_asks_nothing(self):
+        for lot, direct in ((None, dict(self.QUEUE)), ("FN0586/28122601", None),
+                            ("FN0586/28122601", {"printer": "X", "host": "100.64.0.9", "port": 9100})):
+            out, spq, logs = self.run_sticker(lot, direct)
+            self.assertFalse(out["ok"])
+            self.assertTrue(out["error"])
+            spq.assert_not_called()
+
+    def test_print_problem_is_reported_not_raised(self):
+        out, spq, logs = self.run_sticker("FN0586/28122601", dict(self.QUEUE), printed={"error": "PACT's Print window did not open"})
+        self.assertFalse(out["ok"])
+        self.assertIn("did not open", out["error"])
+        self.assertIn("doc_after", out)
+
+    def test_sample_draft_takes_no_save_options(self):
+        for extra in (["--save"], ["--check-save"], ["--confirm"], ["--qty", "5"]):
+            with self.assertRaises(SystemExit):
+                F.main(["--ref", "DASH-FG-975", "--sample-draft", "--sample-device", "d"] + extra)
+        with self.assertRaises(SystemExit):
+            F.main(["--ref", "DASH-FG-975", "--sample-draft"])          # no screen named
+
 
 if __name__ == "__main__":
     unittest.main()

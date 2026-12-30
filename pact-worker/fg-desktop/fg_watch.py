@@ -677,7 +677,10 @@ def dry_cmd(doc):
     ref = RA.command_ref(doc, RA.MODULE)
     if not ref or not SCRIPT or not os.path.exists(os.path.join(HERE, SCRIPT)):
         return False, "test run: no challan ref for this module, or no robot script (nothing done)"
-    p = subprocess.run([PY, os.path.join(HERE, SCRIPT), "--ref", ref] + list(ROBOT.get("dry_args") or []), cwd=HERE,
+    extra = RA.sample_args(doc, RA.MODULE)   # owner 2026-12-28: the draft sample test rides on the test-run command
+    if extra is False:
+        return False, "test run %s: bad sample request (nothing done)" % ref
+    p = subprocess.run([PY, os.path.join(HERE, SCRIPT), "--ref", ref] + (extra or list(ROBOT.get("dry_args") or [])), cwd=HERE,
                        capture_output=True, text=True, timeout=RUN_TIMEOUT, creationflags=0x08000000)
     out = (p.stdout or "").strip().splitlines()
     try:

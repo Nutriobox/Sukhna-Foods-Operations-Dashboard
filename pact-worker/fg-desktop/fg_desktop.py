@@ -259,6 +259,18 @@ def arm():
     ALLOWED.update({"save & add": 1, "save": 1, "post": 2, "ok": 3})
 
 
+SAMPLE = {}   # --sample-draft only: {"device", "layout", "count"} of the draft sample test
+
+
+def arm_sample():
+    """Draft sample test (owner 2026-12-28 "Yes, run the test"): only the lot window's own two buttons and the
+    Ok of a PACT message. "post" is not in the list, so press() refuses Post: the receipt cannot be saved."""
+    global ARMED
+    ARMED = True
+    ALLOWED.clear()
+    ALLOWED.update({"save & add": 1, "save": 1, "ok": 2})
+
+
 def lot_norm(s):
     """Pure, tested. OCR of an FG lot number (FN0069/05122601) -> normalised text, else None.
     O/C/D/Q and I/L in the number parts are read as 0 and 1 (run 2026-12-08 12:24: OCR showed
@@ -3328,7 +3340,14 @@ def main(argv=None):
     ap.add_argument("--save", action="store_true", help="REAL: claim the queue row and post the FG receipt (needs the arm file)")
     ap.add_argument("--confirm", action="store_true", help="self-check: find this SAVED challan's receipt on PACT (item + lot + "
                     "qty), put its number on the challan and make its PACT sticker; reads and prints to PDF only, never posts")
+    ap.add_argument("--sample-draft", action="store_true", help="TEST: set the lot on an unsaved draft of this challan, ask PACT "
+                    "for its sticker from the draft, close the draft without saving; Post is never pressed")
+    ap.add_argument("--sample-device", help="--sample-draft: the screen (device id) whose printer prints the sticker")
+    ap.add_argument("--sample-layout", default="FG Label")
+    ap.add_argument("--sample-count", type=int, default=2)
     a = ap.parse_args(argv)
+    if a.sample_draft and (a.save or a.check_save or a.confirm or a.qty or a.unitcost or a.job or not a.ref or not a.sample_device):
+        ap.error("--sample-draft takes only --ref and --sample-device / --sample-layout / --sample-count")
     if a.save and a.check_save:
         ap.error("--save and --check-save together")
     if a.save and (a.qty or a.unitcost or a.job or not a.ref):
@@ -3341,6 +3360,9 @@ def main(argv=None):
     if a.save:
         PAST_LINK_INFO = True   # run 2026-12-08 12:49: without this Link Info was closed and nothing posted
         return save_main(a)
+    if a.sample_draft:
+        PAST_LINK_INFO = True
+        return sample_main(a)
     PAST_LINK_INFO = a.past_link_info or a.to_lot or a.check_save
     if a.check_save:
         a.to_lot = True
@@ -3360,6 +3382,34 @@ def main(argv=None):
     notes.extend(LINE_NOTES)
     if a.check_save and a.ref:
         upload_check_log(a.ref, stamp, res, notes, out_dir)
+    return finish_run(res, notes, out_dir)
+
+
+def sample_main(a):
+    """Draft sample test for one challan (owner 2026-12-28 "Yes, run the test"): can PACT print its own sticker
+    from an UNSAVED FG draft that carries this batch's lot, so the sticker shows the batch's own dates before any
+    receipt exists? The queue row is only read (not claimed, not changed). Needs the arm file, because the lot
+    window's Save & Add / Save are pressed as in a real run; Post is not allowed (arm_sample) and the draft is
+    closed without saving by run_pact's own clean-up."""
+    global ARMED
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out_dir, log, notes = new_run_dir(stamp)
+    res = {"ok": False, "mode": "sample-draft", "saved": False}
+    try:
+        if not os.path.exists(ARM_FILE):
+            raise Stop("not armed: %s does not exist (nothing done)" % ARM_FILE)
+        row = queue_row(a.ref)
+        SAMPLE.clear()
+        SAMPLE.update(device=a.sample_device, layout=a.sample_layout, count=a.sample_count)
+        arm_sample()
+        res.update(run_pact(row, "sample", out_dir, log))
+    except Stop as e:
+        res["error"] = str(e)
+    finally:
+        ARMED = False
+        ALLOWED.clear()
+    notes.extend(LINE_NOTES)
+    upload_check_log(a.ref, stamp, res, notes, out_dir)
     return finish_run(res, notes, out_dir)
 
 
@@ -3765,14 +3815,15 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
     res = {}
     w = None
     really = mode == "save"
+    sample = mode == "sample"   # draft sample test: the lot is set on the draft, PACT's sticker is asked, never Post
     global LOOK_EXTRA, RUN_ITEM
     RUN_ITEM = None
-    LOOK_EXTRA = not really
+    LOOK_EXTRA = not (really or sample)
     YIELD_LOOK_QTY[:] = [row.get("qty")]
     del USED_UP_SEEN[:]
-    if really and not ARMED:
+    if (really or sample) and not ARMED:
         raise Stop("save mode without arm()")
-    FAST = mode in ("check", "save") and not os.path.exists(FAST_OFF_FILE)
+    FAST = mode in ("check", "save", "sample") and not os.path.exists(FAST_OFF_FILE)
     res["fast"] = FAST
     pre = None
     try:
@@ -3780,6 +3831,8 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
             raise Stop("no job name")
         res["row"] = {k: row.get(k) for k in ("ref", "job_name", "batch", "qty", "production_date")}
         log(("SAVE RUN: this run posts the FG receipt in PACT." if really else
+             "DRAFT SAMPLE TEST: the lot is set on an unsaved draft and PACT's sticker is asked from it; Post is never "
+             "pressed and the draft is closed without saving." if sample else
              "TEST MODE (%s): nothing will be saved in PACT." % mode) + " Challan %s, job %s" % (row.get("ref"), row["job_name"]))
         w = find_pact(out_dir, log); w.set_focus(); nap(0.5)
         try:   # 2026-12-11 speed (option 3): which screen size the run had (1920 = RDP tab closed)
@@ -3884,6 +3937,18 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
             return res
         if USED_UP_SEEN:
             res["look_used_up"] = list(USED_UP_SEEN[0])
+        if sample:
+            if not FAST or USED_UP_SEEN:
+                raise Stop("draft sample test: only built for the fast flow on a batch with FG left (nothing saved)")
+            fast_fill(w, row, li, res, True, out_dir, log)
+            res["sample"] = draft_sticker(w, row, res, out_dir, log)
+            res.update(ok=bool(res["sample"].get("ok")), status="sample",
+                       note=("draft sample test: PACT printed %d sticker(s) from the unsaved draft, lot %s; draft closed without "
+                             "saving" % (res["sample"].get("count") or 0, res["sample"].get("lot")))
+                       if res["sample"].get("ok") else
+                       "draft sample test: no sticker from the unsaved draft (%s); draft closed without saving"
+                       % res["sample"].get("error"))
+            return res
         if FAST and not USED_UP_SEEN:   # full batch look: the old check path reads line 1 (rate) too
             pre = fast_fill(w, row, li, res, really, out_dir, log)
         else:
@@ -4291,6 +4356,65 @@ def sticker_layout_for(ref, log):
         log("sticker type for %s: PACT %s" % (ref, lay))
         return lay
     return PX.DEFAULT_LAYOUT
+
+
+def sample_ref(ref):
+    """Pure, tested. Print-queue name of a draft sample: never a challan's own ref and no number at its end, so the
+    screen's job is tied to no challan entry (label_paper.job_row reads a trailing number as the entry id)."""
+    return "DRAFT-SAMPLE-%s-T" % (re.sub(r"\D", "", str(ref or "")) or "0")
+
+
+def draft_sticker(w, row, res, out_dir, log):
+    """Draft sample test (owner 2026-12-28): the FG draft on screen carries this batch's lot (fast_fill did the lot
+    window as a real run does) and is NOT saved. Asks PACT for its own sticker from that draft line: Qty cell,
+    Alt+Shift+L, Print Qty, the layout, the screen's printer, exactly the steps used on a posted receipt
+    (sticker_print_qty). Whatever happens, every window it opened is closed and the Doc No / badge of the form
+    are read before and after, so the report shows the draft stayed a draft. Never raises."""
+    import pact_explore as PX
+    out = {"ok": False, "lot": (res.get("lot_save") or {}).get("lot"), "count": 0}
+    try:
+        out["doc_before"] = doc_state_ocr(w)
+        code = (res.get("line_before_post") or {}).get("Product Code")
+        layout = SAMPLE.get("layout") or PX.DEFAULT_LAYOUT
+        n = max(1, min(int(SAMPLE.get("count") or 2), 2))
+        out.update(layout=layout, device=SAMPLE.get("device"))
+        if not out["lot"]:
+            raise Stop("no lot is on the draft line (PACT opened no lot window), so a sticker would carry no dates")
+        log("draft sample: lot %s is on the unsaved draft %s; asking PACT for %d %s sticker(s) from it"
+            % (out["lot"], json.dumps(out["doc_before"]), n, layout))
+        ref = sample_ref(row.get("ref"))
+        direct = direct_printer_for(ref, 0, log, device=SAMPLE.get("device"))
+        if not direct or not direct.get("queue"):
+            raise Stop("screen %s is not on the app print queue: no sticker asked" % str(SAMPLE.get("device"))[:8])
+        out["direct"] = {"printer": direct["printer"], "host": direct["host"], "port": direct["port"], "ref": ref}
+        r = sticker_print_qty(w, n, layout, code, out_dir, log, printer=direct["printer"])
+        if r.get("error"):
+            raise Stop("print to %s: %s" % (direct["printer"], r["error"]))
+        out.update(ok=True, count=n, sent_after=r.get("seconds"))
+        if r.get("positions"):
+            out["positions"] = r["positions"]
+        log("draft sample: PACT printed %d %s sticker(s) from the UNSAVED draft to %s" % (n, layout, direct["printer"]))
+    except Exception as e:
+        out["error"] = str(e)[:300]
+        log("draft sample: no sticker from the draft: %s" % out["error"])
+    try:   # every Barcode / Print window this step left open: its Cancel / Close icon (nothing saved)
+        for _ in range(3):
+            ds = D.dialogs(w)
+            if not ds:
+                break
+            for x in list(ds)[::-1]:
+                PX._close_window(x, D, log)
+            nap(1.0)
+        PX.close_print_leftovers(w, D, log)
+    except Exception as e:
+        log("draft sample: closing its windows: %s" % str(e)[:120])
+    try:
+        out["doc_after"] = doc_state_ocr(w)
+        log("draft sample: the form after the sticker step: %s (was %s)" % (json.dumps(out["doc_after"]), json.dumps(out.get("doc_before"))))
+        D.shot(os.path.join(out_dir, "13-draft-after-sample.jpg"), w.rectangle())
+    except Exception as e:
+        log("draft sample: form not read after the sticker step: %s" % str(e)[:120])
+    return out
 
 
 def pact_sticker(w, doc, out_dir, log, want=None, on_doc=None):

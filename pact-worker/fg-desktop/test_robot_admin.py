@@ -236,5 +236,27 @@ class ScreenServers(unittest.TestCase):
             RA.STATUS_PATH, RA.COMMAND_PATH = old
 
 
+class SampleArgs(unittest.TestCase):
+    """Owner 2026-12-28: the draft sample test rides on the "dry" (test run) command of the FG robot."""
+    DEV = "911d2096-2405-43e9-bc19-c84346ae85c7"
+
+    def test_plain_test_run_is_unchanged(self):
+        self.assertIsNone(RA.sample_args({"id": "1", "cmd": "dry", "ref": "DASH-FG-975"}, "fg"))
+        self.assertIsNone(RA.sample_args({"id": "1", "cmd": "dry", "ref": "DASH-SP-9"}, "sp"))
+
+    def test_sample(self):
+        self.assertEqual(RA.sample_args({"cmd": "dry", "ref": "DASH-FG-975", "sample": {"device": self.DEV}}, "fg"),
+                         ["--sample-draft", "--sample-device", self.DEV, "--sample-layout", "FG Label", "--sample-count", "2"])
+        self.assertEqual(RA.sample_args({"sample": {"device": self.DEV.upper(), "layout": "AllSure Label", "count": 1}}, "fg")[-3:],
+                         ["AllSure Label", "--sample-count", "1"])
+
+    def test_bad_requests_run_nothing(self):
+        for sm in ({}, {"device": "x"}, {"device": self.DEV, "count": 3}, {"device": self.DEV, "count": -1},
+                   {"device": self.DEV, "layout": "Small Label; rm"}, {"device": self.DEV, "count": "many"}, "yes", True):
+            self.assertIs(RA.sample_args({"sample": sm}, "fg"), False, sm)
+        self.assertIs(RA.sample_args({"sample": {"device": self.DEV}}, "sp"), False)    # FG robot only
+        self.assertIs(RA.sample_args({"sample": {"device": self.DEV}}, "wip"), False)
+
+
 if __name__ == "__main__":
     unittest.main()

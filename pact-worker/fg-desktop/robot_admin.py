@@ -300,6 +300,29 @@ def command_ref(cmd_doc, module):
     return ref if rx and re.fullmatch(rx, ref) else None
 
 
+SAMPLE_LAYOUTS = ("AllSure Label", "FG Label")
+
+
+def sample_args(cmd_doc, module):
+    """Pure, tested. Draft sample test (owner 2026-12-28): a "dry" command that carries
+    "sample": {"device": <screen id>, "layout": ..., "count": 1 | 2} runs fg_desktop.py --sample-draft instead of the
+    no-save check. FG robot only. -> the extra arguments, None = an ordinary test run, False = a bad request."""
+    sm = cmd_doc.get("sample") if isinstance(cmd_doc, dict) else None
+    if sm is None:
+        return None
+    if module != "fg" or not isinstance(sm, dict):
+        return False
+    dev = str(sm.get("device") or "").strip().lower()
+    layout = str(sm.get("layout") or "FG Label")
+    try:
+        n = int(sm.get("count") or 2)
+    except (TypeError, ValueError):
+        return False
+    if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", dev) or layout not in SAMPLE_LAYOUTS or n not in (1, 2):
+        return False
+    return ["--sample-draft", "--sample-device", dev, "--sample-layout", layout, "--sample-count", str(n)]
+
+
 def netcheck_target(cmd_doc):
     """Pure, tested. Owner 2026-12-21 (screens over Tailscale): a "netcheck" command names a Tailscale address
     (100.64.0.0/10) and a printer port 9100-9110 -> (host, port), else None. Nothing else can be checked."""
