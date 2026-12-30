@@ -314,3 +314,37 @@ create table if not exists public.pact_tally_books (
 alter table public.pact_tally_books enable row level security;
 revoke all on public.pact_tally_books from anon, authenticated;
 do $$ begin if exists (select 1 from pg_roles where rolname='service_role') then grant all on public.pact_tally_books to service_role; end if; end $$;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Automatic posting (owner, 30 Dec 2026). One row. `since`: only invoices dated on or after this day are posted by itself, never older ones.
+-- edu: this Tally runs in Educational mode, which accepts only the 1st, 2nd and 31st. claim(): one run at a time, whoever asks.
+create table if not exists public.pact_tally_auto (
+  id          integer primary key default 1 check (id = 1),
+  enabled     boolean not null default false,
+  since       date not null default ((now() at time zone 'Asia/Kolkata')::date),
+  edu         boolean not null default true,
+  changed_by  text,
+  changed_at  timestamptz not null default now(),
+  lease_until timestamptz,
+  last_run    timestamptz,
+  last_result text,
+  state       jsonb not null default '{}'::jsonb
+);
+insert into public.pact_tally_auto (id) values (1) on conflict (id) do nothing;
+alter table public.pact_tally_auto enable row level security;
+revoke all on public.pact_tally_auto from public;
+create or replace function public.pact_tally_auto_claim() returns jsonb language plpgsql set search_path = public as $$
+declare a pact_tally_auto;
+begin
+  update pact_tally_auto set lease_until = now() + interval '90 seconds' where id = 1 and enabled and (lease_until is null or lease_until < now()) returning * into a;
+  return case when a.id is null then null else to_jsonb(a) end;
+end $$;
+revoke all on function public.pact_tally_auto_claim() from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke all on public.pact_tally_auto from anon, authenticated;
+    revoke all on function public.pact_tally_auto_claim() from anon, authenticated;
+    grant all on public.pact_tally_auto to service_role;
+    grant execute on function public.pact_tally_auto_claim() to service_role;
+  end if;
+end $$;

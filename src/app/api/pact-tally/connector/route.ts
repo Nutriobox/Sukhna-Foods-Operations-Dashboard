@@ -1,4 +1,4 @@
-import { audit, CONNECTOR, connectorTokenOk, context, db, destOf, evaluate, Fail, fetchDoc, fetchInvoices, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, pull, pullState, rpc, settings, shown, submitJob, writeStop, type Job } from "@/lib/pactTally/server";
+import { audit, runAuto, CONNECTOR, connectorTokenOk, context, db, destOf, evaluate, Fail, fetchDoc, fetchInvoices, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, pull, pullState, rpc, settings, shown, submitJob, writeStop, type Job } from "@/lib/pactTally/server";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, REGISTERS, regOf } from "@/lib/pactTally/registers";
 import { itemKey, partyKey } from "@/lib/pactTally/validate";
@@ -11,6 +11,7 @@ import { itemKey, partyKey } from "@/lib/pactTally/validate";
  *   { action: "pull", register } | { action: "pulled", register }     ask PACT's reader for a fresh list / how far it is
  *   { action: "post_approved", user }        -> posts invoices that a signed-in approver has ALREADY approved on the dashboard
  *   { action: "beat" } | { action: "books", command, month, part, last, rows }   sign of life in a long reading / one part of the vouchers to compare
+ *   { action: "auto" }                       -> one round of automatic checking and posting (server.ts runAuto)
  *   { action: "result", command, result }    -> what came out of it
  */
 export const runtime = "nodejs";
@@ -33,6 +34,7 @@ export async function POST(req: Request) {
       return json({ ok: true, command: await rpc("pact_tally_next", { p_connector: CONNECTOR }) });
     }
     if (b.action === "beat") { await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ seen_at: now }) }); return json({ ok: true }); }
+    if (b.action === "auto") return json({ ok: true, say: await runAuto() });   // automatic checking and posting, one round
     if (b.action === "books") {
       if (!/^[0-9a-f-]{36}$/.test(b.command || "") || !/^\d{4}-\d{2}$/.test(b.month || "") || !Array.isArray(b.rows) || b.rows.length > 400) throw new Fail(400, "Bad request.");
       const c = (await db<any[]>(`pact_tally_commands?select=status&op=eq.books&id=eq.${b.command}`))[0], cfg = (await link()).cfg; if (c?.status !== "running" || !cfg?.company_guid || b.companyGuid !== cfg.company_guid) throw new Fail(409, "This reading is not expected.");

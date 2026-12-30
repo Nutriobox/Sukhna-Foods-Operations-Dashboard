@@ -8,9 +8,10 @@
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readToolsCookie, verifyToolsSession } from "@/lib/tools-session";
-import { check, fingerprintText, mapping, onlyUnread, itemKey, parseDate, partyKey, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
+import { check, fingerprintText, mapping, onlyUnread, itemKey, parseDate, partyKey, readWindow, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
 import { matcher, type Matcher } from "./automatch";
 import { bookStop, compareBooks, evidence, type Book, type PairSetting, type Src } from "./books";
+import { next, type Auto } from "./auto";
 import { historyPost, months, readReport, REGISTERS, type LiveDoc, type Reg } from "./registers";
 
 const SB = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
@@ -111,6 +112,7 @@ export async function fetchInvoices(from: string, to: string): Promise<Invoice[]
 export type Past = { id: string; party: string; date: string; sourceLines: number | null; products: number; got: number; items: { name: string; lines: number; qty: number }[] };
 export const fetchPast = (from: string, to: string, doc?: string) => rpc<Past[]>("pact_tally_past", { p_from: from, p_to: to, p_doc: doc || null });
 export async function fetchOne(id: string): Promise<Invoice | null> {
+  if (id.startsWith("FSIV-TEST/")) { const t = (await db<any[]>(`pact_tally_samples?select=voucher_no,received_at,raw&voucher_no=eq.${encodeURIComponent(id)}`))[0]; return t ? toInvoice({ ...t, token_ok: true }) : null; }   // made-up, only for a TEST company
   const heads = await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=eq.${encodeURIComponent(id)}&order=id.asc`);
   return (await newest(heads))[0] || null;
 }
@@ -281,8 +283,8 @@ export function matchCount(party: { name: string; code?: string; gstin?: string 
   return { party: !!S["party:" + (party.code || low(party.name))] || !!m.party(party)?.sure, items: lines.filter((l) => S["item:" + (l.code || low(l.name))] || m.item(l)?.sure).length, of: lines.length };
 }
 
-export type Job = { id: string; document_id: string; status: string; fingerprint: string; approved_by: string; approved_at: string; tally_voucher_no: string | null; tally_master_id: string | null; error: string | null; dest_company: string; dest_company_guid: string; attempts: number; party: string; total: number; invoice_date: string };
-const JOB = "select=id,document_id,status,fingerprint,approved_by,approved_at,tally_voucher_no,tally_master_id,error,dest_company,dest_company_guid,attempts,party,total,invoice_date";
+export type Job = { id: string; document_id: string; status: string; fingerprint: string; approved_by: string; approved_at: string; tally_voucher_no: string | null; tally_master_id: string | null; error: string | null; dest_company: string; dest_company_guid: string; attempts: number; party: string; total: number; invoice_date: string; updated_at: string };
+const JOB = "select=id,document_id,status,fingerprint,approved_by,approved_at,tally_voucher_no,tally_master_id,error,dest_company,dest_company_guid,attempts,party,total,invoice_date,updated_at";
 export async function jobs(l: Link, ids: string[]): Promise<Map<string, Job>> {
   const d = lastDest(l), out = new Map<string, Job>(); if (!d || !l.tables) return out;
   for (let i = 0; i < ids.length; i += 40) for (const j of await db<Job[]>(`pact_tally_jobs?${JOB}&dest_company_guid=eq.${encodeURIComponent(d.guid)}&document_id=in.(${ids.slice(i, i + 40).map((x) => encodeURIComponent('"' + x.replace(/["\\]/g, "") + '"')).join(",")})`)) out.set(j.document_id, j);
@@ -373,3 +375,75 @@ export async function booksHave(guid: string, guids: string[]): Promise<boolean>
   for (const g of guids) if (!(await db<any[]>(`pact_tally_books?select=part&company_guid=eq.${encodeURIComponent(guid)}&rows=cs.${encodeURIComponent(JSON.stringify([{ g }]))}&limit=1`)).length) return false;
   return true;
 }
+
+// ---- automatic posting (auto.ts decides, this carries it out) -------------------------------------------------
+export async function autoRow(): Promise<Auto & { state: any }> {
+  return (await db<any[]>("pact_tally_auto?id=eq.1&select=*").catch(() => []))[0] || { enabled: false, since: "2999-12-31", edu: true, state: {} };
+}
+const SYS = "Automatic posting";
+/**
+ * One round, asked for by the Windows connector every minute. One at a time (claim), short, and safe to stop at any point:
+ * the job row is unique per invoice and company, only approved -> queued makes a command, and the PC looks in Tally before and after it sends.
+ */
+export async function runAuto(): Promise<string> {
+  const a = await rpc<any>("pact_tally_auto_claim", {}); if (!a) return "";
+  const st = a.state || {}, now = Date.now(), ago = (t?: string) => now - (Date.parse(t || "") || 0); let say = "", keep: any = st;
+  try {
+    const l = await link(), d = destOf(l), stop = writeStop(l);
+    if (!d || stop) { say = stop || "Tally is not ready."; return say; }
+    if (!isDemo(d.name)) { say = "Automatic posting is allowed only for a demo company."; return say; }
+    const queue = async (op: string, params: object) => { const open = await db<any[]>(`pact_tally_commands?select=id&op=eq.${op}&status=in.(queued,running)&limit=1`); if (!open.length) await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify([{ op, params, asked_by: SYS }]) }); };
+    // an unclear result: only look in Tally, never send again
+    for (const j of await db<any[]>(`pact_tally_jobs?select=id&status=eq.unknown&dest_company_guid=eq.${encodeURIComponent(d.guid)}&updated_at=lt.${new Date(now - 5 * 60000).toISOString()}&limit=5`)) await rpc("pact_tally_reconcile", { p_job: j.id, p_actor: SYS, p_params: {} });
+    // nothing new from PACT and nothing waiting: the full check every 10 minutes is enough
+    const last = (await feedPing()).last || "", test = /\btest\b/i.test(d.name) ? await db<any[]>(`pact_tally_samples?select=voucher_no,received_at,raw&received_at=gte.${encodeURIComponent(a.changed_at)}&order=id.desc&limit=5`) : [];
+    if (st.last === last && !st.again && !test.length && ago(st.full) < 10 * 60000) return "";
+    const to = new Date(now + 35 * 86400000).toISOString().slice(0, 10), list = [...(await fetchInvoices(a.since, to)), ...test.map((t) => toInvoice({ ...t, token_ok: true } as Post))];
+    if (!list.length) { keep = { ...st, last, full: new Date(now).toISOString(), again: false }; say = `No invoice dated ${a.since} or later yet.`; return say; }
+    const days = list.map((x) => x.date).filter(Boolean).sort(), from = days[0], end = days[days.length - 1];
+    const by = `AUTO (switched on by ${a.changed_by || "the owner"})`, ctx = await context(l, by, { from, to: end }), js = await jobs(l, list.map((x) => x.documentId)), told: Record<string, string> = { ...(st.told || {}) };
+    let sent = 0, green = 0, again = false, reread = false, relist = false, names = false; const problems: string[] = [];
+    for (const inv of list) {
+      const e = evaluate(inv, ctx), j = js.get(inv.documentId), n = next(inv, e, j, a, ctx.posted, stop, now);
+      if (n.green) { green++; delete told[inv.documentId]; continue; }
+      if (n.wait) again = true; if (n.wait === "list") relist = true;
+      if (e.issues.some((x) => x.code === "existing" && x.message.startsWith("Tally has not been checked"))) { reread = true; again = true; }
+      if (e.issues.some((x) => ["party", "item", "ledger", "masters"].includes(x.code) || (x.code === "tax" && /Tally item/.test(x.message)))) names = true;
+      const why = n.why.join(" | ").slice(0, 900);
+      if (!n.go) { if (told[inv.documentId] !== why) { told[inv.documentId] = why; await audit(SYS, "checked, not posted", { document_id: inv.documentId, dest_company: d.name, error: why }); } continue; }
+      if (!l.vouchersAt || ago(l.vouchersAt) > 5 * 60000) { reread = true; again = true; continue; }     // look at Tally just before posting
+      if (sent >= 5) { again = true; continue; }
+      let id = j?.status === "approved" && j.fingerprint === e.fingerprint ? j.id : "";
+      if (!id) {
+        const r = await rpc("pact_tally_approve", { p: { source_company: inv.company, branch: inv.branch, financial_year: inv.financialYear, register: inv.register, document_id: inv.documentId, dest_company_guid: d.guid, dest_company: d.name, invoice_date: inv.date, party: e.voucher!.party, total: e.total, fingerprint: e.fingerprint, voucher: e.voucher, actor: by } });
+        if (!r.ok) continue; id = r.job.id;
+      }
+      try { await submitJob(id, by, l); sent++; again = true; delete told[inv.documentId]; } catch (x) { again = true; problems.push(`${inv.documentId}: ${x instanceof Fail ? x.message : "not sent"}`); if (!(x instanceof Fail)) throw x; }
+    }
+    if (reread) await queue("vouchers", readWindow({ from: plus(from, -15), to: plus(end, 15) }, l.vouchers?.companyGuid === d.guid ? l.vouchers : null));
+    if (names && ago(l.mastersAt || "") > 30 * 60000) await queue("masters", {});                      // a new ledger or item in Tally is found by itself
+    if (relist) { const p = await pullState("sales"); if (!p || Date.now() - Date.parse(p.at) > 10 * 60000) await pull("sales"); }
+    keep = { last, full: new Date(now).toISOString(), again, told: Object.fromEntries(Object.entries(told).slice(-300)) };
+    say = `${list.length} invoice(s) since ${a.since}: ${green} in Tally, ${sent} sent now, ${list.length - green - sent} pending.${problems.length ? " " + problems.join(" ") : ""}`;
+    return say;
+  } catch (x) { say = "Problem: " + (x instanceof Fail ? x.message : "server error") + " It is tried again in a minute."; console.error("pact-tally auto", x instanceof Error ? x.message : x); return say; }
+  finally { await db("pact_tally_auto?id=eq.1", { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ lease_until: null, last_run: new Date().toISOString(), ...(say ? { last_result: say.slice(0, 500) } : {}), state: keep }) }).catch(() => undefined); }
+}
+/** The simple table of the page: two statuses only, the reasons are in View. */
+export type Row = { id: string; type: string; date: string; party: string; gstin: string; total: number | null; green: boolean };
+const newestFirst = (a: Row, b: Row) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id, "en", { numeric: true });
+export async function records(reg: "sales" | "outward", from: string, to: string, l: Link) {
+  const [a, posted] = await Promise.all([autoRow(), postedList()]);
+  if (reg === "outward") {
+    const [r, read] = await Promise.all([fetchOutward(from, to), lastPull("outward")]);
+    const rows: Row[] = [...r.rep.docs, ...r.newer].map((x) => ({ id: x.id, type: "Stock Outward", date: x.date, party: x.party, gstin: "", total: null, green: false }));
+    rows.sort(newestFirst);
+    return { rows, readAt: read || r.rep.last, sentAt: r.last, auto: pub(a) };
+  }
+  const [list, ctx, old] = await Promise.all([fetchInvoices(from, to), context(l, "", { from, to }), fetchPast(from, to)]), js = await jobs(l, list.map((x) => x.documentId)), has = new Set(list.map((x) => x.documentId)), stop = writeStop(l);
+  const rows: Row[] = list.map((i) => { const e = evaluate(i, ctx), n = next(i, e, js.get(i.documentId), a, ctx.posted, stop); return { id: i.documentId, type: "Sales Invoice", date: i.date, party: i.party.name, gstin: i.party.gstin, total: e.total, green: n.green }; });
+  for (const x of old) if (!has.has(x.id)) rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: null, green: !!ctx.book?.get(x.id)?.in });
+  rows.sort(newestFirst);
+  return { rows, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, auto: pub(a) };
+}
+export const pub = (a: Auto) => ({ enabled: a.enabled, since: a.since, edu: a.edu, by: a.changed_by || null, lastRun: a.last_run || null, lastResult: a.last_result || null });

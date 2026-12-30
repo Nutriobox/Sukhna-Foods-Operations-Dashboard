@@ -7,7 +7,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), net = require('net');
 const C = require('./core.js');
-const VERSION = '1.3.1', DIR = process.env.PACT_TALLY_DIR || __dirname;
+const VERSION = '1.4.0', DIR = process.env.PACT_TALLY_DIR || __dirname;
 const CFG = path.join(DIR, 'config.json'), JOURNAL = path.join(DIR, 'journal.json'), LOG = path.join(DIR, 'connector.log');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return d; } };
 const cfg = readJson(CFG, null);
@@ -175,6 +175,8 @@ async function selftest() {
 if (SELFTEST) selftest(); else (async () => {
   log('PACT to Tally connector ' + VERSION + ' -> ' + backend.host + ', Tally 127.0.0.1:' + port + ', company "' + (cfg.companyName || 'not set') + '", writing: ' + (C.writeBlock(cfg, cfg.companyGuid) ? 'off' : cfg.writeMode));
   const once = process.argv.includes('--once'); let bad = 0; if (!once) serveMenu();
+  // Automatic posting: the dashboard is asked once a minute, also when no browser is open. It decides; this PC only carries out its commands.
+  if (!once) { let on = false, said = ''; setInterval(async () => { if (on) return; on = true; try { const j = await call({ action: 'auto' }, 65000); if (j.say && j.say !== said) log('Automatic: ' + j.say); said = j.say || ''; } catch (e) { if (said !== 'x') log('Automatic: ' + ((e && e.message) || e) + ' - trying again.'); said = 'x'; } on = false; }, 60000); }
   for (;;) {
     let more = false;
     try { more = await turn(); if (bad) log('Connected again.'); bad = 0; }

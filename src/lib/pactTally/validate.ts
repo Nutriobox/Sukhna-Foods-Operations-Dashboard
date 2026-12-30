@@ -15,7 +15,7 @@ export type Invoice = {
   receivedAt: string; timesSent: number; authentic: boolean; badRows: string[]; amountErrors: string[];
 };
 export type Issue = { code: string; message: string; action?: "party" | "item" | "role" | "choice" | "reference" };
-export type Masters = { ledgers: { name: string; parent: string; gstin: string; state: string }[]; items: { name: string; unit: string; gst: number | null }[]; voucherTypes: { name: string; parent: string; numbering: string }[]; units: string[] };
+export type Masters = { ledgers: { name: string; parent: string; gstin: string; state: string; addr?: string[]; pin?: string; terms?: string }[]; items: { name: string; unit: string; gst: number | null }[]; voucherTypes: { name: string; parent: string; numbering: string }[]; units: string[] };
 export type TallyVoucher = { guid: string; masterId: string; date: string; type: string; number: string; party: string; amount: number; optional: boolean; cancelled: boolean; tagRegister: string; tagDoc: string; udfDoc: string; udfKind: string };
 export type Settings = Record<string, any>;
 export type Posted = { docs: Map<string, { party: string; date: string; items: number }>; from: string; to: string; syncedAt: string } | null;
@@ -115,6 +115,9 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   for (const l of inv.lines.filter(free)) notes.push(`${TEST_ONLY}${l.name} has no price in PACT and goes in with its quantity at 0.`);
   if (inv.sourceLines && zero.length === inv.lines.length) add("amount", "PACT sent no price: every line is 0.");
   else if (zero.length) add("amount", `${zero.length} item(s) have no price in PACT: ${zero.slice(0, 3).map((l) => l.name).join("; ")}`);
+  const noHsn = inv.lines.filter((l) => l.amount && !/^(\d{4}|\d{6}|\d{8})$/.test(l.hsn)), noCode = inv.lines.filter((l) => !l.code);
+  if (noHsn.length) add("hsn", `${noHsn.length} item(s) have no correct HSN code in PACT: ${noHsn.slice(0, 3).map((l) => l.name).join("; ")}`);
+  if (noCode.length) add("lines", `${noCode.length} item(s) have no product code in PACT: ${noCode.slice(0, 3).map((l) => l.name).join("; ")}`);
   if (inv.timesSent > 1) notes.push(`PACT sent this invoice ${inv.timesSent} times. The latest copy is used.`);
   notes.push("PACT does not send an invoice total, so the total here is the sum of the lines and tax.");
 
@@ -157,6 +160,7 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   if (!partySet) add("party", `Customer "${inv.party.name}" is not linked to a Tally ledger.`, "party");
   else if (M && !partyLed) add("party", `Tally ledger "${partySet}" does not exist any more.`, "party");
   else if (gOk && partyLed?.gstin && partyLed.gstin !== g) add("party", `GSTIN in PACT ${g} is not the one on the Tally ledger ${partyLed.gstin}.`, "party");
+  else if (!g && partyLed?.gstin) add("gstin", `PACT sent no GSTIN, but the Tally ledger "${partySet}" has ${partyLed.gstin}.`);
   const role = (r: string) => {
     const n = S["role:" + r]?.tally as string | undefined;
     if (!n) add("ledger", `${ROLES[r]} is not chosen.`, "role"); else if (M && !led(n)) add("ledger", `Tally ledger "${n}" (${ROLES[r]}) does not exist.`, "role");
