@@ -199,7 +199,7 @@ async function current(recs: Rec[]): Promise<Invoice[]> {
 async function settled(list: Invoice[], newestId: Map<string, number>): Promise<Invoice[]> {
   const ids = list.map((x) => x.documentId), recs: Rec[] = []; for (let i = 0; i < ids.length; i += 40) recs.push(...(await records1(`register=eq.sales&document_id=${inList(ids.slice(i, i + 40))}`)));
   const has = new Map((await current(recs)).map((x) => [x.company + "|" + x.documentId, x]));
-  return list.map((x) => { const r = has.get(x.company + "|" + x.documentId), want = newestId.get(x.documentId); return r && (!x.authentic || r.log!.some((h) => h.id === want)) ? r : { ...x, hold: "PACT's newest message about it is still being read. It is checked again in a minute, while the Tally PC is on." }; });
+  return list.map((x) => { const r = has.get(x.company + "|" + x.documentId), want = newestId.get(x.documentId); if (!x.authentic) return x; return r && r.log!.some((h) => h.id === want) ? r : { ...x, hold: "PACT's newest message about it is still being read. It is checked again in a minute, while the Tally PC is on." }; });
 }
 /** Every document of these days that automatic posting looks at. */
 const openDocs = async (from: string, to: string, test: boolean) => (await current(await records1(`register=in.(sales,outward)&doc_date=gte.${from}&doc_date=lte.${to}`))).filter((x) => test || x.branch !== "TEST");

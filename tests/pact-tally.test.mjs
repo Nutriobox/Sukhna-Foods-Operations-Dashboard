@@ -184,6 +184,7 @@ test("outward in the same state is a Branch Transfer without GST, posted once", 
   assert.deepEqual([v.register, v.voucherType, v.party, v.lines[0].ledger, v.ledgers.length, v.total], ["outward", "Branch Transfer-Frozen", "Branch", "Branch Transfer", 0, 2400]);
   const x = C.voucherXml(v); assert.match(x, /\[PACT:outward:SOT-AF\/26-27\/5300\]/); assert.match(x, />Outward to Outlets</);
   const old = { guid: "g", date: "2026-12-07", type: "Branch Transfer-Frozen", number: "1", party: "Branch", amount: 2400, optional: false, cancelled: false, tagRegister: "outward", tagDoc: "SOT-AF/26-27/5300", udfDoc: "SOT-AF/26-27/5300", udfKind: "Outward to Outlets" }; assert.equal(V.check(outInv(outPost()), { ...c, vouchers: [old] }).status, "in_tally");
+  c.masters.voucherTypes[1].numbering = "Manual"; assert.equal(V.check(outInv(outPost()), c).voucher.number, "SOT-AF/26-27/5300", "manual numbering in Tally: the PACT number is used");
   const zero = outPost(); zero.raw.items.push(item({ code: "FG1", rate: 0, amount: 0, igsttax_amount: 0 })); assert.match(why(V.check(outInv(zero), c)), /have no price/);
 });
 test("outward to another state waits for sale price and GST, then it is a Sale with IGST", () => {

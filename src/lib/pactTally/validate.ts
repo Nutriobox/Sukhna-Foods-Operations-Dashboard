@@ -192,7 +192,7 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   else if (ref?.type && ref.type !== vt && !transfer) add("reference", `The confirmed pattern is a "${ref.type}" voucher, not "${vt}".`, "reference");
   if (!numbering) add("choice", "Voucher numbering is not chosen (PACT number or Tally's own).", "choice");
   const vtNo = M?.voucherTypes.find((v) => v.name === vt)?.numbering || "";
-  if (numbering === "pact" && vtNo && !/manual/i.test(vtNo)) add("choice", `Tally's "${vt}" voucher type gives its own numbers, so the PACT number would not be kept. Choose Tally numbering, or a voucher type with manual numbering.`, "choice");
+  if (!transfer && numbering === "pact" && vtNo && !/manual/i.test(vtNo)) add("choice", `Tally's "${vt}" voucher type gives its own numbers, so the PACT number would not be kept. Choose Tally numbering, or a voucher type with manual numbering.`, "choice");
   if (!rounding) add("choice", "Round-off is not chosen (exact paise, or to the rupee as in Tally).", "choice");
 
   const lines: Voucher["lines"] = [], missing: string[] = [];
@@ -247,7 +247,7 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
     if (b?.in) { inTally = { guid: b.in.guid, masterId: "", date: b.in.date, type: b.in.type, number: b.in.number, party: b.in.party, amount: b.in.amount, optional: false, cancelled: false, tagRegister: "", tagDoc: "", udfDoc: "", udfKind: "" }; notes.push(`Entered in Tally by hand as ${b.in.type} ${b.in.number} of ${b.in.date}, ${money(b.in.amount)} (${b.in.how.toLowerCase()}). It must not be posted again.`); }
     else if (!b || b.stop) add("books", b ? b.stop : "It has not been compared with the Tally books yet.");
   }
-  const voucher: Voucher = { register: inv.register, ...(inv.content ? { src: inv.content } : {}), docNo: inv.documentId, date: vDate, voucherType: vt || "", number: numbering === "pact" ? inv.documentId : "", party: partySet || "", gstin: gOk ? g : "", state: st ? STATES[st] : "", entry, lines, ledgers, total, approvedBy: ctx.approver || "", ...(vDate !== inv.date ? { testNote: `TEST entry. PACT invoice date ${inv.date}.` } : {}) };
+  const voucher: Voucher = { register: inv.register, ...(inv.content ? { src: inv.content } : {}), docNo: inv.documentId, date: vDate, voucherType: vt || "", number: (transfer ? /manual/i.test(vtNo) : numbering === "pact") ? inv.documentId : "", party: partySet || "", gstin: gOk ? g : "", state: st ? STATES[st] : "", entry, lines, ledgers, total, approvedBy: ctx.approver || "", ...(vDate !== inv.date ? { testNote: `TEST entry. PACT invoice date ${inv.date}.` } : {}) };
   if (inTally) return { status: "in_tally", issues: [], notes, voucher: null, supply, roundOff, total, inTally, proposal: voucher };
   return { status: issues.length ? "review" : "ready", issues, notes, voucher, supply, roundOff, total, inTally: null, proposal: voucher };
 }
