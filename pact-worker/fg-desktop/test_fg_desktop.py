@@ -566,7 +566,14 @@ class SlipFields(unittest.TestCase):
                "line_before_post": {"Product Name": "Lal Mirch Parantha (150 Gms) ", "Units": "Pkt", "BatchNo": "FGO911/11122601"}}
         self.assertEqual(F.slip_fields(res, {"batch": 1, "qty": 10}),
                          {"product": "Lal Mirch Parantha (150 Gms)", "uom": "Pkt", "batch_alloc": "Batch 1",
-                          "batch_no": "FG0911/11122601", "qty": 10})
+                          "batch_no": "FG0911/11122601", "qty": 10, "mfg": None})
+
+    def test_mfg_only_when_typed(self):
+        res = {"ok": True, "saved": True, "writes": ["lot FN0628/30122601", "post"], "lot_mfg": "2026-12-30",
+               "lot_dates": {"Manufactury Date": "30/12/2026"}, "line_before_post": {"Product Name": "Aloo Tikki", "Units": "Pkt"}}
+        self.assertEqual(F.slip_fields(res, {"batch": 1, "qty": 131})["mfg"], "2026-12-30")
+        res.pop("lot_dates")   # a lot PACT already listed: its own dates, nothing typed
+        self.assertIsNone(F.slip_fields(res, {"batch": 1, "qty": 131})["mfg"])
 
     def test_not_posted(self):
         self.assertIsNone(F.slip_fields({"ok": False}, {"batch": 1, "qty": 10}))
@@ -1171,3 +1178,29 @@ class AliasCacheTest(__import__("unittest").TestCase):
         import fg_desktop as F
         self.assertEqual(F.lot_by_alias(["28042/16122601"], "F2B042"), "F2B042/16122601")
         self.assertIsNone(F.lot_by_alias(["28042/16122601"], "FN0668"))   # wrong hint -> slow read runs
+
+
+class EntryDayDates(unittest.TestCase):
+    """Owner 2026-12-30 "FG entry day (IST)": Mfg = the day the receipt is entered, India time; the batch number's date
+    (PACT makes it) must be the same day."""
+
+    def test_ist_today(self):
+        import datetime as dt
+        utc = dt.timezone.utc
+        self.assertEqual(F.ist_today_iso(dt.datetime(2026, 12, 29, 18, 29, tzinfo=utc)), "2026-12-29")   # 23:59 IST
+        self.assertEqual(F.ist_today_iso(dt.datetime(2026, 12, 29, 18, 30, tzinfo=utc)), "2026-12-30")   # 00:00 IST
+        self.assertEqual(F.ist_today_iso(dt.datetime(2026, 12, 30, 6, 23, tzinfo=utc)), "2026-12-30")
+        self.assertEqual(F.ist_today_iso(dt.datetime(2026, 12, 31, 20, 0, tzinfo=utc)), "2027-01-01")    # new year
+        self.assertEqual(F.ist_today_iso(dt.datetime(2026, 12, 30, 1, 0)), "2026-12-30")                 # naive = UTC
+        self.assertEqual(F.lot_dates(F.ist_today_iso(dt.datetime(2026, 12, 30, 6, 23, tzinfo=utc)), F.FG_EXPIRY_DAYS),
+                         ("30/12/2026", "29/12/2027"))
+
+    def test_lot_code_date(self):
+        self.assertEqual(F.lot_code_date("FN0628/30122601"), "30/12/2026")
+        self.assertEqual(F.lot_code_date("FG0915/29122601"), "29/12/2026")
+        self.assertEqual(F.lot_code_date("FNO693/29122601."), "29/12/2026")
+        self.assertEqual(F.lot_code_date("FN0628/3O1226O1"), "30/12/2026")   # screen reader O for 0
+        self.assertEqual(F.lot_code_date("F1B025/0l012702"), "01/01/2027")
+        for bad in ("FN0628", "FN0628/301226", "FN0628/45132601", "", None, "WP0085247"):
+            self.assertIsNone(F.lot_code_date(bad), bad)
+

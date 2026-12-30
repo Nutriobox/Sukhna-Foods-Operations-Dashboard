@@ -634,6 +634,28 @@ def lot_dates(iso_date, days):
     return f(d), f(d + dt.timedelta(days=int(days)))
 
 
+def ist_today_iso(now=None):
+    """Pure, tested. Owner 2026-12-30 ("FG entry day (IST)"): the FG lot's Manufactury Date is the day the receipt
+    is entered in PACT, in India time. The robot boxes' clocks run on UTC, so the date is worked out from UTC + 5:30
+    (never from the box's own date): 00:00-05:30 IST is already the new day."""
+    import datetime as dt
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=dt.timezone.utc)
+    return (now.astimezone(dt.timezone.utc) + dt.timedelta(hours=5, minutes=30)).date().isoformat()
+
+
+def lot_code_date(lot):
+    """Pure, tested. The date PACT puts in an FG batch number '<FG code>/<DDMMYY><NN>' (FN0628/30122601 ->
+    '30/12/2026'), look-alike characters of the screen reader fixed; None when the number has no such date."""
+    tail = str(lot or "").strip().rstrip(".").split("/")[-1] if "/" in str(lot or "") else ""
+    t = tail.translate(str.maketrans("OoQDIl|SB", "000011158"))
+    m = re.fullmatch(r"(\d{2})(\d{2})(\d{2})\d{2}", t)
+    if not m or not (1 <= int(m.group(1)) <= 31 and 1 <= int(m.group(2)) <= 12):
+        return None
+    return "%s/%s/20%s" % m.groups()
+
+
 def date_shown(ocr_text, want):
     """Pure, tested. True when OCR of a date box shows `want` (DD/MM/YYYY). OCR digit slips
     (O->0, I/l->1) are fixed; separators may be read as '/', '-', '.' or dropped."""
@@ -2339,7 +2361,7 @@ def use_listed_lot(w, dlg, qty, out_dir, log, really):
     return res
 
 
-def save_lot(w, dlg, qty, out_dir, log, really):
+def save_lot(w, dlg, qty, out_dir, log, really, mfg=None):
     """Lot window after the dates (same steps as lotDialog in wip_post.js for FG):
     no lot listed yet -> Batch Number box must be an FG lot number -> Save & Add (creates the lot
     record) -> exactly our lot listed -> its Quantity = Y of "Added: Batch Numbers X of Y"
@@ -2377,6 +2399,14 @@ def save_lot(w, dlg, qty, out_dir, log, really):
     if len(st["box_lots"]) != 1:
         raise Stop("lot window: Batch Number box read as %s (expected one FG lot number; nothing saved)" % st["box_lots"])
     lot = st["box_lots"][0]
+    # owner 2026-12-30: the batch number's date and the Mfg must be the same day; PACT makes the number itself
+    # (from its own date), so a different day stops here, before Save & Add (nothing saved)
+    code_day = lot_code_date(lot)
+    if mfg and code_day and code_day != mfg:
+        raise Stop("lot window: PACT's batch number %s is dated %s but the Mfg typed is %s (FG entry day, IST); "
+                   "receipt NOT posted, check PACT's date" % (lot, code_day, mfg))
+    if mfg and not code_day:
+        log("lot window: no date read in batch number %r; Mfg %s not compared" % (lot, mfg))
     if not st["save_add"] or not st["save"]:
         raise Stop("lot window: Save & Add / Save buttons not read (nothing saved)")
     if not really:
@@ -3252,7 +3282,7 @@ def set_qty_and_lot(w, qty, out_dir, log, dates=None, save=None, cells=None, qty
         if dates:
             res["lot_dates"] = fill_lot_dates(dlg[0], lines, dates, out_dir, log)
         if save is not None:
-            res["lot_save"] = save_lot(w, dlg[0], qty, out_dir, log, really=save)
+            res["lot_save"] = save_lot(w, dlg[0], qty, out_dir, log, really=save, mfg=dates[0] if dates else None)
     if save is not None:
         if save:
             nap(1.0)
@@ -3442,6 +3472,9 @@ def slip_fields(res, held):
         "batch_alloc": "Batch %s" % held.get("batch"),
         "batch_no": lot or (line.get("BatchNo") or "").strip(),
         "qty": held.get("qty"),
+        # owner 2026-12-30: the Mfg typed in the lot window (FG entry day, IST), for the dashboard's slip / checks;
+        # only when the robot typed the dates (a lot PACT already listed keeps its own dates)
+        "mfg": res.get("lot_mfg") if res.get("lot_dates") else None,
     }
 
 
@@ -3691,8 +3724,12 @@ def fast_fill(w, row, li, res, really, out_dir, log):
     log("fast: line 1 %s on the form %.1f s after Link Info Ok" % (code, time.time() - t0))
     res["line_before_post"] = {"Product Code": code, "Product Name": product_name(row.get("job_name")),
                                "Units": unit_of(words), "from": "dashboard + Link Info (fast flow: line 1 not read)"}
-    dates = lot_dates(row.get("production_date"), FG_EXPIRY_DAYS)
-    log("lot dates: Mfg %s, Expiry %s (%d days)" % (dates[0], dates[1], FG_EXPIRY_DAYS))
+    # owner 2026-12-30 "FG entry day (IST)": Mfg = today in India time, the same day PACT puts in the batch number
+    # (was the job date: 39 of 97 robot lots in Dec had a batch number dated later than their Mfg)
+    res["lot_mfg"] = ist_today_iso()
+    dates = lot_dates(res["lot_mfg"], FG_EXPIRY_DAYS)
+    log("lot dates: Mfg %s (FG entry day, IST; job date %s), Expiry %s (%d days)"
+        % (dates[0], str(row.get("production_date") or "")[:10], dates[1], FG_EXPIRY_DAYS))
     ba = D.find_text(fm, r"Batch\s*Allocation")
     if not ba:
         raise Stop("Batch Allocation label not read on the FG form (nothing saved)")
@@ -3866,8 +3903,10 @@ def run_pact(row, mode, out_dir, log, qty=None, unitcost=False, to_lot=False, on
             # owner 2026-12-09 (screenshot FG0889: Mfg 09/12/2026, Expiry 08/12/2027): every FG item
             # Expiry = Manufactury Date + 364 days; the per-item fg-shelf-life.json list is not used.
             days = FG_EXPIRY_DAYS
-            dates = lot_dates(row.get("production_date"), days)
-            log("lot dates for %s: Mfg %s, Expiry %s (%d days)" % (fg_code, dates[0], dates[1], days))
+            res["lot_mfg"] = ist_today_iso()   # owner 2026-12-30: Mfg = FG entry day (IST), not the job date
+            dates = lot_dates(res["lot_mfg"], days)
+            log("lot dates for %s: Mfg %s (FG entry day, IST; job date %s), Expiry %s (%d days)"
+                % (fg_code, dates[0], str(row.get("production_date") or "")[:10], dates[1], days))
             if mode != "test":
                 # Rate first: a wrong / empty FG rate stops the run before anything is written.
                 try:
