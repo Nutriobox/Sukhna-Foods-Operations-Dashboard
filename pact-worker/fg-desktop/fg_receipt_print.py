@@ -227,6 +227,24 @@ def is_loaded(state, no):
     return str((state or {}).get("no") or "").strip() == str(no).strip() and bool(badge) and not badge.startswith("Draft")
 
 
+def form_state(F, w, log):
+    """Doc No + badge of the FG form: one OCR read (fg_desktop.doc_state_ocr). 2026-12-30 FGRN 9404 (Chilli Lime): PACT
+    showed the receipt [Posted] with 9404 in the Doc No box, but OCR read "26-27/" and not the number, so three reprints
+    stopped with "PACT still shows no number Posted". When OCR reads a badge but no number, the Doc No boxes are read
+    from PACT's own controls (fg_desktop.doc_state, read only), as the posting robot already does."""
+    st = F.doc_state_ocr(w) or {}
+    if st.get("badge") and not st.get("no") and getattr(F, "doc_state", None):
+        try:
+            ui = F.doc_state(w) or {}
+        except Exception as e:
+            log("Doc No not read by OCR, nor from PACT's controls: %s" % str(e)[:120])
+            return st
+        if ui.get("no"):
+            log("Doc No not read by OCR (%s); PACT's controls show %s%s" % (st.get("badge"), ui.get("prefix") or "", ui["no"]))
+            return {"prefix": ui.get("prefix") or st.get("prefix") or "", "no": ui["no"], "badge": st.get("badge") or ui.get("badge") or ""}
+    return st
+
+
 def show_receipt(F, D, PX, no, log, wait=OPEN_WAIT, clock=time.time, sleep=time.sleep):
     """Gets posted receipt `no` on the FG Receipt form and returns PACT's window. Tested with stand-ins.
 
@@ -248,7 +266,7 @@ def show_receipt(F, D, PX, no, log, wait=OPEN_WAIT, clock=time.time, sleep=time.
                 w.set_focus()
                 focused = True
                 sleep(0.5)
-            state = F.doc_state_ocr(w)
+            state = form_state(F, w, log)
             if waiting:
                 log("PACT answers again after %d s" % (clock() - waiting))
                 waiting = None

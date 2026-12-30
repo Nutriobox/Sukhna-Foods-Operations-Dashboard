@@ -122,6 +122,11 @@ class FakePact:
             return {"no": "9181", "badge": "Posted"}
         return {"no": self.shows[0], "badge": self.shows[1]}
 
+    def doc_state(self, w):   # PACT's own controls (only set in the 30 Dec FGRN 9404 test)
+        if getattr(self, "uia_no", None) and self.typed_at is not None and self.t - self.typed_at >= self.load_s:
+            return {"prefix": "26-27/", "no": self.uia_no, "badge": "Posted"}
+        return {"prefix": "", "no": "", "badge": ""}
+
     def dialogs(self, w):
         if self.frozen():
             raise Frozen()
@@ -167,6 +172,21 @@ class ShowReceipt(unittest.TestCase):
         self.assertFalse(R.is_loaded({"no": "9181", "badge": ""}, 9181))
         self.assertFalse(R.is_loaded({"no": "9199", "badge": "Posted"}, 9181))
         self.assertFalse(R.is_loaded(None, 9181))
+
+    def test_number_from_controls_when_ocr_misses_it(self):
+        # 2026-12-30 FGRN 9404: [Posted] read, the number not (OCR read "26-27/" only) -> PACT's controls give it
+        p = FakePact(load_s=4)
+        p.never = True                 # OCR never shows the number ...
+        p.shows = ("", "Posted")       # ... only the badge
+        p.uia_no = "9181"              # PACT's Doc No box holds it
+        self.assertIs(p.show(), p)
+        self.assertTrue(any("PACT's controls show 26-27/9181" in l for l in p.log))
+        q = FakePact(load_s=4)         # controls with another number: still not this receipt
+        q.never, q.shows, q.uia_no = True, ("", "Posted"), "9199"
+        with self.assertRaises(R.F.Stop if hasattr(R, "F") else Exception):
+            q.show(wait=200)
+        self.assertEqual(R.form_state(type("X", (), {"doc_state_ocr": lambda self, w: {"no": "9181", "badge": "Posted"}})(), None, print),
+                         {"no": "9181", "badge": "Posted"})   # OCR read it: controls not asked
 
     def test_quick_load(self):
         p = FakePact(load_s=4)
