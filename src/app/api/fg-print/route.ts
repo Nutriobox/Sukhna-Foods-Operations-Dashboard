@@ -38,6 +38,8 @@ import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 import { slipQty, withSlipQty } from "@/lib/slip-qty";
 import { otpDone, otpStep } from "@/lib/reprint-otp-server";
+import { adjustedDoc, cleanBatch, cleanKey, verifiedDoc } from "@/lib/fg-one-sample";
+import { readDoc, reprintSample, statusOf, writeDoc } from "@/lib/fg-one-sample-server";
 import { sampleOf, samplesFor, skipSample, startSample } from "@/lib/fg-sample-server";
 import { cleanWho, cleanWhy, isOn as fgSampleIsOn, setOn as fgSampleSetOn, switchKey } from "@/lib/fg-sample-check";
 import { approve as fgSampleApprove, awaitingSample, printAll as fgSamplePrintAll, readSettings as fgSampleRead, reject as fgSampleReject,
@@ -148,6 +150,19 @@ export async function GET(req: Request) {
     if (sp.get("settings")) return json({ ok: true, settings: await loadSettings() });
     // owner 2026-12-30: this screen's Sample stickers ON / OFF switch (src/lib/fg-sample-check.ts)
     // owner 2026-12-30 (second word): the Batch 1 sample step ON (as before) / OFF per screen
+    // owner 31 Dec 2026: the one-time sample of each batch (fg-one-sample.ts); keys = "job|batch,job|batch"
+    if (sp.get("onesample") !== null) {
+      const keys = String(sp.get("keys") || "").split(",").map((x) => { const p = x.lastIndexOf("|"); return p > 0 ? { k: cleanKey(decodeURIComponent(x.slice(0, p))), b: cleanBatch(x.slice(p + 1)) } : null; })
+        .filter((x): x is { k: string; b: number } => !!x && !!x.k && !!x.b).slice(0, 80);
+      const out: Record<string, unknown> = {};
+      for (const { k, b } of keys) {
+        const d = await readDoc(k, b);
+        const st = d === undefined ? undefined : await statusOf(d);
+        out[`${k}|${b}`] = st === undefined ? { view: "unknown" } : { view: st.view, ref: st.ref, entry_id: st.entry_id, pact_doc: st.pact_doc, note: st.note,
+          reprint_due: !!st.doc && st.doc.state === "adjusted" && !st.doc.reprint_at && (st.doc.adjusted_qty || 0) >= 1 };
+      }
+      return json({ ok: true, items: out });
+    }
     if (sp.get("fgsamplefirst") !== null) {
       const v = await readFirstOff();
       return v === undefined ? json({ ok: false, error: "unavailable" }) : json({ ok: true, on: !fgSampleIsOn(v, switchKey(sp.get("device"))) });
@@ -318,6 +333,41 @@ export async function POST(req: Request) {
     // Owner 2026-12-26: 2 sample stickers before the FG Batch 1 quantity. PACT's own sticker of the product's last
     // receipt, through the robot's existing receipt reprint step; never posts, no challan or print job is touched.
     // owner 2026-12-30: Sample stickers ON / OFF of one screen, and the buttons of a challan's sample check
+    // owner 31 Dec 2026: MIS checks the 1 sample sticker and gives the MIS email code: the batch's quantity box opens
+    if (body?.action === "onesample_verify" || body?.action === "onesample_first1" || body?.action === "onesample_reprint") {
+      const b = body as Record<string, unknown>;
+      const key = cleanKey(b.job_key), batch = cleanBatch(b.batch);
+      if (!key || !batch) return json({ ok: false, error: "bad_input" }, 400);
+      const d = await readDoc(key, batch);
+      if (d === undefined) return json({ ok: false, error: "unavailable" });
+      if (!d) return json({ ok: false, error: "no_sample" }, 409);
+      if (body.action === "onesample_verify") {
+        if (d.state !== "sample") return json({ ok: true, state: d.state, unchanged: true });
+        const st = await statusOf(d);
+        if (!st) return json({ ok: false, error: "unavailable" });
+        if (st.view !== "ready") return json({ ok: false, error: "not_ready", view: st.view }, 409);   // posted AND printed first
+        const step = await otpStep({ kind: "fg_challan", ref: d.ref, doc: st.pact_doc || "", product: String(b.job_name || "").slice(0, 200), batch: `Batch ${batch}`, qty: 1, device_id: "" }, body);
+        if ("stop" in step) return step.stop;
+        const ok = await writeDoc(verifiedDoc(d, cleanWho(body.operator), step.pass, now));
+        await otpDone(step.pass, ok, ok ? "sample verified: quantity box opened" : "");
+        return ok ? json({ ok: true, state: "verified" }) : json({ ok: false, error: "unavailable" });
+      }
+      if (body.action === "onesample_first1") {
+        // a first quantity of 1: nothing is posted, only the sample sticker is printed again (owner 31 Dec answer 4)
+        if (d.state === "adjusted") return json({ ok: true, state: "adjusted", unchanged: true, reprint_due: !d.reprint_at });
+        if (d.state !== "verified") return json({ ok: false, error: "sample_not_verified" }, 409);
+        const a = adjustedDoc(d, 1, null, now);
+        if (!(await writeDoc(a))) return json({ ok: false, error: "unavailable" });
+        const r = await reprintSample(a);
+        if (r.ok) await writeDoc({ ...a, reprint_at: now, reprint_note: r.note });
+        return json({ ok: true, state: "adjusted", reprint: r.ok });
+      }
+      // onesample_reprint: the automatic reprint did not get queued; asked again (no code, only while it is still due)
+      if (d.state !== "adjusted" || d.reprint_at) return json({ ok: true, unchanged: true });
+      const r = await reprintSample(d);
+      if (r.ok) await writeDoc({ ...d, reprint_at: now, reprint_note: r.note });
+      return json({ ok: r.ok, reprint: r.ok });
+    }
     if (body?.action === "fgsamplefirst_set") {
       const v = await readFirstOff();
       if (v === undefined) return json({ ok: false, error: "unavailable" });

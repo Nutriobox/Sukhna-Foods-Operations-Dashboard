@@ -23,6 +23,8 @@ import { deviceIdOf } from "@/lib/print-devices";
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
 import { noteTx as noteSampleTx } from "@/lib/fg-sample-check-server";
+import { adjustedDoc, cleanBatch, cleanKey, planLine, sampleDoc, type OsDoc, type Plan } from "@/lib/fg-one-sample";
+import { readDoc, reprintSample, writeDoc } from "@/lib/fg-one-sample-server";
 import { txApplies, txEditGate, txRetryEnd, txRetryGate, txSave, txStopped } from "@/lib/production-tx-server";
 import { loadServers } from "@/lib/screen-servers";
 import {
@@ -66,6 +68,10 @@ export async function POST(req: Request) {
   const date = typeof body?.date === "string" ? body.date : "";
   if (!dateAllowed(date)) return json({ ok: false, error: "bad_date" }, 400);
   const raw = Array.isArray(body?.entries) ? (body.entries as (InEntry & { stickers?: unknown; small_stickers?: unknown; device_id?: unknown; sticker_layout?: unknown; printer?: unknown; sample?: unknown })[]) : [];
+  // owner 31 Dec 2026 (fg-one-sample.ts): the one-time 1-unit sample of a batch, and its first quantity posted as qty - 1.
+  // Decided and written down BEFORE anything is saved or queued, so a repeat never deducts or reprints twice.
+  const os = await oneSamplePlan(raw as OsIn[]);
+  if ("stop" in os) return os.stop;
   const rows = toRows(date, "fg", raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
   const stickers = raw.map((e) => stickersOf(e.stickers));
@@ -90,14 +96,61 @@ export async function POST(req: Request) {
   await Promise.all(saved.map((r, i) => { const pick = !tx || tx.fresh[i] ? cleanPick(raw[i]?.printer) : null; return pick ? noteChoice(fgRefFor(r.id), pick) : null; }));
   // owner 2026-12-30: the Sample stickers ON / OFF this challan was submitted with, kept for it (refresh, switch changed
   // later) and written before it is queued. Only ON is written; no record = printed in full as before.
+  // owner 31 Dec: the new sample challan's record, before it is queued; not written = not queued (nothing posts)
+  const osOk = await Promise.all(os.lines.map((L, i) => L.plan.kind !== "sample" || !saved[i] ? true
+    : writeDoc(sampleDoc(L.key!, L.batch!, fgRefFor(saved[i].id), saved[i].id, date, typeof devices[i] === "string" ? devices[i] as string : null, new Date().toISOString()))));
+  if (osOk.includes(false)) return json({ ok: false, error: "sample_record" }, 503);
   await Promise.all(saved.map((r, i) => (!tx || tx.fresh[i]) && raw[i]?.sample === true ? noteSampleTx(fgRefFor(r.id), true, typeof devices[i] === "string" ? devices[i] as string : null) : null));
   // owner 2026-12-23 (stage 1, record only): the robot box of the submitting screen goes on the queue row
   const queued = fgQueueOn() ? await queueFgEntries(saved, tx && !tx.loose ? tx.servers : servers || await loadServers(devices as (string | null)[], sb)) : false;
   if (queued) await addFgPrintJobs(saved, stickers as (number | null)[], smalls as (number | null)[], devices as (string | null)[], layouts as (string | null)[]);
+  // the sample receipt's 1 sticker again, once, for a first quantity (no code); a failure is shown on the page with a button
+  const reprinted = await Promise.all(os.lines.map(async (L) => {
+    if (L.plan.kind !== "first" || !L.plan.reprint || !L.doc || !queued) return null;
+    const r = await reprintSample(L.doc);
+    if (r.ok) await writeDoc({ ...L.doc, reprint_at: new Date().toISOString(), reprint_note: r.note });
+    return { k: `${L.doc.key}|${L.doc.batch}`, ok: r.ok };
+  }));
   return json({
     ok: true, saved: true, count: saved.length, queued,
-    items: saved.map((r) => ({ id: r.id, ref: fgRefFor(r.id), at: isoAt(r.client_at), qty: Number(r.qty), k: `${r.job_key}|${r.batch}` })),
+    // typed: the first quantity as the operator typed it (qty is what goes to PACT: typed - 1), so the page finds its line
+    items: saved.map((r, i) => ({ id: r.id, ref: fgRefFor(r.id), at: isoAt(r.client_at), qty: Number(r.qty), k: `${r.job_key}|${r.batch}`,
+      typed: os.lines[i]?.plan.kind === "first" ? os.lines[i].typed : undefined })),
+    one_sample: os.lines.some((L) => L.plan.kind !== "normal") ? os.lines.map((L, i) => ({ k: L.key ? `${L.key}|${L.batch}` : null, plan: L.plan.kind,
+      typed: L.typed, posted: Number(raw[i]?.challan_wip), reprint: reprinted[i] ? reprinted[i]!.ok : null })) : undefined,
   });
+}
+
+type OsIn = InEntry & { one_sample?: unknown; client_key?: unknown; small_stickers?: unknown; stickers?: unknown };
+type OsLine = { key: string | null; batch: number | null; doc: OsDoc | null; plan: Plan; typed: number };
+/** Reads each line's batch record and turns a first quantity into qty - 1 (raw is changed in place). */
+async function oneSamplePlan(raw: OsIn[]): Promise<{ stop: Response } | { lines: OsLine[] }> {
+  const lines: OsLine[] = [];
+  for (const e of raw) {
+    const key = cleanKey(e.item_code), batch = cleanBatch(e.batch), qty = Number(e.challan_wip), isSample = e.one_sample === "sample";
+    if (!key || !batch || !Number.isFinite(qty)) { lines.push({ key, batch, doc: null, plan: { kind: "normal" }, typed: qty }); continue; }
+    const doc = await readDoc(key, batch);
+    if (doc === undefined) return { stop: json({ ok: false, error: "sample_unreadable", k: `${key}|${batch}` }, 503) };   // never guessed
+    const ck = typeof e.client_key === "string" ? e.client_key : null;
+    const plan = planLine(doc, qty, isSample, ck);
+    if (plan.kind === "refuse") return { stop: json({ ok: false, error: plan.error, k: `${key}|${batch}`, ref: doc?.ref }, 409) };
+    if (plan.kind === "sample_again") return { stop: json({ ok: false, error: "sample_exists", k: `${key}|${batch}`, ref: plan.ref }, 409) };
+    lines.push({ key, batch, doc, plan, typed: qty });
+  }
+  for (let i = 0; i < raw.length; i++) {
+    const L = lines[i], e = raw[i];
+    if (L.plan.kind !== "first" || !L.doc) continue;
+    const post = L.plan.post;
+    e.challan_wip = post;
+    const sm = Number(e.small_stickers); if (Number.isFinite(sm) && sm > post) e.small_stickers = post;
+    const st = Number(e.stickers); if (e.stickers !== null && e.stickers !== undefined && Number.isFinite(st) && st > post) e.stickers = post;
+    if (L.doc.state === "verified") {
+      const d = adjustedDoc(L.doc, L.typed, typeof e.client_key === "string" ? e.client_key : null, new Date().toISOString());
+      if (!(await writeDoc(d))) return { stop: json({ ok: false, error: "sample_record", k: `${L.key}|${L.batch}` }, 503) };
+      L.doc = d;
+    }
+  }
+  return { lines };
 }
 
 function isoAt(v: string | null) {

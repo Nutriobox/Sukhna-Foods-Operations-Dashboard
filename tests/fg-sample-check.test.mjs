@@ -260,7 +260,7 @@ test("Submit writes ON before the challan is queued; Reprint waits for the sampl
   assert.ok(i.indexOf("noteSampleTx(") > 0 && i.indexOf("noteSampleTx(") < i.indexOf("const queued = fgQueueOn()"), "noted before queueing");
   const p = src("src/app/api/fg-print/route.ts");
   assert.match(p, /if \(await awaitingSample\(q\.ref\)\) return json\(\{ ok: false, error: "awaiting_sample" \}\);/);
-  assert.ok(p.indexOf("awaitingSample(q.ref)") < p.indexOf("otpStep({ kind: \"fg_challan\""), "before any code is asked or anything written");
+  assert.ok(p.indexOf("awaitingSample(q.ref)") < p.indexOf("otpStep({ kind: \"fg_challan\", ref: q.ref"), "before any code is asked or anything written");
 });
 test("the existing 'Sample first' step is kept as it was (owner 2026-12-30, second word)", () => {
   assert.match(src("src/lib/fg-sample-server.ts"), /export const samplesOn = \(\): boolean => sampleOn\(process\.env\.FG_SAMPLE_FIRST\) && fgQueueOn\(\);/);
@@ -276,7 +276,8 @@ test("Batch 1 sample step switch: OFF per screen, not listed = ON as before", ()
   assert.match(p, /fgSampleSetOn\(v, key, body\.on !== true\)/);
   const h = src("public/wip/index.html");
   assert.match(h, /function fgSmFirstOn\(\)\{ return fgSmpOn !== false; \}/);
-  assert.match(h, /function fgSmpForSubmit\(\)\{ return WK === 'fg' && fgSmpShown\(\) && fgSmFirstOn\(\); \}/);
+  // owner 31 Dec 2026: replaced by the one-time 1-unit test label per batch (tests/fg-one-sample.test.mjs): no challan is held any more
+  assert.match(h, /function fgSmpForSubmit\(\)\{ return false; \}/);
   assert.match(h, /if \(smpNow && t\.r\.smpElig\) ent\.sample = true;/);
   assert.match(h, /sample: \(smpNow && t\.r\.smpElig\) \|\| undefined/);
   assert.match(h, /if \(!anySwitch\) return false;/);

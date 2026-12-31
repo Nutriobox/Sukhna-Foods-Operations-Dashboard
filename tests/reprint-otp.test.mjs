@@ -290,7 +290,8 @@ test("the server could not queue the reprint: the code is given back; queued: it
 
 test("routes: the three sticker reprints ask for the code before they write; slips and Submit never do", () => {
   const fg = src("src/app/api/fg-print/route.ts"), sp = src("src/app/api/sp-reprint/route.ts");
-  assert.equal(fg.split("await otpStep(").length - 1, 2);
+  assert.equal(fg.split("await otpStep(").length - 1, 3);   // + owner 31 Dec: MIS verifies the 1-unit test label (onesample_verify)
+  assert.ok(fg.slice(fg.indexOf(`body?.action === "onesample_verify"`)).indexOf(`st.view !== "ready"`) < fg.slice(fg.indexOf(`body?.action === "onesample_verify"`)).indexOf("await otpStep("), "code only after post + print");
   assert.equal(sp.split("await otpStep(").length - 1, 1);
   const part = (s, from, to) => { const a = s.indexOf(from), b = s.indexOf(to, a + 1); assert.ok(a >= 0 && b > a, from); return s.slice(a, b); };
   const receipt = part(fg, `body?.action === "reprint_receipt"`, `body?.action === "receipt_slip"`);
@@ -309,11 +310,12 @@ test("routes: the three sticker reprints ask for the code before they write; sli
 
 test("page: the code box is asked by the three sticker reprints only", () => {
   const page = src("public/wip/index.html");
-  assert.equal(page.split("rpOtpGate('").length - 1, 3);
+  assert.equal(page.split("rpOtpGate('").length - 1, 4);   // + owner 31 Dec: fgOsVerify (test label check)
   const fn = (name) => { const a = page.indexOf(`function ${name}(`); assert.ok(a >= 0, name); return page.slice(a, page.indexOf("\n  function ", a + 10)); };
   assert.ok(fn("fgReprintGo").includes("rpOtpGate('/api/fg-print'"));
   assert.ok(fn("fgRcptSend").includes("rpOtpGate('/api/fg-print'"));
   assert.ok(fn("spRpSend").includes("rpOtpGate('/api/sp-reprint'"));
+  assert.ok(fn("fgOsVerify").includes("rpOtpGate('/api/fg-print'"));
   assert.ok(fn("fgRcptSend").indexOf("if (what !== 'stickers'){ fgRcptSendGo(x, what, body, dev); return; }") < fn("fgRcptSend").indexOf("rpOtpGate("), "a receipt slip leaves before the code");
   for (const name of ["fgReprintSlip", "fgReprintSlipGo", "wipReprint", "wipReprintGo", "wipRcptSend", "wipRcptOpen", "wipLockShow"]) assert.ok(!fn(name).includes("rpOtp"), name);
   assert.ok(!/otp_code[^\n]*localStorage|localStorage[^\n]*otp_code/.test(page), "a typed code is not kept on the screen");

@@ -306,7 +306,7 @@ test("WIP and Secondary pages: the sample step never applies", () => {
   for (const WK of ["wip", "sp"]) for (const st of [ON, { D: { on: true, items: { J1: { state: "failed", open: false } }, at: 1 } }]) assert.equal(needs(WK, st), false, WK);
   // every call of the new code sits behind the FG check
   assert.match(html, /if \(WK === 'fg' && !wipIsSample && fgSmFirst\(date, /);
-  assert.match(html, /var smElig = WK === 'fg' && fgSmNeeds\(date, key, bn, issued, !!chal, pact, entries, true\);/);
+  assert.match(html, /var smElig = false;/);   // owner 31 Dec 2026: the Batch 1 note is gone (one-time test label instead)
   assert.match(html, /var smWait = false;/);
   for (const name of ["fgSmApply", "fgSmGo", "fgSmSkip"]) assert.match(fn(name), /if \(WK !== 'fg' \|\| /, name);
   assert.match(html, /setInterval\(function\(\)\{\n    if \(WK !== 'fg' \|\| wipIsSample \|\| document\.hidden/);

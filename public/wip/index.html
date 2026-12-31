@@ -410,6 +410,8 @@
   #calBox .calmsg{margin-top:12px;border-radius:10px;padding:9px 11px;background:#f3f4f6}#calBox .calmsg.good{background:#ecfdf3}#calBox .calmsg.bad{background:#fef2f2}
   #calBox .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}#calBox .btn:disabled{opacity:.5;cursor:default}
   /* Sample button + its box, beside Settings on FG (owner 2026-12-30): same look as Settings */
+  .fgos{font-size:11px;margin:4px auto 0;white-space:normal;max-width:230px;line-height:1.3}
+  .fgos .qbtn{margin:2px 0}
   #smpBtn{float:right;margin:-3px 0 4px 12px;font:inherit;font-size:11.5px;font-weight:800;border:1px solid #cfd8d1;background:#fff;color:#075c2c;border-radius:7px;padding:3px 10px;cursor:pointer}
   #smpBtn[aria-expanded="true"]{background:#075c2c;border-color:#075c2c;color:#fff}
   #smpSet{clear:both;background:#fff;border:1px solid #e6e9e6;border-radius:12px;padding:10px 14px;margin:8px 0 12px}
@@ -1196,7 +1198,7 @@
         var editable = issued;
         if (editable) anyEditable = true;
         // FG only (owner 2026-12-26): Batch 1 with no FG yet keeps its quantity box locked until 2 sample stickers printed
-        var smElig = WK === 'fg' && fgSmNeeds(date, key, bn, issued, !!chal, pact, entries, true);   // owner 2026-12-30: Batch 1 before any FG
+        var smElig = false;   // owner 31 Dec: the old Batch 1 sample note is gone (fgOs* below)   // owner 2026-12-30: Batch 1 before any FG
         var smWait = false;   // owner 2026-12-30 (third word): no lock before the quantity; the samples print after posting
         wipJobRows.push({ key: key, name: job.name, batch: bn, issued: issued, sample: smWait, smpElig: smElig, j: jIdx, ideal: ideal, unit: unit, entries: entries, dirty: false,
                           spMax: WK === 'sp' ? spMaxOf(b) : null, spCalc: WK === 'sp' && b.sp_cartons && b.sp_cartons.status === 'ok' ? spCalcText(b.sp_cartons) : '',
@@ -1215,7 +1217,8 @@
              + FG_TYPES.map(function(t){ return '<option value="' + t + '"' + (t === 'FG Label' ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select></div>'
              + '<div class="stk">Size <select class="jsmall" id="jsmall-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker roll size">'
              + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>' : '')
-          + (smElig ? '<div class="fgsm" id="jsm-' + idx + '">' + fgSmCell(date, key, idx) + '</div>' : '');
+          + (smElig ? '<div class="fgsm" id="jsm-' + idx + '">' + fgSmCell(date, key, idx) + '</div>' : '')
+          + (WK === 'fg' && editable && !wipIsSample ? '<div class="fgos" id="jos-' + idx + '"></div>' : '');
           // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
           : !issued ? ['lock', WK === 'sp' && b.sp_fg_lot ? 'FG not passed' : !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
@@ -1277,6 +1280,7 @@
     wipJobMode = true;
     wipJobGate();
     wipJobPending();
+    if (WK === 'fg') fgOsApply(date, true);   // owner 31 Dec: the one-time test label per batch
     var sr = document.getElementById('wipSubmitRow');
     if (sr) sr.style.display = 'none';      // each job has its own Submit & Print
   }
@@ -1301,7 +1305,7 @@
     var live = !wipIsSample;
     wipSetOpen(false); smpOpen(false);
     document.getElementById('calBtn').style.display = (WK === 'fg' || WK === 'sp') && live ? '' : 'none';
-    document.getElementById('smpBtn').style.display = WK === 'fg' && live ? '' : 'none';   // owner 2026-12-30: Sample beside Settings
+    document.getElementById('smpBtn').style.display = 'none';   // owner 31 Dec: no Sample ON/OFF; the 1-unit sample is mandatory (fgOs*)   // owner 2026-12-30: Sample beside Settings
     document.getElementById('wipSetHelp').innerHTML = '';
     document.getElementById('wipSetCtl').innerHTML = (WK === 'wip' && live ? '<span class="rsw" id="wipRobotSw"></span>' : '')
       + (WK === 'wip' && live ? '<button type="button" class="qbtn" onclick="wipPrintSettings()" title="WIP slip printer (USB print bridge address or Windows printer name), on / off">Print settings</button>' : '')
@@ -1358,7 +1362,7 @@
       });
   }
   /** What a challan submitted now gets: ON only when this screen's switch was read as ON. */
-  function fgSmpForSubmit(){ return WK === 'fg' && fgSmpShown() && fgSmFirstOn(); }   // owner 2026-12-30 (third word): Batch 1 rows only (smpElig)
+  function fgSmpForSubmit(){ return false; }   // owner 31 Dec: replaced by the one-time 1-unit sample per batch (fgOs*); old held challans keep their buttons   // owner 2026-12-30 (third word): Batch 1 rows only (smpElig)
 
   /* ---- PACT robot window switch (owner 2026-12-04): "while I submit, open Chrome so I can see
      where the PACT entry goes wrong and fix it; and an option to turn it off". Saved on the server
@@ -1872,6 +1876,123 @@
     if (WK !== 'fg' || wipIsSample || document.hidden || !wipJobMode || fgRp) return;
     if (wipJobRows.some(function(r){ return r.sample; })) fgSmLoad(wipCurrentDate, null);
   }, 10000);
+  /* FG one-time test label per batch (owner 31 Dec 2026; server: src/lib/fg-one-sample.ts). A batch with Punched FG = 0
+     keeps its quantity box locked; "Print Test Label & Verify" posts 1 unit in PACT through the normal Submit & Print
+     (same popup, printer choice and recovery) and prints its 1 sticker; MIS checks it and gives the MIS email code;
+     then the box opens. The first quantity after that posts qty - 1 and the test label sticker prints once more
+     (no code). The state is kept on the server, so a refresh or a power cut comes back to the same step. */
+  var fgOsData = {}, fgOsBusy = {};
+  var FG_OS_LOCK = { none: 1, unknown: 1, posting: 1, post_failed: 1, printing: 1, print_failed: 1, ready: 1 };
+  function fgOsK(r){ return r.key + '|' + r.batch; }
+  function fgOsNeeds(r, i){ return wipJobPunched(i) === 0 && !(r.rfps || []).length && !r.entries.length; }
+  function fgOsItem(r){ var d = fgOsData[wipCurrentDate]; return d && d.items ? d.items[fgOsK(r)] : null; }
+  function fgOsView(r){
+    var i = wipJobRows.indexOf(r), v = fgOsItem(r), view = v ? v.view : 'unknown';
+    if (view === 'none' || view === 'unknown') return i >= 0 && r.issued && fgOsNeeds(r, i) ? view : 'free';
+    return view;
+  }
+  function fgOsLoad(date){
+    if (WK !== 'fg' || wipIsSample || fgOsBusy[date]) return;
+    var keys = wipJobRows.filter(function(r){ return r.issued; }).map(function(r){ return encodeURIComponent(r.key) + '|' + r.batch; });
+    if (!keys.length) return;
+    fgOsBusy[date] = true;
+    fetch('/api/fg-print?onesample=1&keys=' + encodeURIComponent(keys.slice(0, 80).join(',')), { cache: 'no-store' })
+      .then(function(x){ return x.ok ? x.json() : null; }).catch(function(){ return null; })
+      .then(function(d){
+        fgOsBusy[date] = false;
+        if (d && d.ok) fgOsData[date] = { items: d.items || {}, at: Date.now() };
+        if (wipCurrentDate === date && wipJobMode) fgOsApply(date, false);
+      });
+  }
+  function fgOsApply(date, load){
+    if (WK !== 'fg' || wipIsSample || wipCurrentDate !== date) return;
+    wipJobRows.forEach(function(r, i){
+      var cell = document.getElementById('jos-' + i); if (!cell) { r.osLock = false; return; }
+      var view = fgOsView(r), v = fgOsItem(r) || {};
+      r.osLock = !!FG_OS_LOCK[view];
+      if (!r.osLock || view !== 'none') r.osSample = r.osSample && view === 'none';
+      var b = function(fn, label){ return '<button type="button" class="qbtn" onclick="' + fn + '(' + i + ')">' + label + '</button>'; };
+      var note = v.note ? ' ' + fgRpEsc(String(v.note).slice(0, 160)) : '';
+      var html = view === 'none' ? b('fgOsStart', 'Print Test Label &amp; Verify') + '<div>Posts 1 unit in PACT and prints 1 test label. MIS checks it and gives the code; then the quantity box opens.</div>'
+        : view === 'unknown' ? '<div>Checking the test label&hellip;</div>'
+        : view === 'posting' ? '<div>Test label: 1 unit going into PACT&hellip;</div>'
+        : view === 'post_failed' ? '<div style="color:#b91c1c">Test label not posted in PACT.' + note + ' Press Retry on its challan.</div>'
+        : view === 'printing' ? '<div>Test label: 1 sticker printing&hellip;</div>'
+        : view === 'print_failed' ? '<div style="color:#b91c1c">Test label not printed.' + note + '</div>' + b('fgOsPrintAgain', 'Print test label again')
+        : view === 'ready' ? b('fgOsVerify', 'Verify (MIS code)') + '<div>Check the test label sticker. MIS types the code from the MIS email.</div>'
+        : view === 'verified' ? '<div>Test label verified. First quantity: PACT gets your number &minus; 1 (1 unit is already in PACT from the test label) and the test label prints once more.</div>'
+        : view === 'adjusted' && v.reprint_due ? '<div style="color:#b91c1c">The test label sticker of the first quantity did not go to print.</div>' + b('fgOsReprint', 'Print it now')
+        : '';
+      if (cell.getAttribute('data-h') !== html){ cell.innerHTML = html; cell.setAttribute('data-h', html); }   // redrawn only when it changes (a tap is never lost)
+    });
+    wipJobGate(); wipJobPending();
+    if (load) fgOsLoad(date);
+  }
+  function fgOsErr(e){
+    return e === 'sample_not_verified' ? 'this batch\u2019s test label is not verified yet (MIS code).'
+      : e === 'sample_exists' ? 'this batch already has its test label; refresh the page.'
+      : e === 'first_is_one' ? 'a first quantity of 1 is only the test label again; refresh the page and submit it alone.'
+      : e === 'sample_qty' ? 'the test label is exactly 1 unit.'
+      : 'the test label record could not be read or written; check the internet and try again.';
+  }
+  function fgOsStart(i){
+    var r = wipJobRows[i]; if (!r || wipLockBusy || fgRpBusy() || fgOsView(r) !== 'none') return;
+    if (wipJobRows.some(function(o, k){ return o.j === r.j && k !== i && o.dirty && wipJobVal(k) !== null; })){ window.alert('Clear the other quantities of this job first: the test label is submitted alone.'); return; }
+    var el = document.getElementById('jchal-' + i); if (!el) return;
+    el.value = '1'; r.dirty = true; r.osSample = true;
+    wipJobSubmitPrint(r.j);
+  }
+  function fgOsPost(body, cb){
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; }).then(cb);
+  }
+  function fgOsPrintAgain(i){
+    var r = wipJobRows[i], v = r && fgOsItem(r); if (!v || !v.entry_id || wipLockBusy) return;
+    fgOsPost({ action: 'reprint', entry_id: v.entry_id, first_print: true, operator: wipOperator() || undefined }, function(d){
+      if (!(d && d.ok)) window.alert('Test label: not sent to print (' + ((d && d.error) || 'no answer') + '). Nothing was posted. Try again.');
+      fgOsLoad(wipCurrentDate);
+    });
+  }
+  function fgOsVerify(i){
+    var r = wipJobRows[i]; if (!r || wipLockBusy || fgOsView(r) !== 'ready') return;
+    var body = { action: 'onesample_verify', job_key: r.key, batch: r.batch, job_name: r.name, operator: wipOperator() || undefined, origin: (fgDevice() || {}).id,
+      _title: 'MIS code to verify the test label', _go: 'Verify' };
+    rpOtpGate('/api/fg-print', body, function(otp){
+      var b2 = {}; Object.keys(body).forEach(function(k){ if (k[0] !== '_') b2[k] = body[k]; });
+      if (otp){ b2.otp_id = otp.otp_id; b2.otp_code = otp.otp_code; }
+      fgOsPost(b2, function(d){
+        if (d && d.ok) window.alert('Test label verified. The Batch ' + r.batch + ' quantity box is open now.');
+        else window.alert('Not verified: ' + (d && d.error === 'not_ready' ? 'the test label is not posted and printed yet.' : (rpOtpText(d) || 'no answer from the server.')) + ' The box stays locked.');
+        fgOsLoad(wipCurrentDate);
+      });
+    });
+  }
+  function fgOsReprint(i){
+    var r = wipJobRows[i]; if (!r || wipLockBusy) return;
+    fgOsPost({ action: 'onesample_reprint', job_key: r.key, batch: r.batch }, function(d){
+      if (!(d && d.ok)) window.alert('The test label sticker was not sent to print. Try again. Nothing was posted.');
+      fgOsLoad(wipCurrentDate);
+    });
+  }
+  function fgOsFirst1(r, v, done){
+    var saved = document.getElementById('jsaved-' + r.j) || document.getElementById('wipSaved');
+    fgOsPost({ action: 'onesample_first1', job_key: r.key, batch: r.batch }, function(d){
+      var i = wipJobRows.indexOf(r), el = document.getElementById('jchal-' + i);
+      if (d && d.ok){
+        if (el) el.value = ''; r.dirty = false;
+        var msg = 'First quantity 1: nothing new was posted in PACT (the test label is that 1 unit). ' + (d.reprint === false ? 'The test label sticker did NOT go to print: press "Print it now" under the box.' : 'The test label sticker was sent to print again.');
+        if (saved) saved.textContent = msg; fgOsLoad(wipCurrentDate);
+        if (done) done({ ok: true, away: true, msg: msg });
+      } else {
+        var m = 'Not saved: ' + fgOsErr(d && d.error) + ' Nothing was sent to PACT.';
+        if (saved) saved.textContent = m; if (done) done({ invalid: m });
+      }
+    });
+  }
+  setInterval(function(){
+    if (WK !== 'fg' || wipIsSample || document.hidden || !wipJobMode) return;
+    if (wipJobRows.some(function(r){ var v = fgOsView(r); return v === 'posting' || v === 'printing' || v === 'unknown' || v === 'ready'; })) fgOsLoad(wipCurrentDate);
+  }, 8000);
   /* Secondary Packing (owner 2026-12-22: "if FG entry is pass then secondary carton job need to be enable"): a carton
      batch also opens once the FG receipt of the product inside it is found (sp_fg_lot from /api/sp-jobs; 'none' = FG
      receipt found but no stock line, 'many_fg' = more than one FG product). 'no_fg' / 'no_date' = FG not passed. An
@@ -1943,7 +2064,7 @@
   function wipMarkSynced(date, list, kind, items){
     // Compare times as instants: the server sends "…+00:00", the page keeps "…Z" (2026-12-05 bug).
     var sameAt = function(a, b){ var ta = new Date(a).getTime(); return isFinite(ta) && ta === new Date(b).getTime(); };
-    var idOf = function(x){ var f = (items || []).filter(function(it){ return it.k === x.k && sameAt(it.at, x.at) && Number(it.qty) === Number(x.qty); })[0]; return f ? f.id : null; };
+    var idOf = function(x){ var f = (items || []).filter(function(it){ return it.k === x.k && sameAt(it.at, x.at) && (Number(it.qty) === Number(x.qty) || (it.typed !== undefined && Number(it.typed) === Number(x.qty))); })[0]; return f ? f.id : null; };   // typed: FG first quantity after the test label (owner 31 Dec)
     var lsKey = wkLs(kind), srv = wipServerAll[kind] || {};
     var all = {}; try { all = JSON.parse(localStorage.getItem(lsKey) || '{}') || {}; } catch(e){ all = {}; }
     var day = all[date] || {};
@@ -1995,7 +2116,9 @@
                    // owner 2026-12-24: the sticker printer chosen in the popup (FG / Secondary only)
                    printer: (kind === 'fg' || kind === 'sp') && x.printer ? x.printer : undefined,
                    // FG only (owner 2026-12-30): Sample stickers ON for this challan; OFF sends nothing (as before)
-                   sample: kind === 'fg' && x.sample === true ? true : undefined };
+                   sample: kind === 'fg' && x.sample === true ? true : undefined,
+                   // FG only (owner 31 Dec): the one-time 1-unit sample challan of a batch
+                   one_sample: kind === 'fg' && x.os === 'sample' ? 'sample' : undefined };
         }) }) })
         .then(function(r){ return r.json().catch(function(){ return null; }); })
         .catch(function(){ return null; })
@@ -2017,6 +2140,10 @@
             wipDropLocal(date, twin, kind); refused = refused.concat(twin); ok = false;
             var rest2 = c.filter(function(x){ return d.dup.indexOf(x.k) < 0; });
             if (rest2.length){ chunks.splice(n + 1, 0, rest2); }
+          } else if (d && /^(sample_|first_is_one)/.test(d.error || '')){
+            // owner 31 Dec: the batch's sample step said no (not verified yet, already there, ...): nothing of it is kept
+            c.forEach(function(x){ x.os_refused = d.error; });
+            wipDropLocal(date, c, kind); refused = refused.concat(c); ok = false;
           } else if (d && d.error === 'screen_busy'){
             // owner 2026-12-28: this screen still has a challan with the robot, so the server took nothing new.
             // A challan typed just now is not kept (the person is told); one kept from before stays kept.
@@ -2474,13 +2601,13 @@
   function rpOtpPaint(msg){
     var st = rpOtpOn; if (!st) return;
     st.el.className = '';
-    st.el.innerHTML = '<div class="box"><h3>Code needed to reprint stickers</h3>'
+    st.el.innerHTML = '<div class="box"><h3>' + fgRpEsc(st.body._title || 'Code needed to reprint stickers') + '</h3>'
       + '<div class="hint" id="ro-what"></div>'
       + '<div style="margin-top:8px">A 6-digit code was sent to the MIS email<span id="ro-to"></span>. Ask MIS for the code and type it here.</div>'
       + '<input id="ro-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="------" aria-label="6-digit code">'
       + '<div class="hint" id="ro-left" style="margin-top:6px"></div>'
       + '<div id="ro-err" style="color:#b91c1c;margin-top:6px;min-height:1.3em"></div>'
-      + '<div class="acts"><button type="button" class="btn prim" id="ro-go" onclick="rpOtpCheck()">Verify and print</button>'
+      + '<div class="acts"><button type="button" class="btn prim" id="ro-go" onclick="rpOtpCheck()">' + fgRpEsc(st.body._go || 'Verify and print') + '</button>'
       + '<button type="button" class="btn" id="ro-again" onclick="rpOtpSend()" disabled>Send a new code</button>'
       + '<button type="button" class="btn" onclick="rpOtpEnd()">Cancel</button></div></div>';
     document.getElementById('ro-what').textContent = st.what;
@@ -4036,7 +4163,7 @@
       if (!r.issued){ el.disabled = true; el.placeholder = '—'; return; }
       // FG Batch 1 waiting for its 2 sample stickers (owner 2026-12-26): its box stays locked; it still counts as the
       // batch before Batch 2, so the later batches open exactly as they do today (r.sample is only ever set on FG)
-      if (r.sample){ el.disabled = true; el.placeholder = '—'; lastByKey[r.key] = i; return; }
+      if (r.sample || r.osLock){ el.disabled = true; el.placeholder = '—'; lastByKey[r.key] = i; return; }
       var prev = lastByKey[r.key];
       var open = (prev === undefined) || wipJobPunched(prev) > 0 || wipJobRows[prev].entries.length > 0 || wipJobTyped(prev) > 0;
       el.disabled = !open; el.placeholder = open ? '0' : '—';
@@ -4162,10 +4289,21 @@
     if (bad){ saved.textContent = 'Challan ' + wkL() + ' must be more than 0.'; if (done) done({ invalid: saved.textContent }); return; }
     if (over){ saved.textContent = over; if (done) done({ invalid: over }); return; }
     if (!touched.length){ saved.textContent = 'Enter a new Challan ' + wkL() + ' value first.'; if (done) done({ invalid: saved.textContent }); return; }
+    // owner 31 Dec: a batch whose sample is not verified takes nothing; a first quantity of 1 posts nothing (sample reprint only)
+    if (WK === 'fg'){
+      var osBad = touched.filter(function(t){ return t.r.osLock && !t.r.osSample; })[0];
+      if (osBad){ saved.textContent = 'Batch ' + osBad.r.batch + ': print and verify the test label first.'; if (done) done({ invalid: saved.textContent }); return; }
+      var ones = touched.filter(function(t){ return !t.r.osSample && fgOsView(t.r) === 'verified' && t.v === 1; });
+      if (ones.length){
+        if (touched.length > 1){ saved.textContent = 'Batch ' + ones[0].r.batch + ': a first quantity of 1 is only the sample sticker again. Submit that batch alone.'; if (done) done({ invalid: saved.textContent }); return; }
+        fgOsFirst1(ones[0].r, ones[0].v, done); return;
+      }
+    }
     var smpNow = fgSmpForSubmit();
     touched.forEach(function(t){
       var ent = { qty: t.v, at: now, pact: t.r.pact }; if (t.sm) ent.small = t.sm; if (t.lay) ent.layout = t.lay; if (printer) ent.printer = printer;
       if (smpNow && t.r.smpElig) ent.sample = true;   // owner 2026-12-30: Batch 1 before any FG, Sample ON: kept with the challan
+      if (t.r.osSample) ent.os = 'sample';
       t.ck = ent.ck = txKey(); ent.nm = t.r.name;   // owner 2026-12-26: this challan line's key, made once and kept with it
       t.r.entries.push(ent); t.r.dirty = false;
       entries.push({ item_code: t.r.key, item_name: t.r.name, batch: t.r.batch, challan_wip: t.v, punched_wip: wipJobSum(t.r) });
@@ -4189,7 +4327,7 @@
     saved.textContent = 'Saving…';
     var n = entries.length + ' batch entr' + (entries.length === 1 ? 'y' : 'ies');
     var date = wipCurrentDate;
-    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay, printer: printer || null, ck: t.ck, fresh: true, sample: (smpNow && t.r.smpElig) || undefined }; }), function(ok, refused){
+    wipPostEntries(date, touched.map(function(t){ return { k: t.r.key + '|' + t.r.batch, name: t.r.name, qty: t.v, at: now, pact: t.r.pact, stickers: null, small: t.sm, layout: t.lay, printer: printer || null, ck: t.ck, fresh: true, sample: (smpNow && t.r.smpElig) || undefined, os: t.r.osSample ? 'sample' : undefined }; }), function(ok, refused){
       refused = refused || [];
       touched.forEach(function(t){
         var k = t.r.key + '|' + t.r.batch;
@@ -4202,6 +4340,10 @@
       if (dupN) msg = 'Not saved: the same challan (same batch and quantity) is still on its way to PACT. Wait for it to finish; do not enter it again.';
       var busyN = refused.filter(function(x){ return x.busy; }).length;
       if (busyN) msg = 'Not saved: this screen is still busy with an earlier challan. Wait for it to finish, then enter this one again.';
+      var osR = refused.filter(function(x){ return x.os_refused; })[0];
+      if (osR) msg = 'Not saved: ' + fgOsErr(osR.os_refused) + ' Nothing was sent to PACT.';
+      if (WK === 'fg') touched.forEach(function(t){ t.r.osSample = false; });
+      if (WK === 'fg') fgOsLoad(date);
       if (btn) btn.disabled = false;
       // Redraw with the saved entries.
       if (wipCurrentDate === date && wipJobMode){
