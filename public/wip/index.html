@@ -157,6 +157,30 @@
   .kpi.pend{background:var(--warnbg);border-color:#fcd9b0}
   .kpi.pend b{color:var(--warn)}
   .jact{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+  /* FG job-wise slip (owner 31 Dec 2026, reference image): Slip Qty, Print Slip, History in the middle of the job header */
+  .fgjsbox{display:grid;grid-template-columns:auto auto auto;column-gap:8px;row-gap:3px;align-items:center;position:relative}
+  .fgjsbox label{grid-column:1/-1;font-size:11.5px;font-weight:700;color:#4b544d}
+  .fgjsbox input{width:84px;font:inherit;font-size:13px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:#fff}
+  .fgjsbox input:disabled{background:#f3f5f3;color:#9aa29b;cursor:not-allowed}
+  .fgjsbox .jsl-btn{padding:7px 12px;font-size:12.5px;border-radius:8px;white-space:nowrap}
+  .fgjsbox .jsl-btn:disabled{background:#eef0ee;color:#9aa29b;border-color:#e2e6e2;cursor:not-allowed}
+  .fgjsbox .jsl-h{border-color:var(--brand);color:var(--brand-d)}
+  .fgjsbox .jsl-tot{grid-column:1/-1;font-size:11.5px;color:var(--mut);font-variant-numeric:tabular-nums}
+  .fgjsbox .jsl-err{grid-column:1/-1;font-size:11.5px;color:#b91c1c;max-width:330px}
+  .fgjsbox .jsl-hw{position:relative}
+  .jsl-pop{position:fixed;z-index:900;width:min(560px,92vw);background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 30px -8px rgba(0,0,0,.25);padding:12px 14px;cursor:default;text-align:left}
+  .jsl-pop:before{content:"";position:absolute;top:-7px;left:var(--arrow,50%);margin-left:-7px;width:12px;height:12px;background:#fff;border-left:1px solid var(--line);border-top:1px solid var(--line);transform:rotate(45deg)}
+  .jsl-pop h5{font-size:13.5px;font-weight:800;margin:0 0 8px;display:flex;align-items:center}
+  .jsl-pop h5 button{margin-left:auto;border:0;background:none;font-size:18px;line-height:1;cursor:pointer;color:var(--mut)}
+  .jsl-pop .jsl-empty{text-align:center;color:var(--mut);font-size:12.5px;padding:14px 0}
+  .jsl-pop table{width:100%;border-collapse:collapse;font-size:12px}
+  .jsl-pop th{text-align:left;font-size:10.5px;text-transform:uppercase;letter-spacing:.3px;color:#9aa29b;padding:4px 6px;border-bottom:1px solid var(--line)}
+  .jsl-pop td{padding:5px 6px;border-bottom:1px solid #f0f2f0;vertical-align:top}
+  .jsl-pop .jsl-list{max-height:300px;overflow:auto}
+  .jsl-pop .jsl-sum{border-top:1px solid var(--line);margin-top:8px;padding-top:8px;font-size:12.5px;font-weight:700;display:flex;gap:14px;flex-wrap:wrap}
+  .jsl-pop .jsl-sub{color:var(--mut);font-size:11px}
+  .jsl-pop .st-printed{color:#14653a;font-weight:700}.jsl-pop .st-failed,.jsl-pop .st-cancelled,.jsl-pop .st-nots{color:#b91c1c;font-weight:700}
+  .jsl-pop .st-queued,.jsl-pop .st-sending{color:#b45309;font-weight:700}
   .jact .jsub{padding:9px 16px;font-size:13.5px;border-radius:10px;box-shadow:0 4px 12px -4px rgba(11,122,59,.5)}
   .jdone{font-size:12px;font-weight:700;color:var(--mut);background:#f3f5f3;border-radius:999px;padding:5px 11px}
   .jsaved{font-size:11.5px;color:var(--brand-d);font-weight:700;max-width:260px;text-align:right}
@@ -1241,7 +1265,7 @@
         +   '<div class="jname">' + job.name + '</div>'
         +   '<div class="jmeta">' + (job.code ? '<span class="tag">' + job.code + '</span>' : '')
         +     '<span class="tag">' + fmtDate(date) + '</span><span class="tag">' + nB + ' batch' + (nB === 1 ? '' : 'es') + '</span>' + (acc ? '<span class="jstat" id="jstat-' + jIdx + '"></span>' : '') + '</div>'
-        + '</div><div class="jkpis">'
+        + '</div>' + (WK === 'fg' && !wipIsSample ? fgJsCell(jIdx, job.name) : '') + '<div class="jkpis">'
         +   '<div class="kpi"><span>Ideal</span><b id="jkI-' + jIdx + '">&mdash;</b></div>'
         +   '<div class="kpi"><span>Punched</span><b id="jkP-' + jIdx + '">&mdash;</b></div>'
         +   '<div class="kpi pend"><span>Pending</span><b id="jkR-' + jIdx + '">&mdash;</b></div>'
@@ -1281,6 +1305,7 @@
     wipJobGate();
     wipJobPending();
     if (WK === 'fg') fgOsApply(date, true);   // owner 31 Dec: the one-time test label per batch
+    if (WK === 'fg' && !wipIsSample) fgJsLoadAll();   // owner 31 Dec (final approval): job-wise slip
     var sr = document.getElementById('wipSubmitRow');
     if (sr) sr.style.display = 'none';      // each job has its own Submit & Print
   }
@@ -2424,8 +2449,8 @@
       + ' <a href="/api/fg-print?file=slip&guide=1&entry_id=' + id + '" target="_blank" rel="noopener" title="Receipt slip as PDF (layout check)">slip</a>';
     var n = p && p.count ? ' &middot; ' + (p.small_stickers ? (p.small_stickers >= p.count ? p.count + ' small' : (p.count - p.small_stickers) + ' big + ' + p.small_stickers + ' small') : p.count + ' sticker' + (p.count === 1 ? '' : 's')) + (p.sticker_layout ? ' &middot; ' + esc(p.sticker_layout) : '') : '';
     // Owner 2026-12-22 ("Reprint option slip and sticker both"): one button each; neither posts again.
-    var reprint = ' <button type="button" class="qbtn" onclick="fgReprint(' + id + ')" title="Print this challan\'s stickers again: the same ones, or another sticker type made by PACT (nothing is posted again)">Reprint stickers</button>'
-      + ' <button type="button" class="qbtn" onclick="fgReprintSlip(' + id + ')" title="Print the receipt slip again on a screen\'s slip printer (PACT is not touched, nothing is posted again)">Reprint slip</button>';
+    // owner 31 Dec 2026 (final approval): no batch-wise slip any more; slips are printed job-wise (Print Slip on the job card)
+    var reprint = ' <button type="button" class="qbtn" onclick="fgReprint(' + id + ')" title="Print this challan\'s stickers again: the same ones, or another sticker type made by PACT (nothing is posted again)">Reprint stickers</button>';
     var why = p && p.problems && p.problems.length ? '<span class="why">' + esc(p.problems.join('; ')) + '</span>' : '';
     if (!p || !p.status) return '<span class="pst"><span class="qs qn" title="No print job for this challan (submitted before printing was set up)">Print: none</span>' + prev + reprint + why + '</span>';
     if (p.screen) return fgScreenBadge(p, n, prev, reprint, esc);
@@ -2791,6 +2816,173 @@
           : 'Sent to ' + where + (d.slip_qty ? ' with quantity ' + d.slip_qty : '')) + ': waiting for it to print'; fgRpTick(); }
       });
   }
+  /* ---- FG job-wise slip (owner 31 Dec 2026, final approval; reference image) ----
+     In the middle of each FG job header: Slip Qty, Print Slip, History (count), and "Issued | Available" under the box.
+     One slip for the quantity typed, covering the job's PACT FG receipts oldest first (all batches); the server checks
+     the quantity again (never more than Total Punched FG, also with two screens at once) and checks every covered
+     receipt and its lot against PACT's own receipt posts before anything prints. The slip is today's FG slip, on the
+     screen this browser prints on (Devices > Print here). Nothing is posted in PACT. (src/lib/fg-job-slip.ts) */
+  var fgJs = {}, fgJsNames = [], fgJsOpen = null;   // by job name: { view, at, typed, err, loading }
+  var FG_JS_FRESH = 20000;
+  var ICO_SLIP = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6z"/></svg>';
+  var ICO_HIST = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+  function fgJsEsc(t){ return String(t == null ? '' : t).replace(/[&<>"']/g, function(c){ return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function fgJsSt(name){ return fgJs[name] || (fgJs[name] = { view: null, at: 0, typed: '', err: '', loading: false }); }
+  function fgJsNum(n){ return Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 }); }
+  function fgJsCell(j, name){
+    fgJsNames[j] = name;
+    var st = fgJsSt(name);
+    return '<div class="fgjsbox" id="fgjsbox-' + j + '">'
+      + '<label for="jsq-' + j + '">Slip Qty</label>'
+      + '<input id="jsq-' + j + '" type="number" inputmode="decimal" min="0" step="any" placeholder="0" disabled value="' + fgJsEsc(st.typed) + '"'
+      + ' oninput="fgJsInput(' + j + ')" onkeydown="if(event.key===\'Enter\')fgJsPrint(' + j + ')" title="Quantity of the one slip to print for this job (all batches together)">'
+      + '<button type="button" class="btn jsl-btn" id="jsp-' + j + '" disabled onclick="fgJsPrint(' + j + ')" title="Print one slip for this quantity on this screen\'s slip printer. Nothing is posted in PACT.">' + ICO_SLIP + ' Print Slip</button>'
+      + '<span class="jsl-hw"><button type="button" class="btn jsl-btn jsl-h" id="jsh-' + j + '" onclick="fgJsHist(' + j + ')" aria-expanded="false" title="Slips already printed for this job">' + ICO_HIST + ' <span>History (<span id="jsc-' + j + '">0</span>)</span></button>'
+      + '<div class="jsl-pop" id="jspop-' + j + '"' + (fgJsOpen === j ? '' : ' style="display:none"') + ' onclick="event.stopPropagation()"></div></span>'
+      + '<div class="jsl-tot" id="jst-' + j + '">Issued: &ndash; | Available: &ndash;</div>'
+      + '<div class="jsl-err" id="jse-' + j + '"></div>'
+      + '</div>';
+  }
+  /** What is wrong with the typed quantity ('' = fine, null = nothing typed). Same rules as the server. */
+  function fgJsProblem(name, txt){
+    var st = fgJsSt(name), v = st.view, t = String(txt == null ? '' : txt).trim();
+    if (t === '') return null;
+    if (!/^\d{1,8}(\.\d{1,3})?$/.test(t) || !(Number(t) > 0)) return 'Type a quantity more than 0 (3 decimals at most).';
+    if (!v) return 'Loading the slip totals, wait a moment.';
+    if (Number(t) > Number(v.available) + 1e-9) return 'More than available: only ' + fgJsNum(v.available) + ' ' + fgJsEsc(v.uom) + ' can still get a slip (Punched FG ' + fgJsNum(v.punched) + ', already issued ' + fgJsNum(v.issued) + ').';
+    return '';
+  }
+  function fgJsPaint(j){
+    var name = fgJsNames[j]; if (name === undefined) return;
+    var st = fgJsSt(name), v = st.view, inp = document.getElementById('jsq-' + j), btn = document.getElementById('jsp-' + j);
+    var tot = document.getElementById('jst-' + j), cnt = document.getElementById('jsc-' + j), err = document.getElementById('jse-' + j);
+    if (!inp || !btn) return;
+    var u = v && v.uom ? ' ' + fgJsEsc(v.uom) : '';
+    if (tot) tot.innerHTML = v ? 'Issued: ' + fgJsNum(v.issued) + u + ' | Available: ' + fgJsNum(v.available) + u
+      : st.loading ? 'Issued: &hellip; | Available: &hellip;' : 'Issued: &ndash; | Available: &ndash;';
+    if (cnt) cnt.textContent = v ? String(v.count) : '0';
+    var none = !v || !(Number(v.available) > 0);
+    inp.disabled = none;
+    if (none && inp.value !== ''){ inp.value = ''; st.typed = ''; }
+    var pr = none ? null : fgJsProblem(name, inp.value);
+    btn.disabled = none || pr !== '';
+    if (err) err.innerHTML = st.err ? st.err : (pr || '');
+    if (fgJsOpen === j) fgJsHistPaint(j);
+  }
+  function fgJsLoad(j, force, done){
+    var name = fgJsNames[j]; if (name === undefined) return;
+    var st = fgJsSt(name);
+    if (!force && st.view && Date.now() - st.at < FG_JS_FRESH){ fgJsPaint(j); if (done) done(); return; }
+    if (st.loading && !force){ fgJsPaint(j); return; }
+    st.loading = true; fgJsPaint(j);
+    fetch('/api/fg-print?job_slips=' + encodeURIComponent(name), { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        st.loading = false;
+        if (d && d.ok){ st.view = d; st.at = Date.now(); if (/^Could not read/.test(st.err)) st.err = ''; }
+        else if (!st.view) st.err = 'Could not read the slip totals now; they are read again in a moment.';
+        fgJsNames.forEach(function(n, k){ if (n === name) fgJsPaint(k); });
+        if (done) done();
+      });
+  }
+  function fgJsLoadAll(){ fgJsNames.forEach(function(n, j){ if (document.getElementById('fgjsbox-' + j)) fgJsLoad(j, false); }); }
+  function fgJsInput(j){
+    var inp = document.getElementById('jsq-' + j), name = fgJsNames[j]; if (!inp || name === undefined) return;
+    var st = fgJsSt(name); st.typed = inp.value; st.err = '';
+    fgJsPaint(j);
+  }
+  function fgJsPrint(j){
+    var name = fgJsNames[j], inp = document.getElementById('jsq-' + j); if (name === undefined || !inp) return;
+    if (wipLockBusy || fgRpBusy()) return;
+    var st = fgJsSt(name), pr = fgJsProblem(name, inp.value);
+    if (pr === null){ st.err = 'Type the slip quantity first.'; fgJsPaint(j); return; }
+    if (pr){ st.err = pr; fgJsPaint(j); return; }
+    var dev = fgDevice();
+    if (!dev){ st.err = 'No screen is chosen for printing on this browser. Open Settings &gt; Devices and press Print here on the screen with the slip printer.'; fgJsPaint(j); return; }
+    var qty = String(inp.value).trim(), uom = st.view ? st.view.uom : '', info = null;
+    fgRpStart({ title: 'Printing slip: ' + fgJsNum(qty) + ' ' + uom, name: 'Job slip', first: 'Checking the quantity and the PACT receipts', maxMs: 3 * 60 * 1000, every: 4000, noClose: true,
+      late: 'The screen has not printed the slip after 3 minutes. It stays in the screen\'s queue and prints by itself when the screen and its slip printer are back. It is in Slip History. PACT was not touched.',
+      after: function(){ fgJsLoad(j, true); },
+      check: function(cb){
+        if (!info){ cb({}); return; }
+        fetch('/api/fg-print?job_slips=' + encodeURIComponent(name), { cache: 'no-store' })
+          .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+          .then(function(d){
+            if (d && d.ok){ st.view = d; st.at = Date.now(); }
+            var row = d && d.ok ? (d.rows || []).filter(function(r){ return r.kind === 'job' && r.no === info.no; })[0] : null;
+            var where = fgRpEsc(info.where);
+            if (row && row.status === 'printed'){ cb({ done: 'ok', title: 'Slip ' + info.no + ' printed', msg: fgJsNum(info.qty) + ' ' + fgRpEsc(info.uom) + ' printed on ' + where + '. PACT was not touched.' }); return; }
+            if (row && (row.status === 'failed' || row.status === 'cancelled')){ cb({ done: 'err', title: 'Slip ' + info.no + ' not printed', msg: where + ' could not print it. This slip is not counted, so its quantity is available again: check the printer there and press Print Slip again. PACT was not touched.' }); return; }
+            cb({ step: row && row.status === 'sending' ? where + ' is printing slip ' + info.no : 'Slip ' + info.no + ' sent to ' + where + ': waiting for it to print' });
+          });
+      } });
+    fetch('/api/fg-print', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'job_slip_print', job_name: name, slip_qty: qty, device_id: dev.id, operator: wipOperator() }) })
+      .then(function(x){ return x.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        if (!(d && d.ok)){
+          var e = d && d.error, av = d && d.available !== undefined ? fgJsNum(d.available) + ' ' + fgRpEsc(uom) : '';
+          var msg = e === 'over_available' ? 'More than available: only ' + av + ' can still get a slip (another screen may have printed one a moment ago). Nothing was printed.'
+            : e === 'no_receipts' ? 'This job has no FG receipt in PACT yet, so there is nothing to print a slip for.'
+            : e === 'not_verified' ? 'The batch / lot details could not be checked in PACT, so no slip was printed:<br>' + (d.why || []).map(fgRpDot).join('<br>')
+            : e === 'pact_unavailable' ? 'PACT\'s receipt feed could not be read now, so the lots cannot be checked. Nothing was printed; try again in a minute.'
+            : e === 'no_screen' ? 'This screen is not known for printing. Open Settings &gt; Devices and press Print here on the screen with the slip printer.'
+            : e === 'bad_qty' ? 'Type a quantity more than 0 (3 decimals at most). Nothing was printed.'
+            : e === 'busy' ? 'Other screens are printing slips for this job right now. Nothing was printed; press Print Slip again.'
+            : 'The server did not take the slip; try again. Nothing was printed and PACT was not touched.';
+          fgRpEnd('err', 'Slip print not started', msg);   // "not started": no time taken is shown
+          return;
+        }
+        if (d.view){ st.view = d.view; st.at = Date.now(); }
+        st.typed = ''; st.err = '';
+        fgJsNames.forEach(function(n, k){ if (n === name){ var b = document.getElementById('jsq-' + k); if (b) b.value = ''; fgJsPaint(k); } });
+        info = { no: d.no, qty: d.qty, uom: d.uom, where: d.device || 'the screen' };
+        if (fgRp){ fgRp.step = 'Slip ' + d.no + ' sent to ' + fgRpEsc(info.where) + ': waiting for it to print'; fgRpTick(); }
+      });
+  }
+  function fgJsHist(j){
+    var pop = document.getElementById('jspop-' + j), b = document.getElementById('jsh-' + j); if (!pop) return;
+    var on = pop.style.display === 'none';
+    document.querySelectorAll('.jsl-pop').forEach(function(p){ p.style.display = 'none'; });
+    document.querySelectorAll('.jsl-h').forEach(function(x){ x.setAttribute('aria-expanded', 'false'); });
+    fgJsOpen = on ? j : null;
+    if (!on) return;
+    pop.style.display = ''; if (b) b.setAttribute('aria-expanded', 'true');
+    fgJsHistPaint(j); fgJsPlace();
+    fgJsLoad(j, true);
+  }
+  // the panel floats under its History button (a card cuts off anything that leaves it); it follows scrolling
+  function fgJsPlace(){
+    if (fgJsOpen === null) return;
+    var pop = document.getElementById('jspop-' + fgJsOpen), b = document.getElementById('jsh-' + fgJsOpen);
+    if (!pop || !b || pop.style.display === 'none') return;
+    var r = b.getBoundingClientRect(), w = pop.offsetWidth, vw = document.documentElement.clientWidth;
+    var left = Math.max(8, Math.min(vw - w - 8, r.left + r.width / 2 - w / 2));
+    pop.style.left = left + 'px'; pop.style.top = (r.bottom + 9) + 'px';
+    pop.style.setProperty('--arrow', Math.max(14, Math.min(w - 14, r.left + r.width / 2 - left)) + 'px');
+  }
+  window.addEventListener('resize', fgJsPlace);
+  document.addEventListener('scroll', fgJsPlace, true);
+  function fgJsHistPaint(j){
+    var pop = document.getElementById('jspop-' + j), name = fgJsNames[j]; if (!pop || name === undefined) return;
+    var v = fgJsSt(name).view;
+    var head = '<h5>Slip History<button type="button" aria-label="Close" onclick="fgJsHist(' + j + ')">&times;</button></h5>';
+    if (!v){ pop.innerHTML = head + '<div class="jsl-empty">Loading&hellip;</div>'; return; }
+    var u = fgJsEsc(v.uom);
+    var stName = function(r){ var s = r.status || 'unknown'; return '<span class="st-' + (s === 'not sent' ? 'nots' : fgJsEsc(s)) + '">' + fgJsEsc(s === 'queued' ? 'waiting' : s) + '</span>' + (r.counted ? '' : '<div class="jsl-sub">not counted</div>'); };
+    var when = function(t){ var d = t ? new Date(t) : null; return d && !isNaN(d) ? d.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '&ndash;'; };
+    var list = (v.rows || []).map(function(r){
+      return '<tr><td><b>' + (r.kind === 'job' ? r.no : 'Batch') + '</b>' + (r.kind === 'batch' ? '<div class="jsl-sub">old batch slip</div>' : '') + '</td>'
+        + '<td><b>' + fgJsNum(r.qty) + '</b> ' + fgJsEsc(r.uom || v.uom) + '<div class="jsl-sub">' + fgJsEsc(r.batches) + '</div></td>'
+        + '<td>' + when(r.at) + '</td><td>' + (fgJsEsc(r.operator) || '&ndash;') + '</td><td>' + (fgJsEsc(r.device) || '&ndash;') + '</td><td>' + stName(r) + '</td>'
+        + '<td class="jsl-sub">' + fgJsEsc(r.vouchers) + (r.lots ? '<br>' + fgJsEsc(r.lots) : '') + '</td></tr>';
+    }).join('');
+    pop.innerHTML = head
+      + (list ? '<div class="jsl-list"><table><thead><tr><th>Slip No.</th><th>Quantity</th><th>Date / time</th><th>Operator</th><th>Screen</th><th>Status</th><th>Receipts / lots</th></tr></thead><tbody>' + list + '</tbody></table></div>'
+        : '<div class="jsl-empty">No slips issued yet</div>')
+      + '<div class="jsl-sum"><span>Total slips: ' + v.count + '</span><span>Total issued: ' + fgJsNum(v.issued) + ' ' + u + '</span><span>Remaining: ' + fgJsNum(v.available) + ' ' + u + '</span><span class="jsl-sub" style="font-weight:600">Punched FG: ' + fgJsNum(v.punched) + ' ' + u + '</span></div>';
+    fgJsPlace();
+  }
   /* ---- Reprint for a receipt entered in PACT by hand (owner 2026-12-22 "Give Reprint option in all item") ----
      No challan of ours = no print record, so a small box asks what the robot needs: which screen, and for stickers
      how many, which Type and Size. The FG robot then opens the POSTED receipt by its number, checks the item and
@@ -2800,8 +2992,8 @@
     var key = c.doc + '|' + r.name + '|' + r.batch, i = fgRcptIdx[key];   // the page redraws often: one entry per receipt
     if (i === undefined) i = fgRcptIdx[key] = fgRcpt.length;
     fgRcpt[i] = { doc: c.doc, qty: Number(c.qty) || 0, job: r.name, batch: parseInt(String(r.batch).replace(/\D+/g, ''), 10) || 1, unit: r.unit || '' };
-    return ' <button type="button" class="qbtn" onclick="fgRcptOpen(' + i + ',\'stickers\')" title="Print PACT\'s sticker of this receipt again (the robot opens it in PACT; nothing is posted)">Reprint stickers</button>'
-      + ' <button type="button" class="qbtn" onclick="fgRcptOpen(' + i + ',\'slip\')" title="Print the slip of this receipt (the robot reads it in PACT; nothing is posted)">Reprint slip</button>';
+    // owner 31 Dec 2026 (final approval): no batch-wise slip any more; slips are printed job-wise (Print Slip on the job card)
+    return ' <button type="button" class="qbtn" onclick="fgRcptOpen(' + i + ',\'stickers\')" title="Print PACT\'s sticker of this receipt again (the robot opens it in PACT; nothing is posted)">Reprint stickers</button>';
   }
   function fgRcptOpen(i, what, ch){   // ch (owner 2026-12-28): a challan the robot posted, from its own Reprint stickers button
     var x = ch || fgRcpt[i]; if (!x || wipLockBusy || fgRpBusy()) return;

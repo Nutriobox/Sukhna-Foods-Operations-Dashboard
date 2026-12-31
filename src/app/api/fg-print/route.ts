@@ -22,6 +22,8 @@
  *   GET  ?receipt_print=<id>                      -> that request's status (pending | read | done | failed) and note
  *   GET  ?slip_print=<entry_id>&device_id=<id>    -> { ok, status, note, at } of that challan's latest slip print on that
  *        screen (read only; the FG page's reprint lock shows it: owner 2026-12-23)
+ *   GET  ?job_slips=<job name>                    -> FG job slip: { punched, issued, available, uom, count, rows } (Slip History)
+ *   POST { action:"job_slip_print", job_name, slip_qty, device_id, operator } -> one job slip (src/lib/fg-job-slip.ts)
  *   POST { action:"receipt_slip", id }            -> (robot) the slip of a receipt it has read, queued on the request's screen
  *   POST { action:"stickers", entry_id, stickers } -> change the sticker count before it is printed
  *   POST { action:"settings", settings }          -> save printer names / IPs, offsets, net weights, QR text
@@ -37,6 +39,8 @@ import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision,
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 import { slipQty, withSlipQty } from "@/lib/slip-qty";
+import { jobSlipPrint, jobSlipView } from "@/lib/fg-job-slip";
+import { liveSlipIO } from "@/lib/fg-job-slip-server";
 import { otpDone, otpStep } from "@/lib/reprint-otp-server";
 import { OS_BATCH, adjustedDoc, cleanBatch, cleanKey, verifiedDoc } from "@/lib/fg-one-sample";
 import { claim, entryExists, readDoc, reprintSample, statusOf, writeDoc } from "@/lib/fg-one-sample-server";
@@ -194,6 +198,10 @@ export async function GET(req: Request) {
       }
       return json({ ok: true, id: d.id, status: d.status, note: d.note || null, what: d.what, doc: d.doc, device: d.device_name, screen });
     }
+
+    // Owner 31 Dec 2026 (final approval): FG job-wise slip. Totals + Slip History of one job (read only).
+    const jobOf = sp.get("job_slips");
+    if (jobOf !== null) return json(await jobSlipView(liveSlipIO, jobOf));
 
     const slipOf = sp.get("slip_print");
     if (slipOf !== null) {
@@ -497,6 +505,16 @@ export async function POST(req: Request) {
           : { status: "failed", note: err, attempts: j.attempts + 1, updated_at: now }),
       });
       return json({ ok: r.ok });
+    }
+
+    // Owner 31 Dec 2026 (final approval): one slip for the quantity typed on the FG job card, covering the job's PACT
+    // FG receipts first in, first out; never more than Total Punched FG; lots checked against PACT's own posts first.
+    // Writes only the slip record, its print file and its print_requests row. Never PACT, a queue, a challan or a sticker.
+    if (body?.action === "job_slip_print") {
+      const b = body as Record<string, unknown>;
+      const r = await jobSlipPrint(liveSlipIO, { job: b.job_name, qty: b.slip_qty, device_id: b.device_id, operator: b.operator, now });
+      const e = "error" in r ? r.error : "";
+      return json(r, !e || e === "unavailable" || e === "pact_unavailable" ? 200 : e === "bad_input" || e === "bad_qty" ? 400 : 409);
     }
 
     // Reprint / sticker count: only for a challan the robot has posted, never touching fg_pact_queue.
