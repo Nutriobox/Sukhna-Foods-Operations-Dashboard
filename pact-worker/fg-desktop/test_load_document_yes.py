@@ -13,8 +13,9 @@ class _Rect:
 
 
 class _Btn:
-    def __init__(self, text):
+    def __init__(self, text, help=""):
         self.text = text
+        self.element_info = type("EI", (), {"element": type("E", (), {"CurrentHelpText": help})()})()
 
     def window_text(self):
         return self.text
@@ -80,6 +81,14 @@ class YesOnLoadDocument(unittest.TestCase):
 
     def test_box_own_yes_button_last(self):
         at, notes, _ = self.run_yes([Q], True)
+        self.assertEqual(at, (230.0, 215.0))
+        self.assertTrue(any("own Yes button" in n for n in notes))
+
+    def test_pact_buttons_named_in_help_text(self):
+        """31 Dec FGRN 9458: PACT's Yes / No have empty text and their name in HelpText."""
+        box = _Box([Q], buttons=()); box.buttons = [_Btn("", "Yes"), _Btn("", "No")]
+        d = _D(box); notes = []
+        at = X.yes_on(d, box, d.ocr_rect(box.rectangle()), notes.append, patient=True, sleep=lambda s: None)
         self.assertEqual(at, (230.0, 215.0))
         self.assertTrue(any("own Yes button" in n for n in notes))
 

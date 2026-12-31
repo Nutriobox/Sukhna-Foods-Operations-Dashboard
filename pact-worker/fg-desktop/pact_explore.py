@@ -965,14 +965,23 @@ def yes_on(D, x, lines, log, patient=False, sleep=None):
         if yes:
             log("Yes read on the %d. look (%r)" % (i + 2, yes.get("text")))
             return (yes["x"] + yes["w"] / 2, yes["y"] - 18)
+    # PACT's buttons carry their name in HelpText, their text is empty (31 Dec, FGRN 9458: _close_window found 'No' there)
+    seen = []
     try:
         for b in x.descendants(control_type="Button"):
-            if re.fullmatch(r"&?Yes", (b.window_text() or "").strip(), re.I):
+            text = (b.window_text() or "").strip()
+            try:
+                helptext = (b.element_info.element.CurrentHelpText or "").strip()
+            except Exception:
+                helptext = ""
+            seen.append((text, helptext))
+            if re.fullmatch(r"&?Yes", text, re.I) or re.fullmatch(r"&?Yes", helptext, re.I):
                 r = b.rectangle()
-                log("Yes not read on the box: its own Yes button used")
+                log("Yes not read on the box: its own Yes button used (%r / %r)" % (text, helptext))
                 return ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
     except Exception as e:
         log("Yes button not found by name (%s)" % type(e).__name__)
+    log("no Yes button on the box (buttons: %r)" % (seen[:6],))
     return None
 
 
