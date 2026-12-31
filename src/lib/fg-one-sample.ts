@@ -37,6 +37,14 @@ export function cleanBatch(b: unknown): number | null {
 export function osPath(key: string, batch: number): string {
   return `${OS_DIR}/${Buffer.from(key, "utf8").toString("hex")}-${batch}.json`;
 }
+/** Create-only claim files (owner 31 Dec, safety fix 2): the store refuses a second create, so of two screens
+ *  submitting at the same moment only one gets the claim. "adjust" = the one-time 1-unit deduction, "sample" = the
+ *  1-unit test label challan. */
+export function claimPath(key: string, batch: number, what: "adjust" | "sample"): string {
+  return `${OS_DIR}/${Buffer.from(key, "utf8").toString("hex")}-${batch}.${what}.json`;
+}
+/** owner 31 Dec (go-live word): the test label is Batch 1 only; records of other batches are never used. */
+export const OS_BATCH = 1;
 
 export function docOf(v: unknown): OsDoc | null {
   if (!v || typeof v !== "object") return null;

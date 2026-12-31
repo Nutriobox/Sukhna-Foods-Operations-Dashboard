@@ -23,8 +23,8 @@ import { deviceIdOf } from "@/lib/print-devices";
 import { cleanPick } from "@/lib/printer-calibrate";
 import { noteChoice } from "@/lib/printer-choice";
 import { noteTx as noteSampleTx } from "@/lib/fg-sample-check-server";
-import { adjustedDoc, cleanBatch, cleanKey, planLine, sampleDoc, type OsDoc, type Plan } from "@/lib/fg-one-sample";
-import { readDoc, reprintSample, writeDoc } from "@/lib/fg-one-sample-server";
+import { OS_BATCH, adjustedDoc, cleanBatch, cleanKey, planLine, sampleDoc, type OsDoc, type Plan } from "@/lib/fg-one-sample";
+import { claim, entryExists, hasFgChallan, readDoc, reprintSample, writeDoc } from "@/lib/fg-one-sample-server";
 import { txApplies, txEditGate, txRetryEnd, txRetryGate, txSave, txStopped } from "@/lib/production-tx-server";
 import { loadServers } from "@/lib/screen-servers";
 import {
@@ -123,18 +123,66 @@ export async function POST(req: Request) {
 
 type OsIn = InEntry & { one_sample?: unknown; client_key?: unknown; small_stickers?: unknown; stickers?: unknown };
 type OsLine = { key: string | null; batch: number | null; doc: OsDoc | null; plan: Plan; typed: number };
-/** Reads each line's batch record and turns a first quantity into qty - 1 (raw is changed in place). */
+/** Reads each line's batch record and turns a first quantity into qty - 1 (raw is changed in place).
+ *  owner 31 Dec safety fixes: (1) Batch 1 with no FG yet is refused here until its test label is verified, whatever
+ *  page sent it; (2) the one-time deduction and the test label challan are claimed with create-only files, so two
+ *  screens at the same moment can never both get them. Other batches: exactly as before. */
 async function oneSamplePlan(raw: OsIn[]): Promise<{ stop: Response } | { lines: OsLine[] }> {
   const lines: OsLine[] = [];
+  const stop = (error: string, k: string, extra: Record<string, unknown> = {}, code = 409) => ({ stop: json({ ok: false, error, k, ...extra }, code) });
+  const now = () => new Date().toISOString();
   for (const e of raw) {
     const key = cleanKey(e.item_code), batch = cleanBatch(e.batch), qty = Number(e.challan_wip), isSample = e.one_sample === "sample";
     if (!key || !batch || !Number.isFinite(qty)) { lines.push({ key, batch, doc: null, plan: { kind: "normal" }, typed: qty }); continue; }
-    const doc = await readDoc(key, batch);
-    if (doc === undefined) return { stop: json({ ok: false, error: "sample_unreadable", k: `${key}|${batch}` }, 503) };   // never guessed
-    const ck = typeof e.client_key === "string" ? e.client_key : null;
-    const plan = planLine(doc, qty, isSample, ck);
-    if (plan.kind === "refuse") return { stop: json({ ok: false, error: plan.error, k: `${key}|${batch}`, ref: doc?.ref }, 409) };
-    if (plan.kind === "sample_again") return { stop: json({ ok: false, error: "sample_exists", k: `${key}|${batch}`, ref: plan.ref }, 409) };
+    const k = `${key}|${batch}`, ck = typeof e.client_key === "string" ? e.client_key : null;
+    if (batch !== OS_BATCH) {
+      if (isSample) return stop("sample_qty", k);   // no test label on other batches
+      lines.push({ key, batch, doc: null, plan: { kind: "normal" }, typed: qty }); continue;
+    }
+    let doc = await readDoc(key, batch);
+    if (doc === undefined) return stop("sample_unreadable", k, {}, 503);   // never guessed
+    if (doc && doc.state === "sample") {
+      const there = await entryExists(doc.entry_id);
+      if (there === undefined) return stop("sample_unreadable", k, {}, 503);
+      if (!there) doc = null;   // its test challan was removed (e.g. a preview test): the record no longer counts
+    }
+    let plan = planLine(doc, qty, isSample, ck);
+    if (plan.kind === "normal" && !doc) {
+      // safety fix 1: Batch 1 with Punched FG = 0 and no challan of ours takes no quantity before the test label
+      const pq = e.pact_qty === null || e.pact_qty === undefined || e.pact_qty === "" ? 0 : Number(e.pact_qty);
+      if (!(pq > 0)) {
+        const had = await hasFgChallan(key, batch);
+        if (had === undefined) return stop("sample_unreadable", k, {}, 503);
+        if (!had) return stop("sample_required", k);
+      }
+    }
+    if (plan.kind === "sample") {
+      const c = await claim(key, batch, "sample", { ck, at: now() });
+      if (c.state === "error") return stop("sample_record", k, {}, 503);
+      if (c.state === "taken" && !(c.claim && ck && c.claim.ck === ck)) {
+        // another screen claimed it: refused, unless that claim is over 15 minutes old and left no live record
+        // (its test challan was removed, e.g. a preview test), then it is taken over
+        const age = c.claim ? Date.now() - Date.parse(c.claim.at) : Infinity;
+        if (!(age > 15 * 60 * 1000)) return stop("sample_exists", k);
+        const fresh = await claim(key, batch, "sample", { ck, at: now() }, true);
+        if (fresh.state !== "won") return stop("sample_record", k, {}, 503);
+      }
+    }
+    if (plan.kind === "refuse") return stop(plan.error, k, { ref: doc?.ref });
+    if (plan.kind === "sample_again") return stop("sample_exists", k, { ref: plan.ref });
+    if (plan.kind === "first" && doc && doc.state === "verified") {
+      // safety fix 2: only the request that creates the claim takes the unit off
+      const c = await claim(key, batch, "adjust", { ck, qty, at: now() });
+      if (c.state === "error") return stop("sample_record", k, {}, 503);
+      if (c.state === "taken") {
+        const same = !!c.claim && !!ck && c.claim.ck === ck && Number(c.claim.qty) === qty;
+        plan = same ? { kind: "first", post: qty - 1, reprint: !doc.reprint_at } : { kind: "normal" };
+        if (!same) { lines.push({ key, batch, doc, plan, typed: qty }); continue; }
+      }
+      const d = adjustedDoc(doc, qty, ck, now());
+      if (!(await writeDoc(d))) return stop("sample_record", k, {}, 503);
+      doc = d;
+    }
     lines.push({ key, batch, doc, plan, typed: qty });
   }
   for (let i = 0; i < raw.length; i++) {
@@ -144,11 +192,6 @@ async function oneSamplePlan(raw: OsIn[]): Promise<{ stop: Response } | { lines:
     e.challan_wip = post;
     const sm = Number(e.small_stickers); if (Number.isFinite(sm) && sm > post) e.small_stickers = post;
     const st = Number(e.stickers); if (e.stickers !== null && e.stickers !== undefined && Number.isFinite(st) && st > post) e.stickers = post;
-    if (L.doc.state === "verified") {
-      const d = adjustedDoc(L.doc, L.typed, typeof e.client_key === "string" ? e.client_key : null, new Date().toISOString());
-      if (!(await writeDoc(d))) return { stop: json({ ok: false, error: "sample_record", k: `${L.key}|${L.batch}` }, 503) };
-      L.doc = d;
-    }
   }
   return { lines };
 }

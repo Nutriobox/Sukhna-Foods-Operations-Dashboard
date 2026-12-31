@@ -1930,7 +1930,8 @@
     if (load) fgOsLoad(date);
   }
   function fgOsErr(e){
-    return e === 'sample_not_verified' ? 'this batch\u2019s test label is not verified yet (MIS code).'
+    return e === 'sample_required' ? 'Batch 1 needs its test label first (Print Test Label & Verify). Refresh the page.'
+      : e === 'sample_not_verified' ? 'this batch\u2019s test label is not verified yet (MIS code).'
       : e === 'sample_exists' ? 'this batch already has its test label; refresh the page.'
       : e === 'first_is_one' ? 'a first quantity of 1 is only the test label again; refresh the page and submit it alone.'
       : e === 'sample_qty' ? 'the test label is exactly 1 unit.'

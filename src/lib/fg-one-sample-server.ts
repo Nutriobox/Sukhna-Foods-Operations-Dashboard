@@ -1,7 +1,7 @@
 /** FG one-time sample per batch, server side (owner 31 Dec 2026). Rules: src/lib/fg-one-sample.ts. */
 import { neverPrinted } from "@/lib/fg-print";
-import { docOf, osPath, viewOf, type OsDoc, type OsView } from "@/lib/fg-one-sample";
-import { FG_PRINT_JOBS, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, sb } from "@/lib/wip-entries";
+import { claimPath, docOf, osPath, viewOf, type OsDoc, type OsView } from "@/lib/fg-one-sample";
+import { ENTRIES, FG_PRINT_JOBS, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, sb } from "@/lib/wip-entries";
 
 const BUCKET = "fg-robot";
 const auth = () => ({ apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}` });
@@ -73,4 +73,35 @@ export async function reprintSample(d: OsDoc): Promise<{ ok: boolean; note: stri
     screen = !!w && w.ok;
   }
   return { ok: r.ok || screen, note: screen ? "sent to the screen again" : r.ok ? "sent to the FG robot" : "not queued" };
+}
+
+export type Claim = { ck: string | null; qty?: number; at: string };
+/** "won" = this request made the claim; "taken" = another request made it first (its claim is returned);
+ *  "error" = the store did not answer (the caller stops: nothing is guessed). */
+export async function claim(key: string, batch: number, what: "adjust" | "sample", c: Claim, overwrite = false):
+  Promise<{ state: "won" } | { state: "taken"; claim: Claim | null } | { state: "error" }> {
+  const path = claimPath(key, batch, what);
+  try {
+    const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, { method: "POST",
+      headers: { ...auth(), "content-type": "application/json", "x-upsert": overwrite ? "true" : "false", "cache-control": "no-cache" }, body: JSON.stringify(c), cache: "no-store" });
+    if (r.ok) return { state: "won" };
+    const t = await r.text();
+    if (r.status === 409 || /duplicate|already exists|409/i.test(t)) {
+      const g = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}?t=${Date.now()}`, { headers: auth(), cache: "no-store" });
+      const v = g.ok ? ((await g.json().catch(() => null)) as Claim | null) : null;
+      return { state: "taken", claim: v && typeof v === "object" ? v : null };
+    }
+    return { state: "error" };
+  } catch { return { state: "error" }; }
+}
+
+/** Is the challan of a test label record still there? (a deleted test challan = stale record). undefined = not readable. */
+export async function entryExists(id: number): Promise<boolean | undefined> {
+  const r = await rows<{ id: number }>(`${ENTRIES}?select=id&id=eq.${id}`);
+  return r ? r.length > 0 : undefined;
+}
+/** Has Batch 1 of this job any FG challan of ours already (any day)? undefined = not readable. */
+export async function hasFgChallan(key: string, batch: number): Promise<boolean | undefined> {
+  const r = await rows<{ id: number }>(`${ENTRIES}?select=id&kind=eq.fg&job_key=eq.${encodeURIComponent(key)}&batch=eq.${batch}&limit=1`);
+  return r ? r.length > 0 : undefined;
 }
