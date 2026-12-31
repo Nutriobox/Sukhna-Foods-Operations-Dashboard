@@ -314,16 +314,20 @@ test("list totals: bad input refused; a job that cannot be read is null", async 
   assert.equal(r.jobs[JOB], null);
 });
 
-test("page: the two list columns are FG only; WIP and Secondary lists keep their five columns", () => {
+test("page: the two list columns are FG only; Secondary has its own one column; WIP keeps its five columns", () => {
   const p = src("public/wip/index.html");
   const has = (t) => p.includes(t);
   assert.ok(has('id="fgListThI" style="display:none">Ideal FG vs Punched FG</th>'));
   assert.ok(has('id="fgListThS" style="display:none">Slip Qty vs Punched FG</th>'));
   assert.ok(has("e.style.display = WK === 'fg' ? '' : 'none'"));
   assert.ok(has("(WK === 'fg' ? '<td class=\"fglc\">' + fgListIdealCell(g, j.name)"));
-  assert.ok(has("(WK === 'fg' ? '<td class=\"fglc\"></td><td class=\"fglc\"></td>' : '')"));
-  assert.ok(has("'<td colspan=\"' + (WK === 'fg' ? 7 : 5) + '\" class=\"nores\">'"));
+  assert.ok(has("(WK === 'fg' ? '<td class=\"fglc\"></td><td class=\"fglc\"></td>' : WK === 'sp' ? '<td class=\"fglc\"></td>' : '')"));
+  assert.ok(has("'<td colspan=\"' + (WK === 'fg' ? 7 : WK === 'sp' ? 6 : 5) + '\" class=\"nores\">'"));
   assert.ok(has("/api/fg-print?job_slip_totals="));
+  // owner 31 Dec: Secondary Jobs List "Ideal vs Punched Packing" (display only)
+  assert.ok(has('id="spListThI" style="display:none">Ideal vs Punched Packing</th>'));
+  assert.ok(has("spTh.style.display = WK === 'sp' ? '' : 'none'"));
+  assert.ok(has(": WK === 'sp' ? '<td class=\"fglc\">' + spListIdealCell(g, j.name) + '</td>' : '')"));
 });
 
 test("route: list totals is a read-only GET", () => {
