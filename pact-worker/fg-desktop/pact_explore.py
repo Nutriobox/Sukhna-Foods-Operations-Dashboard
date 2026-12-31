@@ -780,6 +780,47 @@ def print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
                 pass
 
 
+# owner 31 Dec 2026 (FGRN 9458: "Windows Print window shows printer 'not read (error)'"): the printer box of the Windows
+# Print window can answer with a Windows error while the window is still loading. The FG robot (fg_desktop / fg_watch,
+# where receipt reprints run) waits and reads it again; the Secondary robot (sp_desktop) keeps one try, as before.
+PRINTER_TRIES = 3 if os.path.basename(sys.argv[0] or "").lower().startswith(("fg_desktop", "fg_watch", "fg_receipt_print")) else 1
+
+
+def _pick_printer(pd, printer, log, tries=None, sleep=None):
+    """Chooses `printer` in the Windows Print window's printer box (id 1139); returns the name it then shows, or
+    'not read (<error>)'. Tested with stand-ins."""
+    sleep = sleep or time.sleep
+    tries = tries or PRINTER_TRIES
+    shown = "not read"
+    for n in range(tries):
+        try:
+            combo = next(c for c in pd.descendants(control_type="ComboBox") if c.element_info.automation_id == "1139")
+            # owner 2026-12-21 (photo: two blank rows; DASH-FG-575: PACT sent 104.1 x 152.4 mm though the printer is set to
+            # 104.1 x 50): PACT keeps the page of an earlier print. Choosing another printer and then this one again makes
+            # the Windows Print window load this printer's own page. The check below still stops any other printer.
+            try:
+                other = next((t for t in combo.texts() if t and not printer_shown(t, printer)), None)
+                if other:
+                    combo.select(other)
+                    sleep(1.0)
+            except Exception:
+                other = True
+            if other or not printer_shown(combo.selected_text(), printer):
+                combo.select(printer)
+                sleep(1.0)
+            shown = combo.selected_text()
+            if printer_shown(shown, printer) or n + 1 >= tries:
+                return shown
+            log("Windows Print window shows %r (try %d): choosing %s again" % (shown, n + 1, printer))
+        except Exception as e:
+            shown = "not read (%s)" % type(e).__name__
+            if n + 1 >= tries:
+                return shown
+            log("Windows Print window printer box not read (%s, try %d): waiting and trying again" % (type(e).__name__, n + 1))
+        sleep(1.5)
+    return shown
+
+
 def _print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
     res = {"printer": printer}
     btns, names = _buttons(lay)
@@ -814,24 +855,7 @@ def _print_to_driver(w, lay, D, out_dir, log, printer, out_file, timeout=120):
     if pd is None:
         res["error"] = "the Windows Print window (printer choice) did not open"
         return res
-    try:
-        combo = next(c for c in pd.descendants(control_type="ComboBox") if c.element_info.automation_id == "1139")
-        # owner 2026-12-21 (photo: two blank rows; DASH-FG-575: PACT sent 104.1 x 152.4 mm though the printer is set to
-        # 104.1 x 50): PACT keeps the page of an earlier print. Choosing another printer and then this one again makes
-        # the Windows Print window load this printer's own page. The check below still stops any other printer.
-        try:
-            other = next((t for t in combo.texts() if t and not printer_shown(t, printer)), None)
-            if other:
-                combo.select(other)
-                time.sleep(1.0)
-        except Exception:
-            other = True
-        if other or not printer_shown(combo.selected_text(), printer):
-            combo.select(printer)
-            time.sleep(1.0)
-        shown = combo.selected_text()
-    except Exception as e:
-        shown = "not read (%s)" % type(e).__name__
+    shown = _pick_printer(pd, printer, log)
     if not printer_shown(shown, printer):
         res["error"] = "Windows Print window shows printer %r, not %s: closed with Cancel, nothing printed" % (shown, printer)
         _close_window(pd, D, log)

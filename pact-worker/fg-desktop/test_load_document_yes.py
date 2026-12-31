@@ -118,3 +118,58 @@ class OpenByNumberCallers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _Combo:
+    """The Windows Print window's printer box (id 1139). fails = how many reads raise a Windows error first."""
+    def __init__(self, names, sel, fails=0):
+        self.names, self.sel, self.fails = names, sel, fails
+        self.element_info = type("EI", (), {"automation_id": "1139"})()
+
+    def _maybe(self):
+        if self.fails:
+            self.fails -= 1
+            raise type("error", (Exception,), {})("pywintypes")
+
+    def texts(self):
+        return list(self.names)
+
+    def select(self, t):
+        self._maybe(); self.sel = t
+
+    def selected_text(self):
+        return self.sel
+
+
+class _PD:
+    def __init__(self, combo):
+        self.combo = combo
+
+    def descendants(self, control_type=None):
+        return [self.combo] if control_type == "ComboBox" else []
+
+
+class PrinterBoxRetry(unittest.TestCase):
+    """31 Dec FGRN 9458: "Windows Print window shows printer 'not read (error)'" while the window was still loading."""
+    P = "SF-Landi-Label-Small"
+
+    def pick(self, fails, tries):
+        c = _Combo(["Microsoft Print to PDF", self.P, "SF-Landi-Label-Big"], "Microsoft Print to PDF", fails)
+        notes = []
+        return X._pick_printer(_PD(c), self.P, notes.append, tries=tries, sleep=lambda s: None), notes
+
+    def test_error_then_printer_chosen(self):
+        shown, notes = self.pick(2, 3)   # 1st error is in the 'other printer' step (tolerated as before), 2nd on the real choice
+        self.assertTrue(X.printer_shown(shown, self.P))
+        self.assertTrue(any("trying again" in n for n in notes))
+
+    def test_one_try_keeps_old_behaviour(self):
+        shown, _ = self.pick(2, 1)
+        self.assertTrue(shown.startswith("not read ("))
+
+    def test_always_error_gives_up(self):
+        shown, _ = self.pick(99, 3)
+        self.assertTrue(shown.startswith("not read ("))
+
+    def test_secondary_keeps_one_try(self):
+        self.assertEqual(X.PRINTER_TRIES, 1, "the test runner is not an FG robot script: one try, as Secondary")
