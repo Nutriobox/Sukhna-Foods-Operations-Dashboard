@@ -266,7 +266,12 @@ test("pure helpers: FIFO order and allocation", () => {
 test("route: read is a GET action, print is an operator POST action before the challan lookup", () => {
   const r = src("src/app/api/fg-print/route.ts");
   assert.match(r, /sp\.get\("job_slips"\)/);
-  assert.ok(r.indexOf('body?.action === "job_slip_print"') < r.indexOf("// Reprint / sticker count: only for a challan"), "job slip must not need an entry_id");
+  // a job slip has no entry_id: it must be handled before EVERY entry_id check of the POST handler (31 Dec live bug:
+  // the page showed "The server did not take the slip" because an entry_id check came first)
+  const post = r.slice(r.indexOf("export async function POST"));
+  const at = post.indexOf('body?.action === "job_slip_print"');
+  assert.ok(at > 0);
+  for (const m of post.matchAll(/entryId < 1\) return json/g)) assert.ok(m.index > at, "an entry_id check comes before the job slip action");
 });
 
 test("page: job slip controls on the FG job header; batch-wise Reprint slip buttons gone from FG only", () => {

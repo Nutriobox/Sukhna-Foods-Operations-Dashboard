@@ -491,6 +491,17 @@ export async function POST(req: Request) {
       return json({ ok, device: d.device_name });
     }
 
+    // (before the entry_id check: a job slip has no challan; 31 Dec fix)
+    // Owner 31 Dec 2026 (final approval): one slip for the quantity typed on the FG job card, covering the job's PACT
+    // FG receipts first in, first out; never more than Total Punched FG; lots checked against PACT's own posts first.
+    // Writes only the slip record, its print file and its print_requests row. Never PACT, a queue, a challan or a sticker.
+    if (body?.action === "job_slip_print") {
+      const b = body as Record<string, unknown>;
+      const r = await jobSlipPrint(liveSlipIO, { job: b.job_name, qty: b.slip_qty, device_id: b.device_id, operator: b.operator, now });
+      const e = "error" in r ? r.error : "";
+      return json(r, !e || e === "unavailable" || e === "pact_unavailable" ? 200 : e === "bad_input" || e === "bad_qty" ? 400 : 409);
+    }
+
     if (!Number.isInteger(entryId) || entryId < 1) return json({ ok: false, error: "bad_input" }, 400);
 
     if (body?.action === "result") {
@@ -505,16 +516,6 @@ export async function POST(req: Request) {
           : { status: "failed", note: err, attempts: j.attempts + 1, updated_at: now }),
       });
       return json({ ok: r.ok });
-    }
-
-    // Owner 31 Dec 2026 (final approval): one slip for the quantity typed on the FG job card, covering the job's PACT
-    // FG receipts first in, first out; never more than Total Punched FG; lots checked against PACT's own posts first.
-    // Writes only the slip record, its print file and its print_requests row. Never PACT, a queue, a challan or a sticker.
-    if (body?.action === "job_slip_print") {
-      const b = body as Record<string, unknown>;
-      const r = await jobSlipPrint(liveSlipIO, { job: b.job_name, qty: b.slip_qty, device_id: b.device_id, operator: b.operator, now });
-      const e = "error" in r ? r.error : "";
-      return json(r, !e || e === "unavailable" || e === "pact_unavailable" ? 200 : e === "bad_input" || e === "bad_qty" ? 400 : 409);
     }
 
     // Reprint / sticker count: only for a challan the robot has posted, never touching fg_pact_queue.

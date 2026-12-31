@@ -2931,7 +2931,7 @@
             : e === 'no_screen' ? 'This screen is not known for printing. Open Settings &gt; Devices and press Print here on the screen with the slip printer.'
             : e === 'bad_qty' ? 'Type a quantity more than 0 (3 decimals at most). Nothing was printed.'
             : e === 'busy' ? 'Other screens are printing slips for this job right now. Nothing was printed; press Print Slip again.'
-            : 'The server did not take the slip; try again. Nothing was printed and PACT was not touched.';
+            : 'The server did not take the slip; try again. Nothing was printed and PACT was not touched.' + (e ? ' (reason: ' + fgRpEsc(e) + ')' : '');
           fgRpEnd('err', 'Slip print not started', msg);   // "not started": no time taken is shown
           return;
         }
