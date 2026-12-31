@@ -307,6 +307,16 @@ export async function outletReq(id: string): Promise<{ issue: string; narration:
     return { issue: one("outlet_issue_type"), narration, omr, only: !others, items };
   } catch { return null; }
 }
+/** Product name -> HSN for the printed Stock Outward (pact_tally_hsn), because PACT's dispatch message has none. A product that is not in the list stays without one. */
+export async function hsnOf(lines: { code: string; name: string }[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {}; if (!lines.length) return out;
+  try {
+    const names = [...new Set(lines.map((l) => same1(l.name)))], codes = [...new Set(lines.map((l) => l.code).filter(Boolean))], rows: { code: string; name_key: string; hsn: string }[] = [];
+    for (const [col, l] of [["code", codes], ["name_key", names]] as [string, string[]][]) for (let i = 0; i < l.length; i += 60) rows.push(...(await db<any[]>(`pact_tally_hsn?select=code,name_key,hsn&${col}=${inList(l.slice(i, i + 60))}`)));
+    const byCode = new Map(rows.map((r) => [r.code, r.hsn])), byName = new Map(rows.map((r) => [r.name_key, r.hsn])); for (const l of lines) { const h = byCode.get(l.code) || byName.get(same1(l.name)); if (h) out[same1(l.name)] = h; }
+  } catch { /* the column stays empty */ }
+  return out;
+}
 /** Ask the existing PACT reader for a fresh copy of PACT's own list (it only reads PACT). Used by Fetch; one reading is shared by everybody. */
 const LISTS: Record<string, string> = { sales: "detail-fsi", outward: "outlet-outward" };
 export async function pullState(reg: string) {

@@ -568,3 +568,10 @@ do $$ begin if exists (select 1 from pg_roles where rolname = 'service_role') th
   revoke all on public.pact_tally_daily, public.pact_tally_watch from anon, authenticated;
   grant all on public.pact_tally_daily, public.pact_tally_watch to service_role; grant usage, select on sequence public.pact_tally_watch_id_seq to service_role;
 end if; end $$;
+
+-- HSN of PACT products for the printed Stock Outward (31 Dec 2026). PACT's dispatch message has no HSN. '-' = PACT itself prints '-'. Used by the View page only.
+create table if not exists public.pact_tally_hsn (code text primary key, name_key text not null, hsn text not null check (hsn ~ '^(-|\d{3,8})$'), source text not null, updated_at timestamptz not null default now());
+create index if not exists pact_tally_hsn_name on public.pact_tally_hsn (name_key);
+alter table public.pact_tally_hsn enable row level security;
+revoke all on public.pact_tally_hsn from public;
+do $$ begin if exists (select 1 from pg_roles where rolname = 'anon') then revoke all on public.pact_tally_hsn from anon, authenticated; grant all on public.pact_tally_hsn to service_role; end if; end $$;

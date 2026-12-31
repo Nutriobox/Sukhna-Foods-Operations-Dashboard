@@ -1,6 +1,6 @@
 import core from "../../../../../connector/pact-tally/core.js";
 import { CHECKS, next, OLD_WHY, outOld } from "@/lib/pactTally/auto";
-import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, invoiceFoot, outletReq, saleOrderOf } from "@/lib/pactTally/server";
+import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, hsnOf, invoiceFoot, outletReq, saleOrderOf } from "@/lib/pactTally/server";
 import { toImported } from "@/lib/pactTally/imports";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, months, REGISTERS, regOf } from "@/lib/pactTally/registers";
@@ -90,7 +90,7 @@ export const GET = wrap(async (req, a) => {
         else { const ctx = await context(lk, me.email, { from: cur.date, to: cur.date }), e = evaluate(cur, ctx), j = (await jobs(lk, [id])).get(id), n = next(cur, e, j, au, null, writeStop(lk));
           state = { green: n.green, why: n.why, checks: checksOf(e), log: cur.log, voucherNo: j?.tally_voucher_no || e.inTally?.number || null, voucherType: e.proposal?.voucherType || "", posted: j ? { status: j.status, by: j.approved_by, at: j.updated_at, company: j.dest_company, tries: j.attempts } : null }; }
       }
-      return json({ ok: true, ...state, ledger: map, paper: other === "outward" ? await outletReq(id) : null, view: { reg: other, type: REGISTERS[other].one, stock: REGISTERS[other].group === "stock", billNo: x.billNo, billDate: x.billDate, ref: x.ref === "no-price" ? "" : x.ref, noPrice: x.ref === "no-price", invoice: cur || x.inv } }); }
+      return json({ ok: true, ...state, ledger: map, paper: other === "outward" ? { issue: "", narration: "", omr: "", only: false, items: null, ...(await outletReq(id)), hsn: await hsnOf((cur || x.inv).lines) } : null, view: { reg: other, type: REGISTERS[other].one, stock: REGISTERS[other].group === "stock", billNo: x.billNo, billDate: x.billDate, ref: x.ref === "no-price" ? "" : x.ref, noPrice: x.ref === "no-price", invoice: cur || x.inv } }); }
     const l = await link(), inv = await fetchOne(id);
     if (!inv) { const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (p) { const l2 = l, bk = (await context(l2, "", { from: p.date, to: p.date })).book?.get(id)?.in; return json({ ok: true, green: !!bk, why: bk ? [] : [OLD_WHY], voucherNo: bk?.number || null, paper: { foot: await invoiceFoot() }, past: p }); } }
     if (!inv) throw new Fail(404, "PACT has not sent this invoice.");

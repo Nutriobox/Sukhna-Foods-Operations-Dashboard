@@ -1,21 +1,22 @@
 /**
- * The two approved PACT prints (owner, 31 Dec 2026): "Sales Invoice" and "Stock Outward to Outlet", on A4 portrait. Positions were measured on the
- * photos of FSIV-AF/26-27/1392 and SOT-AF/26-27/5246 and are written here in the pixels of those pictures after straightening them (X and Y turn them
- * into centimetres). One layout makes the page on screen (SVG), the print and the PDF. Pure, tested in tests/pact-tally-paper.test.mjs.
+ * The approved PACT prints (owner, 31 Dec 2026) on A4 portrait. "Sales Invoice": measured on the photo of FSIV-AF/26-27/1392, in the pixels of that
+ * picture after straightening it (X and Y turn them into centimetres). "Stock Outward to Outlet": without price (SOT-AF/26-27/5246) and with price
+ * (SOT-AF/26-27/5250), read from the owner's two original PDFs, in their own points. One layout makes the page on screen (SVG), the print and the PDF. Pure, tested in tests/pact-tally-paper.test.mjs.
  * Only real values are drawn. What PACT does not send stays empty: a missing price is never printed as 0.
  */
 export type Font = "R" | "B";
-export type Art = "logoBlack" | "logoOrange" | "company" | "sales" | "outward";   // drawn from paperArt.ts
-export type Mark = { k: "t"; x: number; y: number; s: string; f: Font; z: number; a: "l" | "r" | "c"; c?: string } | { k: "l"; x1: number; y1: number; x2: number; y2: number } | { k: "b"; x: number; y: number; w: number; h: number; c: string } | { k: "p"; x: number; y: number; art: Art; c: string };
+export type Art = "logoBlack" | "logoOrange" | "company" | "sales" | "stockCompany" | "stockTitle";   // drawn from paperArt.ts
+export type Mark = { k: "t"; x: number; y: number; s: string; f: Font; z: number; a: "l" | "r" | "c"; c?: string } | { k: "l"; x1: number; y1: number; x2: number; y2: number; c?: string } | { k: "b"; x: number; y: number; w: number; h: number; c: string } | { k: "p"; x: number; y: number; art: Art; c: string } | { k: "i"; x: number; y: number; w: number; h: number };   // i = the logo picture of the Stock Outward prints (LOGO_FILE)
 export type Sheet = Mark[];
 export type Measure = (s: string, f: Font, z: number) => number;   // width in cm
 export const PAGE = { w: 21, h: 29.7 };
 /** Shapes of paperArt.ts are in 1/100 cm. */
 export const ART = 0.01;
+export const LOGO_FILE = "/pact-print/sukhna-logo.jpg";
 
 /** Fixed text of the approved prints. */
 export const SELLER = { name: "Allsure Services Pvt. Ltd.", addr: "Plot A-181, Sector 63, Gautam Buddha Nagar, Noida -201301, Uttar Pradesh", phone: "Ph No:9555958959, Email Id: purchase@sukhnafoods.com", web: "www.sukhnafoods.com", gstin: "GST No: 09AANCA9064A1ZL" };
-const BLUE = "#004b7f", W = 1400, S = 19.4 / W, L = 0.8, T0 = 0.8, X = (n: number) => L + n * S;
+const W = 1400, S = 19.4 / W, L = 0.8, T0 = 0.8, X = (n: number) => L + n * S;
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 export const inr = (n: number) => n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -29,10 +30,12 @@ function whole(n: number): string {
 }
 export function inWords(n: number): string { const p = Math.round(Math.abs(n) * 100), a = Math.floor(p / 100), b = p % 100; return `Rupees ${a ? whole(a) : b ? "" : "Zero"}${b ? `${a ? " and " : ""}${whole(b)} Paise` : ""} Only`; }
 /** Lines that fit. A word that is too long alone is cut, so nothing runs into the next column. */
-export function wrap(s: string, w: number, f: Font, z: number, m: Measure): string[] {
+export function wrap(s: string, w: number, f: Font, z: number, m: Measure, hyphen = false): string[] {
   const out: string[] = []; let line = "";
   for (let x of s.split(/\s+/).filter(Boolean)) {
-    if (line && m(line + " " + x, f, z) <= w) { line += " " + x; continue; } if (line) out.push(line);
+    if (line && m(line + " " + x, f, z) <= w) { line += " " + x; continue; }
+    if (line && hyphen) for (let n = x.lastIndexOf("-", x.length - 2); n > 0; n = x.lastIndexOf("-", n - 1)) if (m(line + " " + x.slice(0, n + 1), f, z) <= w) { line += " " + x.slice(0, n + 1); x = x.slice(n + 1); break; }
+    if (line) out.push(line);
     while (m(x, f, z) > w && x.length > 1) { let n = x.length - 1; while (n > 1 && m(x.slice(0, n), f, z) > w) n--; const dash = x.slice(0, n).lastIndexOf("-"); if (dash > 2) n = dash + 1; out.push(x.slice(0, n)); x = x.slice(n); } line = x;
   }
   if (line) out.push(line); return out;
@@ -96,27 +99,73 @@ export function salesPaper(d: SalesDoc, m: Measure): Sheet[] {
 }
 
 // ---- Stock Outward to Outlet ------------------------------------------------------------------------------
+export type StockFormat = "plain" | "price";
+export type StockLine = { name: string; hsn: string; unit: string; qty: number; rate: number; amount: number; tax: number };
 export type OutLine = { name: string; unit: string; req: number | null; out: number; pend: number | null };
-export type OutDoc = { number: string; date: string; crate: string; tote: string; omr: string; issue: string; location: string; to: string; narration: string; lines: OutLine[] };
-export function outwardPaper(d: OutDoc, m: Measure): Sheet[] {
-  const P = pen(m), { T, N, H, V } = P, K = 23.6 / 1700, Y = (n: number) => T0 + n * K, C = [0, 130, 612, 742, 895, 1048, 1190, W].map(X), HEAD = ["SNO", "Product Name", "Units", "ReqQty", "Outlet Qty", "PEND QTY", "Outlet ReqNo"], END = 28.3, ROW = 0.588; let y = 0;
+export type OutDoc = { number: string; date: string; crate: string; tote: string; omr: string; issue: string; location: string; to: string; narration: string; warehouse: string; lines: StockLine[]; req: OutLine[] };
+const PT = 2.54 / 72, BASE = 8.28, LABEL = 7.8, CELL = 6.96, X0 = 28.8, X1 = 550.1, TOP = 199.44, BODY = 595.4, FOOT_Y = 727.2;
+/** PACT prints whole numbers without decimals and all others with two. */
+export const pactNum = (n: number) => n.toLocaleString("en-IN", Number.isInteger(n) ? {} : { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** The same pen in points of the original PDFs. */
+function points(m: Measure) {
+  let p: Sheet = []; const pages: Sheet[] = [], w = (s: string, f: Font, z: number) => m(s, f, z) / PT;
+  const T = (x: number, y: number, s: string, z = BASE, f: Font = "R", a: "l" | "r" | "c" = "l", c?: string) => { if (s) p.push({ k: "t", x: x * PT, y: y * PT, s, f, z, a, ...(c ? { c } : {}) }); };
+  const N = (x: number, y: number, s: string, max: number, z = CELL, a: "l" | "r" | "c" = "r", f: Font = "R") => { while (z > 4 && w(s, f, z) > max) z -= 0.2; T(x, y, s, z, f, a); };
+  const L = (x1: number, y1: number, x2: number, y2: number, c?: string) => p.push({ k: "l", x1: x1 * PT, y1: y1 * PT, x2: x2 * PT, y2: y2 * PT, ...(c ? { c } : {}) });
+  const cut = (s: string, max: number, z: number, hyphen = false) => wrap(s, max * PT, "R", z, m, hyphen);
+  /** A text that must stay in its place: as many lines as fit, smaller letters when it is longer. */
+  const block = (x: number, y: number, s: string, max: number, lines: number, step = 9.48) => { let z = BASE, n = cut(s, max, z, true); while (n.length > Math.floor((lines * step + 0.1) / (step * z / BASE)) && z > 4.5) { z -= 0.25; n = cut(s, max, z, true); } n.forEach((t, k) => T(x, y + (k * step * z) / BASE, t, z)); };
+  return { T, N, L, cut, block, raw: (k: Mark) => p.push(k), turn: () => { pages.push(p); p = []; }, pages, onPage: (k: number, f: () => void) => { const keep = p; p = pages[k]; f(); p = keep; } };
+}
+type Points = ReturnType<typeof points>;
+function stockHead(P: Points, d: OutDoc, dy: number, price: boolean, req: boolean) {
+  const { T, N, L, raw } = P, y = (n: number) => n + dy, colon = (x: number, b: number) => T(x + 0.5, y(b), ":", BASE, "B");
+  raw({ k: "i", x: 31 * PT, y: y(32.4) * PT, w: 102.2 * PT, h: 73.4 * PT }); raw({ k: "p", x: 194.04 * PT, y: y(48.24) * PT, art: "stockCompany", c: "#000000" }); raw({ k: "p", x: 203.28 * PT, y: y(107.52) * PT, art: "stockTitle", c: "#000000" });
+  T(504.72, y(39), "ORIGINAL"); T(162.36, y(59.16), SELLER.addr); T(247.68, y(91.56), SELLER.gstin); if (price) { T(184.56, y(72.24), SELLER.phone + ","); T(234, y(81.72), "WebSite: " + SELLER.web); } else { T(174.48, y(72.24), SELLER.phone + ", Web Site:"); T(261, y(81.72), SELLER.web); }
+  const left: [string, number, number, number, string][] = [["Order No.", 31.56, 122.4, 121.92, d.number], ["Order Date", 31.56, 135.36, 135.12, dmy(d.date)], ["Perforated Big Crate No", 31.56, 146.16, 146.8, d.crate], ["60L Tote Box no", 30.84, 157.68, 157.7, d.tote], ...(req ? [["Outlet ReqNo", 30.84, 170.64, 170.76, d.omr] as [string, number, number, number, string]] : [])];
+  const right: [string, number, number, number, string][] = [["Outlet Issue Type", 290.76, 122.4, 122.64, d.issue], ["Location", 290.76, 135.36, 135.12, d.location], ["Location Transfer", 290.04, 147.6, 148.08, d.to]];
+  for (const [s, x, a, b, v] of left) { T(x, y(a), s, LABEL, "B"); colon(130.92, a + 0.45); N(138.12, y(b), v, 146, BASE, "l"); } for (const [s, x, a, b, v] of right) { T(x, y(a), s, LABEL, "B"); colon(371.4, a + 0.45); N(380.04, y(b), v, 167, BASE, "l"); }
+  if (req) { T(289.32, y(159.48), "Narration", LABEL, "B"); colon(370.68, 160.1); P.block(380.04, y(159.36), d.narration, 145, 3); }
+  L(X0, y(29.5), X1, y(29.5)); L(X0, y(113.8), X1, y(113.8));
+}
+/** Page 1 of both prints. */
+function stockItems(d: OutDoc, m: Measure, price: boolean): Sheet[] {
+  const P = points(m), { T, N, L, cut } = P, C = price ? [48.2, 206.6, 247.7, 288, 316.8, 352.8, 406.8, 442.1, 496.8] : [48.2, 287.3, 339.8, 404.6, 466.6]; let y = TOP;
   const head = () => {
-    P.logo(Y(35)); P.art(X(444), Y(57), "company"); T(X(1385), Y(32), "ORIGINAL", "R", 8.5, "r"); T(X(736), Y(88), SELLER.addr, "R", 8.6, "c"); T(X(736), Y(119), SELLER.phone + ", Web Site:", "R", 8.6, "c"); T(X(736), Y(152), SELLER.web, "R", 8.6, "c"); T(X(736), Y(180), SELLER.gstin, "R", 8.6, "c"); P.art(X(470), Y(224), "outward"); H(Y(0)); H(Y(234));
-    const a: [string, string][] = [["Order No.", d.number], ["Order Date", dmy(d.date)], ["Perforated Big Crate No", d.crate], ["60L Tote Box no", d.tote], ["Outlet ReqNo", d.omr]]; a.forEach(([s, v], k) => { const b = Y(262 + k * 32); T(X(7), b, s, "B", 8.3); T(X(278), b, ":"); N(X(295), b, v, 385 * S, "l"); });
-    let b = 262; for (const [s, v] of [["Outlet Issue Type", d.issue], ["Location", d.location], ["Location Transfer", d.to], ["Narration", d.narration]]) { T(X(702), Y(b), s, "B", 8.3); T(X(918), Y(b), ":"); const n = wrap(v, 450 * S, "R", 8.5, m), z = n.length > 3 ? 6.5 : 8.5, w = z < 8 ? wrap(v, 450 * S, "R", z, m) : n; w.slice(0, 5).forEach((t, k) => T(X(939), Y(b + k * (z < 8 ? 19 : 26)), t, "R", z)); b += 34; }
-    V(X(693), Y(234), Y(440)); y = Y(440); P.box(L, y, 19.4, 0.8, BLUE); HEAD.forEach((s, k) => T((C[k] + C[k + 1]) / 2, y + 0.51, s, "B", 9.3, "c", "#ffffff")); C.slice(1, 7).forEach((x) => V(x, y, y + 0.8)); y += 0.8;
+    stockHead(P, d, 0, price, false); L(287.3, 113.8, 287.3, 165.6); L(X0, 165.6, X1, 165.6); for (const x of C) L(x, x === 442.1 ? 177.1 : 165.6, x, TOP); L(X0, TOP, X1, TOP); const B = (x: number, b: number, s: string) => T(x, b, s, LABEL, "B");
+    B(32.4, 177.72, "S.N"); B(36.48, 186.72, "o"); B(75.96, 181.08, "Name of Product / Service");
+    if (price) { B(216, 181.8, "HSN"); B(256.44, 181.8, "UOM"); B(294.96, 181.44, "Qty"); B(328.44, 182.16, "Rate"); B(365.16, 178.44, "Taxable"); B(369.24, 187.44, "Value"); B(443.04, 173.52, "GST"); L(411.1, 177.1, 488.2, 177.1); B(413.16, 186.84, "Tax(%)"); B(452.28, 188.28, "Amount"); B(502.44, 182.52, "NetAmount"); }
+    else { B(292.2, 180.36, "Warehouse"); B(362.16, 181.8, "HSN"); B(424.2, 181.8, "UOM"); B(499.8, 181.44, "Qty"); } y = TOP;
   };
-  const sides = () => { V(L, Y(0), y); V(X(W), Y(0), y); }; const num = (c: number, s: string, f: Font = "R", z = 8.5) => N(C[c] - 0.08, y + 0.4, s, C[c] - C[c - 1] - 0.16, "r", f, z);
+  const close = (body: number) => { for (const x of C) L(x, y, x, body); L(X0, body, X1, body); L(X0, 29.5, X0, FOOT_Y); L(X1, 29.5, X1, FOOT_Y); L(X0, FOOT_Y, X1, FOOT_Y); T(215.88, 735.96, "Thank you for your Business!"); };
   head();
   d.lines.forEach((l, k) => {
-    const n = wrap(l.name, C[2] - C[1] - 0.2, "R", 8.4, m), h = ROW + (n.length - 1) * 0.36; if (y + h > END) { sides(); P.turn(); head(); }
-    N(L + 0.09, y + 0.4, String(k + 1), 110 * S, "l"); n.forEach((s, i) => T(C[1] + 0.09, y + 0.4 + i * 0.36, s, "R", 8.4)); N(C[2] + 0.09, y + 0.4, l.unit, 118 * S, "l"); num(4, q3(l.req)); num(5, q3(l.out)); num(6, q3(l.pend)); N(C[6] + 0.07, y + 0.4, d.omr, C[7] - C[6] - 0.14, "l"); C.slice(1, 7).forEach((x) => V(x, y, y + h)); y += h; H(y);
+    const n = cut(l.name.toUpperCase(), price ? 153 : 233, CELL), wh = price ? [] : cut(d.warehouse, 47, CELL), rows = Math.max(n.length, wh.length, 1), h = rows === 1 ? 10.8 : 17.28 + (rows - 2) * 8.64;
+    if (y + h > FOOT_Y || (k === d.lines.length - 1 && y + h > BODY && y > TOP)) { close(FOOT_Y); P.turn(); head(); }
+    const mid = y + (rows === 1 ? 8.52 : h / 2 + 4.2), first = (c: number) => (c === 1 ? mid : mid - (c - 1) * 4.32 - (c === 2 ? 0.72 : 0)); n.forEach((s, i) => T(50.88, first(n.length) + i * 8.64, s, CELL)); wh.forEach((s, i) => T(289.92, first(wh.length) + i * 8.64, s, CELL));
+    N(39.25, mid, String(k + 1), 17, CELL, "c"); N(price ? 227.9 : 373, mid, l.hsn, price ? 38 : 60, CELL, "c"); N(price ? 250.32 : 407.28, mid, l.unit, price ? 36 : 57, CELL, "l"); N(price ? 315.63 : 548.91, mid, pactNum(l.qty), price ? 26 : 78);
+    if (price && l.amount) { N(351.62, mid, pactNum(l.rate), 33); N(405.7, mid, pactNum(l.amount), 51); N(440.91, mid, String(Math.round((l.tax / l.amount) * 1000) / 10), 32); if (l.tax) N(494.6, mid, pactNum(l.tax), 50); N(548.8, mid + 0.1, pactNum(r2(l.amount + l.tax)), 50, 8.04); }
+    for (const x of C) L(x, y, x, y + h); y += h; L(X0, y, X1, y);
   });
-  if (y + 0.64 > END) { sides(); P.turn(); head(); } const sum = (f: (l: OutLine) => number | null) => { const v = d.lines.map(f).filter((x): x is number => x !== null); return v.length ? q3(Math.round(v.reduce((a, b) => a + b, 0) * 1000) / 1000) : ""; };
-  T(L + 0.09, y + 0.42, "REPORT TOTAL", "B", 10); num(4, sum((l) => l.req), "B", 10); num(5, sum((l) => l.out), "B", 10); num(6, sum((l) => l.pend), "B", 10); C.slice(3, 7).forEach((x) => V(x, y, y + 0.64)); y += 0.64; H(y); sides(); P.turn();
-  if (P.n > 1) for (let k = 0; k < P.n; k++) P.back(k, () => T(X(W), 29.1, `Page ${k + 1} of ${P.n}`, "R", 8, "r"));
-  return P.pages;
+  close(BODY); T(30.12, 603.36, "Remarks :", LABEL, "B"); P.block(78.36, 602.88, d.narration, price ? 324 : 322, price ? 2 : 3); L(X0, 635, X1, 635);
+  if (price) {
+    const priced = d.lines.some((l) => l.amount), total = Math.round(r2(d.lines.reduce((s, l) => s + l.amount + l.tax, 0)));   // PACT prints the total in whole rupees
+    L(406.8, BODY, 406.8, 635); L(496.8, BODY, 496.8, 635); L(X0, 619.2, 406.8, 619.2); T(408.84, 604.8, "Total Amount", BASE, "B"); T(472.2, 604.32, ":"); T(30.12, 628.92, "Order Value (In Words):", LABEL, "B"); if (priced) { N(548.09, 605.16, inr(total), 50, BASE, "r", "B"); P.block(135.24, 629.04, "Indian " + inWords(total), 268, 1); }
+  } else { L(404.6, BODY, 404.6, 635); L(466.6, BODY, 466.6, 635); }
+  T(408.12, 647.76, "For,"); T(432.6, 647.4, SELLER.name); T(432.72, 721.2, "Authorised Signatory"); P.turn();
+  P.pages.forEach((_, k) => P.onPage(k, () => T(524.66, 736.08, `Page ${k + 1} of ${P.pages.length}`, 9.25, "R", "r"))); return P.pages;
 }
+/** Page 2 of the print with price: what the outlet asked for. The original runs over the edge of the paper; here SNO, ReqQty and Outlet Qty are narrower, so the last column is complete. */
+function stockRequest(d: OutDoc, m: Measure): Sheet[] {
+  const P = points(m), { T, N, L, cut } = P, C = [X0, 58.8, 236.7, 288.5, 350.5, 412.5, 469.4, X1], G = "#808080", H = 15.84, END = 800; let y = 0; const mid = (k: number) => (C[k] + C[k + 1]) / 2;
+  const head = () => { stockHead(P, d, -H, false, true); L(X0, 13.7, X0, 175); L(X1, 13.7, X1, 175); L(287.3, 97.9, 287.3, 172.8); P.raw({ k: "b", x: X0 * PT, y: 174.96 * PT, w: (X1 - X0) * PT, h: 21.6 * PT, c: "#4682b4" }); ["SNO", "Product Name", "Units", "ReqQty", "Outlet Qty", "PEND QTY", "Outlet ReqNo"].forEach((s, k) => T(mid(k), 188.4, s, 9, "B", "c", "#ffffff")); for (const x of C) L(x, 174.96, x, 196.56, G); L(X0, 174.96, X1, 174.96, G); y = 196.56; L(X0, y, X1, y, G); };
+  const num = (k: number, b: number, n: number | null, f: Font = "R", z = 8.04) => N(C[k + 1] - 2.75, b, q3(n), C[k + 1] - C[k] - 4, z, "r", f);
+  head();
+  d.req.forEach((l, k) => { const n = cut(l.name, 172, 8.04), h = H + (n.length - 1) * 9.6; if (y + h > END) { P.turn(); head(); } const b = y + 13.08; T(C[0] + 2.76, b, String(k + 1), 8.04); n.forEach((s, i) => T(C[1] + 2.8, b + i * 9.6, s, 8.04)); N(C[2] + 2.74, b, l.unit, 47, 8.04, "l"); num(3, b, l.req); num(4, b, l.out); num(5, b, l.pend); N(C[6] + 2.74, b, d.omr, 76, 8.04, "l"); for (const x of C) L(x, y, x, y + h, G); y += h; L(X0, y, X1, y, G); });
+  if (y + H > END) { P.turn(); head(); } const sum = (f: (l: OutLine) => number | null) => { const v = d.req.map(f).filter((x): x is number => x !== null); return v.length ? Math.round(v.reduce((a, b) => a + b, 0) * 1000) / 1000 : null; };
+  T(31.68, y + 12.96, "REPORT TOTAL", 9, "B"); num(3, y + 12.96, sum((l) => l.req), "B", 9); num(4, y + 12.96, sum((l) => l.out), "B", 9); num(5, y + 12.96, sum((l) => l.pend), "B", 9); for (const x of [C[0], C[3], C[4], C[5], C[6], C[7]]) L(x, y, x, y + H, G); y += H; L(X0, y, X1, y, G); P.turn(); return P.pages;
+}
+export const stockPaper = (d: OutDoc, m: Measure, f: StockFormat): Sheet[] => (f === "price" ? [...stockItems(d, m, true), ...stockRequest(d, m)] : stockItems(d, m, false));
 
 // ---- what PACT sent -> the document -------------------------------------------------------------------------
 const key = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
@@ -128,15 +177,19 @@ export function salesDoc(d: any): SalesDoc {
 }
 /** An older invoice from PACT's list: products and quantities (grams, ml or pieces), no price, GST, HSN or batch. */
 export const pastDoc = (p: any, foot: string[] = []): SalesDoc => ({ number: p.id, date: p.date, due: "", location: "", so: "", po: "", party: { name: p.party, addr: [], gstin: "", phone: "" }, lines: p.items.map((l: any) => ({ name: l.name, batch: "", hsn: "", unit: "g/ml/pcs", qty: Number(l.qty), amount: 0, tax: 0 })), remarks: "", cgst: 0, sgst: 0, igst: 0, freight: null, roundOff: 0, total: null, foot });
-/** Requested and pending come from the outlet's requisition in PACT; the pending quantity only when this is its one dispatch. */
-export type Req = { issue: string; narration: string; omr: string; only: boolean; items: { name: string; unit: string; ordered: number }[] | null };
-export function outDoc(inv: any, q: Req | null): { doc: OutDoc; units: string[] } {
-  const got = new Map<string, { name: string; unit: string; out: number }>(); for (const l of inv.lines) { const k = key(l.name), g = got.get(k); if (g) g.out = Math.round((g.out + l.qty) * 1e4) / 1e4; else got.set(k, { name: l.name, unit: l.unit, out: l.qty }); }
-  const lines: OutLine[] = [], units: string[] = [], ask = new Map<string, { name: string; unit: string; ordered: number }>(); for (const r of q?.items || []) { const k = key(r.name), a = ask.get(k); if (a) a.ordered += r.ordered; else ask.set(k, { ...r }); }
-  for (const [k, r] of ask) { const g = got.get(k), out = g?.out || 0, left = Math.round((r.ordered - out) * 1000) / 1000; got.delete(k); if (g && g.unit && r.unit && key(g.unit) !== key(r.unit)) units.push(`${r.name}: ordered in ${r.unit}, dispatched in ${g.unit}`); lines.push({ name: r.name, unit: r.unit || g?.unit || "", req: r.ordered, out, pend: q!.only && left >= 0 ? left : null }); }
-  for (const g of got.values()) lines.push({ name: g.name, unit: g.unit, req: null, out: g.out, pend: null });
-  lines.sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }));
-  return { units, doc: { number: inv.documentId, date: inv.date, crate: "", tote: "", omr: q?.omr || "", issue: q?.issue || "", location: inv.company || "", to: inv.party.name, narration: q?.narration || "", lines } };
+/** Requested and pending come from the outlet's requisition in PACT; the pending quantity only when this is its one dispatch. hsn: product name -> code ("-" = PACT has none). */
+export type Req = { issue: string; narration: string; omr: string; only: boolean; items: { name: string; unit: string; ordered: number }[] | null; hsn?: Record<string, string> };
+export function outDoc(inv: any, q: Req | null, f: StockFormat): OutDoc {
+  const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }), got = new Map<string, { name: string; unit: string; out: number }>(), rows = new Map<string, StockLine>();
+  for (const l of inv.lines) {
+    const k = key(l.name), g = got.get(k), rk = [k, key(l.unit || ""), f === "price" ? l.rate : ""].join("|"), r = rows.get(rk), tax = r2((l.cgst || 0) + (l.sgst || 0) + (l.igst || 0)), add = (a: number, b: number) => Math.round((a + b) * 1e4) / 1e4;
+    if (g) g.out = add(g.out, l.qty); else got.set(k, { name: l.name, unit: l.unit, out: l.qty });
+    if (r) { r.qty = add(r.qty, l.qty); r.amount = r2(r.amount + l.amount); r.tax = r2(r.tax + tax); } else rows.set(rk, { name: l.name, hsn: q?.hsn?.[k] || "", unit: l.unit || "", qty: l.qty, rate: l.rate || 0, amount: l.amount || 0, tax });
+  }
+  const req: OutLine[] = [], ask = new Map<string, { name: string; unit: string; ordered: number }>(); for (const r of q?.items || []) { const k = key(r.name), a = ask.get(k); if (a) a.ordered += r.ordered; else ask.set(k, { ...r }); }
+  for (const [k, r] of ask) { const g = got.get(k), out = g?.out || 0, left = Math.round((r.ordered - out) * 1000) / 1000; got.delete(k); req.push({ name: r.name, unit: r.unit || g?.unit || "", req: r.ordered, out, pend: q!.only && left >= 0 ? left : null }); }
+  for (const g of got.values()) req.push({ name: g.name, unit: g.unit, req: null, out: g.out, pend: null });
+  return { number: inv.documentId, date: inv.date, crate: "", tote: "", omr: q?.omr || "", issue: q?.issue || "", location: inv.company || "", to: inv.party.name, narration: q?.narration || "", warehouse: inv.warehouse || "", lines: [...rows.values()].sort(byName), req: req.sort(byName) };
 }
 
 /** Registers without an approved format (stock inward, returns): a plain list. */
