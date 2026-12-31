@@ -141,6 +141,10 @@ class FakePact:
     def find_text(self, lines, pat):
         return {"x": 5, "y": 50, "w": 10} if "Yes" in (self.popup or "") else None
 
+    def yes_on(self, D, x, lines, log, patient=False, sleep=None):   # the real one, on this stand-in
+        import pact_explore
+        return pact_explore.yes_on(D, x, lines, log, patient, sleep or self.sleep)
+
     def click(self, x, y):
         self.clicked.append((x, y))
         self.popup = None
@@ -152,7 +156,7 @@ class FakePact:
     def by_id(self, w, aid, kind):
         return object()
 
-    def open_by_number(self, w, D, vno, number, log):
+    def open_by_number(self, w, D, vno, number, log, **kw):
         self.typed += 1
         self.typed_at = self.t
         self.t += 3
@@ -240,8 +244,8 @@ class ShowReceipt(unittest.TestCase):
         p = FakePact(load_s=6)
         orig = p.open_by_number
 
-        def slow(*a):
-            r = orig(*a)
+        def slow(*a, **k):
+            r = orig(*a, **k)
             p.popup = "Do you want Load Document?  Yes  No"   # asked after open_by_number stopped looking
             return r
         p.open_by_number = slow
@@ -252,8 +256,8 @@ class ShowReceipt(unittest.TestCase):
         p = FakePact(load_s=6)
         orig = p.open_by_number
 
-        def odd(*a):
-            r = orig(*a)
+        def odd(*a, **k):
+            r = orig(*a, **k)
             p.popup = "Do you want to delete?  Yes  No"
             return r
         p.open_by_number = odd

@@ -4231,7 +4231,7 @@ def find_own_receipt(w, guess, want, log):
     cur, badge = state()
     if str(guess).strip().isdigit() and not (cur == str(guess).strip() and badge and badge != "Draft"):
         # owner 2026-12-21: double-click Doc No, type the number, Enter, "discard changes?" Yes, "Load Document?" Yes
-        why = PX.open_by_number(w, D, vno, str(guess).strip(), log)
+        why = PX.open_by_number(w, D, vno, str(guess).strip(), log, patient=True)   # owner 31 Dec: FGRN 9455 / 9457
         if why:
             raise Stop("receipt %s not opened by number: %s" % (guess, why))
         cur, badge = state()

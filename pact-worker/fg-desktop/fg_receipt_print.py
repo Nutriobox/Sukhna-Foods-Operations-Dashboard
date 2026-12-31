@@ -284,11 +284,11 @@ def show_receipt(F, D, PX, no, log, wait=OPEN_WAIT, clock=time.time, sleep=time.
                 lines = D.ocr_rect(boxes[-1].rectangle())
                 text = " ".join(l["text"] for l in lines)
                 asked = re.search(PX.OPEN_YES, text, re.I)
-                yes = D.find_text(lines, r"Yes")
-                if not asked or not yes:
+                at = PX.yes_on(D, boxes[-1], lines, log, patient=True, sleep=sleep) if asked else None
+                if not asked or not at:
                     raise F.Stop("PACT asked %r after the receipt number: left open" % text[:120])
                 log("opening receipt %s: %r -> Yes (asked late)" % (no, asked.group(0)))
-                D.click(yes["x"] + yes["w"] / 2, yes["y"] - 18)
+                D.click(*at)
                 typed_at = clock()
                 sleep(2.0)
                 continue
@@ -307,7 +307,7 @@ def show_receipt(F, D, PX, no, log, wait=OPEN_WAIT, clock=time.time, sleep=time.
             if not vno:
                 raise F.Stop("Doc No box not found")
             typed, typed_at = typed + 1, clock()
-            why = PX.open_by_number(w, D, vno, str(no), log)
+            why = PX.open_by_number(w, D, vno, str(no), log, patient=True)   # owner 31 Dec: FGRN 9455 / 9457
             typed_at = clock()
             if why and "still open" not in why:
                 raise F.Stop("receipt %s not opened by number: %s" % (no, why))

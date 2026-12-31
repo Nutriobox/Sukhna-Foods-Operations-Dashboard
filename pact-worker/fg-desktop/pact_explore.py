@@ -944,10 +944,43 @@ def direct_conf(d, device, size):
 OPEN_YES = r"discard\s+changes|Load\s+Document"   # the only two questions answered Yes when opening by number
 
 
-def open_by_number(w, D, vno, number, log, record=None):
+YES_LOOSE = r"[YV][eao]s"   # OCR's usual misreads of the "Yes" button (Ves, Yas, Yos)
+
+
+def yes_on(D, x, lines, log, patient=False, sleep=None):
+    """The "Yes" of one of the two known questions (OPEN_YES) in box x, or None. patient (FG robot, owner 31 Dec 2026,
+    FGRN 9455 / 9457: "Yes not read on 'Info Do you want Load Document?'": PACT drew the question before its buttons):
+    read the box again up to 5 times about 1.2 s apart, accept a slightly misread Yes, and last the box's own Yes
+    button found by its name. Returns a click point (x, y) or None. Not patient = exactly as before (Secondary)."""
+    sleep = sleep or time.sleep
+    yes = D.find_text(lines, r"Yes")
+    if yes:
+        return (yes["x"] + yes["w"] / 2, yes["y"] - 18)
+    if not patient:
+        return None
+    for i in range(5):
+        sleep(1.2)
+        lines = D.ocr_rect(x.rectangle())
+        yes = D.find_text(lines, r"Yes") or D.find_text(lines, YES_LOOSE)
+        if yes:
+            log("Yes read on the %d. look (%r)" % (i + 2, yes.get("text")))
+            return (yes["x"] + yes["w"] / 2, yes["y"] - 18)
+    try:
+        for b in x.descendants(control_type="Button"):
+            if re.fullmatch(r"&?Yes", (b.window_text() or "").strip(), re.I):
+                r = b.rectangle()
+                log("Yes not read on the box: its own Yes button used")
+                return ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    except Exception as e:
+        log("Yes button not found by name (%s)" % type(e).__name__)
+    return None
+
+
+def open_by_number(w, D, vno, number, log, record=None, patient=False):
     """Owner 2026-12-21 ("double click [Doc No], enter voucher no, then load document"): double-click Doc No, type the
     number, Enter; PACT asks "Do you want to discard changes?" (only the typed number) and then "Do you want Load
-    Document?": both Yes. Any other question is left open and reported. Returns None when done, else the reason."""
+    Document?": both Yes. Any other question is left open and reported. Returns None when done, else the reason.
+    patient: see yes_on (FG robot only)."""
     try:
         close_print_leftovers(w, D, log)   # 2026-12-26: its Enter must not land on a left-open print window
     except Exception:
@@ -966,11 +999,11 @@ def open_by_number(w, D, vno, number, log, record=None):
         text = " ".join(l["text"] for l in lines)
         if not re.search(OPEN_YES, text, re.I):
             return "PACT asked %r after the receipt number: left open" % text[:120]
-        yes = D.find_text(lines, r"Yes")
-        if not yes:
+        at = yes_on(D, x, lines, log, patient)
+        if not at:
             return "Yes not read on %r" % text[:80]
         log("opening receipt %s: %r -> Yes" % (number, re.search(OPEN_YES, text, re.I).group(0)))
-        D.click(yes["x"] + yes["w"] / 2, yes["y"] - 18)
+        D.click(*at)
         time.sleep(2.0)
         if record:
             record("4-yes-%d" % (step + 1))
