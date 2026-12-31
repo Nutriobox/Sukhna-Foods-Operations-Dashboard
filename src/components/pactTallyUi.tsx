@@ -58,15 +58,6 @@ export function MapInfo({ m, onEdit }: { m: Any; onEdit: (choose?: boolean) => v
     {clash && <p className="p2t-err">GSTIN mismatch: PACT has {m.gstin}, Tally has {other}.</p>}{!!m.evidence?.length && <><b className="p2t-small">Matching evidence{m.ledger ? "" : " for the suggested ledger"}</b><ul className="p2t-pl">{m.evidence.map((x: string) => <li key={x}>{x}</li>)}</ul></>}
     <div className="p2t-bar"><button className="p2t-btn pri" onClick={() => onEdit()}>Edit Mapping</button><button className="p2t-btn" onClick={() => onEdit(true)}>Choose Ledger</button></div></>;
 }
-export function Pick({ label, value, options, onSave, disabled }: { label: string; value?: string; options: string[]; onSave: (v: string) => void; disabled?: boolean }) {
-  const [v, setV] = useState(value || ""), id = "dl" + label.replace(/\W/g, ""); useEffect(() => setV(value || ""), [value]);
-  return <div className="p2t-pick"><label>{label}<input list={id} value={v} disabled={disabled} placeholder="Type to search" onChange={(e) => setV(e.target.value)} /></label><datalist id={id}>{options.map((o) => <option key={o} value={o} />)}</datalist><button className="p2t-btn" disabled={disabled || v === (value || "") || !options.includes(v)} onClick={() => onSave(v)}>Save</button></div>;
-}
-export function ItemPick({ l, M, disabled, onSave }: { l: Any; M: Any; disabled: boolean; onSave: (v: Any) => void }) {
-  const [t, setT] = useState(""), [f, setF] = useState(""), [v, setV] = useState(false), it = M?.items.find((x: Any) => x.name === t), same = !!it && it.unit.trim().toLowerCase() === l.unit.trim().toLowerCase();
-  return <div className="p2t-item"><input list="p2t-items" aria-label={"Tally item for " + l.name} placeholder="Tally item" disabled={disabled} value={t} onChange={(e) => setT(e.target.value)} /><datalist id="p2t-items">{(M?.items || []).map((x: Any) => <option key={x.name} value={x.name} />)}</datalist>
-    {it && (same ? <span className="p2t-ok">Same unit: {l.qty} {l.unit} stays {l.qty} {it.unit}</span> : <><label>1 {l.unit} =<input type="number" min="0" step="any" value={f} onChange={(e) => setF(e.target.value)} />{it.unit}</label><label className="p2t-chk"><input type="checkbox" checked={v} onChange={(e) => setV(e.target.checked)} />I have checked this conversion</label></>)}{it && <button className="p2t-btn" disabled={disabled || (!same && (!(Number(f) > 0) || !v))} onClick={() => onSave({ tally: t, factor: same ? 1 : Number(f), basis: "pack", pactUnit: l.unit, verified: v })}>Save</button>}</div>;
-}
 export function History({ id, api, onClose }: { id: string; api: typeof live; onClose: () => void }) {
   const [r, setR] = useState<Any[] | null>(null), [err, setErr] = useState("");
   useEffect(() => { api("GET", "history" + (id ? "?id=" + encodeURIComponent(id) : "")).then((x) => setR(x.rows)).catch((e) => setErr(e.message)); }, [api, id]);

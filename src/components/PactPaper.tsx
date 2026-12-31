@@ -8,15 +8,15 @@ const PX = 1 / 28.3465, FONT: Record<Font, object> = { R: {}, B: { fontWeight: 7
 /** The document of one PACT record, in the approved format of its type. Screen, print and PDF use the same sheets. */
 export function usePaper(d: any) {
   const src = useMemo(() => {
-    if (d?.invoice && d.row) { const x = salesDoc(d); return { no: x.number, title: "Sales Invoice", units: [] as string[], make: (m: Measure) => salesPaper(x, m) }; }
-    if (d?.past) { const x = pastDoc(d.past, d.paper?.foot); return { no: x.number, title: "Sales Invoice", units: [] as string[], make: (m: Measure) => salesPaper(x, m) }; }
-    if (d?.view?.reg === "outward") { const { doc, units } = outDoc(d.view.invoice, d.paper || null); return { no: doc.number, title: "Stock Outward to Outlet", units, make: (m: Measure) => outwardPaper(doc, m) }; }
-    if (d?.view) { const i = d.view.invoice, x: Plain = { title: d.view.type, note: "Not a tax invoice.", facts: [["Voucher No.", i.documentId], ["Dated", dmy(i.date)], ["Party", i.party.name], ["Against", d.view.ref || ""]], head: ["Product", "Quantity", "Unit"], rows: i.lines.map((l: any) => [l.name, l.qty.toLocaleString("en-IN"), l.unit]) }; return { no: i.documentId, title: d.view.type, units: [] as string[], make: (m: Measure) => plain(x, m) }; }
+    if (d?.invoice && d.row) { const x = salesDoc(d); return { no: x.number, title: "Sales Invoice", make: (m: Measure) => salesPaper(x, m) }; }
+    if (d?.past) { const x = pastDoc(d.past, d.paper?.foot); return { no: x.number, title: "Sales Invoice", make: (m: Measure) => salesPaper(x, m) }; }
+    if (d?.view?.reg === "outward") { const { doc } = outDoc(d.view.invoice, d.paper || null); return { no: doc.number, title: "Stock Outward to Outlet", make: (m: Measure) => outwardPaper(doc, m) }; }
+    if (d?.view) { const i = d.view.invoice, x: Plain = { title: d.view.type, note: "Not a tax invoice.", facts: [["Voucher No.", i.documentId], ["Dated", dmy(i.date)], ["Party", i.party.name], ["Against", d.view.ref || ""]], head: ["Product", "Quantity", "Unit"], rows: i.lines.map((l: any) => [l.name, l.qty.toLocaleString("en-IN"), l.unit]) }; return { no: i.documentId, title: d.view.type, make: (m: Measure) => plain(x, m) }; }
     return null;
   }, [d]), [sheets, setSheets] = useState<Sheet[]>([]);
   useEffect(() => { let on = true; if (src) book().then((b) => { if (on) setSheets(src.make(b.measure)); }); return () => { on = false; }; }, [src]);
   const download = async () => { if (!src) return; const b = await book(), bytes = await b.save(src.make(b.measure), `${src.title} ${src.no}`), u = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" })), a = document.createElement("a"); a.href = u; a.download = `${src.title} ${src.no.replace(/[^A-Za-z0-9-]+/g, "-")}.pdf`; a.click(); setTimeout(() => URL.revokeObjectURL(u), 10000); };
-  return { sheets, download, title: src?.title || "", units: src?.units || [] };
+  return { sheets, download, title: src?.title || "" };
 }
 export default function PactPaper({ sheets, title }: { sheets: Sheet[]; title: string }) {
   return <div className="p2t-paper">{sheets.map((s, n) => <svg key={n} viewBox={`0 0 ${PAGE.w} ${PAGE.h}`} role="img" aria-label={`${title}, page ${n + 1} of ${sheets.length}`}>
