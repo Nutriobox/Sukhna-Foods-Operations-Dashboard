@@ -127,14 +127,23 @@ export async function postedBefore(bill: { vendor: string; vendorGst: string; in
 }
 
 /** The products PACT has bought from this supplier, each with its latest rate per base unit (0 when never priced). */
-export async function boughtFrom(bill: { vendor: string; vendorGst: string }): Promise<{ code: string; rate: number }[]> {
+export async function boughtFrom(bill: { vendor: string; vendorGst: string }): Promise<{ code: string; rate: number; rates: number[]; hsn: string[]; unit?: string }[]> {
   if (!SUPABASE_URL || !SERVICE_KEY) return [];
   if (!cache || Date.now() - cache.at > 5 * 60 * 1000) cache = { at: Date.now(), rows: await supabaseSource.products() };
   const key = knownVendor(cache.rows, keyOf(matchSupplier(bill.vendorGst, bill.vendor).supplier?.name || bill.vendor));
   if (!key) return [];
-  const rate = new Map<string, number>();
-  for (const l of await get<{ product_code: string; base_qty: number; value: number }>(`stock_inward_history?select=product_code,base_qty,value&vendor_key=eq.${key}&value=gt.0&base_qty=gt.0&order=doc_date.desc,doc_no.desc&limit=1000`)) if (!rate.has(l.product_code)) rate.set(l.product_code, Number(l.value) / Number(l.base_qty));
-  return Array.from(new Set(cache.rows.filter((r) => r.vendor_key === key).map((r) => r.product_code))).map((code) => ({ code, rate: rate.get(code) || 0 }));
+  const by = new Map<string, { rates: number[]; units: string[] }>();
+  for (const l of await get<{ product_code: string; base_qty: number; value: number; unit: string | null }>(`stock_inward_history?select=product_code,base_qty,value,unit&vendor_key=eq.${key}&base_qty=gt.0&order=doc_date.desc,doc_no.desc&limit=1000`)) {
+    const p = by.get(l.product_code) || { rates: [], units: [] }; by.set(l.product_code, p);
+    if (Number(l.value) > 0) p.rates.push(Number(l.value) / Number(l.base_qty));
+    if (l.unit) p.units.push(l.unit);
+  }
+  const mine = cache.rows.filter((r) => r.vendor_key === key);
+  return Array.from(new Set(mine.map((r) => r.product_code))).map((code) => {
+    const p = by.get(code) || { rates: [], units: [] }, last = p.units.slice(0, 5);
+    // unit: the one PACT bought it in every time (the last five, at least three).
+    return { code, rate: p.rates[0] || 0, rates: Array.from(new Set(p.rates.map((r) => Math.round(r * 1e5) / 1e5))).slice(0, 12), hsn: Array.from(new Set(mine.filter((r) => r.product_code === code && /\d{4}/.test(r.hsn || "")).map((r) => r.hsn as string))), ...(last.length >= 3 && last.every((u) => u === last[0]) ? { unit: last[0] } : {}) };
+  });
 }
 
 /** One voucher of the purchase history by its number; null when it is not there. */

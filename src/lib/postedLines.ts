@@ -12,7 +12,7 @@ export type VoucherLine = { code: string; name: string; uom?: string; qty?: numb
 export type PactVoucher = { docNo: string; date: string; supplier: string; billNo: string; lines: VoucherLine[]; gone?: boolean /* not in PACT's own list any more */ };
 /** What is kept on the bill item for good once it is in PACT. */
 export type PostedLine = { code: string; name: string; unit: string; qty: number; base: number; batch: string; mfg: string; exp: string };
-type ItemRef = { name: string; qty?: number; skip?: boolean; uploaded?: boolean; pactCode?: string; pactProduct?: string; pactBatch?: string; pactMfg?: string; pactExp?: string; pactDocNo?: string; pactLines?: PostedLine[] };
+type ItemRef = { pactWith?: string; name: string; qty?: number; skip?: boolean; uploaded?: boolean; pactCode?: string; pactProduct?: string; pactBatch?: string; pactMfg?: string; pactExp?: string; pactDocNo?: string; pactLines?: PostedLine[] };
 type Prod = { units: string[]; levels: Record<string, { u: string; s: number | null }>; printLevel?: string | null };
 
 const up = (s: unknown) => String(s ?? "").trim().toUpperCase();
@@ -71,7 +71,7 @@ const same = (a: unknown, b: unknown) => flat(a) === flat(b);
 export function surelyThis(invoice: string, items: ItemRef[], vouchers: PactVoucher[], codeOf: (it: ItemRef) => string, taken: string[]): PactVoucher | null {
   const live = items.filter((it) => !it.skip);
   if (!keyOf(invoice) || !live.length) return null;
-  const want = live.every((it) => codeOf(it)) ? [...new Set(live.map((it) => up(codeOf(it))))].sort().join() : "";
+  const want = live.every((it) => codeOf(it)) ? [...new Set(live.flatMap((it) => [codeOf(it), it.pactWith || ""]).map(up).filter(Boolean))].sort().join() : "";
   // A product not picked yet: then every line of the voucher must be one item of the bill, and every item a line.
   const whole = (v: PactVoucher) => { const p = pairLines(live.map((it) => ({ qty: Number(it.qty) || 0, code: codeOf(it) })), v.lines); return !p.left.length && p.of.every((l) => l?.length === 1); };
   const fit = vouchers.filter((v) => !v.gone && v.lines.some((l) => Number(l.baseQty) > 0) && !taken.includes(v.docNo) && keyOf(v.billNo) === keyOf(invoice) && (want ? [...new Set(v.lines.map((l) => up(l.code)))].sort().join() === want : whole(v)));

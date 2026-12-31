@@ -34,7 +34,9 @@ export type Item = {
   mfgAsk?: string;      // the manufactured date was read but not surely (what is on the paper): a person confirms it before posting
   expAsk?: string;      // the same for the expiry date
   datesRead?: boolean;  // the dates were looked for on the photo (bills saved before 25/12/2026 are read once more)
-  datesFrom?: string;   // PACT voucher or bill copy the dates were taken from
+  datesFrom?: string;   // PACT voucher or bill copy the dates were taken from, or "receiving day"
+  pactWith?: string;    // code of the product PACT books beside this one in the same quantity (a bowl's lid). "": a person left it out
+  unitSet?: boolean;    // the unit was set to the pack this product is always bought in
   batches?: { mfg: string; exp: string; qty?: number; mfgMonth?: boolean; expMonth?: boolean }[];   // several manufactured dates read for this line (qty in the bill's unit); mfg/exp are the first
   pactDocNo?: string;
   pactBatch?: string;   // PACT batch number made at posting (for the 50 x 50 stickers)

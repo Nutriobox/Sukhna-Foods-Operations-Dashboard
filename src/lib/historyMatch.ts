@@ -23,13 +23,18 @@ export type LineMatch = {
   suggestions: Suggestion[];
 };
 /** A vendor's own wording for a product, where the PACT name shares no words with it. */
-export type Alias = { vendor: string; words: string; code: string; unit?: string };
+export type Alias = { vendor: string; words: string; code: string; unit?: string; with?: string /* PACT books this second product beside it, the same number of pieces (a bowl and its lid sold as one) */ };
 
 // The alias with the most words, all of them in the bill line.
 /** Wordings used on the form too, so bills already in the inbox are settled when they are opened. */
 export const BILL_NAMES: Alias[] = [
   // STI-26-27/2809: Sedna's box of Diet Coke cans is PACT's Carton.
   { vendor: "Sedna Horeca Pvt Ltd", words: "diet coke can", code: "RM0131", unit: "Carton" },
+  // Mangalam (owner 2026-12-31, bill 1230). Pouch: 20,000 at 1.90 = STI-26-27/2276. Containers: bowl and lid are two products in PACT, booked
+  // together in equal numbers: STI-26-27/2879, 2707, 2551, 2452, 2138; the 50 ml at 1.32 = STI-26-27/2276.
+  { vendor: "Mangalam Packaging Solutions", words: "paper pouch sealed", code: "RM0427" },
+  { vendor: "Mangalam Packaging Solutions", words: "reusable container lid 50 ml", code: "RM0401", with: "RM0402" },
+  { vendor: "Mangalam Packaging Solutions", words: "reusable container lid 100 ml", code: "RM0389", with: "RM0390" },
 ];
 export const aliasOf = (name: string, aliases: Alias[]): Alias | undefined => {
   const q = tokens(name);

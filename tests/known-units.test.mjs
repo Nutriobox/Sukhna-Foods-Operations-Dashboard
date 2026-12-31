@@ -34,3 +34,12 @@ test("the pack named on the bill, cut short, at exactly the supplier's price: cu
   assert.equal(byPrice({ name: "skm mat", price: 300 }, b, p), null); assert.equal(byPrice({ name: "skm", price: 260 }, b, p), null);
   assert.equal(byPrice({ name: "tin", price: 260 }, b, p), null);   // a plain pack name says nothing
 });
+const { byHsnPrice, usualPack } = await import("../src/lib/knownUnits.ts");
+test("same supplier, same HSN, a price paid before: the product whatever its name", () => {
+  const c = (code, name, l2, s) => ({ code, name, levels: { L1: { u: "Pcs", s: 1 }, L2: { u: l2, s } } }), all = { RM0427: c("RM0427", "Cutlery Pouches (1000 Pcs/Bag)", "Bag", 1000), RM0401: c("RM0401", "50ml Dip Bowl", "Carton", 5000), RM5019: c("RM5019", "Tissue Paper", "Carton", 1000) }, p = (x) => all[x];
+  const b = [{ code: "RM0427", rate: 1.6, rates: [1.6, 1.9], hsn: ["4811"] }, { code: "RM0401", rate: 1.25, rates: [1.25, 1.32], hsn: ["3923"] }, { code: "RM5019", rate: 0, rates: [], hsn: ["4818"] }];
+  assert.deepEqual(byHsnPrice({ price: 1.9, hsn: "4811", uom: "Pcs" }, b, p), { code: "RM0427", unit: "Pcs" });
+  assert.equal(byHsnPrice({ price: 1.75, hsn: "4811", uom: "Pcs" }, b, p), null); assert.equal(byHsnPrice({ price: 1.9, hsn: "", uom: "Pcs" }, b, p), null); assert.equal(byHsnPrice({ price: 1.9, hsn: "4811", uom: "Kg" }, b, p), null);
+  assert.equal(byHsnPrice({ price: 1.9, hsn: "4811", uom: "Pcs" }, [...b, { code: "RM5019", rate: 1.9, rates: [1.9], hsn: ["4811"] }], p), null);   // two fit: nobody guesses
+  assert.equal(usualPack(all.RM0427, 20000, "Pcs", "Bag"), "Bag"); assert.equal(usualPack(all.RM0427, 20500, "Pcs", "Bag"), null); assert.equal(usualPack(all.RM0427, 20000, "Pcs"), null); assert.equal(usualPack(all.RM0427, 20, "Bag", "Bag"), null);
+});

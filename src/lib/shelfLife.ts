@@ -7,7 +7,7 @@
  * a pack (often too long), so it is never used for those; `typed` is right 8 in 10. Otherwise the date is typed by hand.
  */
 export type PastLine = { doc_date: string | null; mfg_date: string | null; exp_date: string | null };
-export type ShelfLife = { usual?: number; typed?: number };
+export type ShelfLife = { usual?: number; typed?: number; received?: boolean /* PACT's own entries of it carry the receiving day as manufactured date (8 of the last 10) */ };
 
 const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 864e5);
 
@@ -27,8 +27,10 @@ export function shelfLife(lines: PastLine[]): ShelfLife {
     const n = days(l.mfg_date, l.exp_date);
     if (n > 0) (l.doc_date === l.mfg_date ? own : pack).push(n);
   }
-  const usual = agreed(own), typed = agreed(pack);
-  return { ...(usual ? { usual } : {}), ...(typed ? { typed } : {}) };
+  // Or: the last five all agree, a day more or less (packaging: 364 days since September, other lengths before).
+  const five = own.slice(0, 5), usual = agreed(own) ?? (five.length === 5 && Math.max(...five) - Math.min(...five) <= 1 ? five[0] : undefined), typed = agreed(pack);
+  const dated = lines.filter((l) => l.doc_date && l.mfg_date).slice(0, 10), received = dated.length >= 3 && dated.filter((l) => l.doc_date === l.mfg_date).length / dated.length >= 0.8;
+  return { ...(usual ? { usual } : {}), ...(typed ? { typed } : {}), ...(received ? { received } : {}) };
 }
 
 /** Expiry date (YYYY-MM-DD) for a manufactured date; "" when it cannot be worked out reliably. */

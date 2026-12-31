@@ -2,7 +2,7 @@
 
 import React, { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Bill, Item } from "@/lib/types";
-import { byPrice, fromEarlier, fromLines, type Bought } from "@/lib/knownUnits";
+import { byHsnPrice, byPrice, usualPack, fromEarlier, fromLines, type Bought } from "@/lib/knownUnits";
 import { expiryFor, provenByLife, type ShelfLife } from "@/lib/shelfLife";
 import DateInput from "@/components/DateInput";
 import { addDates, expState, fromVoucher, isStamp, pairLines, stampDates, voucherDates, localDay, mfgState, readDates, rowQty, rowsToSave, sameLine, startBatches, type BatchRow, type DateState } from "@/lib/billDates";
@@ -1593,16 +1593,22 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
   // Products and units nobody has settled, from what PACT holds (knownUnits.ts). What is not known stays open for a person.
   const [bought, setBought] = useState<Bought[] | null>(null);
   useEffect(() => {
-    if (!open || !looked || !pactAsked || b.items.every((it) => it.skip || it.uploaded || unitSettled(it))) return;
+    if (!open || !looked || !pactAsked || b.items.every((it) => it.skip || it.uploaded || (unitSettled(it) && (it.unitSet || !bought)))) return;
     const own = inPact.filter((v) => !v.gone && !!keyOf(b.invoice) && keyOf(v.billNo) === keyOf(b.invoice)), pair = own.length === 1 ? pairLines(b.items.map((it) => ({ qty: it.qty, skip: it.skip, code: itemCode(it) })), own[0].lines).of : [];
     const out: Record<number, Partial<Item>> = {};
     b.items.forEach((it, i) => {
-      if (it.skip || it.uploaded || it.confirmed || unitSettled(it)) return;
+      if (it.skip || it.uploaded) return;
+      // In single pieces, although PACT always buys it by the carton or bag: the same stock, and one label per pack instead of one per piece.
+      if (unitSettled(it) && !it.unitSet && bought) {
+        const p = productByCode(itemCode(it))!, u = it.pactUnit || selUnit[i], f = u ? lineFactor(p, it, u) : null, pack = f != null ? usualPack(p, it.qty * f, u, bought.find((x) => x.code.toUpperCase() === itemCode(it).toUpperCase())?.unit) : null;
+        if (pack && !typed.current.has(i) && !it.batches) { out[i] = { pactUnit: pack, pactQty: undefined, unitSet: true }; return; }
+      }
+      if (it.confirmed || unitSettled(it)) return;
       const v = pair[i] ? fromLines(pair[i]!, productByCode) : null, k = v || fromEarlier(bills, { id: b.id, vendor: b.vendor, vendorGst: b.vendorGst, dateFull: b.dateFull }, it, activeByCode, pactSupplierOf);
       const has = itemCode(it).toUpperCase();
       if (k && (!has || has === k.code.toUpperCase())) { const d = knownPatch(it, k); if (d.pactCode && (d.pactCode !== it.pactCode || d.pactUnit !== it.pactUnit || d.pactQty !== it.pactQty)) out[i] = { ...d, review: undefined, autoPick: true }; return; }
       // Sold to us by this supplier at exactly this price: offered, and approved by Confirm & Post like any suggestion.
-      const m = !has && bought ? byPrice(it, bought, activeByCode) : null;
+      const m = !has && bought ? byPrice(it, bought, activeByCode) || byHsnPrice(it, bought, activeByCode) : null;
       if (m) out[i] = { ...knownPatch(it, m), review: true };
     });
     if (Object.keys(out).length) patchItems(b.id, out);
@@ -1610,13 +1616,12 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
     if (bought && bought.length >= 3) b.items.forEach((it, i) => { if (it.review && !itemCode(it) && !out[i] && selProduct[i] === lines[i].product && lines[i].confidence < 75 && !bought.some((x) => x.code.toUpperCase() === productCode(lines[i].product).toUpperCase())) { setSelProduct((x) => ({ ...x, [i]: "" })); setSelUnit((x) => ({ ...x, [i]: "" })); } });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [b.items, looked, pactAsked, inPact, bought]);
-  const noCode = b.items.some((it) => !it.skip && !itemCode(it));
   useEffect(() => {
-    if (!open || !noCode) return;
+    if (!open) return;
     let on = true;
     fetch("/api/vendor-products?" + new URLSearchParams({ vendor: selSupplierName || b.vendor, gst: selSupplierName ? "" : b.vendorGst })).then((x) => x.json()).then((d) => { if (on && d?.ok) setBought(d.products); }).catch(() => { /* picked by hand */ });
     return () => { on = false; };
-  }, [b.id, selSupplierName, noCode]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [b.id, selSupplierName]);   // eslint-disable-line react-hooks/exhaustive-deps
   // Still no date: this very bill in PACT, or another copy of it here. Never another purchase of the product. A date equal
   // to or after the bill's own is left out: that is how a filled-in "today" looks.
   useEffect(() => {
@@ -1681,7 +1686,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
 
   // A line left for review whose wording is known by now (BILL_NAMES): settle it when the bill is opened.
   useEffect(() => {
-    if (allUploaded(b) || b.voided) return;
+    if (!looked || allUploaded(b) || b.voided) return;   // after the look into PACT, which reads the bill again and would undo it
     const mine = BILL_NAMES.filter((a) => keyOf(a.vendor) === keyOf(sup.supplier?.name || b.vendor));
     b.items.forEach((it, i) => {
       if (!it.review || it.pactProduct || it.uploaded || it.skip) return;
@@ -1701,7 +1706,21 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
       patchItem(b.id, i, { pactProduct: p.name, pactCode: a.code, pactUnit: u, review: undefined, autoPick: true });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [b.id]);
+  }, [b.id, looked, b.items]);
+
+  // PACT books some goods as two products (a bowl and its lid): the second one goes with the first.
+  useEffect(() => {
+    if (!open) return;
+    const mine = BILL_NAMES.filter((a) => a.with && keyOf(a.vendor) === keyOf(selSupplierName || b.vendor)), out: Record<number, Partial<Item>> = {};
+    b.items.forEach((it, i) => { const a = it.uploaded || it.skip || it.pactWith !== undefined ? undefined : aliasOf(it.name, mine); if (a && a.code === itemCode(it).toUpperCase() && activeByCode(a.with)) out[i] = { pactWith: a.with }; });
+    if (Object.keys(out).length) patchItems(b.id, out);
+  }, [b.items, selSupplierName]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // This supplier's wording for this very product, checked against PACT's vouchers (BILL_NAMES): no question about the different name.
+  const verified = (i: number) => aliasOf(b.items[i].name, BILL_NAMES.filter((a) => keyOf(a.vendor) === keyOf(selSupplierName || b.vendor)))?.code === itemCode(b.items[i]).toUpperCase();
+  // Loose caps on the bill, and beside them a product that PACT counts with its lid, in the same number.
+  const lidOf = (i: number) => (/\b(caps?|lids?)\b/i.test(b.items[i].name) ? b.items.findIndex((x, k) => k !== i && !x.skip && x.qty === b.items[i].qty && /\bwith (lid|cap)/i.test(selProduct[k] || "") && !/\b(caps?|lids?)\b/i.test(x.name)) : -1);
+  const purchaseOf = (i: number) => b.items[i].qty * (lineFactor(prodFor(i, lines[i].billName), b.items[i], selUnit[i] || "") ?? 1);
+  const withOf = (i: number) => (b.items[i].pactWith && !b.items[i].skip ? productByCode(b.items[i].pactWith) : undefined);
 
   // Lines whose number of packs still has to be counted: the bill gives only a weight.
   const uncounted = b.items.filter((it, i) => { const p = prodFor(i, lines[i].billName); return !it.skip && needsCount(p, it.uom, selUnit[i] || "", it.name) && lineFactor(p, it, selUnit[i]) == null; }).length;
@@ -1718,7 +1737,12 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
     fetch(`/api/shelf-life?codes=${encodeURIComponent(lifeCodes)}`).then((r) => r.json()).then((d) => { if (on && d?.ok) setLife((m) => ({ ...m, ...d.life })); }).catch(() => { /* left blank: PACT sets it */ });
     return () => { on = false; };
   }, [lifeCodes]);
-  const expOf = (i: number, x: Batch) => x.exp || (x.expSet || x.expMonth || b.items[i].uploaded ? "" : expiryFor(life[codeAt(i)], x.mfg, today, isoDate(b.dateFull)));
+  // PACT wants a manufactured date for packaging too (its batch box: mandatory), but bowls and pouches have none printed. PACT's own entries of
+  // them carry the receiving day. That is offered with one press for all such lines, never filled in unasked (owner 2026-12-30, 2026-12-31).
+  const recvDay = useMemo(() => { const day = isoDate(b.dateFull); return Array.from(stampDates(b.note, day)).filter((d) => d <= today && (!day || (d >= day && Date.parse(d) - Date.parse(day) <= 30 * 864e5))).sort().pop() || ""; }, [b.note, b.dateFull, today]);
+  const undated = b.items.map((it, i) => i).filter((i) => { const it = b.items[i], p = prodFor(i, lines[i].billName), r = batchRows[i] || []; return open && !reading && !it.uploaded && !it.skip && !it.review && !!recvDay && r.length === 1 && !r[0].mfg && !r[0].month && !r[0].mfgAsk && isPacking(p) && !!life[codeAt(i)]?.received; });
+  const useRecvDay = () => { const out: Record<number, Partial<Item>> = {}; undated.forEach((i) => { if (typed.current.has(i)) setBatch(i, 0, { mfg: recvDay }); else out[i] = { mfg: recvDay, mfgMonth: undefined, datesFrom: "receiving day" }; }); if (Object.keys(out).length) patchItems(b.id, out); };
+  const expOf = (i: number, x: Batch) => x.exp || (x.expSet || x.expMonth || b.items[i].uploaded ? "" : expiryFor(life[codeAt(i)], x.mfg, today, x.mfg === recvDay ? recvDay : isoDate(b.dateFull)));
   // Handwritten dates that every reading copied alike, and that are as far apart as this product's always are, need no question.
   const plainAsk = (a?: string) => (a && !a.startsWith("handwritten") ? a : ""), proven = (i: number, x: Batch) => !plainAsk(x.mfgAsk) && !plainAsk(x.expAsk) && x.mfg <= today && provenByLife(life[codeAt(i)], x.mfg, x.exp);
   // A photo of the pack itself: its dates go into the first batch of the line that has none.
@@ -1841,6 +1865,15 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
           ? { code, name: prod.name, unitLevel: lvl, unit: prod.levels[lvl]!.u, qty: Math.round(qty * 1000) / 1000, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) }
           : { code, name: prod.name, unitLevel: "L1", unit: l1u, qty: baseQty, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) });
       }
+      const two = withOf(i);
+      if (two) {
+        if (!two.code || isInactive(two)) return `Line ${i + 1}: ${two.name} (${b.items[i].pactWith}) cannot be booked in PACT.`;
+        const base = Math.round(purchaseQty * (packSize ?? 1) * 1000) / 1000, k = (Object.keys(two.levels) as ("L1" | "L2" | "L3")[]).find((x) => canonUnit(two.levels[x]!.u) === canonUnit(unit) && two.levels[x]!.s === (packSize ?? 1)) || "L1";
+        for (const { mfg, exp, qty } of parts) {
+          const bq = parts.length > 1 ? Math.round(qty * (packSize ?? 1) * 1000) / 1000 : base;
+          items.push({ code: two.code, name: two.name, unitLevel: k, unit: two.levels[k]!.u, qty: Math.round((bq / (two.levels[k]!.s || 1)) * 1000) / 1000, baseQty: bq, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) });
+        }
+      }
     }
     const supplier = chosenSup ? chosenSup.name : b.vendor;
     const billDate = dateFullToDMY(b.dateFull);
@@ -1878,6 +1911,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
         const iso = (d?: string) => (d || "").replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, "$3-$2-$1");
         const ls = sent.slice(from, line).map((j, k) => { const y = byLine.get(from + k + 1); return { code: j.code, name: j.name, unit: j.unit, qty: j.qty, base: j.baseQty, batch: y?.batch || "", mfg: iso(y?.mfg || j.mfgDate), exp: iso(y?.exp || j.expDate) }; });
         if (ls.length) patches[i].pactLines = ls;
+        if (withOf(i)) line += pactRows(i, 0).length;   // the second product's lines stand in the voucher, not on this item
       });
     } catch { /* ignore */ }
     patchItems(b.id, patches);
@@ -1999,7 +2033,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
             const levelKeys = Object.keys(prod.levels);
             const l1Uom = prod.levels.L1 ? prod.levels.L1.u : (prod.units[0] || "—");
             const unit = selUnit[i] || "";
-            const matched = !!unit, none = !selProduct[i], other = !none && !shareWord(l.billName, selProduct[i]);
+            const matched = !!unit, none = !selProduct[i], other = !none && !verified(i) && !shareWord(l.billName, selProduct[i]);
             const unitInMaster = !!unit && prod.units.some((u) => canonUnit(u) === canonUnit(unit));
             const factor = lineFactor(prod, it, unit);
             const count = needsCount(prod, it.uom, unit, it.name);
@@ -2073,10 +2107,12 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
                 </div>
 
                 {/* Manufacturing batches: made and expiry date side by side (owner 2026-12-24) */}
+                {withOf(i) && matched && <div className="pedit" style={{ margin: "2px 0 8px", fontSize: 12 }}>PACT also books {fmtQty(purchaseOf(i))} {unit} {withOf(i)!.name} ({withOf(i)!.code}) for this line, as on the earlier bills of this supplier. {!done && <button type="button" className="pmini" style={{ padding: "1px 7px", fontSize: 11 }} disabled={pushing} onClick={() => patchItem(b.id, i, { pactWith: "" })}>Without it</button>}</div>}
                 <div className="pbatchbar">
                   <span className="pbl">Manufacturing batch{bs.length > 1 ? "es" : ""}</span>
                   <button className="psplit" disabled={done || !matched} onClick={() => split(i)} title={matched ? "Duplicate this batch row" : "Pick a purchase unit first"}><Icon n="copy" size={12} />Split</button>
                   {!done && !it.skip && <label className="psplit" style={{ marginLeft: 8, cursor: "pointer" }} title="Take or choose a photo of the pack: its manufactured and expiry date are read into this item"><Icon n="image" size={12} />Pack photo<input type="file" accept="image/*" hidden disabled={packBusy[i] === "Reading the pack…"} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) readPack(i, f); }} /></label>}
+                  {undated.includes(i) && <button type="button" className="psplit" style={{ marginLeft: 8 }} disabled={pushing} title={`PACT needs a manufactured date for packaging too. Its earlier entries of this product carry the receiving day. Fills ${undated.length === 1 ? "this item" : `items ${undated.map((k) => k + 1).join(", ")}`}; the expiry follows from the shelf life of the earlier entries.`} onClick={useRecvDay}><Icon n="check" size={12} />No date on the pack: use receiving day {recvDay.split("-").reverse().join("/")}{undated.length > 1 ? ` for items ${undated.map((k) => k + 1).join(", ")}` : ""}</button>}
                   {packBusy[i] && <span className="pedit" style={{ marginLeft: 8 }}>{packBusy[i]}</span>}
                 </div>
                 {bs.map((bt, bi) => {
@@ -2127,7 +2163,8 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
                 })}
                 {splitMode && !qtyOK && <div className="perr"><Icon n="alert" size={14} />Batch quantities add up to {fmtQty(batchSum)} {unit}, but purchase quantity is {fmtQty(effQty ?? 0)} {unit}. They must match before upload.</div>}
 
-                {none && <div className="perr"><Icon n="alert" size={14} />PACT has no item like &ldquo;{l.billName}&rdquo; ({it.qty} {it.uom} on the bill). If it is there under another name, pick it in Product Name; otherwise add it in PACT first, or press &ldquo;Leave out of PACT&rdquo; to post the bill without it.</div>}
+                {none && lidOf(i) >= 0 && <div className="perr"><Icon n="alert" size={14} />PACT has no item for loose caps. Item {lidOf(i) + 1} is &ldquo;{selProduct[lidOf(i)]}&rdquo; and has the same quantity ({fmtQty(it.qty)}), so its lid is counted there. If these are those lids, press &ldquo;Leave out of PACT&rdquo;; otherwise pick the product.</div>}
+                {none && lidOf(i) < 0 && <div className="perr"><Icon n="alert" size={14} />PACT has no item like &ldquo;{l.billName}&rdquo; ({it.qty} {it.uom} on the bill). If it is there under another name, pick it in Product Name; otherwise add it in PACT first, or press &ldquo;Leave out of PACT&rdquo; to post the bill without it.</div>}
                 {!done && other && (oddName(i) || likes[i].length > 0) && <div className="perr" style={{ flexWrap: "wrap" }}><Icon n="alert" size={14} />
                   <span>The bill says &ldquo;{l.billName}&rdquo;, but the chosen product is &ldquo;{selProduct[i]}&rdquo;{isMade(selProduct[i], prod.code) ? ", which is made here and not usually bought" : ""}.</span>
                   {likes[i].slice(0, 2).map((n) => <button key={n} type="button" className="pmini" disabled={pushing} onClick={() => pickProduct(i, n)}>Use {n}</button>)}
@@ -2275,6 +2312,8 @@ function labelRowFor(it: Item) {
     return { product: prod.name, ok, purchaseUnit: ok ? (masterUnit as string) : "", purchaseQty, pkgUom, pkgSize: packYnum != null ? String(packYnum) : "", l1, labels };
 }
 
+/** Packaging, by the product's own category or warehouse in PACT's product master. */
+const isPacking = (p: PactProduct) => /pack(ing|aging) material/i.test(p.group || "") || /^packaging area$/i.test((p.idealWarehouse || "").trim());
 /** A line still to be posted whose product is switched off in PACT. */
 const offInPact = (it: Item) => !it.uploaded && isInactive(it.pactCode ? productByCode(it.pactCode) || { name: it.pactProduct } : { name: it.pactProduct });
 /** Has the line a PACT product, and a unit its quantity can be turned into? */

@@ -53,7 +53,7 @@ export function fromEarlier(bills: Past[], me: { id: number; vendor: string; ven
   return { code: first.code, unit: first.unit, qty: r6((first.per * it.qty) / size) };
 }
 
-export type Bought = { code: string; rate: number };   // rate: of one base unit, on the supplier's latest voucher
+export type Bought = { code: string; rate: number; rates?: number[]; hsn?: string[]; unit?: string };   // rate: of one base unit, on the supplier's latest voucher
 const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !/^\d+$/.test(w)));
 // Pack names that say nothing about the product. "Matka" does: only curd comes in one.
 const PLAIN = /^(box|bag|tin|can|jar|tub|tray|roll|set|pair|ream|nos?|pcs|pkts?|packets?|packs?|pouch|bottles?|cartons?|containers?|cont|crates?|bundles?|bunch|units?)$/;
@@ -70,4 +70,26 @@ export function byPrice(it: { name: string; price: number | null }, bought: Boug
     if (lv && (Array.from(words(p.name)).some((x) => w.has(x)) || namesPack(w, lv.u))) hits.push({ code: b.code, unit: lv.u });
   }
   return hits.length === 1 ? hits[0] : null;
+}
+
+/**
+ * Bought from this supplier under the same HSN at exactly this price before, and nothing else was: the product, whatever PACT calls it
+ * ("PAPER POUCH (SEALED)", HSN 4811, 1.90 = "Cutlery Pouches"). It is offered; a person says yes once.
+ */
+export function byHsnPrice(it: { price: number | null; hsn?: string; uom: string }, bought: Bought[], prod: (code: string) => Prod | undefined): { code: string; unit: string } | null {
+  const h = String(it.hsn || "").replace(/\D/g, "");
+  if (h.length < 4 || !it.price || it.price <= 0) return null;
+  const hits = bought.flatMap((b) => {
+    const p = prod(b.code), one = p?.levels.L1;
+    if (!p || !one || !(b.hsn || []).some((x) => x.startsWith(h) || h.startsWith(x))) return [];
+    const lv = Object.values(p.levels).find((l) => l.s && (unitKey(l.u) === unitKey(it.uom) || (l === one && PIECE.test(it.uom) && PIECE.test(l.u))));
+    return lv && (b.rates || []).some((r) => Math.abs((r * lv.s!) / it.price! - 1) <= 0.003) ? [{ code: b.code, unit: lv.u }] : [];
+  });
+  return hits.length === 1 ? hits[0] : null;
+}
+const PIECE = /^(pcs?|pieces?|nos?|units?|each|ea)\.?$/i;
+/** The pack PACT always buys it in ("Carton"), when the line stands in single pieces and comes to whole packs. The stock is the same either way. */
+export function usualPack(p: Prod, qty: number, unit: string, usual?: string): string | null {
+  const one = p.levels.L1, lv = Object.values(p.levels).find((l) => l.u === usual);
+  return one && lv && lv !== one && lv.s && lv.s > 1 && unit === one.u && !std(one.u) && qty >= lv.s && Number.isInteger(r6(qty / lv.s)) ? lv.u : null;
 }
