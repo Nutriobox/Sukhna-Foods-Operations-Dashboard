@@ -524,7 +524,7 @@
         </div>
         <div id="wipUnavailable" class="empty" style="display:none"></div>
         <table class="jtab" id="wipTable">
-          <thead><tr><th>Code</th><th>Name</th><th>Batch No.</th><th id="wipIssueTh">Issue To Production</th><th class="fglc" id="fgListThI" style="display:none">Ideal FG vs Punched FG</th><th class="fglc" id="fgListThS" style="display:none">Slip Qty vs Punched FG</th><th>Production Date</th></tr></thead>
+          <thead><tr><th>Code</th><th>Name</th><th>Batch No.</th><th id="wipIssueTh">Issue To Production</th><th class="fglc" id="fgListThI" style="display:none">Ideal FG vs Punched FG</th><th class="fglc" id="fgListThS" style="display:none">Slip Qty vs Punched FG</th><th class="fglc" id="spListThI" style="display:none">Ideal vs Punched Packing</th><th>Production Date</th></tr></thead>
           <tbody id="wipListBody"></tbody>
         </table>
         <p class="foot" id="wipListFoot" style="margin-top:10px"></p>
@@ -2060,6 +2060,7 @@
     var t = document.getElementById('wipEntryTitle'); if (t) t.innerHTML = WK === 'fg' ? 'FG Receipt from Production' : WK === 'sp' ? 'Stock Secondary Packing' : 'Receipt From Production &mdash; WIP';
     var th = document.getElementById('wipIssueTh'); if (th) th.textContent = WK === 'fg' ? 'Ready for FG' : WK === 'sp' ? 'Ready to pack' : 'Issue To Production';
     ['fgListThI', 'fgListThS'].forEach(function(id){ var e = document.getElementById(id); if (e) e.style.display = WK === 'fg' ? '' : 'none'; });   // FG Jobs List columns only (owner 31 Dec)
+    var spTh = document.getElementById('spListThI'); if (spTh) spTh.style.display = WK === 'sp' ? '' : 'none';   // Secondary Jobs List only (owner 31 Dec)
     document.querySelectorAll('.nav').forEach(function(b){
       var v = b.getAttribute('data-view');
       if (v === 'wip' || v === 'fg' || v === 'sp') b.classList.toggle('on', v === WK && document.getElementById('view-wip').classList.contains('on'));
@@ -2847,6 +2848,28 @@
     return '<b>' + fgListNum(punched) + '</b> / ' + fgListNum(ideal) + fgListUnit(unit) + fgListBar(pct)
       + '<div class="lsub">' + (pend >= 0 ? 'Pending ' + fgListNum(pend) : 'Excess +' + fgListNum(-pend)) + ' &middot; ' + pct + '%'
       + (nIdeal < bs.length ? ' &middot; Ideal of ' + (bs.length - nIdeal) + ' batch' + (bs.length - nIdeal === 1 ? '' : 'es') + ' not in BOM' : '') + '</div>';
+  }
+  // Owner 31 Dec (Secondary Jobs List, display only): cartons PACT has posted (its Stock Secondary Packing vouchers, all batches of the
+  // job on that date) against the Ideal cartons of the job. Ideal = the carton number in the job name ("22-CARTON SECONDARY"), as
+  // the server reads it (src/lib/sp-data.ts idealFromJobName); the server leaves it empty per batch when a job has several batches,
+  // so the job-wise number is read here from the name. Unit = PACT's own secondary unit (else Carton). Nothing else changes.
+  function spIdealFromName(name){
+    var m = String(name || '').match(/(\d+(?:\.\d+)?)\s*-?\s*carton\s*-?\s*sec/i), n = m ? Number(m[1]) : NaN;
+    return isFinite(n) && n > 0 ? n : null;
+  }
+  function spListIdealCell(g, name){
+    var bs = wkJobs(g).filter(function(b){ return b.name === name; });
+    var num = function(v){ return (v === null || v === undefined || v === '' || !isFinite(Number(v))) ? null : Number(v); };
+    var punched = 0, unit = '', posted = false;
+    bs.forEach(function(b){ var p = num(b.punched_sp); if (p !== null){ punched += p; posted = true; } if (!unit && b.ideal_fg_unit) unit = b.ideal_fg_unit; });
+    punched = Math.round(punched * 1000) / 1000;
+    unit = unit ? String(unit).charAt(0).toUpperCase() + String(unit).slice(1).toLowerCase() : 'Carton';   // PACT writes Carton / CARTON / carton
+    var ideal = spIdealFromName(name);
+    if (ideal === null) return '<b>' + fgListNum(punched) + '</b>' + fgListUnit(unit || 'Carton') + '<div class="lsub">No carton number in the job name</div>';
+    var pct = fgListPct(punched, ideal), pend = Math.round((ideal - punched) * 1000) / 1000;
+    return '<b>' + fgListNum(punched) + '</b> / ' + fgListNum(ideal) + fgListUnit(unit || 'Carton') + fgListBar(pct)
+      + '<div class="lsub">' + (!posted ? 'Nothing posted in PACT yet &middot; Pending ' + fgListNum(ideal)
+        : (pend >= 0 ? 'Pending ' + fgListNum(pend) : 'Excess +' + fgListNum(-pend)) + ' &middot; ' + pct + '%') + '</div>';
   }
   // the freshest totals: a slip printed on this screen updates the job's own view at once
   function fgListSlipOf(name){
@@ -4880,7 +4903,7 @@
         '<td><span class="codecell"><span class="tri'+(expanded?' open':'')+'">'+TRI+'</span><span class="fic">'+ICO_FOLDER+'</span><span class="jcode">'+(g.code || ddmmyyyy(g.date))+'</span></span></td>'
         + '<td>'+dstr+(wipIsSample?' <span class="smpl">(sample)</span>':'')+'</td>'
         + '<td></td><td>' + '<button type="button" class="alljobs" title="All jobs of this date on one page, the locked ones too">All jobs</button>' + '</td>'
-        + (WK === 'fg' ? '<td class="fglc"></td><td class="fglc"></td>' : '')
+        + (WK === 'fg' ? '<td class="fglc"></td><td class="fglc"></td>' : WK === 'sp' ? '<td class="fglc"></td>' : '')
         + '<td>'+fmtDate(g.date)+(ro?'':'<span class="todaytag">today</span>')+'</td>';
       body.appendChild(tr);
       tr.querySelector('.tri').addEventListener('click', function(ev){ ev.stopPropagation(); wipToggle(g.date); });
@@ -4909,7 +4932,7 @@
         });
         if (WK === 'sp' && !merged.length && !q){
           var none = document.createElement('tr');
-          none.innerHTML = '<td colspan="5" class="nores">No carton jobs on this date.</td>';
+          none.innerHTML = '<td colspan="6" class="nores">No carton jobs on this date.</td>';
           body.appendChild(none);
         }
         merged.forEach(function(j){
@@ -4926,7 +4949,8 @@
                 ? '<span class="issue-yes">Yes <button type="button" class="editpost">Edit Post</button></span>'
                 : j.why === 'done' ? '<span class="issue-done" title="PACT already has every carton of this job">Done (in PACT)</span>'
                 : '<span class="issue-no">' + (j.why === 'fg' ? 'FG not passed (locked)' : j.why === 'wip' ? 'WIP not done (locked)' : j.why === 'pm' ? 'PM not issued (locked)' : j.why === 'prod' ? 'No Stock Production (locked)' : 'No (locked)') + '</span>') + '</td>'
-            + (WK === 'fg' ? '<td class="fglc">' + fgListIdealCell(g, j.name) + '</td><td class="fglc">' + fgListSlipCell(j.name) + '</td>' : '')
+            + (WK === 'fg' ? '<td class="fglc">' + fgListIdealCell(g, j.name) + '</td><td class="fglc">' + fgListSlipCell(j.name) + '</td>'
+               : WK === 'sp' ? '<td class="fglc">' + spListIdealCell(g, j.name) + '</td>' : '')
             + '<td>'+fmtDate(g.date)+'</td>';
           if (issued){
             jr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date + '&job=' + encodeURIComponent(j.name)); });
@@ -4936,7 +4960,7 @@
       }
     });
     if (!body.children.length){
-      var tr = document.createElement('tr'); tr.innerHTML = '<td colspan="' + (WK === 'fg' ? 7 : 5) + '" class="nores">' + (q ? 'No rows match your search.' : 'No Process Flow jobs in the last 6 days yet.') + '</td>'; body.appendChild(tr);
+      var tr = document.createElement('tr'); tr.innerHTML = '<td colspan="' + (WK === 'fg' ? 7 : WK === 'sp' ? 6 : 5) + '" class="nores">' + (q ? 'No rows match your search.' : 'No Process Flow jobs in the last 6 days yet.') + '</td>'; body.appendChild(tr);
     }
     if (WK === 'fg' && !wipIsSample && fgListNames.length) fgListSlipLoad(fgListNames);
   }
