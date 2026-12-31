@@ -283,6 +283,8 @@ export async function fetchDoc(reg: Reg, id: string): Promise<Doc | null> {
 }
 // ---- what the printed documents need besides the items (looks only; used by the invoice page, never by the checks or the posting) ----
 const same1 = (s: unknown) => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+/** The licence and bank lines at the foot of the Sales Invoice (pact_tally_config.invoice_footer). */
+export const invoiceFoot = async (): Promise<string[]> => { try { const f = (await db<any[]>("pact_tally_config?id=eq.1&select=invoice_footer"))[0]?.invoice_footer; return Array.isArray(f) ? f.map(String) : []; } catch { return []; } };
 /** Sale order of an invoice: the one all its goods prove, or the only order of this customer whose delivered quantities are exactly this invoice. Else empty. */
 export async function saleOrderOf(inv: Invoice): Promise<string> {
   const sure = /all goods of sales order (\S+) are on it/.exec(inv.how || "")?.[1]; if (sure) return sure;

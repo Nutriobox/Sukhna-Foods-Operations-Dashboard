@@ -9,7 +9,7 @@ const PX = 1 / 28.3465, FONT: Record<Font, object> = { R: {}, B: { fontWeight: 7
 export function usePaper(d: any) {
   const src = useMemo(() => {
     if (d?.invoice && d.row) { const x = salesDoc(d); return { no: x.number, title: "Sales Invoice", units: [] as string[], make: (m: Measure) => salesPaper(x, m) }; }
-    if (d?.past) { const x = pastDoc(d.past); return { no: x.number, title: "Sales Invoice", units: [] as string[], make: (m: Measure) => salesPaper(x, m) }; }
+    if (d?.past) { const x = pastDoc(d.past, d.paper?.foot); return { no: x.number, title: "Sales Invoice", units: [] as string[], make: (m: Measure) => salesPaper(x, m) }; }
     if (d?.view?.reg === "outward") { const { doc, units } = outDoc(d.view.invoice, d.paper || null); return { no: doc.number, title: "Stock Outward to Outlet", units, make: (m: Measure) => outwardPaper(doc, m) }; }
     if (d?.view) { const i = d.view.invoice, x: Plain = { title: d.view.type, note: "Not a tax invoice.", facts: [["Voucher No.", i.documentId], ["Dated", dmy(i.date)], ["Party", i.party.name], ["Against", d.view.ref || ""]], head: ["Product", "Quantity", "Unit"], rows: i.lines.map((l: any) => [l.name, l.qty.toLocaleString("en-IN"), l.unit]) }; return { no: i.documentId, title: d.view.type, units: [] as string[], make: (m: Measure) => plain(x, m) }; }
     return null;

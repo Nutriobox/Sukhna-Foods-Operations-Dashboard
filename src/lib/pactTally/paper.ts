@@ -15,7 +15,6 @@ export const ART = 0.01;
 
 /** Fixed text of the approved prints. */
 export const SELLER = { name: "Allsure Services Pvt. Ltd.", addr: "Plot A-181, Sector 63, Gautam Buddha Nagar, Noida -201301, Uttar Pradesh", phone: "Ph No:9555958959, Email Id: purchase@sukhnafoods.com", web: "www.sukhnafoods.com", gstin: "GST No: 09AANCA9064A1ZL" };
-const FOOT = ["FSSAI Lic No: 10021041000052", "Account Details:", "Bank Name: ICICI BANK", "Account Name: ALLSURE SERVICES PRIVATE LIMITED", "Account Number : 629805023258", "IFSC Code: ICIC0004167"];
 const BLUE = "#004b7f", W = 1400, S = 19.4 / W, L = 0.8, T0 = 0.8, X = (n: number) => L + n * S;
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -52,7 +51,7 @@ function pen(m: Measure) {
 
 // ---- Sales Invoice ---------------------------------------------------------------------------------------
 export type SalesLine = { name: string; batch: string; hsn: string; unit: string; qty: number; amount: number; tax: number };
-export type SalesDoc = { number: string; date: string; due: string; location: string; so: string; po: string; party: { name: string; addr: string[]; gstin: string; phone: string }; lines: SalesLine[]; remarks: string; cgst: number; sgst: number; igst: number; freight: number | null; roundOff: number; total: number | null };
+export type SalesDoc = { number: string; date: string; due: string; location: string; so: string; po: string; party: { name: string; addr: string[]; gstin: string; phone: string }; lines: SalesLine[]; remarks: string; cgst: number; sgst: number; igst: number; freight: number | null; roundOff: number; total: number | null; /** licence and bank lines, kept in the database because the code is public */ foot: string[] };
 export function salesPaper(d: SalesDoc, m: Measure): Sheet[] {
   const P = pen(m), { T, N, H, V } = P, K = 26.9 / 2000, Y = (n: number) => T0 + n * K, C = [0, 54, 566, 673, 778, 853, 940, 1062, 1139, 1263, W].map(X), MID = X(681), LAST = 1960, FOOTER = 1480;
   const head = () => {
@@ -90,7 +89,7 @@ export function salesPaper(d: SalesDoc, m: Measure): Sheet[] {
   if (priced && d.total !== null) wrap(inWords(d.total), 915 * S, "R", 8.5, m).slice(0, 4).forEach((s, k) => T(X(7), Y(1613 + k * 27), s));
   const rows: [string, string, Font?][] = [["Total Taxable Amt", priced ? inr(taxable) : ""], ...((d.igst ? [["IGST", inr(d.igst)], ["", ""]] : d.cgst || d.sgst ? [["CGST", inr(d.cgst)], ["SGST", inr(d.sgst)]] : [["", ""], ["", ""]]) as [string, string][]), ["Freight", d.freight === null ? "" : inr(d.freight)], ["Roff Amount", d.roundOff ? inr(d.roundOff) : ""], ["Total Amount", priced && d.total !== null ? inr(d.total) : "", "B"]];
   const at = [FOOTER, 1519, 1554, 1591, 1628, 1666, 1711]; rows.forEach(([a, b, f], k) => { const b0 = Y(at[k + 1] - 13); T(X(946), b0, a, f || "R"); T(X(1196), b0, ":"); N(X(1384), b0, b, 158 * S, "r", f || "R"); H(Y(at[k + 1]), k === 5 ? L : CX); }); V(VX, Y(FOOTER), Y(1711));
-  V(CX, Y(FOOTER), Y(2000)); FOOT.forEach((s, k) => T(X(7), Y(1738 + k * 27.2), s)); T(X(991), Y(1740), "For,"); T(X(1054), Y(1740), SELLER.name); T(X(1168), Y(1971), "Authorised Signatory", "R", 8.5, "c");
+  V(CX, Y(FOOTER), Y(2000)); d.foot.slice(0, 8).forEach((s, k) => T(X(7), Y(1738 + k * 27.2), s)); T(X(991), Y(1740), "For,"); T(X(1054), Y(1740), SELLER.name); T(X(1168), Y(1971), "Authorised Signatory", "R", 8.5, "c");
   close(2000); P.turn();
   for (let k = 0; k < P.n; k++) P.back(k, () => T(X(W) - 0.1, Y(2000) + 0.62, `Page ${k + 1} of ${P.n}`, "R", 8.5, "r"));
   return P.pages;
@@ -125,10 +124,10 @@ const key = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 export function salesDoc(d: any): SalesDoc {
   const i = d.invoice, b = d.buyer, lines: SalesLine[] = [];
   for (const l of i.lines) for (const s of l.split?.length ? l.split : [{ batch: (l.batchNos || []).join(", "), qty: l.qty, amount: l.amount, tax: r2(l.cgst + l.sgst + l.igst) }]) lines.push({ name: l.name, batch: s.batch, hsn: l.hsn || "", unit: l.unit, qty: s.qty, amount: s.amount, tax: s.tax });
-  return { number: i.documentId, date: i.date, due: "", location: i.company || "", so: d.paper?.so || "", po: "", party: { name: i.party.name, addr: b ? [...b.addr, ...(b.pin && !b.addr.some((x: string) => x.includes(b.pin)) ? [b.pin] : [])] : [], gstin: i.party.gstin || "", phone: "" }, lines, remarks: "", cgst: i.cgst, sgst: i.sgst, igst: i.igst, freight: null, roundOff: d.roundOff || 0, total: i.lines.some((l: any) => l.amount) ? d.row.total : null };
+  return { number: i.documentId, date: i.date, due: "", location: i.company || "", so: d.paper?.so || "", po: "", party: { name: i.party.name, addr: b ? [...b.addr, ...(b.pin && !b.addr.some((x: string) => x.includes(b.pin)) ? [b.pin] : [])] : [], gstin: i.party.gstin || "", phone: "" }, lines, remarks: "", cgst: i.cgst, sgst: i.sgst, igst: i.igst, freight: null, roundOff: d.roundOff || 0, total: i.lines.some((l: any) => l.amount) ? d.row.total : null, foot: d.paper?.foot || [] };
 }
 /** An older invoice from PACT's list: products and quantities (grams, ml or pieces), no price, GST, HSN or batch. */
-export const pastDoc = (p: any): SalesDoc => ({ number: p.id, date: p.date, due: "", location: "", so: "", po: "", party: { name: p.party, addr: [], gstin: "", phone: "" }, lines: p.items.map((l: any) => ({ name: l.name, batch: "", hsn: "", unit: "g/ml/pcs", qty: Number(l.qty), amount: 0, tax: 0 })), remarks: "", cgst: 0, sgst: 0, igst: 0, freight: null, roundOff: 0, total: null });
+export const pastDoc = (p: any, foot: string[] = []): SalesDoc => ({ number: p.id, date: p.date, due: "", location: "", so: "", po: "", party: { name: p.party, addr: [], gstin: "", phone: "" }, lines: p.items.map((l: any) => ({ name: l.name, batch: "", hsn: "", unit: "g/ml/pcs", qty: Number(l.qty), amount: 0, tax: 0 })), remarks: "", cgst: 0, sgst: 0, igst: 0, freight: null, roundOff: 0, total: null, foot });
 /** Requested and pending come from the outlet's requisition in PACT; the pending quantity only when this is its one dispatch. */
 export type Req = { issue: string; narration: string; omr: string; only: boolean; items: { name: string; unit: string; ordered: number }[] | null };
 export function outDoc(inv: any, q: Req | null): { doc: OutDoc; units: string[] } {

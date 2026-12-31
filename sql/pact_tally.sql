@@ -354,6 +354,8 @@ end $$;
 -- pact_tally_parties is the result of the last synchronisation and can always be made again. Nothing here writes to Tally or PACT.
 alter table public.pact_tally_commands drop constraint if exists pact_tally_commands_op_check;
 alter table public.pact_tally_commands add constraint pact_tally_commands_op_check check (op in ('check','masters','vouchers','reference','import','reconcile','imports','books','ledgers'));
+-- Licence and bank lines printed at the foot of the Sales Invoice. The values are set in the database only: this repository is public.
+alter table public.pact_tally_config add column if not exists invoice_footer text[] not null default '{}';
 alter table public.pact_tally_config add column if not exists ledger_sync_at time not null default '04:00';   -- India time, every day
 create table if not exists public.pact_tally_parties (
   company_guid text not null,

@@ -1,6 +1,6 @@
 import core from "../../../../../connector/pact-tally/core.js";
 import { CHECKS, next, OLD_WHY, outOld } from "@/lib/pactTally/auto";
-import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, outletReq, saleOrderOf } from "@/lib/pactTally/server";
+import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, invoiceFoot, outletReq, saleOrderOf } from "@/lib/pactTally/server";
 import { toImported } from "@/lib/pactTally/imports";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, months, REGISTERS, regOf } from "@/lib/pactTally/registers";
@@ -92,7 +92,7 @@ export const GET = wrap(async (req, a) => {
       }
       return json({ ok: true, ...state, ledger: map, paper: other === "outward" ? await outletReq(id) : null, view: { reg: other, type: REGISTERS[other].one, stock: REGISTERS[other].group === "stock", billNo: x.billNo, billDate: x.billDate, ref: x.ref === "no-price" ? "" : x.ref, noPrice: x.ref === "no-price", invoice: cur || x.inv } }); }
     const l = await link(), inv = await fetchOne(id);
-    if (!inv) { const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (p) { const l2 = l, bk = (await context(l2, "", { from: p.date, to: p.date })).book?.get(id)?.in; return json({ ok: true, green: !!bk, why: bk ? [] : [OLD_WHY], voucherNo: bk?.number || null, past: p }); } }
+    if (!inv) { const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (p) { const l2 = l, bk = (await context(l2, "", { from: p.date, to: p.date })).book?.get(id)?.in; return json({ ok: true, green: !!bk, why: bk ? [] : [OLD_WHY], voucherNo: bk?.number || null, paper: { foot: await invoiceFoot() }, past: p }); } }
     if (!inv) throw new Fail(404, "PACT has not sent this invoice.");
     const ctx = await context(l, me.email, { from: inv.date, to: inv.date }), e = evaluate(inv, ctx), j = (await jobs(l, [id])).get(id), S = e.S, m = matcherOf(ctx.masters);
     const bad = e.voucher ? core.voucherProblems(e.voucher) : ["-"];
@@ -100,7 +100,7 @@ export const GET = wrap(async (req, a) => {
     const checks = checksOf(e);
     return json({ ok: true, green: n.green, why: n.why, checks, log: inv.log || null, auto: pub(au), voucherNo: j?.status === "verified" ? j.tally_voucher_no : e.inTally?.number || null, voucherType: e.inTally?.type || S["choice:voucher_type"]?.value || "", posted: j ? { status: j.status, by: j.approved_by, at: j.updated_at, company: j.dest_company, tries: j.attempts } : null,
       buyer: led && mayLook(me, lastDest(l)?.name) ? { addr: led.addr || [], pin: led.pin || "", state: led.state || "", terms: led.terms || "" } : null, taxNames: { cgst: roleOf("cgst"), sgst: roleOf("sgst"), igst: roleOf("igst"), round: roleOf("round_off") },
-      paper: { so: await saleOrderOf(inv) }, row: shown(inv, e, j, !!ctx.dest), partyLink: S[partyKey(inv)] || null, partyHint: S[partyKey(inv)] ? null : m?.party(inv.party) || null, invoice: { ...inv, partyKey: partyKey(inv), lines: inv.lines.map((x) => ({ ...x, key: itemKey(x), link: S[itemKey(x)] || null, hint: S[itemKey(x)] ? null : m?.item(x) || null })) }, notes: e.notes, supply: e.supply, roundOff: e.roundOff, voucher: e.voucher, xml: bad.length ? null : core.voucherXml(e.voucher), dest: destOf(l) || lastDest(l), writeStop: writeStop(l) });
+      paper: { so: await saleOrderOf(inv), foot: await invoiceFoot() }, row: shown(inv, e, j, !!ctx.dest), partyLink: S[partyKey(inv)] || null, partyHint: S[partyKey(inv)] ? null : m?.party(inv.party) || null, invoice: { ...inv, partyKey: partyKey(inv), lines: inv.lines.map((x) => ({ ...x, key: itemKey(x), link: S[itemKey(x)] || null, hint: S[itemKey(x)] ? null : m?.item(x) || null })) }, notes: e.notes, supply: e.supply, roundOff: e.roundOff, voucher: e.voucher, xml: bad.length ? null : core.voucherXml(e.voucher), dest: destOf(l) || lastDest(l), writeStop: writeStop(l) });
   }
   if (a === "compare" || a === "books") {
     const l = await link(); if (!mayLook(me, l.cfg?.company_name) || !mayLook(me, lastDest(l)?.name)) throw new Fail(403, LOCKED);
