@@ -119,3 +119,31 @@ test("page: the first quantity after a verified test label is checked as typed -
   assert.equal(fits(207, 1, 206), true); assert.equal(fits(208, 1, 206), false);
   assert.equal(fits(207, 0, 206), false, "later quantities: as typed, as before");
 });
+
+test("robot sticker failure counts as failed until the job is asked again (owner 31 Dec, FGRN 9458)", () => {
+  const bad = { ok: false, error: "receipt 9458 not opened by number" };
+  assert.equal(O.robotFailed({ status: "pending", note: "" }, bad), "receipt 9458 not opened by number");
+  assert.equal(O.robotFailed({ status: "pending", note: "reprint requested (test label sticker, automatic retry)" }, bad), null, "retry in progress");
+  assert.equal(O.robotFailed({ status: "printed", note: "" }, bad), null);
+  assert.equal(O.robotFailed({ status: "pending", note: "" }, { ok: true }), null);
+  assert.equal(O.robotFailed({ status: "pending", note: "" }, null), null);
+});
+
+test("server: a failed robot sticker shows as print_failed and is asked again once by itself, never posted", async () => {
+  const d = O.sampleDoc("A004501", 1, "DASH-FG-1355", 1355, "2026-12-31", null, "t");
+  db.fg_pact_queue.push({ entry_id: 1355, status: "done", pact_doc: "9458", note: null });
+  db.fg_print_jobs.push({ entry_id: 1355, ref: "DASH-FG-1355", status: "pending", note: "", reprints: 0 });
+  files.set("DASH-FG-1355/report.json", JSON.stringify({ sticker: { ok: false, error: "Yes not read on 'Load Document?'" } }));
+  await S.writeDoc(d);
+  let st = await S.statusOf(d);
+  assert.equal(st.view, "print_failed"); assert.match(st.note, /Load Document/);
+  const before = calls.filter((c) => /fg_pact_queue/.test(c) && /^(POST|PATCH)/.test(c)).length;
+  assert.equal(await S.autoRetrySticker(d), true);
+  assert.equal(db.fg_print_jobs.find((j) => j.entry_id === 1355).note, "reprint requested (test label sticker, automatic retry)");
+  const again = await S.readDoc("A004501", 1);
+  assert.ok(again.auto_retry_at, "written before the retry");
+  assert.equal(await S.autoRetrySticker(again), false, "only once");
+  st = await S.statusOf(again);
+  assert.equal(st.view, "printing", "retry in progress");
+  assert.equal(calls.filter((c) => /fg_pact_queue/.test(c) && /^(POST|PATCH)/.test(c)).length, before, "nothing posted in PACT");
+});

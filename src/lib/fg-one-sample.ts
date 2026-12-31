@@ -23,6 +23,7 @@ export type OsDoc = {
   verified_at?: string; verified_by?: string; otp?: string | null;
   adjusted_at?: string; adjusted_ck?: string | null; adjusted_qty?: number;           // the first quantity as typed
   reprint_at?: string | null; reprint_note?: string;
+  auto_retry_at?: string | null;                                                     // the one automatic sticker retry of the test label (31 Dec)
 };
 
 export function cleanKey(k: unknown): string | null {
@@ -100,4 +101,13 @@ export function viewOf(d: OsDoc | null, q: { status: string; note?: string | nul
   if (q.status !== "done") return "post_failed";
   if (printed) return "ready";
   return printFailed ? "print_failed" : "printing";
+}
+
+/** owner 31 Dec 2026: the robot's own word on the test label's sticker (its report.json "sticker"). A failure there while
+ *  the print job is not (yet) asked again = the sticker was not made: shown as failed, so a retry is offered. A job asked
+ *  again ("reprint requested", still pending) is in progress, whatever the older report says. Pure, tested. */
+export function robotFailed(job: { status: string; note: string | null } | null, sticker: { ok?: boolean; error?: string } | null): string | null {
+  if (!sticker || sticker.ok !== false || !job || job.status === "printed") return null;
+  if (job.status === "pending" && /^reprint/i.test(job.note || "")) return null;
+  return String(sticker.error || "the robot did not make the sticker").slice(0, 200);
 }

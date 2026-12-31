@@ -1,6 +1,6 @@
 /** FG one-time sample per batch, server side (owner 31 Dec 2026). Rules: src/lib/fg-one-sample.ts. */
 import { neverPrinted } from "@/lib/fg-print";
-import { claimPath, docOf, osPath, viewOf, type OsDoc, type OsView } from "@/lib/fg-one-sample";
+import { claimPath, docOf, osPath, robotFailed, viewOf, type OsDoc, type OsView } from "@/lib/fg-one-sample";
 import { ENTRIES, FG_PRINT_JOBS, FG_QUEUE, SERVICE_KEY, SUPABASE_URL, sb } from "@/lib/wip-entries";
 
 const BUCKET = "fg-robot";
@@ -43,14 +43,38 @@ export async function statusOf(d: OsDoc | null): Promise<OsStatus | undefined> {
   const qq = q[0] || null, job = j[0] || null;
   const printed = !neverPrinted(job?.status, pr.map((x) => x.status));
   const lastPr = pr.find((x) => x.status !== "cancelled");
-  const failed = job?.status === "failed" || lastPr?.status === "failed";
+  // owner 31 Dec 2026: the robot could not make the sticker (its report says so) = failed too, not "printing" for ever
+  const robot = qq?.status === "done" && !printed ? robotFailed(job, await robotSticker(d.ref)) : null;
+  const failed = job?.status === "failed" || lastPr?.status === "failed" || !!robot;
   return { view: viewOf(d, qq, printed, failed), ref: d.ref, entry_id: d.entry_id, pact_doc: qq?.pact_doc || null,
-    note: (failed ? (lastPr?.status === "failed" ? lastPr.note : job?.note) : qq?.status === "failed" ? qq.note : null) || null, doc: d };
+    note: (failed ? (lastPr?.status === "failed" ? lastPr.note : robot || job?.note) : qq?.status === "failed" ? qq.note : null) || null, doc: d };
+}
+
+/** The robot's report of a challan (Storage <ref>/report.json): its "sticker" part, or null. */
+async function robotSticker(ref: string): Promise<{ ok?: boolean; error?: string } | null> {
+  if (!/^DASH-FG-\d+$/.test(ref)) return null;
+  try {
+    const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${ref}/report.json?t=${Date.now()}`, { headers: auth(), cache: "no-store" });
+    if (!r.ok) return null;
+    const j = (await r.json().catch(() => null)) as { sticker?: { ok?: boolean; error?: string } } | null;
+    return j && j.sticker && typeof j.sticker === "object" ? j.sticker : null;
+  } catch { return null; }
+}
+
+/** owner 31 Dec 2026 ("automatic printing without repeated manual retries; never repost"): the test label's sticker
+ *  asked from the robot once more, by itself, when its first try failed. Only the print job (no PACT post), only once per
+ *  batch (auto_retry_at written first). */
+export async function autoRetrySticker(d: OsDoc): Promise<boolean> {
+  if (d.state !== "sample" || d.auto_retry_at) return false;
+  const now = new Date().toISOString();
+  if (!(await writeDoc({ ...d, auto_retry_at: now }))) return false;
+  const r = await reprintSample(d, "reprint requested (test label sticker, automatic retry)");
+  return r.ok;
 }
 
 /** The sample receipt's 1 sticker printed again, with no code (owner 31 Dec: first quantity of the batch). The same
  *  two steps as the FG page's Reprint stickers: the robot's print job asked again, and the screen's last file queued again. */
-export async function reprintSample(d: OsDoc): Promise<{ ok: boolean; note: string }> {
+export async function reprintSample(d: OsDoc, why = "reprint requested (sample of the first quantity)"): Promise<{ ok: boolean; note: string }> {
   const now = new Date().toISOString();
   const q = await rows<{ status: string; pact_doc: string | null }>(`${FG_QUEUE}?select=status,pact_doc&entry_id=eq.${d.entry_id}`);
   if (!q || !q[0] || q[0].status !== "done") return { ok: false, note: "sample not posted" };
@@ -59,9 +83,9 @@ export async function reprintSample(d: OsDoc): Promise<{ ok: boolean; note: stri
   const job = j[0] || null;
   const r = job
     ? await sb(`${FG_PRINT_JOBS}?entry_id=eq.${d.entry_id}&status=eq.${encodeURIComponent(job.status)}`, { method: "PATCH", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ status: "pending", note: "reprint requested (sample of the first quantity)", reprints: (Number(job.reprints) || 0) + 1, updated_at: now }) })
+        body: JSON.stringify({ status: "pending", note: why, reprints: (Number(job.reprints) || 0) + 1, updated_at: now }) })
     : await sb(FG_PRINT_JOBS, { method: "POST", headers: { Prefer: "return=minimal" },
-        body: JSON.stringify({ entry_id: d.entry_id, ref: d.ref, status: "pending", note: "reprint requested (sample of the first quantity)" }) });
+        body: JSON.stringify({ entry_id: d.entry_id, ref: d.ref, status: "pending", note: why }) });
   type SR = { device_id: string; kind: string; ref: string; entry_id: number; size: string; file_path: string; bytes: number; status: string; note: string | null };
   const srs = (await rows<SR>(`print_requests?select=device_id,kind,ref,entry_id,size,file_path,bytes,status,note&ref=eq.${encodeURIComponent(d.ref)}&order=id.desc&limit=20`)) || [];
   const last = srs.find((x) => x.status !== "cancelled");

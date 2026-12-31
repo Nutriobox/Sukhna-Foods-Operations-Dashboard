@@ -43,7 +43,7 @@ import { jobSlipPrint, jobSlipView } from "@/lib/fg-job-slip";
 import { liveSlipIO } from "@/lib/fg-job-slip-server";
 import { otpDone, otpStep } from "@/lib/reprint-otp-server";
 import { OS_BATCH, adjustedDoc, cleanBatch, cleanKey, verifiedDoc } from "@/lib/fg-one-sample";
-import { claim, entryExists, readDoc, reprintSample, statusOf, writeDoc } from "@/lib/fg-one-sample-server";
+import { autoRetrySticker, claim, entryExists, readDoc, reprintSample, statusOf, writeDoc } from "@/lib/fg-one-sample-server";
 import { sampleOf, samplesFor, skipSample, startSample } from "@/lib/fg-sample-server";
 import { cleanWho, cleanWhy, isOn as fgSampleIsOn, setOn as fgSampleSetOn, switchKey } from "@/lib/fg-sample-check";
 import { approve as fgSampleApprove, awaitingSample, printAll as fgSamplePrintAll, readSettings as fgSampleRead, reject as fgSampleReject,
@@ -163,7 +163,9 @@ export async function GET(req: Request) {
         // owner 31 Dec: Batch 1 only; a record whose test challan was removed counts as none
         let d = b !== OS_BATCH ? null : await readDoc(k, b);
         if (d && d.state === "sample") { const there = await entryExists(d.entry_id); if (there === undefined) d = undefined; else if (!there) d = null; }
-        const st = d === undefined ? undefined : await statusOf(d);
+        let st = d === undefined ? undefined : await statusOf(d);
+        // owner 31 Dec 2026: the test label's sticker failed: asked again once by itself (no PACT post, no code)
+        if (st && st.doc && st.view === "print_failed" && !st.doc.auto_retry_at && (await autoRetrySticker(st.doc))) st = { ...st, view: "printing", note: null };
         out[`${k}|${b}`] = st === undefined ? { view: "unknown" } : { view: st.view, ref: st.ref, entry_id: st.entry_id, pact_doc: st.pact_doc, note: st.note,
           reprint_due: !!st.doc && st.doc.state === "adjusted" && !st.doc.reprint_at && (st.doc.adjusted_qty || 0) >= 1 };
       }
