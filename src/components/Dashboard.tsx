@@ -4,6 +4,7 @@ import React, { Fragment, startTransition, useCallback, useEffect, useMemo, useR
 import type { Bill, Item } from "@/lib/types";
 import { byHsnPrice, byPrice, usualPack, fromEarlier, fromLines, type Bought } from "@/lib/knownUnits";
 import { expiryFor, provenByLife, type ShelfLife } from "@/lib/shelfLife";
+import { billToReopen, refreshIfOutdated } from "@/lib/freshPage";
 import DateInput from "@/components/DateInput";
 import { addDates, expState, fromVoucher, isStamp, pairLines, stampDates, voucherDates, localDay, mfgState, readDates, rowQty, rowsToSave, sameLine, startBatches, type BatchRow, type DateState } from "@/lib/billDates";
 import { isoDate } from "@/lib/purchaseInvoice";
@@ -107,6 +108,9 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [soActive, setSoActive] = useState<string | null>(null);
   const soInputRef = useRef<HTMLInputElement | null>(null);
   const persistSO = (list: SalesOrder[]) => { try { window.localStorage.setItem("sf_sales_orders", JSON.stringify(list)); } catch { /* ignore */ } };
+  // A page opened before the last update refreshes itself when a bill is opened for PACT, and opens that bill again.
+  useEffect(() => { const id = billToReopen(); if (id) { setView("stock"); setSiPage("inbox"); setPactId(id); } }, []);
+  useEffect(() => { if (pactId != null) void refreshIfOutdated(pactId); }, [pactId]);
   // Deep link: open the app directly on the Sales Order screen (used by the
   // installed Android app / "Add to Home screen" — start_url is /?app=so).
   useEffect(() => {
