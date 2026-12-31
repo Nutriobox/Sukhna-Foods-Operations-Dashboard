@@ -37,7 +37,7 @@ The dashboard compares PACT with these books (`books` command, about 4 minutes f
 
 ## Automatic posting (1.4.0, 30 Dec 2026)
 Every minute the connector asks the dashboard for one round of checking (`action: auto`), with or without an open browser. The dashboard decides (`src/lib/pactTally/auto.ts`); the connector only posts what it is given, looks in Tally first, sends once and reads the voucher back, GST ledgers included.
-Switch: "Ledgers and choices" on the page (table `pact_tally_auto`: `enabled`, `since`, `edu`). Only invoices dated on or after `since`, only a demo company. Set `edu` off after TallyPrime has a licence: without one Tally takes only the 1st, 2nd and 31st.
+Switch: no longer on the page (removed 31 Dec 2026); an approver changes it with POST /api/pact-tally/auto (table `pact_tally_auto`: `enabled`, `since`, `edu`). Only invoices dated on or after `since`, only a demo company. Set `edu` off after TallyPrime has a licence: without one Tally takes only the 1st, 2nd and 31st.
 A failed post is tried again after 2, 5, 15 and 60 minutes, five tries at most. An unclear one is only looked up, never sent again.
 Undo: switch it off there, or put back connector 1.3.1 from `Backup 2026-12-30`.
 
