@@ -108,3 +108,14 @@ test("page: the test label is asked on Batch 1 only (owner 31 Dec go-live word)"
   const h = readFileSync(new URL("../public/wip/index.html", import.meta.url), "utf8");
   assert.match(h, /function fgOsNeeds\(r, i\)\{ return r\.batch === 1 && wipJobPunched\(i\) === 0/);
 });
+
+test("page: the first quantity after a verified test label is checked as typed - 1 against the FG left (owner 31 Dec)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const h = readFileSync(new URL("../public/wip/index.html", import.meta.url), "utf8");
+  assert.match(h, /function fgOsFirstOff\(r\)\{ return WK === 'fg' && !wipIsSample && fgOsView\(r\) === 'verified' \? 1 : 0; \}/);
+  assert.match(h, /return v - fgOsFirstOff\(r\) > Math\.round\(\(fg - \(wipJobPunched\(x\.i\) \|\| 0\)\) \* 100\) \/ 100 \+ 1e-9;/);
+  // the rule as numbers: FG left 206 after the test unit; first quantity 207 fits (206 posted), 208 does not
+  const fits = (typed, off, left) => !(typed - off > left + 1e-9);
+  assert.equal(fits(207, 1, 206), true); assert.equal(fits(208, 1, 206), false);
+  assert.equal(fits(207, 0, 206), false, "later quantities: as typed, as before");
+});

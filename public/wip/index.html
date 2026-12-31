@@ -1954,6 +1954,8 @@
     wipJobGate(); wipJobPending();
     if (load) fgOsLoad(date);
   }
+  // 1 on a batch whose next quantity is the first one after its verified test label (that quantity posts typed - 1)
+  function fgOsFirstOff(r){ return WK === 'fg' && !wipIsSample && fgOsView(r) === 'verified' ? 1 : 0; }
   function fgOsErr(e){
     return e === 'batch_locked' ? 'the batch before has no quantity confirmed in PACT yet. Enter that batch first and wait until PACT has posted it.'
       : e === 'batch_unreadable' ? 'the server could not check the batch before; check the internet and try again.'
@@ -3695,11 +3697,13 @@
         if (r.j !== jIdx || !r.dirty || !(v > 0)) return false;
         var fg = wkWipInFg(r.wip);
         if (fg === null) return false;
-        return v > Math.round((fg - (wipJobPunched(x.i) || 0)) * 100) / 100 + 1e-9;
+        // owner 31 Dec 2026: the first quantity after a verified test label sends typed - 1 to PACT (the test unit is
+        // already in Punched), so typed - 1 is what has to fit; later quantities are checked as typed, as before
+        return v - fgOsFirstOff(r) > Math.round((fg - (wipJobPunched(x.i) || 0)) * 100) / 100 + 1e-9;
       });
       if (overB.length){
         window.alert(overB.map(function(x){
-          var r = x.r, fg = wkWipInFg(r.wip), left = Math.max(0, Math.round((fg - (wipJobPunched(x.i) || 0)) * 100) / 100);
+          var r = x.r, fg = wkWipInFg(r.wip), left = Math.max(0, Math.round((fg - (wipJobPunched(x.i) || 0)) * 100) / 100) + fgOsFirstOff(r);
           return 'Batch ' + r.batch + ': ' + wipJobVal(x.i) + ' ' + (r.unit || '') + ' is more than the FG left from its Punched WIP ('
             + left + ' ' + (r.wip.fgUnit || r.unit || '') + ').';
         }).join('\n') + '\n\nFG cannot be more than the punched WIP. Nothing was submitted.');
