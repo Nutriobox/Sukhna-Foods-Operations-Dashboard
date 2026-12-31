@@ -62,6 +62,18 @@ async function sukhnaFillStockInward(job) {
       await sleep(35);
     }
   };
+  // The whole text at once. Typed letter by letter, PACT completes the box after the first letter with the first name of its list and the rest
+  // is added to that: "Anada Dairy" became "Aakriti Packagingnada Dairy" and was not found (31 Dec 2026, bill 125751, six times).
+  const enterText = async (el, text) => {
+    const k = String(text).slice(-1);
+    el.focus(); el.click(); setVal(el, '');
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    setVal(el, String(text));
+    el.dispatchEvent(new KeyboardEvent('keyup', { key: k, bubbles: true }));
+    await sleep(35);
+  };
+  // PACT's own voucher number has STI- in front; for some logins its form shows only "26-27/".
+  const fullNo = (no) => { const s = String(no || '').trim(); return /^\d{2}-\d{2}\/\d+$/.test(s) ? 'STI-' + s : s; };
   const setDate = async (el, dmy) => {
     el.focus(); el.click(); setVal(el, dmy);
     el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -209,7 +221,7 @@ async function sukhnaFillStockInward(job) {
       fail('the Stock Inward form already has data in it (an unfinished entry). Close that Stock Inward tab in PACT without saving, then try again');
     }
     const prefixSel = q('select');
-    const docNo = ((prefixSel ? (prefixSel.selectedOptions[0] || {}).text || '' : '') + (q('#TxtVoucherNo').value || '')).trim();
+    const docNo = fullNo((prefixSel ? (prefixSel.selectedOptions[0] || {}).text || '' : '') + (q('#TxtVoucherNo').value || ''));
     step(`Form open (next doc no ${docNo})`, { docNo });
     if (job.mode === 'labels') {
       // reprint request: only load the saved voucher and press Save & Barcode
@@ -222,9 +234,25 @@ async function sukhnaFillStockInward(job) {
 
     // ---------- 2. header ----------
     step(`Supplier: ${bill.supplier}`);
-    await typeInto(q('input[id="100"]'), bill.supplier);
-    try { await pickSuggestion(bill.supplier); }
-    catch (e) { checkError(); fail(`PACT has no supplier named "${bill.supplier}". Add it in PACT with this name, or pick its PACT name in Party name`); }
+    {
+      // Up to three times: PACT's list sometimes does not answer. Nothing is on the form yet, so nothing can double.
+      let picked = '', listed = [], shown = '';
+      for (let t = 0; t < 3 && !picked; t++) {
+        if (t) step(`Supplier: ${bill.supplier} (PACT's list did not answer, trying again)`);
+        await enterText(q('input[id="100"]'), bill.supplier);
+        try { picked = await pickSuggestion(bill.supplier, { timeout: 7000 }); }
+        catch (e) {
+          checkError();
+          listed = [...document.querySelectorAll('.suggestions__list-name')].filter(vis).map((x) => (x.innerText || '').trim()).filter((x) => x && !/^\d+$/.test(x));
+          shown = (q('input[id="100"]') || {}).value || '';
+        }
+      }
+      if (!picked) {
+        fail(norm(shown) !== norm(bill.supplier) ? `PACT's supplier box shows "${shown}" instead of "${bill.supplier}"`
+          : listed.length ? `PACT's supplier list has no "${bill.supplier}". It offers: ${listed.slice(0, 4).join(', ')}. Pick that name in Party name`
+          : `PACT's supplier list gave nothing for "${bill.supplier}" (tried 3 times). Check that this supplier is open in PACT for this login, or pick its PACT name in Party name`);
+      }
+    }
     if (bill.supplierCode) {
       await until(() => (q('#dcAlpha13') || {}).value === String(bill.supplierCode), { timeout: 6000, what: `supplier code ${bill.supplierCode}` });
     } else {
@@ -261,7 +289,7 @@ async function sukhnaFillStockInward(job) {
         if (cellText(r, 4)) throw e;
         step(`${tag}: PACT's list did not open, typing the code again`);
         const again = editorIn(await clickCell(r, 2)) || ed;
-        await typeInto(again, it.code);
+        await enterText(again, it.code);
         await pickSuggestion(it.code);
         ed = again;
       }
@@ -391,7 +419,7 @@ async function sukhnaFillStockInward(job) {
     const NO_RE = /STI-\d{2}-\d{2}\/\d+/i;
     const seen = (txt) => {
       const m = String(txt || '').match(/Saved as\s+(\S+)\s*\[\s*Posted\s*\]/i);
-      if (m) { if (!banner) { banner = m[0].replace(/\s+/g, ' ').trim(); savedNo = m[1]; } }   // the banner is PACT's own word: it wins over the reply sniff
+      if (m) { if (!banner) { banner = m[0].replace(/\s+/g, ' ').trim(); savedNo = fullNo(m[1]); } }   // the banner is PACT's own word: it wins over the reply sniff
     };
     const mo = new MutationObserver((muts) => { for (const mu of muts) { const t = mu.target; seen(t && t.nodeType === 3 ? t.nodeValue : ''); mu.addedNodes && mu.addedNodes.forEach((n) => seen(n.textContent)); } hearBar(); });
     mo.observe(document.documentElement, { childList: true, subtree: true, characterData: true });

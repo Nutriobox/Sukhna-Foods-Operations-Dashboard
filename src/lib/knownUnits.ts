@@ -55,15 +55,19 @@ export function fromEarlier(bills: Past[], me: { id: number; vendor: string; ven
 
 export type Bought = { code: string; rate: number };   // rate: of one base unit, on the supplier's latest voucher
 const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !/^\d+$/.test(w)));
-/** The one product of this supplier that shares a word with the line and whose latest PACT rate for a whole pack is exactly the bill's price. */
+// Pack names that say nothing about the product. "Matka" does: only curd comes in one.
+const PLAIN = /^(box|bag|tin|can|jar|tub|tray|roll|set|pair|ream|nos?|pcs|pkts?|packets?|packs?|pouch|bottles?|cartons?|containers?|cont|crates?|bundles?|bunch|units?)$/;
+/** Does a word of the bill name the pack itself, also cut short ("skm mat" for a Matka of curd)? */
+const namesPack = (bill: Set<string>, unit: string) => Array.from(words(unit)).some((u) => u.length > 3 && !std(u) && !PLAIN.test(u) && Array.from(bill).some((x) => u.startsWith(x)));
+/** The one product of this supplier that shares a word with the line (its name, or its pack) and whose latest PACT rate for a whole pack is exactly the bill's price. */
 export function byPrice(it: { name: string; price: number | null }, bought: Bought[], prod: (code: string) => Prod | undefined): { code: string; unit: string } | null {
   if (!it.price || it.price <= 0) return null;
   const w = words(it.name), hits: { code: string; unit: string }[] = [];
   for (const b of bought) {
     const p = prod(b.code);
-    if (!p || !(b.rate > 0) || !Array.from(words(p.name)).some((x) => w.has(x))) continue;
+    if (!p || !(b.rate > 0)) continue;
     const lv = Object.values(p.levels).filter((l) => l.s && Math.abs((b.rate * l.s) / it.price! - 1) <= 0.003).sort((x, y) => x.s! - y.s!)[0];
-    if (lv) hits.push({ code: b.code, unit: lv.u });
+    if (lv && (Array.from(words(p.name)).some((x) => w.has(x)) || namesPack(w, lv.u))) hits.push({ code: b.code, unit: lv.u });
   }
   return hits.length === 1 ? hits[0] : null;
 }

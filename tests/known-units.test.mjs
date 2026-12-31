@@ -27,3 +27,10 @@ test("the supplier's product at exactly this price", () => {
   assert.equal(byPrice({ name: "T20 MILK", price: 55 }, b, prod), null); assert.equal(byPrice({ name: "SUPREME MILK A2", price: 31 }, b, prod), null);
   assert.equal(byPrice({ name: "Paneer", price: 54.5 }, b, prod), null); assert.equal(byPrice({ name: "Milk", price: 54.5 }, [...b, { code: "RM0043", rate: 0.0545 }], prod), null);
 });
+test("the pack named on the bill, cut short, at exactly the supplier's price: curd in a matka", () => {
+  const curd = { name: "Curd (Dahi)", code: "RM0024", levels: { L1: { u: "Gms", s: 1 }, L2: { u: "Kg", s: 1000 }, L3: { u: "Matka", s: 4500 } } }, ghee = { name: "Desi Ghee", code: "RM0184", levels: { L1: { u: "Gms", s: 1 }, L2: { u: "Tin", s: 4500 } } };
+  const p = (c) => ({ RM0024: curd, RM0184: ghee })[c], b = [{ code: "RM0024", rate: 0.0577 }, { code: "RM0184", rate: 0.0577 }];
+  assert.deepEqual(byPrice({ name: "skm mat", price: 260 }, b, p), { code: "RM0024", unit: "Matka" });
+  assert.equal(byPrice({ name: "skm mat", price: 300 }, b, p), null); assert.equal(byPrice({ name: "skm", price: 260 }, b, p), null);
+  assert.equal(byPrice({ name: "tin", price: 260 }, b, p), null);   // a plain pack name says nothing
+});

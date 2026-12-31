@@ -53,6 +53,6 @@ export function confirmedSupplier(bills: PastBill[], me: { id?: number; vendor: 
 /** The one PACT item with exactly this name (capitals, spaces and punctuation aside). Undefined when two have it. */
 export function exactProduct<T extends { name: string; code?: string }>(catalog: T[], name: string): T | undefined {
   const k = nameKey(name);
-  const hit = k ? catalog.filter((p) => p.code && !/^FG/i.test(p.code) && keyOf(p.name) === k) : [];
+  const hit = k ? catalog.filter((p) => p.code && !/^FG/i.test(p.code) && !/\binactiv/i.test(p.name) && keyOf(p.name) === k) : [];
   return hit.length === 1 ? hit[0] : undefined;
 }

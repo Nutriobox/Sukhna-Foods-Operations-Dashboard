@@ -66,6 +66,10 @@ export function fromLiveMaster(products: any[]): PactProduct[] {
   }
   return out;
 }
+/** Switched off in PACT: its master has no field for it, the name says so ("INACTIVE - 500ml Plain Flat Bowl ..."). Never bought or suggested. */
+export const isInactive = (p?: { name?: string | null } | null) => /\binactiv/i.test(p?.name || "");
+/** The product of a code when it can still be bought. Undefined for one that is switched off. */
+export const activeByCode = (code?: string | null) => { const p = productByCode(code); return isInactive(p) ? undefined : p; };
 export const productByName = (name: string) => BY_NAME.get(name);
 export const productCode = (name: string): string => (BY_NAME.get(name)?.code || "");
 // Names are NOT unique in the PACT master (e.g. three "Quinoa"): pick by code whenever you have it.
@@ -92,6 +96,7 @@ export function matchProduct(name: string): { product: PactProduct; score: numbe
   const q = tokenize(name);
   let bi = 0, bs = 0, ri = 0, rs = 0;
   for (let i = 0; i < CATALOG.length; i++) {
+    if (isInactive(CATALOG[i])) continue;
     const s = score(q, CAT_TOKENS[i]) + (CATALOG[i].units.length ? 1e-6 : 0);
     if (s > bs) { bs = s; bi = i; }
     if (s > rs && !/^FG/i.test(CATALOG[i].code || "")) { rs = s; ri = i; }
@@ -107,6 +112,7 @@ export function candidates(name: string, min = 0.75, cap = 60): { name: string; 
   const scored: { name: string; score: number }[] = [];
   let best = { name: CATALOG[0]?.name || "", score: 0 };
   for (let i = 0; i < CATALOG.length; i++) {
+    if (isInactive(CATALOG[i])) continue;
     const s = score(q, CAT_TOKENS[i]) + (CATALOG[i].units.length ? 1e-6 : 0);
     if (s > best.score) best = { name: CATALOG[i].name, score: s };
     if (s >= min) scored.push({ name: CATALOG[i].name, score: s });

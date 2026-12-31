@@ -9,7 +9,7 @@ import { SERVICE_KEY, SUPABASE_URL, sb } from "./wip-entries";
 import { askDeepseek, deepseekKey, reviewLines } from "./autoReview";
 import { matchSupplier } from "./suppliers";
 import { nearInvoice } from "./purchaseInvoice";
-import { CATALOG, productByCode } from "./pact";
+import { CATALOG, activeByCode, isInactive, productByCode } from "./pact";
 import { confirmedCode, exactProduct, type PastBill } from "./confirmedPicks";
 import { shelfLife, type PastLine, type ShelfLife } from "./shelfLife";
 import { BILL_NAMES, aliasOf, keyOf, knownVendor, matchLines, sameBillNo, tokens, type Alias, type BillLine, type HistoryRow, type LineMatch } from "./historyMatch";
@@ -181,7 +181,7 @@ export async function billHistory(bill: { vendor: string; vendorGst: string; inv
       const past = await pastBills();
       items.forEach((m, i) => {
         if (m.status !== "review" || !bill.items[i].name) return;
-        const p = productByCode(confirmedCode(past, { vendor: vendor || bill.vendor, vendorGst: bill.vendorGst }, bill.items[i].name, pactName) || "") || exactProduct(CATALOG, bill.items[i].name);
+        const p = activeByCode(confirmedCode(past, { vendor: vendor || bill.vendor, vendorGst: bill.vendorGst }, bill.items[i].name, pactName) || "") || exactProduct(CATALOG, bill.items[i].name);
         if (p?.code) { items[i] = { ...m, status: "matched", code: p.code, name: p.name }; twoFit.delete(i); }
       });
     }
@@ -195,6 +195,12 @@ export async function billHistory(bill: { vendor: string; vendorGst: string; inv
         if (p) items[open[k]] = { ...items[open[k]], status: "matched", auto: true, code: p.code, name: p.name };
       });
     }
+    // A product that is switched off in PACT is neither booked nor suggested, however often it was bought before (owner 2026-12-31).
+    items.forEach((m, i) => {
+      const suggestions = m.suggestions.filter((s) => !isInactive(productByCode(s.code) || s));
+      const off = !!m.code && isInactive(productByCode(m.code) || m);
+      if (off || suggestions.length !== m.suggestions.length) items[i] = { ...m, suggestions, ...(off ? { status: "review" as const, code: undefined, name: undefined, auto: undefined } : {}) };
+    });
     let found = vendorKey && billKey ? await source.vouchers(vendorKey, billKey) : [];
     if (vendorKey) found = found.concat(await sameNumber(source, vendorKey, bill.invoiceDate || "", bill.invoice));
     const byNumber = found.length > 0;
