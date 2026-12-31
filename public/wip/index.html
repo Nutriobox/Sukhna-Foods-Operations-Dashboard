@@ -157,6 +157,13 @@
   .kpi.pend{background:var(--warnbg);border-color:#fcd9b0}
   .kpi.pend b{color:var(--warn)}
   .jact{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+  /* FG Jobs List: Ideal FG vs Punched FG and Slip Qty vs Punched FG (owner 31 Dec 2026), display only */
+  .fglc{min-width:150px;font-size:12.5px;white-space:nowrap}
+  .fglc .lbar{height:5px;width:120px;background:#e4e9e5;border-radius:3px;margin:3px 0 2px;overflow:hidden}
+  .fglc .lbar i{display:block;height:100%;background:var(--brand);border-radius:3px}
+  .fglc .lbar i.over{background:var(--warn)}
+  .fglc .lsub{font-size:11px;color:var(--mut)}
+  .fglc .mut{color:var(--mut);font-weight:600;font-size:11.5px}
   /* FG job-wise slip (owner 31 Dec 2026, reference image): Slip Qty, Print Slip, History in the middle of the job header */
   .fgjsbox{display:grid;grid-template-columns:auto auto auto;column-gap:8px;row-gap:3px;align-items:center;position:relative}
   .fgjsbox label{grid-column:1/-1;font-size:11.5px;font-weight:700;color:#4b544d}
@@ -517,7 +524,7 @@
         </div>
         <div id="wipUnavailable" class="empty" style="display:none"></div>
         <table class="jtab" id="wipTable">
-          <thead><tr><th>Code</th><th>Name</th><th>Batch No.</th><th id="wipIssueTh">Issue To Production</th><th>Production Date</th></tr></thead>
+          <thead><tr><th>Code</th><th>Name</th><th>Batch No.</th><th id="wipIssueTh">Issue To Production</th><th class="fglc" id="fgListThI" style="display:none">Ideal FG vs Punched FG</th><th class="fglc" id="fgListThS" style="display:none">Slip Qty vs Punched FG</th><th>Production Date</th></tr></thead>
           <tbody id="wipListBody"></tbody>
         </table>
         <p class="foot" id="wipListFoot" style="margin-top:10px"></p>
@@ -2052,6 +2059,7 @@
     document.querySelectorAll('.wkName').forEach(function(e){ e.textContent = wkTitle(); });
     var t = document.getElementById('wipEntryTitle'); if (t) t.innerHTML = WK === 'fg' ? 'FG Receipt from Production' : WK === 'sp' ? 'Stock Secondary Packing' : 'Receipt From Production &mdash; WIP';
     var th = document.getElementById('wipIssueTh'); if (th) th.textContent = WK === 'fg' ? 'Ready for FG' : WK === 'sp' ? 'Ready to pack' : 'Issue To Production';
+    ['fgListThI', 'fgListThS'].forEach(function(id){ var e = document.getElementById(id); if (e) e.style.display = WK === 'fg' ? '' : 'none'; });   // FG Jobs List columns only (owner 31 Dec)
     document.querySelectorAll('.nav').forEach(function(b){
       var v = b.getAttribute('data-view');
       if (v === 'wip' || v === 'fg' || v === 'sp') b.classList.toggle('on', v === WK && document.getElementById('view-wip').classList.contains('on'));
@@ -2818,6 +2826,62 @@
           : 'Sent to ' + where + (d.slip_qty ? ' with quantity ' + d.slip_qty : '')) + ': waiting for it to print'; fgRpTick(); }
       });
   }
+  /* ---- FG Jobs List columns (owner 31 Dec 2026): display and monitoring only ----
+     "Ideal FG vs Punched FG": the job's Ideal FG (BOM) and Punched FG confirmed in PACT, all batches together.
+     "Slip Qty vs Punched FG": slip QUANTITY issued (old batch slips + job slips; a reprint counts once, a failed print not
+     at all) against Punched FG, from the same server totals as Slip History. Read again every minute while the list
+     is open, and at once after a slip is printed on this screen. Nothing here posts, prints or changes anything. */
+  var fgListNames = [], fgListSlip = {}, fgListBusy = false, FG_LIST_FRESH = 60000;
+  function fgListNum(n){ return Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 }); }
+  function fgListPct(a, b){ return b > 0 ? Math.round(a / b * 10000) / 100 : 0; }
+  function fgListBar(pct){ return '<div class="lbar"><i' + (pct > 100 ? ' class="over"' : '') + ' style="width:' + Math.max(0, Math.min(100, pct)) + '%"></i></div>'; }
+  function fgListUnit(u){ return u ? ' <span class="mut">' + String(u).replace(/[&<>"]/g, '') + '</span>' : ''; }
+  function fgListIdealCell(g, name){
+    var bs = wkJobs(g).filter(function(b){ return b.name === name; });
+    var num = function(v){ return (v === null || v === undefined || v === '' || !isFinite(Number(v))) ? null : Number(v); };
+    var ideal = 0, nIdeal = 0, punched = 0, unit = '';
+    bs.forEach(function(b){ var i = num(b.ideal_fg), p = num(b.punched_fg); if (i !== null){ ideal += i; nIdeal++; } if (p !== null) punched += p; if (!unit && b.ideal_fg_unit) unit = b.ideal_fg_unit; });
+    ideal = Math.round(ideal * 1000) / 1000; punched = Math.round(punched * 1000) / 1000;
+    if (!nIdeal || !(ideal > 0)) return '<b>' + fgListNum(punched) + '</b>' + fgListUnit(unit) + '<div class="lsub">No Ideal in BOM</div>';
+    var pct = fgListPct(punched, ideal), pend = Math.round((ideal - punched) * 1000) / 1000;
+    return '<b>' + fgListNum(punched) + '</b> / ' + fgListNum(ideal) + fgListUnit(unit) + fgListBar(pct)
+      + '<div class="lsub">' + (pend >= 0 ? 'Pending ' + fgListNum(pend) : 'Excess +' + fgListNum(-pend)) + ' &middot; ' + pct + '%'
+      + (nIdeal < bs.length ? ' &middot; Ideal of ' + (bs.length - nIdeal) + ' batch' + (bs.length - nIdeal === 1 ? '' : 'es') + ' not in BOM' : '') + '</div>';
+  }
+  // the freshest totals: a slip printed on this screen updates the job's own view at once
+  function fgListSlipOf(name){
+    var c = fgListSlip[name], v = fgJs[name] && fgJs[name].view;
+    if (v && (!c || fgJs[name].at > c.at)) return { punched: v.punched, issued: v.issued, available: v.available, uom: v.uom };
+    return c ? c.t : undefined;
+  }
+  function fgListSlipCell(name){
+    var t = fgListSlipOf(name);
+    if (t === undefined) return '<span class="lsub">&hellip;</span>';
+    if (!t) return '<span class="lsub" title="Could not be read now; read again in a minute">&ndash;</span>';
+    if (!(t.punched > 0)) return '<b>' + fgListNum(t.issued) + '</b> / 0' + fgListUnit(t.uom) + '<div class="lsub">No FG in PACT yet</div>';
+    var pct = fgListPct(t.issued, t.punched);
+    return '<b>' + fgListNum(t.issued) + '</b> / ' + fgListNum(t.punched) + fgListUnit(t.uom) + fgListBar(pct)
+      + '<div class="lsub">Available ' + fgListNum(t.available) + ' &middot; ' + pct + '%</div>';
+  }
+  function fgListSlipLoad(names){
+    if (fgListBusy) return;
+    var now = Date.now(), stale = names.filter(function(n){ var c = fgListSlip[n]; return !c || now - c.at > FG_LIST_FRESH; }).slice(0, 80);
+    if (!stale.length) return;
+    fgListBusy = true;
+    fetch('/api/fg-print?job_slip_totals=' + encodeURIComponent(JSON.stringify(stale)), { cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return null; }); }).catch(function(){ return null; })
+      .then(function(d){
+        fgListBusy = false;
+        var at = Date.now();
+        stale.forEach(function(n){ fgListSlip[n] = { at: at, t: d && d.ok && d.jobs ? (d.jobs[n] || null) : null }; });
+        var tb = document.getElementById('wipTable');
+        if (WK === 'fg' && tb && tb.offsetParent !== null) wipRenderList();
+      });
+  }
+  setInterval(function(){
+    var tb = document.getElementById('wipTable');
+    if (WK === 'fg' && !wipIsSample && tb && tb.offsetParent !== null && fgListNames.length) fgListSlipLoad(fgListNames);
+  }, 30000);
   /* ---- FG job-wise slip (owner 31 Dec 2026, final approval; reference image) ----
      In the middle of each FG job header: Slip Qty, Print Slip, History (count), and "Issued | Available" under the box.
      One slip for the quantity typed, covering the job's PACT FG receipts oldest first (all batches); the server checks
@@ -4792,6 +4856,7 @@
     if (foot) foot.style.display = '';
     var q = (document.getElementById('wipSearch').value || '').trim().toLowerCase();
     var body = document.getElementById('wipListBody'); body.innerHTML = '';
+    fgListNames = [];
     // Last 6 production days (today + 5), newest first (owner, 2026-12-03).
     // Today's folder opens expanded; past dates start closed and are read-only.
     var oldest = isoDaysAgo(5);
@@ -4815,6 +4880,7 @@
         '<td><span class="codecell"><span class="tri'+(expanded?' open':'')+'">'+TRI+'</span><span class="fic">'+ICO_FOLDER+'</span><span class="jcode">'+(g.code || ddmmyyyy(g.date))+'</span></span></td>'
         + '<td>'+dstr+(wipIsSample?' <span class="smpl">(sample)</span>':'')+'</td>'
         + '<td></td><td>' + '<button type="button" class="alljobs" title="All jobs of this date on one page, the locked ones too">All jobs</button>' + '</td>'
+        + (WK === 'fg' ? '<td class="fglc"></td><td class="fglc"></td>' : '')
         + '<td>'+fmtDate(g.date)+(ro?'':'<span class="todaytag">today</span>')+'</td>';
       body.appendChild(tr);
       tr.querySelector('.tri').addEventListener('click', function(ev){ ev.stopPropagation(); wipToggle(g.date); });
@@ -4825,6 +4891,7 @@
       tr.addEventListener('click', function(){ wipToggle(g.date); });
 
       if (expanded){
+        if (WK === 'fg' && !wipIsSample) wkJobs(g).forEach(function(j){ if (j.name && fgListNames.indexOf(j.name) < 0) fgListNames.push(j.name); });   // owner 31 Dec: slip column
         if (WK === 'fg' && !wipIsSample){   // owner 2026-12-15: PM issued (FG only), read once per date
           if (fgPm[g.date] === undefined) fgPmLoad(g.date, function(){ if (WK === 'fg') wipRenderList(); }, 'list');
           fgPmMark(g.date, g);
@@ -4859,6 +4926,7 @@
                 ? '<span class="issue-yes">Yes <button type="button" class="editpost">Edit Post</button></span>'
                 : j.why === 'done' ? '<span class="issue-done" title="PACT already has every carton of this job">Done (in PACT)</span>'
                 : '<span class="issue-no">' + (j.why === 'fg' ? 'FG not passed (locked)' : j.why === 'wip' ? 'WIP not done (locked)' : j.why === 'pm' ? 'PM not issued (locked)' : j.why === 'prod' ? 'No Stock Production (locked)' : 'No (locked)') + '</span>') + '</td>'
+            + (WK === 'fg' ? '<td class="fglc">' + fgListIdealCell(g, j.name) + '</td><td class="fglc">' + fgListSlipCell(j.name) + '</td>' : '')
             + '<td>'+fmtDate(g.date)+'</td>';
           if (issued){
             jr.addEventListener('click', function(){ wipSelectedDate = g.date; location.hash = wkHash('date=' + g.date + '&job=' + encodeURIComponent(j.name)); });
@@ -4868,8 +4936,9 @@
       }
     });
     if (!body.children.length){
-      var tr = document.createElement('tr'); tr.innerHTML = '<td colspan="5" class="nores">' + (q ? 'No rows match your search.' : 'No Process Flow jobs in the last 6 days yet.') + '</td>'; body.appendChild(tr);
+      var tr = document.createElement('tr'); tr.innerHTML = '<td colspan="' + (WK === 'fg' ? 7 : 5) + '" class="nores">' + (q ? 'No rows match your search.' : 'No Process Flow jobs in the last 6 days yet.') + '</td>'; body.appendChild(tr);
     }
+    if (WK === 'fg' && !wipIsSample && fgListNames.length) fgListSlipLoad(fgListNames);
   }
 
   // ["Batch 1","Batch 2","Batch 3"] -> "Batch 1 to 3"; ["Batch 1","Batch 6"] -> "Batch 1, 6";

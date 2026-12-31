@@ -23,6 +23,7 @@
  *   GET  ?slip_print=<entry_id>&device_id=<id>    -> { ok, status, note, at } of that challan's latest slip print on that
  *        screen (read only; the FG page's reprint lock shows it: owner 2026-12-23)
  *   GET  ?job_slips=<job name>                    -> FG job slip: { punched, issued, available, uom, count, rows } (Slip History)
+ *   GET  ?job_slip_totals=["job 1",...]           -> { ok, jobs: { <name>: { punched, issued, available, uom, count } | null } } (FG Jobs List)
  *   POST { action:"job_slip_print", job_name, slip_qty, device_id, operator } -> one job slip (src/lib/fg-job-slip.ts)
  *   POST { action:"receipt_slip", id }            -> (robot) the slip of a receipt it has read, queued on the request's screen
  *   POST { action:"stickers", entry_id, stickers } -> change the sticker count before it is printed
@@ -39,7 +40,7 @@ import { BIG_LAYOUT, SMALL_LAYOUT, buildPrintData, cleanSettings, leaseDecision,
 import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 
 import { slipQty, withSlipQty } from "@/lib/slip-qty";
-import { jobSlipPrint, jobSlipView } from "@/lib/fg-job-slip";
+import { jobSlipPrint, jobSlipTotals, jobSlipView } from "@/lib/fg-job-slip";
 import { liveSlipIO } from "@/lib/fg-job-slip-server";
 import { otpDone, otpStep } from "@/lib/reprint-otp-server";
 import { OS_BATCH, adjustedDoc, cleanBatch, cleanKey, verifiedDoc } from "@/lib/fg-one-sample";
@@ -204,6 +205,14 @@ export async function GET(req: Request) {
     // Owner 31 Dec 2026 (final approval): FG job-wise slip. Totals + Slip History of one job (read only).
     const jobOf = sp.get("job_slips");
     if (jobOf !== null) return json(await jobSlipView(liveSlipIO, jobOf));
+    // Owner 31 Dec 2026 (FG Jobs List columns): slip totals of many jobs, ?job_slip_totals=["job 1","job 2"] (read only)
+    const totOf = sp.get("job_slip_totals");
+    if (totOf !== null) {
+      let names: unknown = null;
+      try { names = JSON.parse(totOf); } catch { /* answered as bad input */ }
+      const r = await jobSlipTotals(liveSlipIO, names);
+      return json(r, r.ok ? 200 : 400);
+    }
 
     const slipOf = sp.get("slip_print");
     if (slipOf !== null) {

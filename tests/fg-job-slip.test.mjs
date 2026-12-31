@@ -283,3 +283,52 @@ test("page: job slip controls on the FG job header; batch-wise Reprint slip butt
   assert.ok(!has("fgRcptOpen(' + i + ',\\'slip\\')"), "hand-entered receipt Reprint slip button removed");
   assert.ok(has("wipRcptOpen("), "WIP's own Reprint slip stays");
 });
+
+// ---- FG Jobs List columns (owner 31 Dec 2026): display only ----
+import { jobSlipTotals } from "../src/lib/fg-job-slip.ts";
+
+test("list totals: quantities per job, same numbers as Slip History; reprints once; failed prints not counted", async () => {
+  const { io, db } = twoBatches({
+    requests: [
+      { ref: "DASH-FG-10-SLIP", status: "printed", created_at: "2026-12-31T05:00:00Z", device_id: DEV, note: null },
+      { ref: "DASH-FG-10-SLIP", status: "printed", created_at: "2026-12-31T05:10:00Z", device_id: DEV, note: "slip reprint requested on the FG page" },
+    ],
+  });
+  const a = await print(io, 150);
+  assert.equal(a.ok, true);
+  const b = await print(io, 50);
+  db.requests.find((q) => q.ref === b.ref).status = "failed";
+  const r = await jobSlipTotals(io, [JOB, " " + JOB + " ", "NO SUCH JOB"]);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.jobs[JOB], { punched: 700, issued: 450, available: 250, uom: "Pcs", count: 3 });
+  assert.deepEqual(r.jobs["NO SUCH JOB"], { punched: 0, issued: 0, available: 0, uom: "", count: 0 });
+  const v = await jobSlipView(io, JOB);
+  assert.deepEqual([v.punched, v.issued, v.available], [700, 450, 250]);
+});
+
+test("list totals: bad input refused; a job that cannot be read is null", async () => {
+  const { io } = twoBatches();
+  for (const bad of [null, "x", [], new Array(81).fill(0).map((_, i) => "J" + i)]) assert.equal((await jobSlipTotals(io, bad)).ok, false);
+  const broken = { ...io, receipts: async () => null };
+  const r = await jobSlipTotals(broken, [JOB]);
+  assert.equal(r.jobs[JOB], null);
+});
+
+test("page: the two list columns are FG only; WIP and Secondary lists keep their five columns", () => {
+  const p = src("public/wip/index.html");
+  const has = (t) => p.includes(t);
+  assert.ok(has('id="fgListThI" style="display:none">Ideal FG vs Punched FG</th>'));
+  assert.ok(has('id="fgListThS" style="display:none">Slip Qty vs Punched FG</th>'));
+  assert.ok(has("e.style.display = WK === 'fg' ? '' : 'none'"));
+  assert.ok(has("(WK === 'fg' ? '<td class=\"fglc\">' + fgListIdealCell(g, j.name)"));
+  assert.ok(has("(WK === 'fg' ? '<td class=\"fglc\"></td><td class=\"fglc\"></td>' : '')"));
+  assert.ok(has("'<td colspan=\"' + (WK === 'fg' ? 7 : 5) + '\" class=\"nores\">'"));
+  assert.ok(has("/api/fg-print?job_slip_totals="));
+});
+
+test("route: list totals is a read-only GET", () => {
+  const r = src("src/app/api/fg-print/route.ts");
+  const get = r.slice(r.indexOf("export async function GET"), r.indexOf("export async function POST"));
+  assert.match(get, /sp\.get\("job_slip_totals"\)/);
+  assert.match(get, /jobSlipTotals\(liveSlipIO, names\)/);
+});

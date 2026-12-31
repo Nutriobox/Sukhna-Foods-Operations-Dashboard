@@ -231,6 +231,24 @@ export async function jobSlipView(io: SlipIO, job: string): Promise<View | { ok:
   return { ok: true, job, punched: t.punched, issued: t.issued, available: t.available, uom, count: rows.length, rows };
 }
 
+/** Owner 31 Dec 2026 (FG Jobs List, "Slip Quantity vs Punched FG" column): the slip totals of many jobs at once.
+ *  Same numbers as each job's Slip History (jobSlipView): quantities, never slip counts; reprints of one slip count
+ *  once; failed prints are not counted. A job that cannot be read now is null (the list shows a dash). */
+export type Totals1 = { punched: number; issued: number; available: number; uom: string; count: number };
+export async function jobSlipTotals(io: SlipIO, jobs: unknown): Promise<{ ok: true; jobs: Record<string, Totals1 | null> } | { ok: false; error: string }> {
+  if (!Array.isArray(jobs)) return { ok: false, error: "bad_input" };
+  const names = [...new Set(jobs.map((j) => String(j ?? "").replace(/\s+/g, " ").trim().slice(0, 300)).filter(Boolean))];
+  if (!names.length || names.length > 80) return { ok: false, error: "bad_input" };
+  const out: Record<string, Totals1 | null> = {};
+  for (let i = 0; i < names.length; i += 6) {   // six jobs at a time: a date has about 25
+    await Promise.all(names.slice(i, i + 6).map(async (n) => {
+      const v = await jobSlipView(io, n).catch(() => null);
+      out[n] = v && v.ok ? { punched: v.punched, issued: v.issued, available: v.available, uom: v.uom, count: v.count } : null;
+    }));
+  }
+  return { ok: true, jobs: out };
+}
+
 export type PrintResult = { ok: true; no: number; qty: number; uom: string; device: string; device_id: string; ref: string; values: Values; view: View }
   | { ok: false; error: string; why?: string[]; available?: number };
 
