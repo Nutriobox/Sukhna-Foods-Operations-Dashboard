@@ -25,6 +25,8 @@ import { noteChoice } from "@/lib/printer-choice";
 import { noteTx as noteSampleTx } from "@/lib/fg-sample-check-server";
 import { OS_BATCH, adjustedDoc, cleanBatch, cleanKey, planLine, sampleDoc, type OsDoc, type Plan } from "@/lib/fg-one-sample";
 import { claim, entryExists, hasFgChallan, readDoc, reprintSample, writeDoc } from "@/lib/fg-one-sample-server";
+import { batchGate } from "@/lib/fg-batch-gate";
+import { lowerFacts } from "@/lib/fg-batch-gate-server";
 import { txApplies, txEditGate, txRetryEnd, txRetryGate, txSave, txStopped } from "@/lib/production-tx-server";
 import { loadServers } from "@/lib/screen-servers";
 import {
@@ -72,6 +74,15 @@ export async function POST(req: Request) {
   // Decided and written down BEFORE anything is saved or queued, so a repeat never deducts or reprints twice.
   const os = await oneSamplePlan(raw as OsIn[]);
   if ("stop" in os) return os.stop;
+  // owner 31 Dec 2026 (fg-batch-gate.ts): Batch 2 onward only after the batch before has a real quantity confirmed in PACT
+  for (const e of raw as OsIn[]) {
+    const key = cleanKey(e.item_code), batch = cleanBatch(e.batch);
+    if (!key || !batch || batch <= 1) continue;
+    const facts = await lowerFacts(key, typeof e.item_name === "string" ? e.item_name : null, batch);
+    if (facts === undefined) return json({ ok: false, error: "batch_unreadable", k: `${key}|${batch}` }, 503);   // never guessed
+    const g = batchGate(batch, facts);
+    if (!g.ok) return json({ ok: false, error: "batch_locked", k: `${key}|${batch}`, wait: "wait" in g ? g.wait : 1 }, 409);
+  }
   const rows = toRows(date, "fg", raw);
   if (typeof rows === "string") return json({ ok: false, error: rows }, 400);
   const stickers = raw.map((e) => stickersOf(e.stickers));

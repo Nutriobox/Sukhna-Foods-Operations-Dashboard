@@ -315,8 +315,9 @@ test("WIP and Secondary pages: the sample step never applies", () => {
 test("FG page: a waiting Batch 1 keeps its box locked and the later batches open as they do today", () => {
   const gate = (rows) => {
     const els = rows.map(() => ({ disabled: false, placeholder: "", value: "" }));
-    new Function("wipJobRows", "document", "wipJobPunched", "wipJobTyped", fn("wipJobGate") + "\nwipJobGate();")(
-      rows, { getElementById: (id) => els[Number(id.replace("jchal-", ""))] }, (i) => rows[i].punched || 0, () => 0);
+    // owner 31 Dec 2026: FG next batch = Punched confirmed in PACT (fgConfirmedOf; tests/fg-batch-gate.test.mjs)
+    new Function("wipJobRows", "document", "wipJobPunched", "wipJobTyped", "WK", "fgConfirmedOf", fn("wipJobGate") + "\nwipJobGate();")(
+      rows, { getElementById: (id) => els[Number(id.replace("jchal-", ""))] }, (i) => rows[i].punched || 0, () => 0, "fg", (i) => rows[i].punched || 0);
     return els.map((e) => !e.disabled);
   };
   const row = (o) => ({ key: "J1", issued: true, entries: [], ...o });

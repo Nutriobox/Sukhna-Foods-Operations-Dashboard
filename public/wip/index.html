@@ -1930,7 +1930,9 @@
     if (load) fgOsLoad(date);
   }
   function fgOsErr(e){
-    return e === 'sample_required' ? 'Batch 1 needs its test label first (Print Test Label & Verify). Refresh the page.'
+    return e === 'batch_locked' ? 'the batch before has no quantity confirmed in PACT yet. Enter that batch first and wait until PACT has posted it.'
+      : e === 'batch_unreadable' ? 'the server could not check the batch before; check the internet and try again.'
+      : e === 'sample_required' ? 'Batch 1 needs its test label first (Print Test Label & Verify). Refresh the page.'
       : e === 'sample_not_verified' ? 'this batch\u2019s test label is not verified yet (MIS code).'
       : e === 'sample_exists' ? 'this batch already has its test label; refresh the page.'
       : e === 'first_is_one' ? 'a first quantity of 1 is only the test label again; refresh the page and submit it alone.'
@@ -2142,7 +2144,7 @@
             wipDropLocal(date, twin, kind); refused = refused.concat(twin); ok = false;
             var rest2 = c.filter(function(x){ return d.dup.indexOf(x.k) < 0; });
             if (rest2.length){ chunks.splice(n + 1, 0, rest2); }
-          } else if (d && /^(sample_|first_is_one)/.test(d.error || '')){
+          } else if (d && /^(sample_|first_is_one|batch_)/.test(d.error || '')){
             // owner 31 Dec: the batch's sample step said no (not verified yet, already there, ...): nothing of it is kept
             c.forEach(function(x){ x.os_refused = d.error; });
             wipDropLocal(date, c, kind); refused = refused.concat(c); ok = false;
@@ -4167,11 +4169,24 @@
       // batch before Batch 2, so the later batches open exactly as they do today (r.sample is only ever set on FG)
       if (r.sample || r.osLock){ el.disabled = true; el.placeholder = '—'; lastByKey[r.key] = i; return; }
       var prev = lastByKey[r.key];
-      var open = (prev === undefined) || wipJobPunched(prev) > 0 || wipJobRows[prev].entries.length > 0 || wipJobTyped(prev) > 0;
+      // FG (owner 31 Dec 2026): the next batch opens only on a real quantity of the batch before CONFIRMED in PACT (the
+      // 1-unit test label, a typed number or a challan still with the robot do not count); WIP / Secondary as before
+      var open = WK === 'fg' ? (prev === undefined || fgConfirmedOf(prev) > 0)
+        : (prev === undefined) || wipJobPunched(prev) > 0 || wipJobRows[prev].entries.length > 0 || wipJobTyped(prev) > 0;
       el.disabled = !open; el.placeholder = open ? '0' : '—';
       if (!open && el.value !== '' && !r.entries.length){ el.value = ''; r.dirty = false; }
       lastByKey[r.key] = i;
     });
+  }
+  // FG: Punched of a batch confirmed in PACT (PACT receipts + robot-posted challans), the posted test label left out
+  function fgConfirmedOf(i){
+    var r = wipJobRows[i]; if (!r) return 0;
+    var p = wipJobPunched(i);
+    if (r.batch === 1){
+      var d = fgOsData[wipCurrentDate], v = d && d.items ? d.items[fgOsK(r)] : null;
+      if (!d || !v || v.view === 'unknown' || /^(ready|printing|print_failed|verified|adjusted)$/.test(v.view)) p -= 1;   // not read yet: counted as posted (stays locked)
+    }
+    return p;
   }
   function wipQty(n, unit){ return Number(n).toLocaleString('en-IN', { maximumFractionDigits: 3 }) + (unit ? ' <span class="mut">' + unit + '</span>' : ''); }
   function wipPct(p, ideal){ return ideal > 0 ? Math.max(0, Math.round(p / ideal * 100)) : 0; }

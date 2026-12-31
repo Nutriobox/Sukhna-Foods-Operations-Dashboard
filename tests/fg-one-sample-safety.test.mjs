@@ -33,7 +33,8 @@ globalThis.fetch = async (url, init = {}) => {
     return files.has(p) ? ok(files.get(p)) : ok({ statusCode: "404", error: "not_found" }, 400);
   }
   const t = u.pathname.split("/").pop(); const tbl = db[t] || (db[t] = []);
-  const f = (r) => [...u.searchParams].every(([k, v]) => !/^eq\./.test(v) || String(r[k]) === decodeURIComponent(v.slice(3)));
+  const f = (r) => [...u.searchParams].every(([k, v]) => /^eq\./.test(v) ? String(r[k]) === decodeURIComponent(v.slice(3))
+    : /^lt\./.test(v) ? Number(r[k]) < Number(v.slice(3)) : /^in\.\(/.test(v) ? v.slice(4, -1).split(",").includes(String(r[k])) : true);
   if (m === "GET") { await sleep(1); return ok(tbl.filter(f)); }
   if (m === "PATCH") { tbl.filter(f).forEach((r) => Object.assign(r, JSON.parse(init.body))); return ok([]); }
   if (m === "POST") {
@@ -50,6 +51,8 @@ const line = (o) => ({ item_code: "A004521", item_name: "Jamun (test)", batch: 1
 const docFile = (b = 1) => O.osPath("A004521", b);
 const verify = () => { const d = JSON.parse(files.get(docFile())); files.set(docFile(), JSON.stringify(O.verifiedDoc(d, "mis", null, "t"))); };
 const done = (id) => db.fg_pact_queue.filter((q) => q.entry_id === id).forEach((q) => { q.status = "done"; q.pact_doc = "9500"; });
+// Batch 1 with a real quantity the robot posted (so Batch 2 may take one)
+const confirmBatch1 = () => { db.wip_challan_entries.push({ id: 900, kind: "fg", job_key: "A004521", batch: 1, qty: 40 }); db.fg_pact_queue.push({ entry_id: 900, status: "done", qty: 40, pact_doc: "9490", note: null }); };
 const posted = () => db.wip_challan_entries.map((e) => Number(e.qty));
 
 test("fix 1: Batch 1 with no FG takes no quantity before the test label (an old page or any other sender)", async () => {
@@ -68,7 +71,7 @@ test("fix 1: the test label itself is taken; quantity still refused until MIS ve
 });
 
 test("fix 1 leaves the rest as before: Batch 2, a batch already in PACT, a batch with earlier challans", async () => {
-  reset();
+  reset(); confirmBatch1();   // owner 31 Dec: Batch 2 opens once Batch 1 has a real quantity in PACT (tests/fg-batch-gate.test.mjs)
   assert.equal((await send([line({ batch: 2, challan_wip: 40, client_key: "b2" })])).status, 200);
   assert.equal((await send([line({ challan_wip: 40, pact_qty: 120, client_key: "p1" })])).status, 200, "Punched FG > 0 in PACT");
   reset(); db.wip_challan_entries.push({ id: 1, kind: "fg", job_key: "A004521", batch: 1, qty: 42 });
@@ -113,5 +116,6 @@ test("cleanup: a test label record whose challan was removed (the preview test) 
   files.set(docFile(2), JSON.stringify(O.sampleDoc("A004521", 2, "DASH-FG-1315", 1315, "2026-12-31", null, "t")));
   assert.equal((await send([line({ challan_wip: 192, client_key: "q" })])).body.error, "sample_required", "Batch 1 asks for a fresh test label");
   assert.equal((await send([line({ challan_wip: 1, one_sample: "sample", client_key: "n1" })])).status, 200, "a new test label is taken");
+  confirmBatch1();
   assert.equal((await send([line({ batch: 2, challan_wip: 30, client_key: "b2" })])).status, 200, "Batch 2 works as normal");
 });
