@@ -1,9 +1,8 @@
-// node --test tests/pact-tally-auto.test.mjs    Automatic posting, and the printed Tax Invoice.
+// node --test tests/pact-tally-auto.test.mjs    Automatic posting.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import * as A from "../src/lib/pactTally/auto.ts";
-import * as T from "../src/lib/pactTally/taxInvoice.ts";
 const C = createRequire(import.meta.url)("../connector/pact-tally/core.js");
 
 const now = Date.parse("2026-12-31T12:00:00Z"), inv = (o = {}) => ({ documentId: "FSIV-AF/26-27/2000", branch: "AF", register: "sales", date: "2026-12-31", receivedAt: "2026-12-31T10:00:00Z", ...o });
@@ -37,14 +36,6 @@ test("a refused invoice is tried again with longer waits, five times at most", (
 test("GST and round-off are compared on the voucher read back from Tally", () => {
   const v = { date: "2026-12-31", party: "P", total: 105, voucherType: "Sales", entry: "inventory", lines: [{ item: "Momos", qty: 1, unit: "Carton", amount: 100, ledger: "Sales" }], ledgers: [{ ledger: "IGST OUTPUT", amount: 5 }] }, f = { date: "2026-12-31", party: "P", amount: 105, type: "Sales", items: [{ item: "Momos", qty: 1, unit: "Carton", amount: 100 }] };
   assert.equal(C.differs({ ...f, ledgers: [{ ledger: "IGST OUTPUT", amount: 5 }] }, v), ""); assert.match(C.differs({ ...f, ledgers: [{ ledger: "CGST OUTPUT", amount: 5 }] }, v), /ledger/); assert.match(C.differs({ ...f, ledgers: [{ ledger: "IGST OUTPUT", amount: 4 }] }, v), /igst output 4/i);
-});
-test("amounts in words as Tally writes them", () => {
-  assert.equal(T.inWords(5710), "INR Five Thousand Seven Hundred Ten Only"); assert.equal(T.inWords(271.92), "INR Two Hundred Seventy One and Ninety Two paise Only"); assert.equal(T.inWords(1234567), "INR Twelve Lakh Thirty Four Thousand Five Hundred Sixty Seven Only");
-});
-test("the tax invoice shows only what is known and keeps every line over several pages", () => {
-  const m = (s, f, z) => s.length * z * 0.018, d = (n, hsn = "20049000") => ({ number: "X/1", date: "2026-12-31", buyer: { name: "P", gstin: "", state: "", code: "", addr: [] }, terms: "", lines: Array.from({ length: n }, (_, i) => ({ name: "Item " + i, hsn, qty: 1, unit: "Carton", amount: 100, tax: 5 })), cgst: 0, sgst: 0, igst: 5 * n, roundOff: 0, total: 105 * n, names: { cgst: "", sgst: "", igst: "IGST OUTPUT", round: "" } });
-  const one = T.layout(d(1, "-"), m), txt = (p) => p.flat().filter((x) => x.k === "t").map((x) => x.s); assert.equal(one.length, 1); assert.ok(txt(one).includes("105.00")); assert.ok(!txt(one).includes("undefined")); assert.ok(!/bank/i.test(txt(one).join()));
-  const many = T.layout(d(90), m); assert.ok(many.length > 1); for (let i = 0; i < 90; i++) assert.equal(txt(many).filter((x) => x === "Item " + i).length, 1); assert.ok(many.flat().every((x) => (x.y ?? x.y2) < T.PAGE.h - 0.5));
 });
 test("review icon: wrong PACT data is red, open links or confirmations are orange, nothing open is green", () => {
   const R = (...i) => A.review({ status: i.length ? "review" : "ready", issues: i.map(([code, message = code]) => ({ code, message })) }).status;

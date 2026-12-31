@@ -281,6 +281,30 @@ export async function fetchDoc(reg: Reg, id: string): Promise<Doc | null> {
   }
   return d;
 }
+// ---- what the printed documents need besides the items (looks only; used by the invoice page, never by the checks or the posting) ----
+const same1 = (s: unknown) => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+/** Sale order of an invoice: the one all its goods prove, or the only order of this customer whose delivered quantities are exactly this invoice. Else empty. */
+export async function saleOrderOf(inv: Invoice): Promise<string> {
+  const sure = /all goods of sales order (\S+) are on it/.exec(inv.how || "")?.[1]; if (sure) return sure;
+  try {
+    const mine = (await db<any[]>(`pact_tally_records?select=sig&register=eq.sales&document_id=eq.${encodeURIComponent(inv.documentId)}`))[0]; if (!mine?.sig) return "";
+    const twin = await db<any[]>(`pact_tally_records?select=document_id&register=eq.sales&party_name=eq.${encodeURIComponent(inv.party.name)}&sig=eq.${encodeURIComponent(mine.sig)}&limit=2`).catch(() => [1, 2]); if (twin.length !== 1) return "";
+    const need = new Map<string, number>(); for (const l of inv.lines) need.set(same1(l.name), (need.get(same1(l.name)) || 0) + l.qty);
+    const hit = (await db<any[]>(`all_sales_orders?select=so_number,items&customer=eq.${encodeURIComponent(inv.party.name)}&limit=1000`)).filter((o) => { const g = new Map<string, number>(); for (const i of o.items || []) if (Number(i.delivered)) g.set(same1(i.product), (g.get(same1(i.product)) || 0) + Number(i.delivered)); return g.size === need.size && [...need].every(([k, q]) => Math.abs((g.get(k) ?? -1) - q) < 0.001); });
+    return hit.length === 1 && /^F?SOD-/.test(hit[0].so_number) ? hit[0].so_number : "";
+  } catch { return ""; }
+}
+/** Issue type and narration from PACT's outward report, and the outlet's requisition that the narration names. */
+export async function outletReq(id: string): Promise<{ issue: string; narration: string; omr: string; only: boolean; items: { name: string; unit: string; ordered: number }[] | null } | null> {
+  try {
+    const r = await db<any[]>(`pact_stock_outlet_outward?select=outlet_issue_type,narration&doc_no=eq.${encodeURIComponent(id)}&limit=1000`); if (!r.length) return null;
+    const one = (k: string) => [...new Set(r.map((x) => String(x[k] || "").trim()).filter(Boolean))].join(", "), narration = one("narration"), all = [...new Set(narration.match(/OMR-[A-Z]+\/\d\d-\d\d\/\d+/g) || [])], omr = all.length === 1 ? all[0] : "";
+    if (!omr) return { issue: one("outlet_issue_type"), narration, omr, only: false, items: null };
+    const [q, docs] = await Promise.all([db<any[]>(`pending_outlet_requisitions?select=items&omr_number=eq.${encodeURIComponent(omr)}&limit=2`), db<any[]>(`pact_stock_outlet_outward?select=doc_no&narration=like.${encodeURIComponent("*" + omr + "*")}&doc_no=neq.${encodeURIComponent(id)}&limit=200`)]);
+    const others = docs.length > 0, items = q.length === 1 && Array.isArray(q[0].items) ? q[0].items.map((i: any) => ({ name: String(i.name || ""), unit: String(i.unit || ""), ordered: Number(i.ordered) || 0 })).filter((i: any) => i.name) : null;
+    return { issue: one("outlet_issue_type"), narration, omr, only: !others, items };
+  } catch { return null; }
+}
 /** Ask the existing PACT reader for a fresh copy of PACT's own list (it only reads PACT). Used by Fetch; one reading is shared by everybody. */
 const LISTS: Record<string, string> = { sales: "detail-fsi", outward: "outlet-outward" };
 export async function pullState(reg: string) {
