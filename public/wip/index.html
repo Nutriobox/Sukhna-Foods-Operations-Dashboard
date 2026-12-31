@@ -1884,7 +1884,8 @@
   var fgOsData = {}, fgOsBusy = {};
   var FG_OS_LOCK = { none: 1, unknown: 1, posting: 1, post_failed: 1, printing: 1, print_failed: 1, ready: 1 };
   function fgOsK(r){ return r.key + '|' + r.batch; }
-  function fgOsNeeds(r, i){ return wipJobPunched(i) === 0 && !(r.rfps || []).length && !r.entries.length; }
+  // owner 31 Dec (go-live word): "only first batch not second batch": the test label is asked on Batch 1 only
+  function fgOsNeeds(r, i){ return r.batch === 1 && wipJobPunched(i) === 0 && !(r.rfps || []).length && !r.entries.length; }
   function fgOsItem(r){ var d = fgOsData[wipCurrentDate]; return d && d.items ? d.items[fgOsK(r)] : null; }
   function fgOsView(r){
     var i = wipJobRows.indexOf(r), v = fgOsItem(r), view = v ? v.view : 'unknown';

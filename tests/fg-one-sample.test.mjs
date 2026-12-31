@@ -102,3 +102,9 @@ test("server: the sample reprint is refused when the sample is not posted", asyn
   const d = O.sampleDoc("X", 1, "DASH-FG-9", 9, "2026-12-31", null, "t");
   assert.deepEqual(await S.reprintSample(d), { ok: false, note: "sample not posted" });
 });
+
+test("page: the test label is asked on Batch 1 only (owner 31 Dec go-live word)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const h = readFileSync(new URL("../public/wip/index.html", import.meta.url), "utf8");
+  assert.match(h, /function fgOsNeeds\(r, i\)\{ return r\.batch === 1 && wipJobPunched\(i\) === 0/);
+});
