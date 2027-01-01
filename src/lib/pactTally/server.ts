@@ -231,7 +231,7 @@ type Hist = { document_id: string; register: "sales" | "outward"; doc_date: stri
 async function histRows(from: string, to: string): Promise<Map<string, Hist>> {
   const out = new Map<string, Hist>(); for (let off = 0; ; off += 1000) { const p = await db<Hist[]>(`pact_tally_history?select=document_id,register,doc_date,party,total,status,why,checked_at&register=eq.outward&doc_date=gte.${from}&doc_date=lte.${to}&order=document_id.asc&limit=1000&offset=${off}`); for (const x of p) out.set(x.document_id, x); if (p.length < 1000) return out; }
 }
-const HIST_LOOK = 40, HIST_SEND = 5;
+const HIST_LOOK = 120, HIST_SEND = 5;
 /** One small batch of older documents: the same checks as every new one, at most 5 sent per round, and only right after Tally was read. Returns a line for the log. */
 async function runHistory(a: Auto, from: string, l: Link, d: { name: string; guid: string }, by: string, stop: string, queue: (op: string, params: object) => Promise<void>): Promise<string> {
   const now = Date.now(), iso = (ms: number) => new Date(now + ms).toISOString(), due = await db<Hist[]>(`pact_tally_history?select=*&next_at=lte.${iso(0)}&doc_date=gte.${from}&order=next_at.asc,doc_date.desc&limit=${HIST_LOOK}`);
