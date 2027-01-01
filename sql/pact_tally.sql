@@ -285,14 +285,20 @@ do $$ begin
   end if;
 end $$;
 
+-- Dispatches older than the existing sync has (it started on 21 Sep 2026), read once from the same PACT report by .github/workflows/pact-old-outward.yml.
+-- Kept apart, so that the Purchase tab and the dispatch report stay as they are.
+create table if not exists public.pact_tally_old_outward (like public.pact_stock_outlet_outward including all);
+alter table public.pact_tally_old_outward enable row level security;
+revoke all on public.pact_tally_old_outward from anon, authenticated;
+grant all on public.pact_tally_old_outward to service_role;
 -- Stock Outward vouchers from PACT's own outward report (pact_stock_outlet_outward, filled by the existing sync). Read only.
 create or replace function public.pact_tally_outward(p_from text, p_to text, p_doc text default null) returns jsonb language sql stable set search_path = public as $$
   with l as (select doc_no, doc_date::text d, coalesce(nullif(outlet_name, ''), transfer_location) party, product_name name, coalesce(rm_code, '') code, coalesce(unit, '') unit, outlet_qty qty, coalesce(batch_no, '') batch, id
-               from pact_stock_outlet_outward
+               from (select * from pact_stock_outlet_outward union all select o.* from pact_tally_old_outward o where not exists (select 1 from pact_stock_outlet_outward n where n.doc_no = o.doc_no)) a
               where (p_doc is null and doc_date between p_from::date and p_to::date) or doc_no = p_doc),
   g as (select doc_no, name, unit, sum(qty) qty, min(id) i from l group by 1, 2, 3),
   p as (select doc_no, count(*) products, jsonb_agg(jsonb_build_object('name', name, 'qty', qty, 'unit', unit) order by i) items from g group by 1)
-  select jsonb_build_object('last', (select max(scraped_at) from pact_stock_outlet_outward), 'first', (select min(doc_date)::text from pact_stock_outlet_outward),
+  select jsonb_build_object('last', (select max(scraped_at) from pact_stock_outlet_outward), 'first', (select min(d)::text from (select min(doc_date) d from pact_stock_outlet_outward union all select min(doc_date) from pact_tally_old_outward) f),
     'docs', coalesce((select jsonb_agg(x) from (select l.doc_no id, max(l.d) date, max(l.party) party, count(*) lines, p.products, p.items from l join p using (doc_no) group by l.doc_no, p.products, p.items) x), '[]'::jsonb));
 $$;
 revoke all on function public.pact_tally_outward(text, text, text) from public;

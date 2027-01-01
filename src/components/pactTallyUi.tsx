@@ -9,6 +9,8 @@ export const day = (d: string) => (d ? new Date(d + "T00:00:00Z").toLocaleDateSt
 export const when = (d?: string | null) => (d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "never");
 export const today = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
 export const back = (n: number) => { const d = new Date(today() + "T00:00:00Z"), k = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - n); d.setUTCDate(Math.min(k, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); return d.toISOString().slice(0, 10); };
+/** The quick date buttons, in this order (owner, 1 Jan 2027); each one runs up to today in India. */
+export const quick = (): [string, string][] => [["Today", today()], ["Last month", back(1)], ["Last 6 months", back(6)], ["Last 1 year", back(12)]];
 const CONN: Record<string, string> = { connected: "Connected", offline: "Offline", not_configured: "Not configured" };
 
 export async function live(method: "GET" | "POST", path: string, body?: Any) {

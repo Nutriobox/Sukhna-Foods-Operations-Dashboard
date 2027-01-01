@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import LedgerMapping from "./LedgerMapping";
-import { back, Box, Conn, day, Facts, History, live, MAP_ST, MapInfo, money, Pop, signInFor, today, when, type Any, type Tone } from "./pactTallyUi";
+import { back, Box, Conn, day, Facts, History, live, MAP_ST, MapInfo, money, Pop, signInFor, today, quick, when, type Any, type Tone } from "./pactTallyUi";
 
 /**
  * PACT to Tally (owner, 30 Dec 2026): two registers, nine columns; Ledger Match and Tally Push are icons that open their details (owner, 31 Dec: no Review column, posting note or settings button; checks, posting and the report go on unseen). Checking and posting run by themselves on the server and the
@@ -44,7 +44,7 @@ export default function PactToTally() {
   const test = () => go("test", async (mine) => {
     const s = await status(), bad = [["PACT", s.pact], ["Windows connector", s.connector], ["TallyPrime", s.tally]].filter(([, x]: Any) => x.status !== "connected").map(([t, x]: Any) => `${t}: ${x.message}${x.next ? " " + x.next : ""}`);
     if (bad.length) throw new Error("Connection test finished with a problem. " + bad.join(" | "));
-    await readTally(from, to, true); if (mine()) setMsg(`Connection test passed: PACT, connector and Tally (${s.tally.company?.name}) all answered.`);
+    await readTally(from < back(6) ? back(6) : from, to, true); if (mine()) setMsg(`Connection test passed: PACT, connector and Tally (${s.tally.company?.name}) all answered.`);
   });
   const fetchPact = () => go("fetch", async (mine) => {
     await load(from, to, reg, mine); let j = (await live("POST", "pull", { register: reg })).job; const a = Date.now(), id = j?.id;
@@ -76,9 +76,9 @@ export default function PactToTally() {
         <label>From date<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label><label>To date<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
         <label>Invoice type<select value={reg} onChange={(e) => { setTab("all"); setFind(""); setData(null); open(from || back(6), to || today(), e.target.value); }}>{REGS.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
         <button className="p2t-btn pri" onClick={fetchPact} disabled={!!busy || !from || !to}>{busy === "fetch" ? "Fetching…" : "Fetch from PACT"}</button></div>
-        <div className="p2t-quick">{([["Today", today()], ["Last month", back(1)], ["Last 3 months", back(3)], ["Last 6 months", back(6)]] as [string, string][]).map(([t, f]) => <button key={t} className="p2t-btn" disabled={off} aria-pressed={data?.from === f && data?.to === today()} onClick={() => open(f, today(), reg)}>{t}</button>)}{at && <span className="p2t-small">Updated {when(at)}. Refreshes itself.{data?.readAt && ` PACT's own list was read ${when(data.readAt)}.`}</span>}</div>
+        <div className="p2t-quick">{quick().map(([t, f]) => <button key={t} className="p2t-btn" disabled={off} aria-pressed={from === f && to === today()} onClick={() => open(f, today(), reg)}>{t}</button>)}{busy === "load" && data ? <span className="p2t-small" role="status">Reading from PACT…</span> : at && <span className="p2t-small">Updated {when(at)}. Refreshes itself.{data?.readAt && ` PACT's own list was read ${when(data.readAt)}.`}</span>}</div>
         {err && <p className="p2t-err" role="alert">{err}</p>}{msg && <p className="p2t-ok" role="status">{msg}</p>}
-        {!data && !err && <p className="p2t-empty">Reading from PACT. Six months can take up to half a minute.</p>}
+        {!data && !err && <p className="p2t-empty">Reading from PACT. A long period can take up to half a minute.</p>}
         {data && <>
           <div className="p2t-tiles three">{([["all", "Total Records", rows.length], ["red", RED, rows.length - green], ["green", GREEN, green]] as ["all" | "red" | "green", string, number][]).map(([k, t, v]) => <button key={k} className={`${k}${tab === k ? " on" : ""}`} aria-pressed={tab === k} onClick={() => { setTab(k); setShow(PAGE); }}><b>{v.toLocaleString("en-IN")}</b>{t}</button>)}</div>
           {rows.length > 10 && <div className="p2t-bar p2t-find"><label>Search<input type="search" value={find} placeholder="Number, party or GSTIN" onChange={(e) => { setFind(e.target.value); setShow(PAGE); }} /></label><span className="p2t-small">{list.length.toLocaleString("en-IN")} shown</span></div>}

@@ -1,0 +1,59 @@
+name: pact-old-outward
+
+# Reads dispatches older than the hourly sync has from PACT's "Stock Outlet Outward (Transfer Location)" report into
+# public.pact_tally_old_outward (PACT to Tally page only). PACT is only read. ON-DEMAND ONLY, month by month.
+# The log is public, so only counts are kept in it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      months:
+        description: "Months to read, e.g. 2026-04 2026-05"
+        required: true
+
+concurrency:
+  group: pact-old-outward
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm install
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-1.49.1
+      - run: npx playwright install --with-deps chromium
+      - name: Read the months from PACT
+        shell: bash
+        env:
+          MONTHS: ${{ inputs.months }}
+          OUTWARD_TABLE: pact_tally_old_outward
+          PACT_USER: ${{ secrets.PACT_USER }}
+          PACT_PASS: ${{ secrets.PACT_PASS }}
+          PACT_URL: ${{ secrets.PACT_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          bad=0
+          for m in $MONTHS; do
+            [[ $m =~ ^20[0-9]{2}-(0[1-9]|1[0-2])$ ]] || { echo "bad month"; exit 1; }
+            export OUTWARD_FROM="$m-01" OUTWARD_TO="$(date -d "$m-01 +1 month -1 day" +%F)"; echo "== $m"; ok=0
+            for try in 1 2; do
+              set +e; node scripts/sync-outlet-outward.js > out.txt 2>&1; c=$?; set -e
+              grep -E '^\[(date|report|dedupe|supabase|done|capture)\]|^\[parse\] parsed|^FATAL' out.txt | cut -c1-160 || true
+              if [ $c = 0 ]; then ok=1; break; fi; sleep 20
+            done
+            [ $ok = 1 ] || bad=1
+          done
+          exit $bad

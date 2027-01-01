@@ -25,7 +25,9 @@ export const CONNECTOR = "main";
 export const COMPANY_STATE = "09"; // Uttar Pradesh: company GSTIN 09AANCA9064A1ZL, as in .env.local.example
 
 export class Fail extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
-export const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+/** Vercel cuts a plain answer at 4.5 MB; a long list is sent as a stream, which has no such limit. */
+const big = (t: string): BodyInit => (t.length < 2e6 ? t : new Blob([t]).stream());
+export const json = (body: unknown, status = 200) => new Response(big(JSON.stringify(body)), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
 async function rest(base: { url: string; key: string }, path: string, init: RequestInit = {}) {
   return fetch(`${base.url}/rest/v1/${path}`, { ...init, cache: "no-store", headers: { apikey: base.key, authorization: `Bearer ${base.key}`, "content-type": "application/json", ...((init.headers as Record<string, string>) || {}) } });
@@ -299,7 +301,7 @@ export async function saleOrderOf(inv: Invoice): Promise<string> {
 /** Issue type and narration from PACT's outward report, and the outlet's requisition that the narration names. */
 export async function outletReq(id: string): Promise<{ issue: string; narration: string; omr: string; only: boolean; items: { name: string; unit: string; ordered: number }[] | null } | null> {
   try {
-    const r = await db<any[]>(`pact_stock_outlet_outward?select=outlet_issue_type,narration&doc_no=eq.${encodeURIComponent(id)}&limit=1000`); if (!r.length) return null;
+    const head = (t: string) => db<any[]>(`${t}?select=outlet_issue_type,narration&doc_no=eq.${encodeURIComponent(id)}&limit=1000`), now = await head("pact_stock_outlet_outward"), r = now.length ? now : await head("pact_tally_old_outward"); if (!r.length) return null;
     const one = (k: string) => [...new Set(r.map((x) => String(x[k] || "").trim()).filter(Boolean))].join(", "), narration = one("narration"), all = [...new Set(narration.match(/OMR-[A-Z]+\/\d\d-\d\d\/\d+/g) || [])], omr = all.length === 1 ? all[0] : "";
     if (!omr) return { issue: one("outlet_issue_type"), narration, omr, only: false, items: null };
     const [q, docs] = await Promise.all([db<any[]>(`pending_outlet_requisitions?select=items&omr_number=eq.${encodeURIComponent(omr)}&limit=2`), db<any[]>(`pact_stock_outlet_outward?select=doc_no&narration=like.${encodeURIComponent("*" + omr + "*")}&doc_no=neq.${encodeURIComponent(id)}&limit=200`)]);

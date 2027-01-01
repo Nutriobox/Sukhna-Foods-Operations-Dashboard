@@ -20,6 +20,7 @@
 //   SUPABASE_URL, SUPABASE_SERVICE_KEY
 //   OUTWARD_DAYS_BACK   (default 30 — how far back to pull)
 //   OUTWARD_HEADLESS    ('false' to see the browser; default 'true')
+//   OUTWARD_FROM, OUTWARD_TO, OUTWARD_TABLE  (YYYY-MM-DD and a table; only for the one-time read of old dispatches)
 //   OUTWARD_DRY_RUN     ('true' to parse + log without writing to Supabase)
 //
 // Schedule:
@@ -64,6 +65,9 @@ const sb = (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_KEY)
 const DAYS_BACK = Math.max(1, Math.min(365, Number(process.env.OUTWARD_DAYS_BACK) || 30));
 const HEADLESS  = String(process.env.OUTWARD_HEADLESS ?? 'true').toLowerCase() !== 'false';
 const DRY_RUN   = String(process.env.OUTWARD_DRY_RUN  ?? 'false').toLowerCase() === 'true';
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/, FROM_DAY = DAY_RE.test(process.env.OUTWARD_FROM || '') ? process.env.OUTWARD_FROM : '', TO_DAY = DAY_RE.test(process.env.OUTWARD_TO || '') ? process.env.OUTWARD_TO : '';
+const TABLE = process.env.OUTWARD_TABLE || 'pact_stock_outlet_outward';
 
 const num = (v) => { const n = Number(String(v == null ? '' : v).replace(/,/g, '')); return isNaN(n) ? 0 : n; };
 const str = (v) => { const s = String(v == null ? '' : v).trim(); return (s === 'None') ? '' : s; };
@@ -236,9 +240,9 @@ async function upsertRows(rows) {
   for (let i = 0; i < deduped.length; i += 500) {
     const chunk = deduped.slice(i, i + 500);
     const { error } = await sb
-      .from('pact_stock_outlet_outward')
+      .from(TABLE)
       .upsert(chunk, { onConflict: 'doc_no,product_name,batch_no,unit' });
-    if (error) { log('[supabase] upsert chunk', i / 500, 'failed:', error.message); return; }
+    if (error) { log('[supabase] upsert chunk', i / 500, 'failed:', error.message); if (process.env.OUTWARD_TABLE) process.exitCode = 1; return; }
     total += chunk.length;
   }
   log('[supabase] upserted', total, 'rows');
@@ -288,9 +292,9 @@ async function setDateRange(page) {
         return true;
       } catch (e) { return false; }
     };
-    await typeInto(pickers.nth(0), from.getFullYear() + '-' + d2(from.getMonth() + 1) + '-' + d2(from.getDate()));
+    await typeInto(pickers.nth(0), FROM_DAY || from.getFullYear() + '-' + d2(from.getMonth() + 1) + '-' + d2(from.getDate()));
     log('[date] set From to', DAYS_BACK, 'days back');
-    await typeInto(pickers.nth(1), now.getFullYear()  + '-' + d2(now.getMonth()  + 1) + '-' + d2(now.getDate()));
+    await typeInto(pickers.nth(1), TO_DAY || now.getFullYear()  + '-' + d2(now.getMonth()  + 1) + '-' + d2(now.getDate()));
     log('[date] set To to today');
   } catch (e) {
     log('[date] range set skipped:', String(e.message).slice(0, 80));

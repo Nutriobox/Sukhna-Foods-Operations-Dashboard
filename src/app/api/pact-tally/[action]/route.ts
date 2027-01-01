@@ -22,7 +22,7 @@ export const maxDuration = 60;
 const mayLook = (me: { signedIn: boolean }, name?: string | null) => me.signedIn || !name || /\btest\b/i.test(name);
 const LOCKED = "Sign in to see the vouchers and ledgers of this Tally company.";
 const DAY = /^\d{4}-\d{2}-\d{2}$/, DOC = /^[A-Za-z0-9][A-Za-z0-9\/_\-. ]{0,59}$/, UUID = /^[0-9a-f-]{36}$/;
-const MAX_DAYS = 190, LONG = "Choose 6 months or less.";
+const YEAR_DAYS = 366, MAX_DAYS = 190, LONG = "Choose 6 months or less.";
 const VOUCHERS_FRESH_MS = 30 * 60_000;
 const shift = (d: string, n: number) => new Date(Date.parse(d + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
 
@@ -59,7 +59,7 @@ export const GET = wrap(async (req, a) => {
   }
   if (a === "records") {
     const from = q.get("from") || "", to = q.get("to") || "", reg = q.get("register") || "sales";
-    if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Fail(400, "Choose a correct From and To date."); if (Date.parse(to) - Date.parse(from) > MAX_DAYS * 86400000) throw new Fail(400, LONG);
+    if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Fail(400, "Choose a correct From and To date."); if (Date.parse(to) - Date.parse(from) > YEAR_DAYS * 86400000) throw new Fail(400, "Choose 1 year or less.");
     if (reg !== "sales" && reg !== "outward") throw new Fail(400, "Choose Sales Invoice or Stock Outward.");
     const l = await link(), d = await records(reg, from, to, l); return json({ ok: true, ...d, ledgers: mayLook(me, l.cfg?.company_name) ? d.ledgers : null });
   }
