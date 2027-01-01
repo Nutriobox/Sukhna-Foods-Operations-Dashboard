@@ -522,14 +522,14 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     (async () => {
       const first = firstLook.current; firstLook.current = false;
       let wait = false;
-      for (const v of posts) {
+      for (const v of [...posts].reverse()) {   // the newest first
         if (postDone.current.get(v.docNo) === v.id) continue;
         const mine = billsNow.current.filter((b) => (allUploaded(b) ? !first && billVoucher(b.items) === v.docNo : !b.voided && !!billOfVoucher(v, [b], (x) => pactSupplierOf(x))));
         // A bill that is open, or being saved in PACT at this moment, is looked at a little later.
         const held = mine.some((b) => b.id === openBill.current || Date.now() - (Date.parse(b.items[0]?.pactSaving || "") || 0) < 3 * 60e3);
         if (held) { wait = true; continue; }
         let ok = true;
-        for (const b of mine) { const r = await syncPosted(b.id); ok = ok && r.read; const like = r.like || []; if (like.length) setInPactAs((m) => ({ ...m, [b.id]: like.includes(v.docNo) ? v.docNo : like[0] })); }
+        for (const b of mine) { const r = await syncPosted(b.id); ok = ok && r.read; const like = r.like || []; if (like.length) setInPactAs((m) => ({ ...m, [b.id]: like.includes(m[b.id]) ? m[b.id] : like.includes(v.docNo) ? v.docNo : like[0] })); }
         if (ok) postDone.current.set(v.docNo, v.id); else wait = true;
       }
       looking.current = false;
