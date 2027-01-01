@@ -21,8 +21,8 @@ const field = (label, value) => ({ t: 'field', label, value: txt(value) });
 // Unique Slip ID (owner 1 Jan 2027): the dashboard sends the ID (values.slip_id, "WIP-20270101-000001") and its QR code
 // as rows of 0 / 1 (values.slip_qr). Both there and well formed -> a "Slip ID" line at the top and the QR code with the
 // ID under it above the signatures. Anything else -> the slip exactly as before.
-const SLIP_ID_RE = /^(WIP|FG)-\d{8}-\d{6}$/;
-const qrOk = (rows) => Array.isArray(rows) && rows.length >= 21 && rows.length <= 57
+const SLIP_ID_RE = /^(WIP|FG)-(?:[A-Z0-9]{2,16}-)?\d{8}-\d{6}$/;   // with the PACT product code (newer slips) or without
+const qrOk = (rows) => Array.isArray(rows) && rows.length >= 21 && rows.length <= 77
   && rows.every((r) => typeof r === 'string' && r.length === rows.length && /^[01]+$/.test(r));
 const slipIdOf = (v) => (v && SLIP_ID_RE.test(txt(v.slip_id)) && qrOk(v.slip_qr) ? txt(v.slip_id) : '');
 const idField = (v) => (slipIdOf(v) ? [field('Slip ID', slipIdOf(v))] : []);

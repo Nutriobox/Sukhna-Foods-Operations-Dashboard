@@ -113,9 +113,22 @@ try {
             "field" {
                 $g.DrawString([string]$it.label, $fText, $black, [single]$labelX, [single]$y, $sf)
                 $g.DrawString(":", $fText, $black, [single]$colonX, [single]$y, $sf)
-                foreach ($l in (Split-ToWidth ([string]$it.value) $fText $valueW)) {
-                    $g.DrawString($l, $fText, $black, [single]$valueX, [single]$y, $sf)
+                $val = [string]$it.value
+                $vw = Get-TextWidth $val $fText
+                if ($val -and $val -notmatch '\s' -and $vw -gt $valueW -and $vw -le $valueW * 1.5) {
+                    # one long word a little wider than its column (a Slip ID with the product code): the same
+                    # font a little smaller on one line, never cut in two
+                    $px = [Math]::Floor(27 * $valueW / $vw)
+                    $fFit = New-SlipFont $px $false
+                    while ($px -gt 16 -and (Get-TextWidth $val $fFit) -gt $valueW) { $fFit.Dispose(); $px--; $fFit = New-SlipFont $px $false }
+                    $g.DrawString($val, $fFit, $black, [single]$valueX, [single]($y + ($lineH - [double]$fFit.GetHeight($g)) * 0.7), $sf)
+                    $fFit.Dispose()
                     $y += $lineH
+                } else {
+                    foreach ($l in (Split-ToWidth $val $fText $valueW)) {
+                        $g.DrawString($l, $fText, $black, [single]$valueX, [single]$y, $sf)
+                        $y += $lineH
+                    }
                 }
                 $y += 15 * $k
             }
@@ -135,7 +148,7 @@ try {
                 # Slip ID QR code (owner 1 Jan 2027). The modules come ready from the dashboard; this only draws them.
                 $rows = @($it.rows | ForEach-Object { [string]$_ })
                 $n = $rows.Count
-                if ($n -lt 21 -or $n -gt 57) { throw "QR code has $n rows" }
+                if ($n -lt 21 -or $n -gt 77) { throw "QR code has $n rows" }
                 foreach ($r in $rows) { if ($r.Length -ne $n -or $r -notmatch '^[01]+$') { throw "QR code row is not $n modules of 0 / 1" } }
                 $dot = [int][Math]::Max(4, [Math]::Round(6 * $k))
                 $quiet = 4 * $dot

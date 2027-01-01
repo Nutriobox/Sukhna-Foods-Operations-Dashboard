@@ -21,12 +21,12 @@ async function rows<T>(path: string): Promise<T[] | null> {
 
 export const liveSlipIO: SlipIO = {
   async receipts(job) {
-    type Row = { job_name: string; batch_no: number; product_name: string | null; entries: { doc: string; qty: number; date: string; seen?: string; units?: string }[] | null };
-    const rs = await rows<Row>(`pact_fg_receipts?select=job_name,batch_no,product_name,entries&job_name=ilike.${likeName(job)}&limit=200`);
+    type Row = { job_name: string; batch_no: number; product_name: string | null; product_code?: string | null; entries: { doc: string; qty: number; date: string; seen?: string; units?: string }[] | null };
+    const rs = await rows<Row>(`pact_fg_receipts?select=job_name,batch_no,product_name,product_code,entries&job_name=ilike.${likeName(job)}&limit=200`);
     if (!rs) return null;
     const out: Receipt[] = [];
     for (const r of rs) if (up(r.job_name) === up(job)) for (const e of r.entries || []) if (e && e.doc)
-      out.push({ doc: String(e.doc), batch: Number(r.batch_no) || 1, qty: Number(e.qty) || 0, date: String(e.date || ""), seen: e.seen || null, units: e.units || null, product: r.product_name });
+      out.push({ doc: String(e.doc), batch: Number(r.batch_no) || 1, qty: Number(e.qty) || 0, date: String(e.date || ""), seen: e.seen || null, units: e.units || null, product: r.product_name, code: r.product_code || null });
     return out;
   },
   async challans(job) {
@@ -126,7 +126,7 @@ export const liveSlipIO: SlipIO = {
   async slipIds(items) {
     const got = await slipIdsFor("FG", items.map((x) => ({ ref: x.ref, at: x.at, details: x.details })));
     const out = new Map<string, { id: string; qr: string[] }>();
-    for (const [ref, id] of got) out.set(ref, { id, qr: qrRowsFor(id) });
+    for (const [ref, x] of got) out.set(ref, { id: x.id, qr: qrRowsFor(x.qr) });
     return out;
   },
 };

@@ -177,7 +177,8 @@ export async function GET(req: Request) {
         // reprint or a retry gets the same one; linked to the voucher's own values (an edited quantity is not stored).
         // No ID (table not there / not reachable) = the slip as before.
         const values = d.ready ? await withSlipId(withSlipQty(d.values, typed), "WIP", slipRef(j.ref), q.finished_at, {
-          product: d.values.product, job: q.job_name || "", batch: d.values.batch_alloc, qty: d.values.qty, uom: d.values.uom, receipt: d.values.rfp, lots: d.values.lot, entry_id: j.entry_id })
+          product: d.values.product, job: q.job_name || "", batch: d.values.batch_alloc, qty: d.values.qty, uom: d.values.uom, receipt: d.values.rfp, lots: d.values.lot, entry_id: j.entry_id,
+          code: d.values.code, date: d.values.date_time })   // the product code as PACT has it on the receipt (the slip's Product Code line)
           : withSlipQty(d.values, typed);
         out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values, slip: typed || values.slip_id ? wipSlipLines(values) : d.slip, ...(screen ? { screen } : {}) });
       }
@@ -271,7 +272,7 @@ export async function POST(req: Request) {
         qty: slipQtyText(hit.qty), uom: slipUnit(body.unit), date_time: dm ? `${dm[3]}/${dm[2]}/${dm[1]}` : "", ref: "" }, typed);
       // owner 1 Jan 2027: Unique Slip ID + QR code; one per receipt slip, the same on every reprint of it
       const values = await withSlipId(values0, "WIP", ref, await firstPrintAt(ref), {
-        product: hit.name, job: jobName, batch: `Batch ${batch}`, qty: slipQtyText(hit.qty), uom: slipUnit(body.unit), receipt: doc });
+        product: hit.name, job: jobName, batch: `Batch ${batch}`, qty: slipQtyText(hit.qty), uom: slipUnit(body.unit), receipt: doc, code: hit.code, date: values0.date_time });
       // no challan and no lot is known for a receipt entered in PACT: those two lines are left out, never guessed
       const lines = wipSlipLines(values).filter((l) => !/^(Challan|Lot No)\s*:/.test(l.text));
       const bytes = slipEscPos(lines);

@@ -58,7 +58,7 @@ export const cleanOperator = (v: unknown) => String(v ?? "").replace(/[\u0000-\u
 // ---------------------------------------------------------------- inputs
 
 /** One PACT FG receipt of the job (pact_fg_receipts entries). */
-export type Receipt = { doc: string; batch: number; qty: number; date: string; seen?: string | null; units?: string | null; product?: string | null };
+export type Receipt = { doc: string; batch: number; qty: number; date: string; seen?: string | null; units?: string | null; product?: string | null; code?: string | null };
 /** A posted robot challan of the job (fg_pact_queue). */
 export type Challan = { ref: string; entry_id: number; batch: number; qty: number; pact_doc: string | null; finished_at: string | null };
 /** PACT's own FG_RECEIPT post of a voucher (newest post = what PACT has; first = when PACT sent it). */
@@ -314,7 +314,11 @@ export async function jobSlipPrint(io: SlipIO, a: { job: unknown; qty: unknown; 
     if (c === "taken") continue;   // another screen took this number a moment ago: read again, check again
     // owner 1 Jan 2027: the slip's Unique Slip ID + QR code, taken only now that this screen holds the slip number
     // (the ID is kept by the slip's print reference, so it can never change or go to another slip). No ID = as before.
-    const sid = io.slipIds ? (await io.slipIds([{ ref: rec.ref, at: a.now, details: { job, product, batch: values.batch_alloc, qty: values.qty, uom, receipt: values.fgrn, lots: values.batch_no } }]).catch(() => null))?.get(up(rec.ref)) : null;
+    // Second request, 1 Jan 2027: the PACT product code of the covered receipts goes in the ID (FG-FG0356-20270101-000048)
+    // and the QR code holds the slip's details. Receipts with no code, or with different codes: the ID without a code.
+    const codes = [...new Set(covered.map((r) => up(r.code)).filter(Boolean))];
+    const sid = io.slipIds ? (await io.slipIds([{ ref: rec.ref, at: a.now, details: { job, product, batch: values.batch_alloc, qty: values.qty, uom, receipt: values.fgrn, lots: values.batch_no,
+      date: values.date_time, ...(codes.length === 1 ? { code: codes[0] } : {}) } }]).catch(() => null))?.get(up(rec.ref)) : null;
     if (sid) { values.slip_id = sid.id; values.slip_qr = sid.qr; }
     const sent = await io.queuePrint(dev.id, rec.ref, values, `FG job slip ${no} (${qty3(qty)} ${uom}) asked on the FG page by ${operator || "operator"}`, a.now);
     if (!sent) {

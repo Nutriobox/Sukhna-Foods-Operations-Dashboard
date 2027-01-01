@@ -2,6 +2,7 @@
 // Create-only slip files behave like Storage with x-upsert:false (a second create of the same path is "taken").
 import { SLIP_DIR, jobKey } from "../../src/lib/fg-job-slip.ts";
 import { slipEscPos, slipLines } from "../../src/lib/fg-print.ts";
+import { qrBody, qrText } from "../../src/lib/slip-id.ts";
 
 export function memoryIO(seed = {}) {
   const db = {
@@ -53,7 +54,7 @@ export function memoryIO(seed = {}) {
   // Unique Slip ID (owner 1 Jan 2027): only when the test asks for it (seed.slipIds), so older tests run without IDs.
   // Behaves like sql/slip_ids.sql slip_id_for: one ID per print reference for ever, a running number per India day.
   if (seed.slipIds) {
-    db.slipIds = new Map(); db.slipSeq = new Map(); db.slipAsked = [];
+    db.slipIds = new Map(); db.slipQr = new Map(); db.slipSeq = new Map(); db.slipAsked = [];
     io.slipIds = async (items) => {
       const out = new Map();
       for (const it of items) {
@@ -62,9 +63,11 @@ export function memoryIO(seed = {}) {
         if (!db.slipIds.has(k)) {
           const d = new Date(Date.parse(it.at) + 330 * 60000), day = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
           const n = (db.slipSeq.get(day) || 0) + 1; db.slipSeq.set(day, n);
-          db.slipIds.set(k, `FG-${day}-${String(n).padStart(6, "0")}`);
+          const code = String(it.details.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+          const id = `FG-${code ? code + "-" : ""}${day}-${String(n).padStart(6, "0")}`, body = code ? qrBody(it.details) : "";
+          db.slipIds.set(k, id); db.slipQr.set(k, qrText(id, body));          // kept for ever, as the database does
         }
-        out.set(k, { id: db.slipIds.get(k), qr: seed.slipIds(db.slipIds.get(k)) });
+        out.set(k, { id: db.slipIds.get(k), qr: seed.slipIds(db.slipQr.get(k)) });
       }
       return out;
     };
