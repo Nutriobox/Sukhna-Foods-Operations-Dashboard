@@ -164,7 +164,7 @@ export function canonUnit(u: string | null | undefined): string {
   const k = String(u || "").trim().toLowerCase().replace(/[.\-\s]+/g, "");
   const groups: Record<string, string[]> = {
     gm: ["gm", "gms", "gram", "grams", "g"],
-    kg: ["kg", "kgs", "kilogram", "kilograms", "kilo", "kgm"],
+    kg: ["kg", "kgs", "kilogram", "kilograms", "kilo", "kilos", "kgm"],
     qntl: ["qntl", "quintal", "qtl"],
     ton: ["ton", "tonne", "tonnes", "mt"],
     mg: ["mg"],
@@ -182,6 +182,7 @@ export function canonUnit(u: string | null | undefined): string {
     crate: ["crate", "crates"],
     bundle: ["bundle", "bundles", "bdl"],
     bunch: ["bunch", "bunches"],
+    dozen: ["dozen", "dozens", "doz", "dz", "dzn", "dozn"],
     ream: ["ream", "reams", "rim", "rm"],
   };
   for (const canon in groups) if (groups[canon].includes(k)) return canon;

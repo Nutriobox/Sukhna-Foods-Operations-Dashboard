@@ -35,6 +35,7 @@ import { Icon } from "./icons";
 import BillLibrary, { readRecords, vendorOf } from "./BillLibrary";
 import { TileInfoButton } from "./TileInfo";
 import { createPortal } from "react-dom";
+import { noRate } from "@/lib/slip";
 import PRICE_CHART from "@/lib/price-chart.json";
 import { addPactSuppliers, matchSupplier, otherCompany, ALL_SUPPLIERS, PRINTED_NAME_BY_GST } from "@/lib/suppliers";
 const normGstKey = (g: string) => String(g || "").replace(/\s+/g, "").toUpperCase();
@@ -2240,7 +2241,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
                     ? <QtyInput key={unit + selProduct[i]} value={dispQty != null ? String(Math.round(dispQty * 1000) / 1000) : ""} disabled={pushing} placeholder={`How many ${unit}?`} label={`How many ${unit} came`} title={`On the bill: ${fmtQty(it.qty)} ${it.uom}. Empty: back to the bill's quantity`} onSet={(n) => patchItem(b.id, i, setQty(prod, it, unit, n, manual ? null : dispQty))} />
                     : dispQty != null ? <span className="pv tnum">{fmtQty(dispQty)}</span> : none ? <span className="pv">—</span> : <span className="pv bad">Requires unit</span>}</div>
                   <div className="pf"><span className="pk">Receipt Quantity{packSize != null && packSize !== 1 ? <span className="pedit"> · {fmtQty(packSize)}×qty (L1)</span> : <span className="pedit"> · L1</span>}</span>{receiptQty != null ? <span className="pv tnum">{fmtQty(receiptQty)} {l1Uom}</span> : none ? <span className="pv">—</span> : <span className="pv bad">Requires unit</span>}</div>
-                  <div className="pf"><span className="pk">Purchase Rate</span><span className="pv tnum">{dispRate != null ? "₹" + inr(dispRate) : "—"}</span></div>
+                  <div className="pf"><span className="pk">Purchase Rate</span><span className="pv tnum">{dispRate != null ? "₹" + inr(dispRate) : noRate(it) ? "Not on bill" : "—"}</span></div>
                   <div className="pf"><span className="pk">GST Rate</span><span className="pv">{it.taxRate || "—"}</span></div>
                   <div className="pf"><span className="pk">GST Amount</span><span className="pv tnum">{it.gst != null ? "₹" + inr(it.gst) : "—"}</span></div>
                 </div>

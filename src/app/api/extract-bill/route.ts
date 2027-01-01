@@ -1,5 +1,6 @@
 import { lostDecimal } from "@/lib/threeDecimals";
 import { NextResponse } from "next/server";
+import { noMoney } from "@/lib/slip";
 import { deepseekRead, visionKey } from "@/lib/deepseek";
 import { BUYER_GST, BUYER_NAME } from "@/lib/validate";
 import { gstinsClose, isDaySwap, isMisreadOf, isOurName } from "@/lib/buyer";
@@ -305,6 +306,7 @@ function normalizeBill(raw: any) {
   };
 
   const rawItems = Array.isArray(bill.items) ? bill.items : [];
+  const noUnit: string[] = [], noQty: string[] = [];
   bill.items = rawItems
     // Drop accidental tax / round-off rows copied from Tally item tables
     .filter((it: any) => it && !TAX_OR_ROUND_RE.test(String(it.name ?? "").trim()))
@@ -312,7 +314,9 @@ function normalizeBill(raw: any) {
       const name = String(it.name ?? it.description ?? "").trim();
       const hsn = String(it.hsn ?? it.hsnSac ?? "").trim();
       let qty = toNum(it.qty ?? it.quantity) ?? 0;
-      const uom = String(it.uom ?? it.unit ?? it.per ?? "Nos").trim() || "Nos";
+      const unit = String(it.uom ?? it.unit ?? it.per ?? "").trim(), uom = unit || "Nos";
+      if (!unit && name) noUnit.push(name);
+      if (!toNum(it.qty ?? it.quantity) && name) noQty.push(name);
       let price = toNum(it.price ?? it.unitPrice);
       let net = toNum(it.net ?? it.amount ?? it.taxableValue);
       if (lostDecimal(qty, uom, price, net)) {
@@ -363,6 +367,10 @@ function normalizeBill(raw: any) {
       bill.items[0].rate = pct;
     }
   }
+
+  // Said to the person in place of a made-up value.
+  const slip = noMoney(bill), some = (x: string[]) => x.slice(0, 4).join(", ") + (x.length > 4 ? ` and ${x.length - 4} more` : "");
+  bill.asks = [...(slip ? ["No rates are written, so they are left empty"] : []), ...(noQty.length ? ["No quantity could be read for " + some(noQty)] : []), ...(noUnit.length ? ["No unit is written for " + some(noUnit) + " (Nos was put in)"] : [])];
 
   const rawCharges = Array.isArray(bill.otherCharges) ? bill.otherCharges : [];
   bill.otherCharges = rawCharges
@@ -465,7 +473,10 @@ export async function POST(req: Request) {
 
   const prompt =
     "You are reading a scanned Indian purchase / tax (GST) invoice or Bill of Supply. Invoices come from MANY different vendors and layouts " +
-    "(Tally, Busy, Marg, Zoho, e-Invoice, ERP printouts, handwritten bills, mixed GST rates, single or multi-item). Extract ALL data into JSON.\n\n" +
+    "(Tally, Busy, Marg, Zoho, e-Invoice, ERP printouts, handwritten bills, mixed GST rates, single or multi-item). Extract ALL data into JSON.\n" +
+    "It may also be a plain handwritten list or delivery slip on paper, without a table, GST, rates, number or date: a name at the top (the supplier) and lines like '3) Onion 600 kg'. Read such a paper in the same way: " +
+    "every written line is one item, in the order written, with the quantity and unit beside it. A word or unit that is crossed out does not count: '30 kg Pcs' with kg struck through is 30 Pcs. " +
+    "Copy product names as they are written, also when they are misspelt or in Hindi (in Latin letters). What is not on the paper stays \"\" or null: never make up a rate, number, date or unit, and never write 0 for a rate that is not there.\n\n" +
     "Read carefully, including rotated, faint, stamped, or handwritten text (e.g. handwritten MFG/EXP dates, batch numbers, vehicle numbers, carton counts, short-receipt notes). " +
     "Ignore overlapping rubber stamps (e.g. OUT WARD, INWARD, GATE NO., MIS ENTRY) when copying printed vendor or item names.\n" +
     "Numbers may use Indian formatting (e.g. 1,23,456.00) — return them as plain numbers with no commas or currency symbols.\n" +
@@ -493,11 +504,12 @@ export async function POST(req: Request) {
     '  "grandTotal": number|null,   // printed Grand Total / Invoice Total\n' +
     '  "hsnSummary": [ { "hsn": string, "rate": number } ], // GST % per HSN from any bottom HSN/SAC tax summary table (sum CGST%+SGST%)\n' +
     '  "items": [\n' +
-    '    { "sno": string, "name": string, "hsn": string, "qty": number, "uom": string, "price": number|null, "net": number, "discount": number|null, "rate": number|null, "mfg": string, "exp": string, "batch": string, "batches": [ { "mfg": string, "exp": string, "qty": number|null } ] }\n' +
+    '    { "sno": string, "name": string, "hsn": string, "qty": number, "uom": string, "price": number|null, "net": number|null, "discount": number|null, "rate": number|null, "mfg": string, "exp": string, "batch": string, "batches": [ { "mfg": string, "exp": string, "qty": number|null } ] }\n' +
     "    // sno = serial number printed for the line (S No., Sl., Sr.), else \"\".\n" +
     "    // ONLY real goods/service lines. NEVER include OUTPUT IGST, CGST, SGST, CESS, Round Off, Sub Total, or Total rows here.\n" +
     "    // net = line taxable Amount BEFORE GST and AFTER any line discount.\n" +
-    "    // price = effective UNIT price before GST (if there is a line discount, net / qty; null ONLY for lump-sum charges with no unit rate).\n" +
+    "    // price = effective UNIT price before GST (if there is a line discount, net / qty; null for lump-sum charges with no unit rate, and when no rate is written. 0 ONLY when 0 is written).\n" +
+    "    // uom = the unit written for the quantity (Kg, Gms, Pcs, Dozen, Packet, Box, Crate ...); \"\" when none is written.\n" +
     "    // rate = TOTAL GST % as a plain number (0 for NIL/exempt, 5, 12, 18, 28, etc.). Check the item table, per-line tax columns, AND the bottom HSN/SAC summary table.\n" +
     "    //        If CGST % and SGST % (or UTGST %) are listed separately, SUM them (e.g. 2.5 + 2.5 -> 5, 9 + 9 -> 18).\n" +
     "    // mfg = manufacturing / packing date of THIS item (MFG, MFD, Mfg Dt, PKD), printed or handwritten, copied exactly as written (do not convert or complete it); else \"\".\n" +
@@ -587,6 +599,9 @@ export async function POST(req: Request) {
     const parsed = JSON.parse(m[0]);
     const bill = normalizeBill(parsed);
     const warnings = crossCheck(bill, keyText);
+    if (!bill.invoiceDate) warnings.push("No invoice date could be read");
+    warnings.push(...bill.asks);
+    delete bill.asks;
     const dateReads = dateTexts.map(parseDateRead);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const expWas = bill.items.map((it: any) => it.exp as string);

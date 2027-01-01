@@ -1,6 +1,7 @@
 import type { Bill, Validation, CheckResult } from "./types";
 import { inr } from "./format";
 import { isNearOurName, isOurName } from "./buyer";
+import { quantityOnly } from "./slip";
 import { checkOn, withSwitches } from "./siChecks";
 
 // The buyer this dashboard reconciles every bill against.
@@ -32,7 +33,7 @@ export function validate(b: Bill, on: (key: string) => boolean = checkOn): Valid
       key: "item",
       status: "na",
       label: "Item math — N/A",
-      detail: "Lump-sum charge; the bill has no qty × price to verify.",
+      detail: quantityOnly(b) ? "Quantities only: this bill has no rates." : "Lump-sum charge; the bill has no qty × price to verify.",
     });
   } else {
     const bad = priced.filter((i) => !near(i.qty * (i.price as number), i.net, 0.5));

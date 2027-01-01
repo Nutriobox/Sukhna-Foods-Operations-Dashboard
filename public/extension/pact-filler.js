@@ -103,19 +103,63 @@ async function sukhnaFillStockInward(job) {
   const q = (sel) => { const p = pane() || document; return [...p.querySelectorAll(sel)].find(vis) || null; };
   const grid = () => { const p = pane() || document; return [...p.querySelectorAll('.slick-viewport')].find(vis) || null; };
   const rowEls = () => { const g = grid(); return g ? [...g.querySelectorAll('.slick-row')].sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top)) : []; };
-  const cell = (r, c) => { const row = rowEls()[r]; return row ? row.querySelector('.slick-cell.l' + c) : null; };
+  // PACT draws only the rows near the screen and draws them anew while lines are added. A row is therefore known by its place in the
+  // grid (top / height), never by counting the drawn ones, and a cell is looked up again every time it is needed: kept from before, it
+  // can be one PACT has already thrown away (2027-01-01: every bill stopped at its 8th line, "timed out waiting for ... product box",
+  // while PACT had that box open).
+  const rowH = () => { const e = rowEls()[0]; return (e && e.offsetHeight) || 28; };
+  const rowNow = (r) => { const h = rowH(); return rowEls().find((e) => Math.round(parseFloat(e.style.top) / h) === r) || null; };
+  const cell = (r, c) => { const row = rowNow(r); return row ? row.querySelector('.slick-cell.l' + c) : null; };
+  // Brings a line of the grid onto the screen. false: the grid has no such line.
+  const showRow = async (r) => {
+    for (let i = 0; i < 20; i++) {
+      const g = grid(); if (!g) return false;
+      const h = rowH(), top = r * h;
+      if (rowNow(r) && top >= g.scrollTop - 1 && top + h <= g.scrollTop + g.clientHeight + 1) return true;
+      const to = Math.max(0, top < g.scrollTop ? top : top + 2 * h - g.clientHeight), was = g.scrollTop;
+      if (Math.abs(to - was) >= 1) { g.scrollTop = to; g.dispatchEvent(new Event('scroll')); }
+      await sleep(80);
+      if (rowNow(r) && Math.abs(g.scrollTop - was) < 1) return true;   // as far as the grid goes
+    }
+    return !!rowNow(r);
+  };
   const cellText = (r, c) => { const x = cell(r, c); if (!x) return ''; const ed = x.querySelector('input,select'); return (x.innerText || '').trim() || (ed ? String(ed.value || '').trim() : ''); };
   const clickCell = async (r, c) => {
-    const x = await until(() => cell(r, c), { timeout: 5000, what: `grid row ${r + 1}` });
+    await showRow(r);
+    let x = await until(() => cell(r, c), { timeout: 5000, what: `grid row ${r + 1}` });
     x.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    await sleep(0);
+    x = cell(r, c) || x;   // the scrolling may have drawn it anew
     for (const t of ['mousedown', 'mouseup', 'click']) x.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
-    await sleep(350);
-    return x;
   };
-  const editorIn = (x) => x.querySelector('input, select');
+  // The box PACT opens in a cell. Waits for it to be there and to stay there; when it does not come, the cell is pressed again.
+  // Only opens a box: nothing is typed here, so pressing twice cannot double anything.
+  const openEditor = async (r, c, kind, what) => {
+    const now = () => { const x = cell(r, c); return x && x.querySelector(kind); };
+    const steady = async (ms) => {
+      let last = null, since = 0;
+      // At least 8 looks: in a Chrome tab nobody is looking at, one short wait takes a second or more.
+      for (let n = 0, end = Date.now() + ms; n < 8 || Date.now() < end; n++) {
+        const e = now();
+        if (!e) last = null;
+        else if (e !== last) { last = e; since = Date.now(); }
+        else if (Date.now() - since >= 150) return e;
+        await sleep(50);
+      }
+      return null;
+    };
+    for (let t = 0; t < 4; t++) {
+      checkError();
+      if (t) step(`${what} did not open, pressing it again`);
+      await clickCell(r, c);
+      const e = await steady(t ? 4000 : 2500);
+      if (e) return e;
+    }
+    fail(`timed out waiting for ${what}`);
+  };
   // Packing (owner 2027-01-01): 15 PrintUnitsLevel, 16 Packing Units, 17 PackingSize, 18 Barcode Net Weight. PACT draws only the columns
   // near the screen: in a narrow window they are brought in first, and the grid goes back to its first column after.
-  const showCol = async (r, c) => { if (!cell(r, c)) await firstCol(); const g = grid(); for (let i = 0; i < 20 && g && !cell(r, c); i++) { g.scrollLeft += 250; g.dispatchEvent(new Event('scroll')); await sleep(120); } return cell(r, c); };
+  const showCol = async (r, c) => { await showRow(r); if (!cell(r, c)) await firstCol(); const g = grid(); for (let i = 0; i < 20 && g && !cell(r, c); i++) { g.scrollLeft += 250; g.dispatchEvent(new Event('scroll')); await sleep(120); } return cell(r, c); };
   const firstCol = async () => { const g = grid(); if (g && g.scrollLeft) { g.scrollLeft = 0; g.dispatchEvent(new Event('scroll')); await sleep(200); } };
   const packText = (r) => `${cellText(r, 15)} ${cellText(r, 16)} ${num(cellText(r, 17))}`;
   const packIs = (r, p) => cellText(r, 15) === p.level && norm(cellText(r, 16)) === norm(p.unit) && Math.abs(num(cellText(r, 17)) - Number(p.size)) < 0.005;
@@ -124,18 +168,17 @@ async function sukhnaFillStockInward(job) {
   const setPacking = async (r, p, tag) => {
     const money = async () => { const v = []; for (const c of [8, 9, 19, 20]) { await showCol(r, c); v.push(num(cellText(r, c))); } return v.join(' / '); };
     const packCols = async () => { for (const c of [15, 17]) await showCol(r, c); };
-    const editor = (c, t) => { const x = cell(r, c); return x && x.querySelector(t); };
     const before = await money(); await packCols(); const was = packText(r);
     step(`${tag}: packing ${p.level} ${p.unit} ${p.size}`);
     if (cellText(r, 15) !== p.level) {
-      await clickCell(r, 15); const sel = await until(() => editor(15, 'select'), { timeout: 4000, what: `${tag} packing level list` });
+      const sel = await openEditor(r, 15, 'select', `${tag} packing level list`);
       if (![...sel.options].some((o) => o.value === p.level)) fail(`${tag}: packing level ${p.level} is not offered by PACT`);
       sel.value = p.level; sel.dispatchEvent(new Event('change', { bubbles: true })); sel.dispatchEvent(new Event('input', { bubbles: true }));
       key(sel, 'Enter');
       await until(() => cellText(r, 15) === p.level && norm(cellText(r, 16)) === norm(p.unit), { timeout: 5000, what: `${tag} packing unit ${p.unit}` });
     }
     // Typed also when it stands there already: PACT works out the net weight only when the size is entered.
-    await clickCell(r, 17); const se = await until(() => editor(17, 'input'), { timeout: 4000, what: `${tag} PackingSize box` });
+    const se = await openEditor(r, 17, 'input', `${tag} PackingSize box`);
     setVal(se, String(p.size)); se.dispatchEvent(new Event('change', { bubbles: true })); key(se, 'Enter');
     await packCols();
     await until(() => { checkError(); return packIs(r, p); }, { timeout: 5000, what: `${tag} PackingSize ${p.size}` });
@@ -167,6 +210,7 @@ async function sukhnaFillStockInward(job) {
     await until(() => {
       checkError();
       if ((q('#TxtVoucherNo') || {}).value !== String(digits)) return false;
+      const g = grid(); if (g && g.scrollTop > 0) { g.scrollTop = 0; g.dispatchEvent(new Event('scroll')); }   // the first line is looked for below
       const bn = q('#BillNo'), sup = q('input[id="100"]');
       if (!sup || !sup.value.trim()) return false;                       // a new, empty form has no supplier
       if (expect.billNo && !(bn && norm(bn.value) === norm(expect.billNo))) return false;
@@ -313,8 +357,7 @@ async function sukhnaFillStockInward(job) {
       const it = items[r];
       const tag = `line ${r + 1} ${it.code}`;
       step(`${tag}: product`);
-      const pc = await clickCell(r, 2);
-      let ed = await until(() => editorIn(pc), { timeout: 4000, what: `${tag} product box` });
+      let ed = await openEditor(r, 2, 'input', `${tag} product box`);
       await typeInto(ed, it.code);
       // PACT's list sometimes does not answer the typing (2026-12-25: line 3 of a bill stopped there, and went through on
       // the next run). The code is typed once more before giving up; nothing is on the line yet, so nothing can double.
@@ -323,7 +366,7 @@ async function sukhnaFillStockInward(job) {
         checkError();
         if (cellText(r, 4)) throw e;
         step(`${tag}: PACT's list did not open, typing the code again`);
-        const again = editorIn(await clickCell(r, 2)) || ed;
+        const again = await openEditor(r, 2, 'input', `${tag} product box`);
         await enterText(again, it.code);
         await pickSuggestion(it.code);
         ed = again;
@@ -336,19 +379,18 @@ async function sukhnaFillStockInward(job) {
       await sleep(250);
 
       step(`${tag}: unit level ${it.unitLevel}`);
-      const lc = await clickCell(r, 6);
-      const sel = await until(() => lc.querySelector('select'), { timeout: 4000, what: `${tag} unit level list` });
+      const sel = await openEditor(r, 6, 'select', `${tag} unit level list`);
       if (![...sel.options].some((o) => o.value === it.unitLevel)) fail(`${tag}: unit level ${it.unitLevel} is not offered (has ${[...sel.options].map((o) => o.value).join(', ')})`);
       sel.value = it.unitLevel; sel.dispatchEvent(new Event('change', { bubbles: true })); sel.dispatchEvent(new Event('input', { bubbles: true }));
       key(sel, 'Enter');
-      await sleep(600);
+      await until(() => cellText(r, 6) === it.unitLevel && (!it.unit || norm(cellText(r, 7)) === norm(it.unit)), { timeout: 5000, what: 'x' }).catch(() => {});
+      await sleep(150);
       if (cellText(r, 6) !== it.unitLevel) fail(`${tag}: unit level shows "${cellText(r, 6)}"`);
       if (it.unit && norm(cellText(r, 7)) !== norm(it.unit)) fail(`${tag}: PACT unit is "${cellText(r, 7)}", expected "${it.unit}"`);
 
       step(`${tag}: quantity ${it.qty} ${cellText(r, 7)}`);
-      let qc = cell(r, 8);
-      let qe = qc && qc.querySelector('input');
-      if (!qe || document.activeElement !== qe) { qc = await clickCell(r, 8); qe = await until(() => qc.querySelector('input'), { timeout: 4000, what: `${tag} quantity box` }); }
+      let qe = (cell(r, 8) || document.createElement('i')).querySelector('input');
+      if (!qe || document.activeElement !== qe) qe = await openEditor(r, 8, 'input', `${tag} quantity box`);
       await typeInto(qe, String(it.qty));
       key(qe, 'Enter');
       await until(() => Math.abs(num(cellText(r, 8)) - Number(it.qty)) < 1e-6, { timeout: 5000, what: `${tag} quantity ${it.qty}` });
@@ -356,9 +398,8 @@ async function sukhnaFillStockInward(job) {
 
       step(`${tag}: batch`);
       // Enter on Base Qty opens PACT's "Generate Batch Numbers" box.
-      let bq = cell(r, 9);
-      let be = bq && bq.querySelector('input');
-      if (!be) { bq = await clickCell(r, 9); be = await until(() => bq.querySelector('input'), { timeout: 4000, what: `${tag} base qty box` }); }
+      let be = (cell(r, 9) || document.createElement('i')).querySelector('input');
+      if (!be) be = await openEditor(r, 9, 'input', `${tag} base qty box`);
       key(be, 'Enter');
       const dlg = await until(() => modals().find((m) => /Generate Batch Numbers/i.test(m.innerText || '')), { timeout: 8000, what: `${tag} batch box` });
       const mfg = dlg.querySelector('#MfgDate');
@@ -403,17 +444,21 @@ async function sukhnaFillStockInward(job) {
     }
 
     // ---------- 4. check every line before Post ----------
+    const summary = [];
     for (let r = 0; r < items.length; r++) {
       const it = items[r];
+      await showRow(r);
       if (cellText(r, 2).toUpperCase() !== String(it.code).toUpperCase()) fail(`line ${r + 1}: code shows "${cellText(r, 2)}"`);
       if (Math.abs(num(cellText(r, 8)) - Number(it.qty)) > 1e-6) fail(`line ${r + 1}: quantity shows "${cellText(r, 8)}"`);
+      summary.push(`${cellText(r, 2)} ${cellText(r, 4)} ${cellText(r, 8)} ${cellText(r, 7)}`);
     }
     // Nothing PACT did for a later line may have put its own packing size back.
     const packed = items.map((it, r) => [it, r]).filter(([it]) => it.pack);
     for (const [it, r] of packed) { await showCol(r, 15); await showCol(r, 17); if (!packIs(r, it.pack)) fail(`line ${r + 1}: PackingSize shows "${packText(r)}", expected ${it.pack.level} ${it.pack.unit} ${it.pack.size}`); }
     if (packed.length) await firstCol();
+    await showRow(items.length);
     if (cellText(items.length, 2)) fail(`the grid has an extra line ${items.length + 1} (${cellText(items.length, 2)})`);
-    const summary = items.map((it, r) => `${cellText(r, 2)} ${cellText(r, 4)} ${cellText(r, 8)} ${cellText(r, 7)}`);
+    await showRow(0);
     if (dryRun) {
       step('Dry run finished: everything filled, nothing saved, Post not pressed', { done: true });
       return { ok: true, dryRun: true, posted: false, docNo, summary, log };
@@ -554,6 +599,7 @@ async function sukhnaFillStockInward(job) {
     if (verified && packed.length) {
       const bad = [], good = [];
       for (const [it, r] of packed) {
+        await showRow(r);
         const same = cellText(r, 2).toUpperCase() === String(it.code).toUpperCase();
         await showCol(r, 15); await showCol(r, 17); await until(() => packIs(r, it.pack), { timeout: 4000, what: 'x' }).catch(() => {});
         (same && packIs(r, it.pack) ? good : bad).push(`line ${r + 1} ${packText(r)}${same && packIs(r, it.pack) ? '' : ` instead of ${it.pack.level} ${it.pack.unit} ${it.pack.size}`}`);
@@ -565,17 +611,19 @@ async function sukhnaFillStockInward(job) {
     // The quantities as PACT has saved them. A cell that is not on the screen is no proof of anything: the web app then compares with PACT's own message.
     let qtys = '', qtyWrong = '';
     if (verified) {
-      const bad = []; let seen = 0;
+      const bad = [], saved = []; let seen = 0;
       for (let r = 0; r < items.length; r++) {
         const it = items[r], read = () => cellText(r, 2).toUpperCase() === String(it.code).toUpperCase() && cellText(r, 8) !== '';
+        await showRow(r);
         await until(() => read() && Math.abs(num(cellText(r, 8)) - Number(it.qty)) < 1e-3, { timeout: seen < r ? 300 : 4000, what: 'x' }).catch(() => {});
+        saved.push([cellText(r, 2), cellText(r, 8)]);
         if (!read()) continue;
         seen++;
         if (Math.abs(num(cellText(r, 8)) - Number(it.qty)) >= 1e-3) bad.push(`line ${r + 1} ${cellText(r, 4)}: ${cellText(r, 8)} instead of ${it.qty} ${it.unit}`);
       }
       // The same lines in another order are the same voucher.
       const key = (l) => l.map(([c, q]) => `${String(c).toUpperCase()} ${Math.round(num(String(q)) * 1000) / 1000}`).sort().join('|');
-      const moved = seen === items.length && key(items.map((it, r) => [cellText(r, 2), cellText(r, 8)])) === key(items.map((it) => [it.code, it.qty]));
+      const moved = seen === items.length && key(saved) === key(items.map((it) => [it.code, it.qty]));
       qtyWrong = moved ? '' : bad.join(', '); if (!qtyWrong && seen === items.length) qtys = `${seen} line${seen > 1 ? 's' : ''}`;
       if (qtyWrong) step(`PACT saved another quantity: ${qtyWrong}`); else if (qtys) step(`Quantities in PACT checked: ${qtys}`);
     }

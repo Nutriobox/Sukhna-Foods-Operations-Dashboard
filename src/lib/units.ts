@@ -2,10 +2,11 @@
 import { canonUnit } from "./pact";
 
 // Exact unit conversion (not ML) within a single measurement family.
-const WEIGHT_G: Record<string, number> = { mg: 0.001, g: 1, gm: 1, gms: 1, gram: 1, grams: 1, kg: 1000, kgs: 1000, kilogram: 1000, kilograms: 1000, qtl: 100000, qntl: 100000, quintal: 100000, quintals: 100000, ton: 1000000, tonne: 1000000, tonnes: 1000000, mt: 1000000 };
+const WEIGHT_G: Record<string, number> = { mg: 0.001, g: 1, gm: 1, gms: 1, gram: 1, grams: 1, kg: 1000, kgs: 1000, kilogram: 1000, kilograms: 1000, kilo: 1000, kilos: 1000, qtl: 100000, qntl: 100000, quintal: 100000, quintals: 100000, ton: 1000000, tonne: 1000000, tonnes: 1000000, mt: 1000000 };
 const VOLUME_ML: Record<string, number> = { ml: 1, l: 1000, ltr: 1000, ltrs: 1000, litre: 1000, liter: 1000, litres: 1000, liters: 1000, kl: 1000000 };
 function normU(u: string): string {
-  return (u || "").toLowerCase().trim().replace(/\.$/, "");
+  const k = (u || "").toLowerCase().trim().replace(/\.$/, "");
+  return /^(dozens?|dozn|doz|dzn|dz)$/.test(k) ? "dozen" : k === "k.g" ? "kg" : k;   // as people write them by hand
 }
 function stdGrams(u: string): { g: number; fam: string } | null {
   const n = normU(u);
@@ -68,6 +69,8 @@ export function convFactor(prod: { levels: LevelMap }, from: string, to: string)
   const la = levelInBase(prod, from);
   const lb = levelInBase(prod, to);
   if (la != null && lb != null && lb) return la / lb;
+  // PACT has no Dozen for this product but counts it in pieces: a dozen is 12 of them.
+  if (nf === "dozen" && la == null && unitGrams(prod, from) == null) { const one = convFactor(prod, "pcs", to); return one == null ? null : 12 * one; }
   return null;
 }
 
@@ -77,7 +80,7 @@ export function convFactor(prod: { levels: LevelMap }, from: string, to: string)
  */
 export function needsCount(prod: { levels: LevelMap }, from: string, to: string, name?: string): boolean {
   if (!to || !from || canonUnit(from) === canonUnit(to) || convFactor(prod, from, to) != null) return false;
-  if (stdGrams(from)) return true;
+  if (stdGrams(from) || normU(from) === "dozen") return true;
   if (pieceFactor(prod, { name, uom: from }, to) != null) return false;
   // A pack is only taken as one of ours when nothing speaks against it: pieces are not cartons, and a box is not one packet of it
   // (owner 2026-12-30: "30 Nos" stood there as 30 Gms, "1 Box" would have been 1 Pkt).
@@ -120,6 +123,9 @@ export function pactPack(prod: { levels: LevelMap }, qty: number, uom: string, n
   const levels = Object.values(prod.levels).filter((l) => l.u).sort((x, y) => (y.s ?? 0) - (x.s ?? 0));
   const same = levels.find((l) => canonUnit(l.u) === canonUnit(uom));
   if (same) return { unit: same.u, qty };
+  // "10 Crate" is PACT's "Crate (35Kg)", when it has one crate only and the bill does not give a size of its own.
+  const k = canonUnit(uom), named = BIG.has(k) && !/\d\s*(kgs?|gms?|g|ltrs?|l|ml)\b/i.test(name || "") ? levels.filter((l) => /\(/.test(l.u) && canonUnit(l.u.replace(/\s*\(.*$/, "")) === k) : [];
+  if (named.length === 1) return { unit: named[0].u, qty };
   const factor = (u: string) => convFactor(prod, uom, u) ?? pieceFactor(prod, { name, uom }, u);
   const piece = levels.find((l) => convFactor(prod, uom, l.u) == null && factor(l.u) === 1);
   if (piece) return { unit: piece.u, qty };
