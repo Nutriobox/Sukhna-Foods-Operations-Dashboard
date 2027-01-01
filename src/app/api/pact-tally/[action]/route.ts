@@ -153,7 +153,7 @@ export const POST = wrap(async (req, a) => {
     const FEED = "2026-10-12", big = !/\btest\b/i.test(l.cfg?.company_name || "test");   // invoices that can be posted start on 27 Oct 2026; six months of a full company take Tally too long
     const early = shift(b.from, -15), want = { from: big && early < FEED && b.to > FEED ? FEED : early, to: shift(b.to, 15) };
     if (busy.length && next && next.from <= (want.from > b.from ? want.from : b.from) && next.to >= b.to) return json({ ok: true, already: true });   // someone's reading already covers these dates
-    const S = await settings(lastDest(l)?.guid), rows: { op: string; params: object; asked_by: string }[] = [{ op: "vouchers", params: readWindow(want, had), asked_by: me.email }];
+    const S = await settings(lastDest(l)?.guid), rows: { op: string; params: object; asked_by: string }[] = [{ op: "vouchers", params: readWindow(want, had, big ? 75 : 400), asked_by: me.email }];
     if (b.masters !== false && !busy.length) rows.push({ op: "masters", params: {}, asked_by: me.email }, { op: "reference", params: { voucherType: S["choice:voucher_type"]?.value || "Sales" }, asked_by: me.email });
     await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify(rows) });
     return json({ ok: true });

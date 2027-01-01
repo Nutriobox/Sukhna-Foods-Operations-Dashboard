@@ -42,3 +42,17 @@ test("review icon: wrong PACT data is red, open links or confirmations are orang
   assert.equal(R(), "ok"); assert.equal(R(["party"], ["item"], ["final"], ["posted"], ["existing"]), "review"); assert.equal(R(["party"], ["amount"]), "failed"); for (const c of ["hsn", "gstin", "lines", "tax"]) assert.equal(R([c]), "failed", c);
   assert.equal(R(["tax", 'Tally item "X" has no GST rate, so the tax on it cannot be checked.']), "review"); assert.equal(A.review({ status: "in_tally", issues: [] }).status, "ok");
 });
+test("older documents: only a TEST company, never a real one", () => {
+  const a = { ...auto(), since: "2026-12-30", history_from: "2026-04-01" };
+  assert.equal(A.historyFrom(a, "PACT Test Company"), "2026-04-01");
+  for (const c of ["Allsure Services Pvt Ltd", "Allsure PACT Import", "Attest Foods", "", null]) assert.equal(A.historyFrom(a, c), "");
+  assert.equal(A.historyFrom({ ...a, history_from: null }, "PACT Test Company"), "");
+  assert.equal(A.historyFrom({ ...a, history_from: "2027-02-01" }, "PACT Test Company"), "");
+});
+test("older documents: looked at again soon, daily or weekly", () => {
+  const H = 3600000, t = (why, o = {}) => A.againIn({ go: false, green: false, why, ...o });
+  assert.equal(t([], { go: true }), 60000); assert.equal(t([], { green: true }), 24 * H);
+  assert.equal(t(["Tally has not been checked for this date yet."]), 5 * 60000);
+  assert.equal(t(["2 item(s) not linked to a Tally item: a; b"]), 24 * H);
+  assert.equal(t(["PACT sent no price: every line is 0."]), 7 * 24 * H);
+});

@@ -1,9 +1,14 @@
 ;; =====================================================================
-;;  Allsure PACT -> Tally Import  -  TallyPrime TDL          version 1.3
+;;  Allsure PACT -> Tally Import  -  TallyPrime TDL          version 1.4
 ;;
 ;;  v1.3 = the owner's AllsurePACTImport.tdl v1.2 (its register, filters,
 ;;  fields and tag are unchanged) connected to the live dashboard:
 ;;    https://opsdashboard.sukhnafoods.com/pact-to-tally
+;;
+;;  v1.4: "All PACT Vouchers in Tally" lists every voucher from PACT, Regular
+;;  and Optional, for the whole period. Nothing to choose first. Before, only
+;;  the list of OPTIONAL vouchers opened at once, and it is empty while the
+;;  connector posts Regular vouchers.
 ;;
 ;;  Gateway of Tally > PACT to Tally Import
 ;;    Fetch from PACT          - last 6 months, all registers
@@ -34,6 +39,7 @@
 
 [System: Formula]
     PTIsPact   : NOT $$IsEmpty:$PACTDocNo OR $Narration CONTAINS "[PACT:"
+    PTShowEvery : @@PTIsPact AND NOT $IsCancelled
     PTShowOpt  : @@PTIsPact AND $IsOptional AND NOT $IsCancelled
     PTKindOK   : ##PTSelKind = "All" OR $PACTKind = ##PTSelKind
     PTStatOK   : ##PTSelStat = "All" OR (##PTSelStat = "Optional" AND $IsOptional) OR (##PTSelStat = "Regular" AND NOT $IsOptional)
@@ -63,8 +69,9 @@
     Item  : Post Approved Invoices             : Display : PL Approved
     Item  : Blank
     Item  : Import History                     : Display : PL History
-    Item  : PACT Import Register               : Alter   : PTSel
-    Item  : Vouchers kept as Optional          : Display : PTRegOpt
+    Item  : All PACT Vouchers in Tally         : Display : PTRegEvery
+    Item  : Register with Filters              : Alter   : PTSel
+    Item  : Only Optional Vouchers (to review) : Display : PTRegOpt
     Item  : Blank
     Item  : Open Dashboard Page                : Browse URL : @@PLPage
 
@@ -239,6 +246,12 @@
     Filter : PTShowAll
     Sort   : Default : $Date, $VoucherTypeName, $VoucherNumber
 
+[Collection: PTRegCollEvery]
+    Type   : Voucher
+    Fetch  : Date, VoucherTypeName, VoucherNumber, Reference, PartyLedgerName, Amount, Narration, IsOptional, IsCancelled, MasterID, PACTDocNo, PACTKind, PACTApprBy
+    Filter : PTShowEvery
+    Sort   : Default : $Date, $VoucherTypeName, $VoucherNumber
+
 [Collection: PTRegCollOpt]
     Type   : Voucher
     Fetch  : Date, VoucherTypeName, VoucherNumber, Reference, PartyLedgerName, Amount, Narration, IsOptional, IsCancelled, MasterID, PACTDocNo, PACTKind, PACTApprBy
@@ -263,6 +276,48 @@
     Width        : 100% Screen
     Height       : 100% Screen
 
+[Report: PTRegEvery]
+    Form  : PTRegEvery
+    Title : "All PACT Vouchers in Tally"
+
+[Form: PTRegEvery]
+    Part         : PTTitleEvery, PTBodyEvery
+    Bottom Parts : PTTotE
+    Width        : 100% Screen
+    Height       : 100% Screen
+
+[Part: PTTitleEvery]
+    Line : PTT1, PTT2E, PTT3E
+
+[Line: PTT2E]
+    Field : PTT2EF
+
+[Field: PTT2EF]
+    Use    : Name Field
+    Set As : "Period: " + $$String:##SVFromDate + " to " + $$String:##SVToDate + "     Every voucher from PACT, Regular and Optional. The Status column says which."
+    Width  : 130
+
+[Line: PTT3E]
+    Field : PTT3EF
+
+[Field: PTT3EF]
+    Use    : Name Field
+    Set As : "Enter = open the voucher.   Alt+F2 = another period.   [PACT Import v1.4]"
+    Width  : 130
+
+[Part: PTBodyEvery]
+    Line   : PTHead, PTLine
+    Repeat : PTLine : PTRegCollEvery
+    Scroll : Vertical
+    Total  : PTAmt
+
+[Part: PTTotE]
+    Line : PTTotLineE
+
+[Line: PTTotLineE]
+    Fields : PTTotLbl, PTTotGap, PTTotAmt
+    Border : Thin Top Bottom
+
 [Form: PTRegOpt]
     Part         : PTTitleOpt, PTBodyOpt
     Bottom Parts : PTTotO
@@ -272,8 +327,16 @@
 [Part: PTTitle]
     Line : PTT1, PTT2, PTT3
 
+[Line: PTT2O]
+    Field : PTT2OF
+
+[Field: PTT2OF]
+    Use    : Name Field
+    Set As : "Period: " + $$String:##SVFromDate + " to " + $$String:##SVToDate + "     Status: Optional only"
+    Width  : 130
+
 [Part: PTTitleOpt]
-    Line : PTT1, PTT2, PTT3O
+    Line : PTT1, PTT2O, PTT3O
 
 [Line: PTT1]
     Field : PTT1F
@@ -297,7 +360,7 @@
 
 [Field: PTT3F]
     Use    : Name Field
-    Set As : "Enter = open the voucher.   Optional vouchers: open, check, press Ctrl+L to make Regular.   To change filters press Esc and open the register again.   [PACT Import v1.3]"
+    Set As : "Enter = open the voucher.   Optional vouchers: open, check, press Ctrl+L to make Regular.   To change filters press Esc and open the register again.   [PACT Import v1.4]"
     Width  : 130
 
 [Line: PTT3O]
@@ -305,7 +368,7 @@
 
 [Field: PTT3OF]
     Use    : Name Field
-    Set As : "Optional vouchers from PACT waiting for review. Enter = open the voucher - check it and press Ctrl+L to make it Regular.   [PACT Import v1.3]"
+    Set As : "Only OPTIONAL vouchers. Empty = none is waiting; Regular ones are under All PACT Vouchers in Tally. Enter = open, Ctrl+L = make Regular.   [PACT Import v1.4]"
     Width  : 130
 
 [Part: PTBody]

@@ -4,7 +4,7 @@
  */
 import type { Checked, Invoice, Posted } from "./validate";
 
-export type Auto = { enabled: boolean; since: string; edu: boolean; changed_by?: string | null; last_run?: string | null; last_result?: string | null };
+export type Auto = { enabled: boolean; since: string; /** older documents may be posted from this day on; counts only for a TEST company */ history_from?: string | null; edu: boolean; changed_by?: string | null; last_run?: string | null; last_result?: string | null };
 export type AutoJob = { status: string; attempts: number; updated_at?: string; error?: string | null; tally_voucher_no?: string | null; tally_master_id?: string | null; src?: string | null } | undefined;
 /** That a document is finished is proven in hits.ts, never by waiting. */
 export const MAX_TRIES = 5;
@@ -50,5 +50,12 @@ export function review(e: Pick<Checked, "status" | "issues">): Review {
 
 export const OLD_WHY = "PACT started sending prices and GST on 27 October 2026. This invoice is older, so its amounts cannot be checked and it is not posted.";
 export const outOld = (since: string) => `This dispatch is dated before ${dmy(since)}, when automatic posting started. Older dispatches are not posted by themselves.`;
+/** Older documents go in only while the Tally company is a TEST company: a real company always keeps the day automatic posting started. */
+export const historyFrom = (a: Auto, company: string | null | undefined): string => (a.history_from && a.history_from < a.since && /\btest\b/i.test(company || "") ? a.history_from : "");
+/** When an older document is looked at again: soon while it is moving, daily for a transfer that only waits for a link or the calendar, weekly when PACT itself did not send what is needed. */
+export function againIn(n: Pick<Next, "go" | "green" | "why">): number {
+  const H = 3600000; if (n.go) return 60000; if (n.green) return 24 * H;
+  return n.why.every((x) => /^Tally has not been checked|on its way to Tally|tried again by itself|Waiting for Tally/.test(x)) ? 5 * 60000 : n.why.some((x) => /^PACT |no price in PACT|sale with IGST|not complete|no product code/.test(x)) ? 7 * 24 * H : 24 * H;
+}
 /** The checks as a person reads them: which part of the document each reason belongs to. */
 export const CHECKS: [string, string[]][] = [["Dispatch finished in PACT", ["final"]], ["PACT's own posted list", ["source", "posted"]], ["Invoice number and date", ["date"]], ["Party name and Tally ledger", ["party"]], ["Party GSTIN", ["gstin"]], ["Product, quantity and UOM", ["lines"]], ["HSN code", ["hsn"]], ["Rate and taxable amount", ["amount"]], ["CGST, SGST and IGST", ["tax"]], ["Tally stock items", ["item"]], ["Tally ledgers and voucher type", ["ledger", "masters", "choice", "reference", "company"]], ["Invoice total", ["balance"]], ["Not in Tally already", ["existing", "books"]]];

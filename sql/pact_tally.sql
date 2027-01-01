@@ -595,3 +595,39 @@ create index if not exists pact_tally_hsn_name on public.pact_tally_hsn (name_ke
 alter table public.pact_tally_hsn enable row level security;
 revoke all on public.pact_tally_hsn from public;
 do $$ begin if exists (select 1 from pg_roles where rolname = 'anon') then revoke all on public.pact_tally_hsn from anon, authenticated; grant all on public.pact_tally_hsn to service_role; end if; end $$;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Older documents, looked at in small batches, only for a TEST company (owner, 1 Jan 2027). Nothing here is used for a real company.
+-- Switch on: update pact_tally_auto set history_from = '2026-04-01' where id = 1;   off: set it to null.
+alter table public.pact_tally_auto add column if not exists history_from date;
+create table if not exists public.pact_tally_history (
+  document_id text primary key, register text not null check (register in ('sales','outward')), doc_date date not null, party text not null default '',
+  total numeric, status text not null default 'new' check (status in ('new','pending','ready','sent','posted')), why jsonb not null default '[]'::jsonb,
+  checked_at timestamptz, next_at timestamptz not null default now());
+create index if not exists pact_tally_history_next on public.pact_tally_history (next_at, doc_date desc);
+create table if not exists public.pact_tally_codes (name_key text not null, code text not null, primary key (name_key, code));
+alter table public.pact_tally_history enable row level security;
+alter table public.pact_tally_codes enable row level security;
+create or replace function public.pact_tally_code_list() returns jsonb language sql stable set search_path = public as $$
+  with a as (select name_key n, code from pact_tally_codes union select name_key, code from pact_tally_hsn where code <> ''
+    union select lower(btrim(regexp_replace(i->>'name', '\s+', ' ', 'g'))), btrim(i->>'code') from pact_tally_records, jsonb_array_elements(raw->'items') i where register in ('sales','outward') and branch <> 'TEST' and btrim(coalesce(i->>'code','')) <> '')
+  select coalesce(jsonb_object_agg(n, c), '{}'::jsonb) from (select n, min(code) c from a where n <> '' group by n having count(distinct code) = 1) x;
+$$;
+create or replace function public.pact_tally_outward_heads(p_ids text[]) returns jsonb language sql stable set search_path = public as $$
+  with a as (select * from pact_stock_outlet_outward where doc_no = any(p_ids) union all select o.* from pact_tally_old_outward o where o.doc_no = any(p_ids) and not exists (select 1 from pact_stock_outlet_outward n where n.doc_no = o.doc_no))
+  select coalesce(jsonb_agg(x), '[]'::jsonb) from (select doc_no id, max(doc_date)::text date, count(distinct doc_date) dates, sum(coalesce(outlet_qty,0)) qty, max(coalesce(nullif(outlet_name,''),transfer_location)) party from a group by 1) x;
+$$;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke all on public.pact_tally_history, public.pact_tally_codes from public, anon, authenticated;
+    revoke all on function public.pact_tally_code_list() from public, anon, authenticated;
+    revoke all on function public.pact_tally_outward_heads(text[]) from public, anon, authenticated;
+    grant all on public.pact_tally_history, public.pact_tally_codes to service_role;
+    grant execute on function public.pact_tally_code_list() to service_role;
+    grant execute on function public.pact_tally_outward_heads(text[]) to service_role;
+  end if;
+end $$;
+insert into public.pact_tally_history (document_id, register, doc_date, party)
+  select id, 'outward', d, p from (select doc_no id, max(doc_date) d, max(coalesce(nullif(outlet_name,''),transfer_location)) p from (select * from pact_stock_outlet_outward union all select * from pact_tally_old_outward) a group by 1) x where d < (select since from pact_tally_auto where id = 1) on conflict do nothing;
+insert into public.pact_tally_history (document_id, register, doc_date, party)
+  select r->>0, 'sales', left(r->>2,10)::date, r->>1 from detail_fsi_snapshot, jsonb_array_elements(rows::jsonb) r where id = 1 and left(r->>2,10) >= '2026-10-27' and left(r->>2,10)::date < (select since from pact_tally_auto where id = 1) on conflict do nothing;

@@ -13,7 +13,7 @@ import { check, financialYear, fingerprintText, mapping, onlyUnread, itemKey, pa
 import { matcher, type Matcher } from "./automatch";
 import { contentText, fold, need, outwardFinal, salesFinal, settle, sign, unsign, type Final, type Fold, type Log, type Order, type Other } from "./hits";
 import { bookStop, compareBooks, evidence, type Book, type PairSetting, type Src } from "./books";
-import { next, OLD_WHY, outOld, review, type Auto, type Next, type Review } from "./auto";
+import { againIn, historyFrom, next, OLD_WHY, outOld, review, type Auto, type Next, type Review } from "./auto";
 import { decide, joinParties, ledgerChanges, linkStop, nameKey, nextRun, type Ledger, type MapRow, type Party } from "./ledgerMap";
 import { historyPost, months, readReport, REGISTERS, type LiveDoc, type Reg } from "./registers";
 
@@ -202,6 +202,64 @@ async function settled(list: Invoice[], newestId: Map<string, number>): Promise<
   const ids = list.map((x) => x.documentId), recs: Rec[] = []; for (let i = 0; i < ids.length; i += 40) recs.push(...(await records1(`register=eq.sales&document_id=${inList(ids.slice(i, i + 40))}`)));
   const has = new Map((await current(recs)).map((x) => [x.company + "|" + x.documentId, x]));
   return list.map((x) => { const r = has.get(x.company + "|" + x.documentId), want = newestId.get(x.documentId); if (!x.authentic) return x; return r && r.log!.some((h) => h.id === want) ? r : { ...x, hold: "PACT's newest message about it is still being read. It is checked again in a minute, while the Tally PC is on." }; });
+}
+// ---- older dispatches (TEST company only) ---------------------------------------------------------------------------
+/**
+ * Dispatches from before automatic posting started, joined from all of PACT's messages. PACT re-sent many of them in Nov 2026 without a date or product code:
+ * the date comes from PACT's own outward report, the code from PACT's other messages with exactly the same product name. Nothing else is filled in.
+ */
+export async function pastOutward(ids: string[]): Promise<Map<string, Invoice | null>> {
+  const out = new Map<string, Invoice | null>(ids.map((x) => [x, null])); if (!ids.length) return out;
+  const all: { id: number; event: string; voucher_no: string; received_at: string; raw: any }[] = [];
+  for (let i = 0; i < ids.length; i += 10) for (let off = 0; ; off += 40) { const p = await feed<typeof all>(`pact_events?select=id,event,voucher_no,received_at,raw&event=eq.STOCK_OUTWARD_OUTLET&token_ok=is.true&voucher_no=${inList(ids.slice(i, i + 10))}&order=id.asc&limit=40&offset=${off}`); all.push(...p); if (p.length < 40) break; }
+  const [heads, codes] = await Promise.all([rpc<{ id: string; date: string; dates: number; qty: number }[]>("pact_tally_outward_heads", { p_ids: ids }), rpc<Record<string, string>>("pact_tally_code_list", {})]), rep = new Map(heads.map((x) => [x.id, x])), nk = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase(), seen = new Map<string, { name_key: string; code: string }>();
+  for (const id of ids) {
+    const l = all.filter((h) => h.voucher_no === id && Array.isArray(h.raw?.items) && h.raw.items.length); if (!l.length) continue;
+    const r = recordOf(l, "outward"), d = rep.get(id), fix = (raw: any) => ({ ...raw, voucher_date: txt1(raw.voucher_date) || d?.date || "" });
+    let raw = fix(r.raw), f = outwardFinal(raw, d ? { qty: Number(d.qty) } : null, true);
+    if (!f.final && r.doubt && r.alt) { const g = outwardFinal(fix(r.alt), d ? { qty: Number(d.qty) } : null, true); if (g.final) { raw = fix(r.alt); f = g; } }
+    if (f.final && d && (d.dates > 1 || parseDate(raw.voucher_date) !== d.date)) f = { final: false, how: "", why: `PACT's outward report has the date ${d.date}.` };
+    for (const i of raw.items) if (txt1(i?.code)) seen.set(nk(i.name) + "|" + txt1(i.code), { name_key: nk(i.name), code: txt1(i.code) });
+    const content = sha(contentText(raw)), full = { ...raw, items: raw.items.map((i: any) => (txt1(i?.code) ? i : { ...i, code: codes[nk(i?.name)] || "" })) };
+    out.set(id, { ...toInvoice({ voucher_no: id, received_at: r.last_at, token_ok: true, raw: full, times: r.hits }, "outward"), content, log: r.log, ...(f.final ? { how: f.how } : { hold: f.why }) });
+  }
+  if (seen.size) await db("pact_tally_codes?on_conflict=name_key,code", { method: "POST", headers: { Prefer: "resolution=ignore-duplicates,return=minimal" }, body: JSON.stringify([...seen.values()].filter((x) => x.name_key)) });
+  return out;
+}
+type Hist = { document_id: string; register: "sales" | "outward"; doc_date: string; party: string; total: number | null; status: string; why: string[]; checked_at: string | null };
+/** What is known about the older dispatches from..to, for the list. */
+async function histRows(from: string, to: string): Promise<Map<string, Hist>> {
+  const out = new Map<string, Hist>(); for (let off = 0; ; off += 1000) { const p = await db<Hist[]>(`pact_tally_history?select=document_id,register,doc_date,party,total,status,why,checked_at&register=eq.outward&doc_date=gte.${from}&doc_date=lte.${to}&order=document_id.asc&limit=1000&offset=${off}`); for (const x of p) out.set(x.document_id, x); if (p.length < 1000) return out; }
+}
+const HIST_LOOK = 40, HIST_SEND = 5;
+/** One small batch of older documents: the same checks as every new one, at most 5 sent per round, and only right after Tally was read. Returns a line for the log. */
+async function runHistory(a: Auto, from: string, l: Link, d: { name: string; guid: string }, by: string, stop: string, queue: (op: string, params: object) => Promise<void>): Promise<string> {
+  const now = Date.now(), iso = (ms: number) => new Date(now + ms).toISOString(), due = await db<Hist[]>(`pact_tally_history?select=*&next_at=lte.${iso(0)}&doc_date=gte.${from}&order=next_at.asc,doc_date.desc&limit=${HIST_LOOK}`);
+  if (!due.length) return "";
+  const first = plus(from, -1), last = plus(iso(0).slice(0, 10), 15), had = l.vouchers?.companyGuid === d.guid ? l.vouchers : null;
+  if (!had || !(had.from <= first) || !(had.to >= due.reduce((s, x) => (x.doc_date > s ? x.doc_date : s), ""))) { await queue("vouchers", readWindow({ from: first, to: last }, had, 400)); return ""; }   // Tally's vouchers of the whole period first: no duplicates
+  const past = await pastOutward(due.filter((x) => x.register === "outward").map((x) => x.document_id)), ctx = await context(l, by, { from, to: last }), js = await jobs(l, due.map((x) => x.document_id)), fresh = now - Date.parse(l.vouchersAt || "") < 5 * 60000; let sent = 0, wait = false;
+  const put: object[] = [];
+  for (const h of due) {
+    const base = { document_id: h.document_id, register: h.register, doc_date: h.doc_date, party: h.party, checked_at: iso(0) };
+    try {
+      const inv = h.register === "outward" ? past.get(h.document_id) : await fetchOne(h.document_id);
+      if (!inv) { put.push({ ...base, total: null, status: "pending", why: ["PACT never sent the prices of this document, only its name in a report. It cannot be posted without them."], next_at: iso(7 * 86400000) }); continue; }
+      const e = evaluate(inv, ctx), j = js.get(h.document_id), n = next(inv, e, j, { ...a, since: from }, ctx.posted, stop, now), total = e.issues.some((x) => x.code === "tax") ? null : e.total;
+      let status = n.green ? "posted" : "pending", why = n.why, at = againIn(n);
+      if (n.go) {
+        status = "ready"; if (!fresh) { wait = true; } else if (sent < HIST_SEND) {
+          let id = j?.status === "approved" && j.fingerprint === e.fingerprint ? j.id : "";
+          if (!id) { const r = await rpc("pact_tally_approve", { p: { source_company: inv.company, branch: inv.branch, financial_year: inv.financialYear, register: inv.register, document_id: inv.documentId, dest_company_guid: d.guid, dest_company: d.name, invoice_date: inv.date, party: e.voucher!.party, total: e.total, fingerprint: e.fingerprint, voucher: e.voucher, actor: by } }); id = r.ok ? r.job.id : ""; }
+          if (id) { await submitJob(id, by, l); sent++; status = "sent"; why = ["It is on its way to Tally. It turns green after it is read back."]; at = 3 * 60000; }
+        }
+      }
+      put.push({ ...base, total, status, why: why.map((x) => x.slice(0, 400)), next_at: iso(at) });
+    } catch (x) { put.push({ ...base, total: h.total, status: "pending", why: [x instanceof Fail ? x.message : "It could not be checked just now. It is tried again by itself."], next_at: iso(10 * 60000) }); if (!(x instanceof Fail)) console.error("pact-tally history", (x as Error).message); }
+  }
+  await db("pact_tally_history?on_conflict=document_id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(put) });
+  if (wait) await queue("vouchers", readWindow({ from: first, to: last }, had, 400));
+  return `Older documents: ${due.length} checked, ${sent} sent.`;
 }
 /** Every document of these days that automatic posting looks at. */
 const openDocs = async (from: string, to: string, test: boolean) => (await current(await records1(`register=in.(sales,outward)&doc_date=gte.${from}&doc_date=lte.${to}`))).filter((x) => test || x.branch !== "TEST");
@@ -432,7 +490,7 @@ export async function submitJob(jobId: string, actor: string, l: Link): Promise<
   const stop = writeStop(l); if (stop) throw new Fail(409, stop);
   if (destOf(l)?.guid !== j.dest_company_guid) throw new Fail(409, "This was approved for another Tally company.");
   if (j.status !== "approved") throw new Fail(409, j.status === "verified" ? "Already in Tally." : ["queued", "posting"].includes(j.status) ? "It is already on its way to Tally." : ["unknown", "review"].includes(j.status) ? "The last result is not clear. Check it in Tally first." : "Approve it again first.");
-  const inv = await fetchOne(j.document_id), ctx = await context(l, j.approved_by, inv ? { from: inv.date, to: inv.date } : undefined), e = inv && evaluate(inv, ctx);
+  const inv = (await fetchOne(j.document_id)) || (/^SOT-/.test(j.document_id) && historyFrom(await autoRow(), l.cfg?.company_name) ? (await pastOutward([j.document_id])).get(j.document_id) || null : null), ctx = await context(l, j.approved_by, inv ? { from: inv.date, to: inv.date } : undefined), e = inv && evaluate(inv, ctx);
   if (e && e.fingerprint === j.fingerprint && onlyUnread(e.issues)) throw new Fail(409, "Tally was not read for this invoice's date. Press Fetch from PACT for its dates, then post again. The approval is kept.");
   if (!e || e.status !== "ready" || e.fingerprint !== j.fingerprint) {
     await db(`pact_tally_jobs?id=eq.${j.id}&status=eq.approved`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ status: "changed", error: "Changed after approval. Review it again.", updated_at: new Date().toISOString() }) });
@@ -519,8 +577,9 @@ export async function runAuto(): Promise<string> {
     for (const j of await db<any[]>(`pact_tally_jobs?select=id&status=eq.unknown&dest_company_guid=eq.${encodeURIComponent(d.guid)}&updated_at=lt.${new Date(now - 5 * 60000).toISOString()}&limit=5`)) await rpc("pact_tally_reconcile", { p_job: j.id, p_actor: SYS, p_params: {} });
     // one that a person must look at: seen again every hour, so it turns green by itself after the correction in Tally
     for (const j of await db<any[]>(`pact_tally_jobs?select=id&status=eq.review&dest_company_guid=eq.${encodeURIComponent(d.guid)}&updated_at=lt.${new Date(now - 3600000).toISOString()}&limit=5`)) await rpc("pact_tally_reconcile", { p_job: j.id, p_actor: SYS, p_params: {} });
+    const hist = historyFrom(a, l.cfg?.company_name), hy = hist ? await runHistory(a, hist, l, d, `AUTO (switched on by ${a.changed_by || "the owner"})`, stop, queue).catch((e) => { console.error("pact-tally history", (e as Error).message); return ""; }) : "";
     // nothing new from PACT and nothing waiting: the full check every 10 minutes is enough
-    if (!fresh.changed && !fresh.more && !st.again && st.mapAt === mapAt && ago(st.full) < 10 * 60000) return "";
+    if (!fresh.changed && !fresh.more && !st.again && st.mapAt === mapAt && ago(st.full) < 10 * 60000) return hy;
     const to = new Date(now + 35 * 86400000).toISOString().slice(0, 10), list = await openDocs(a.since, to, test);
     if (!list.length) { keep = { ...st, mapAt, full: new Date(now).toISOString(), again: fresh.more }; say = `No document dated ${a.since} or later yet.`; return say; }
     const days = list.map((x) => x.date).filter(Boolean).sort(), from = days[0], end = days[days.length - 1];
@@ -545,7 +604,7 @@ export async function runAuto(): Promise<string> {
       }
       try { await submitJob(id, by, l); sent++; again = true; delete told[inv.documentId]; } catch (x) { again = true; problems.push(`${inv.documentId}: ${x instanceof Fail ? x.message : "not sent"}`); if (!(x instanceof Fail)) throw x; }
     }
-    if (reread) await queue("vouchers", readWindow({ from: plus(from, -15), to: plus(end, 15) }, l.vouchers?.companyGuid === d.guid ? l.vouchers : null));
+    if (reread) await queue("vouchers", readWindow({ from: plus(from, -15), to: plus(end, 15) }, l.vouchers?.companyGuid === d.guid ? l.vouchers : null, hist ? 400 : 75));
     if (names && ago(l.mastersAt || "") > 30 * 60000) await queue("masters", {});                      // a new ledger or item in Tally is found by itself
     for (const r of relist) { const p = await pullState(r); if (!p || Date.now() - Date.parse(p.at) > 10 * 60000) await pull(r); }
     keep = { mapAt, full: new Date(now).toISOString(), again, told: Object.fromEntries(Object.entries(told).slice(-300)) };
@@ -574,13 +633,19 @@ export async function records(reg: "sales" | "outward", from: string, to: string
     const cur = a.since <= to ? (await current(await records1(`register=eq.outward&doc_date=gte.${from > a.since ? from : a.since}&doc_date=lte.${to}`))).filter((x) => x.branch !== "TEST") : [], ctx = cur.length ? await context(l, "", { from, to }) : null, js = await jobs(l, cur.map((x) => x.documentId)), stop = writeStop(l);
     const B = ledgerBook(parties, null, M), old = (d: string): string => (d < a.since ? outOld(a.since) : "PACT's newest message about it is still being read. It is checked again in a minute, while the Tally PC is on.");
     const done = new Map(cur.map((i) => { const e = evaluate(i, ctx!), n = next(i, e, js.get(i.documentId), a, null, stop); return [i.documentId, { total: e.voucher?.voucherType && !e.issues.some((x) => x.code === "tax") ? e.total : null, green: n.green, led: B.sale(i), review: review(e), push: pushOf(n, js.get(i.documentId), e) }]; }));
+    const hf = historyFrom(a, l.cfg?.company_name), past = hf && from < a.since ? await histRows(from, to < a.since ? to : a.since) : null, pj = new Map<string, Job>(), dg = lastDest(l)?.guid;
+    if (past && dg) for (let off = 0; ; off += 1000) { const p = await db<Job[]>(`pact_tally_jobs?${JOB}&dest_company_guid=eq.${encodeURIComponent(dg)}&register=eq.outward&invoice_date=lt.${a.since}&order=id.asc&limit=1000&offset=${off}`); for (const j of p) pj.set(j.document_id, j); if (p.length < 1000) break; }
+    for (const h of past?.values() || []) if (h.checked_at && !done.has(h.document_id)) {   // green only after the voucher was read back from Tally
+      const j = pj.get(h.document_id), newer = !!j && Date.parse(j.updated_at) > Date.parse(h.checked_at), green = newer ? j!.status === "verified" : h.status === "posted", why = green ? [] : newer ? [j!.error || "It is on its way to Tally. It turns green after it is read back."] : h.why;
+      done.set(h.document_id, { total: h.total === null ? null : Number(h.total), green, led: B.outlet(h.party), review: green || h.status === "ready" ? { status: "ok", issues: [] } : { status: "review", issues: why }, push: { ...pushOf({ go: false, green, why }, j, { inTally: null } as unknown as Eval), why } });
+    }
     const rows: Row[] = [...r.rep.docs, ...r.newer].map((x) => ({ id: x.id, type: "Stock Outward", date: x.date, party: x.party, gstin: "", total: null, green: false, led: B.outlet(x.party), review: { status: "review", issues: ["Not checked. " + old(x.date)] }, push: { state: "pending", why: [old(x.date)], at: null, voucher: null, error: null }, ...done.get(x.id) }));
     rows.sort(newestFirst);
     return { rows, ledgers: B.out, readAt: read || r.rep.last, sentAt: r.last, auto: pub(a) };
   }
   const [list, ctx, old] = await Promise.all([fetchInvoices(from, to), context(l, "", { from, to }), fetchPast(from, to)]), js = await jobs(l, list.map((x) => x.documentId)), has = new Set(list.map((x) => x.documentId)), stop = writeStop(l);
   const B = ledgerBook(parties, ctx.parties?.size ? (i) => soloMatch(i, ctx) : null, M);
-  const rows: Row[] = list.map((i) => { const e = evaluate(i, ctx), n = next(i, e, js.get(i.documentId), a, ctx.posted, stop); return { id: i.documentId, type: "Sales Invoice", date: i.date, party: i.party.name, gstin: i.party.gstin, total: e.total, green: n.green, led: B.sale(i), review: review(e), push: pushOf(n, js.get(i.documentId), e) }; });
+  const sa = { ...a, since: historyFrom(a, l.cfg?.company_name) || a.since }, rows: Row[] = list.map((i) => { const e = evaluate(i, ctx), n = next(i, e, js.get(i.documentId), sa, ctx.posted, stop); return { id: i.documentId, type: "Sales Invoice", date: i.date, party: i.party.name, gstin: i.party.gstin, total: e.total, green: n.green, led: B.sale(i), review: review(e), push: pushOf(n, js.get(i.documentId), e) }; });
   for (const x of old) if (!has.has(x.id)) { const b = ctx.book?.get(x.id)?.in; rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: null, green: !!b, led: B.name(x.party), review: b ? { status: "ok", issues: [] } : { status: "review", issues: [OLD_WHY] }, push: { state: b ? "updated" : "pending", why: b ? [] : [OLD_WHY], at: null, voucher: b?.number || null, error: null } }); }
   rows.sort(newestFirst);
   return { rows, ledgers: B.out, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, auto: pub(a) };

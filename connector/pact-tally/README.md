@@ -15,7 +15,7 @@ It listens only on 127.0.0.1:5071, for the PACT menu inside Tally on the same PC
    `self-test.bat` prints the id of the open company. Never send `config.json` to anyone.
 3. `writeMode`: `off` = checking only. `test` = only a company whose name contains the word TEST. `live` = a real company. The dashboard must be set to the same mode and the same company, otherwise nothing is posted.
 4. Close the old "PACT Import app". While it runs (port 5070) the connector refuses to post.
-5. Tally menu: F1 > TDLs & AddOns > F4 > add `AllsurePACTImport.tdl` (this folder, v1.3). Gateway of Tally then has PACT to Tally Import, but only in the company whose id is in `PLCompany` in that file. Load only this one TDL.
+5. Tally menu: F1 > TDLs & AddOns > F4 > add `AllsurePACTImport.tdl` (this folder, v1.4). Gateway of Tally then has PACT to Tally Import, but only in the company whose id is in `PLCompany` in that file. Load only this one TDL.
 6. Run `start-connector.bat` and keep the window open. The page shows Connected within a few seconds.
 
 `self-test.bat` works without the dashboard: it reads Tally and posts the made-up invoices of `test-vouchers.json` into the TEST company, tries each one twice, and writes `selftest-report.txt`.
