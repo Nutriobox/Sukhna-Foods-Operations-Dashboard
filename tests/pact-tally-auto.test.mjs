@@ -56,3 +56,13 @@ test("older documents: looked at again soon, daily or weekly", () => {
   assert.equal(t(["2 item(s) not linked to a Tally item: a; b"]), 24 * H);
   assert.equal(t(["PACT sent no price: every line is 0."]), 7 * 24 * H);
 });
+test("a cost that cannot be right is not believed", async () => {
+  const { oddCost } = await import("../src/lib/pactTally/validate.ts"), l = (name, unit, qty, baseQty, amount) => oddCost({ name, unit, qty, baseQty, amount });
+  assert.ok(l("Penne Pasta (10 Kg)", "Carton", 1, 10000, 800000)); assert.ok(l("Mint Chutney (500 Gms*2 Pkt)", "Bunch", 1, 1000, 47586)); assert.ok(l("Oregano Spice Mix Sachet (150 Pcs)", "Pkt", 1, 300, 51000));
+  assert.ok(!l("Rational Tablet (Blue)", "Box", 1, 100, 5743)); assert.ok(!l("Refined Oil", "Tin", 1, 15000, 2100)); assert.ok(!l("350ml Salsa Jar with Lid (72 Pcs/Carton)", "Carton", 1, 72, 784.8)); assert.ok(!l("Pizza Base (150 Gms/4 Pcs)", "Pkt", 2, 1200, 90));
+});
+test("an item only written differently is the same item, nothing more", async () => {
+  const { matcher } = await import("../src/lib/pactTally/automatch.ts"), m = matcher({ ledgers: [], items: [{ name: "Pita Bread(6pcs)", unit: "pkt" }, { name: "PALAK GRAVY 1KG", unit: "KG" }, { name: "Dal 1.5 Kg", unit: "Pkt" }, { name: "Oats (1 Kg)", unit: "Pkt" }, { name: "Oats 1-Kg", unit: "Pkt" }] }), s = (name, unit) => { const x = m.item({ name, unit }); return x?.sure ? x.tally : ""; };
+  assert.equal(s("Pita Bread (6 Pcs)", "Pkt"), "Pita Bread(6pcs)"); assert.equal(s("Palak Gravy (1 Kg)", "Kg"), "PALAK GRAVY 1KG"); assert.equal(m.renamed("Palak Gravy (1 Kg)", "Kg"), "PALAK GRAVY 1KG");
+  assert.equal(s("Pita Bread (6 Pcs)", "Box"), ""); assert.equal(s("Dal 15 Kg", "Pkt"), ""); assert.equal(s("Oats 1 Kg", "Pkt"), ""); assert.equal(s("Pita Bread (8 Pcs)", "Pkt"), "");
+});

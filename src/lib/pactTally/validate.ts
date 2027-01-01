@@ -99,6 +99,11 @@ export const KIND = { sales: "Sales", outward: "Outward to Outlets" } as const;
  *  Only while posting is limited to a TEST company; for a live company the row is ignored. Each use is written on the review as TEST ONLY. */
 export type TestException = { date?: string; zeroItems?: string[]; supply?: "inter" | "intra"; notInListYet?: boolean };
 export const TEST_ONLY = "TEST ONLY: ";
+/** PACT holds some costs per kilo in the place of the cost per gram: Penne Pasta 10 Kg at 8,00,000. More than 5 rupees per gram, ml or piece of a pack of 100 or more is not believed. */
+export const oddCost = (l: Pick<Line, "name" | "unit" | "qty" | "baseQty" | "amount">): boolean => {
+  if (!(l.qty > 0) || !(l.baseQty > 0) || l.baseQty / l.qty < 100 || l.amount / l.baseQty <= 5) return false;
+  return /\d\s*(kgs?|gms?|g|ml|ltrs?|lts)\b/i.test(l.name) || /^(kgs?|gms?|ltrs?|lts|ml)\b/i.test(l.unit) || l.amount / l.qty > 10000;
+};
 /** Every check. `ready` only when nothing at all is open. */
 export function check(inv: Invoice, ctx: Ctx): Checked {
   const issues: Issue[] = [], notes: string[] = [], S = ctx.settings || {}, M = ctx.masters;
@@ -123,6 +128,8 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   for (const l of inv.lines.filter(free)) notes.push(`${TEST_ONLY}${l.name} has no price in PACT and goes in with its quantity at 0.`);
   if (inv.sourceLines && zero.length === inv.lines.length) add("amount", "PACT sent no price: every line is 0.");
   else if (zero.length) add("amount", `${zero.length} item(s) have no price in PACT: ${zero.slice(0, 3).map((l) => l.name).join("; ")}`);
+  const dear = out ? inv.lines.filter(oddCost) : [];
+  if (dear.length) add("amount", `${dear.length} item(s) have a cost in PACT that cannot be right: ${dear.slice(0, 3).map((l) => `${l.name} at ${money(r2(l.amount / l.qty))} per ${l.unit || "unit"}`).join("; ")}. Correct the cost in PACT.`);
   const noHsn = inv.lines.filter((l) => l.amount && !/^(\d{4}|\d{6}|\d{8})$/.test(l.hsn)), noCode = inv.lines.filter((l) => !l.code);
   const partySet = S[partyKey(inv)]?.tally as string | undefined, partyLed = partySet ? led(partySet) : undefined;
   const g = inv.party.gstin || (out ? partyLed?.gstin || "" : ""), gOk = !!g && gstinOk(g), stName = partyLed?.state || "", st = gOk ? g.slice(0, 2) : Object.keys(STATES).find((k) => norm(STATES[k]) === norm(stName)) || "";

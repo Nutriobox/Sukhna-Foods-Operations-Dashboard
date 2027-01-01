@@ -451,6 +451,8 @@ export function evaluate(inv: Invoice, ctx: Ctx) {
     if (row?.status === "matched") S[pk] = { ...S[pk], tally: row.ledger, ...(row.confirmed ? {} : { auto: row.how }) };
     else if (row) { if (S[pk]) S[pk] = { ...S[pk], stop: row.reason }; else S["why:" + pk] = row.reason; }
     else if (!S[pk]) { const x = m.party(inv.party); if (x?.sure) S[pk] = { tally: x.tally, auto: x.how }; }
+    const has = (n: unknown) => ctx.masters!.items.some((x) => x.name === n);   // a saved link whose item was only written differently in Tally still means that item
+    for (const l of inv.lines) { const k = S[itemKey(l)]; if (k?.tally && !has(k.tally) && k.factor === 1 && k.basis === "pack") { const t = m.renamed(String(k.tally), l.unit); if (t) S[itemKey(l)] = { ...k, tally: t }; } }
     for (const l of inv.lines) if (!S[itemKey(l)]) { const x = m.item(l); if (x?.sure) S[itemKey(l)] = { tally: x.tally, factor: 1, basis: "pack", pactUnit: l.unit, auto: x.how }; }
   }
   const c = check(inv, { ...ctx, settings: S }); return { ...c, fingerprint: fingerprint(inv, c, ctx.dest), S };
