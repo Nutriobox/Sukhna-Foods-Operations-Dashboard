@@ -79,7 +79,7 @@ const INFO: Record<TileKey, Info> = {
     },
   },
   sales: {
-    title: "Sales Order Creation",
+    title: "Factory Sales Order",
     mode: "Manual",
     schedule: "On demand",
     users: "Sales / accounts team",
@@ -116,7 +116,7 @@ const INFO: Record<TileKey, Info> = {
     },
   },
   dispatch: {
-    title: "Outlet Dispatch Tool",
+    title: "Outlet Order Creation",
     mode: "Manual",
     schedule: "Daily · run before goods leave the factory",
     users: "Dispatch team",
@@ -158,7 +158,7 @@ const INFO: Record<TileKey, Info> = {
     },
   },
   salesorder: {
-    title: "Sales Order (barcode scan)",
+    title: "Factory + Outlet Scanning",
     mode: "Semi-automated",
     schedule: "Inventory on schedule + Sync now · scanning on demand",
     users: "Dispatch floor, with the Honeywell scanner",

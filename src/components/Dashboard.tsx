@@ -758,7 +758,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img className="brandlogo" src="/logo.png" alt="Sukhna Foods" />
           <button className="homebtn" onClick={() => { if (view === "stock" && siPage !== "home") setSiPage("home"); else setView("home"); }}><Icon n="home" size={15} />{view === "stock" && siPage !== "home" ? "Back" : "Home"}</button>
-          <span className="brand-div">{view === "sales" ? "Sales Order Creation" : view === "salesorder" ? "Sales Order — Scan & Inventory" : "Stock Inward & Bill Uploader"}</span>
+          <span className="brand-div">{view === "sales" ? "Factory Sales Order" : view === "salesorder" ? "Factory + Outlet Scanning" : "Stock Inward & Bill Uploader"}</span>
           {view === "stock" && siPage === "inbox" && (
             <div className="search">
               <Icon n="search" />
@@ -2869,7 +2869,7 @@ function SalesOrderScan({ onClose }: { onClose?: () => void }) {
     <div className="content soscan">
       <div className="soscan-head">
         <div>
-          <h2>Sales Order</h2>
+          <h2>Factory + Outlet Scanning</h2>
           <p>Sync live PACT stock, then scan food-item barcodes (Honeywell). This order is <b>shared live</b> with the scanner app — scans on either show here instantly.</p>
         </div>
         {onClose && <button className="btn btn-ghost" onClick={onClose}>&larr; Back</button>}
@@ -3115,7 +3115,7 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
           <TileInfoButton k="sales" />
           <span className="tile-body">
             <span className="tile-ic">{TileSvg.clipboard}</span>
-            <span className="tile-ttl">Sales Order Creation</span>
+            <span className="tile-ttl">Factory Sales Order</span>
             <span className="tile-sub">Upload a sales order, view it full-screen in a table, and save it to your database.</span>
             <span className="tile-meta">{counts.so} sales order{counts.so === 1 ? "" : "s"} saved</span>
             <span className="tile-go">Open {TileSvg.arrow}</span>
@@ -3126,7 +3126,7 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
           <TileInfoButton k="dispatch" />
           <span className="tile-body">
             <span className="tile-ic">{TileSvg.truck}</span>
-            <span className="tile-ttl">Outlet Dispatch Tool</span>
+            <span className="tile-ttl">Outlet Order Creation</span>
             <span className="tile-sub">Build the day&rsquo;s outlet dispatch challans and the PACT ERP upload from the order sheets. Fully manual.</span>
             <span className="tile-meta">Manual · opens the dispatch app</span>
             <span className="tile-go">Open {TileSvg.arrow}</span>
@@ -3137,7 +3137,7 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
           <TileInfoButton k="salesorder" />
           <span className="tile-body">
             <span className="tile-ic">{TileSvg.barcode}</span>
-            <span className="tile-ttl">Sales Order</span>
+            <span className="tile-ttl">Factory + Outlet Scanning</span>
             <span className="tile-sub">Scan food-item barcodes (Honeywell) against live PACT inventory — batch, warehouse, quantity, price &amp; expiry per line.</span>
             <span className="tile-meta">Barcode scan · live inventory</span>
             <span className="tile-go">Open {TileSvg.arrow}</span>
