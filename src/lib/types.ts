@@ -37,6 +37,8 @@ export type Item = {
   mfgAsk?: string;      // the manufactured date was read but not surely (what is on the paper): a person confirms it before posting
   expAsk?: string;      // the same for the expiry date
   datesRead?: boolean;  // the dates were looked for on the photo (bills saved before 25/12/2026 are read once more)
+  labelsAt?: string;    // when the stickers of this bill were sent to the printer (kept on the first line)
+  labelsFail?: string;  // why they were not, after the last try
   datesRules?: number;  // 2: the photo was read again with the product beside a date counting more than its number (kept on the first line)
   skipFrom?: string;    // left out of PACT because a person left it out on this earlier bill
   datesFrom?: string;   // PACT voucher or bill copy the dates were taken from, or "receiving day"

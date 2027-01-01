@@ -55,7 +55,17 @@ const vis = (e: Element | null | undefined) => !!e && (e as HTMLElement).getBoun
 
 // PACT keeps the saved password itself (Remember me); the box can look empty. Saved user + Remember me ticked
 // is enough to press Log in (2026-12-19). If the press does not log in, the person is asked as before.
+const rememberBox = (d: Document) => [...d.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].filter((c) => vis(c) && /remember/i.test(((c.closest("label") || c.parentElement)?.textContent) || ""));
 function rememberOn(d: Document): boolean { return [...d.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].some((c) => c.checked && /remember/i.test(((c.closest("label") || c.parentElement)?.textContent) || "")); }
+
+/**
+ * Has PACT kept a login in this browser? PACT does that itself when somebody logs in with "Remember Me" ticked, in every browser
+ * separately (Edge knows nothing of Chrome's). The tick is off by default, a login without it wipes the kept one, and the PACT user
+ * "admin" is never kept: then every posting stopped at PACT's login (Edge laptop, 2027-01-01). Only whether there is one is
+ * looked at, never what it is. null = this browser does not say.
+ */
+export function pactRemembered(): boolean | null { try { const v = localStorage.getItem("RegistryValues"); return !!v && v !== '""' && v !== "null"; } catch { return null; } }
+export const NOT_KEPT = 'PACT did not keep this login. Log in with "Remember Me" ticked; PACT never keeps the user "admin".';
 
 /**
  * Waits until PACT is open and logged in. Root causes of "the login is filled but nothing happens" (2026-12-25):
@@ -67,6 +77,7 @@ function rememberOn(d: Document): boolean { return [...d.querySelectorAll<HTMLIn
  */
 async function login(w: Window, onStep: (s: string) => void) {
   const t0 = Date.now(), isPanel = !!(w as any).__isPanel;
+  let ticked = false;
   let pressed = 0, asked = false, lastPress = 0, loginSince = 0, boxSince = 0, reloaded = false, said = "";
   const notes: string[] = [];
   const note = (t: string) => { if (notes.length < 30) notes.push(`${Math.round((Date.now() - t0) / 1000)}s ${t}`); };
@@ -100,6 +111,8 @@ async function login(w: Window, onStep: (s: string) => void) {
     if (st && st.box && st.box !== said) { said = st.box; note("PACT says: " + said); }
     boxSince = st && st.box ? boxSince || Date.now() : 0;
     const onLogin = loginSince ? Date.now() - loginSince : 0;
+    // Nobody has logged in on this computer yet: tick Remember Me, so that it is asked once and not for every bill. What is typed is the person's.
+    if (st && st.login && !st.filled && !ticked && onLogin > 1500) { try { const box = rememberBox(w.document); if (box.length) { ticked = true; for (const c of box) if (!c.checked) c.click(); note("Remember me ticked"); } } catch { /* next round */ } }
     if (st && st.login && since > 2000) {
       const A = isPanel ? ((w as any).__sukhnaAuto as { tries: number; last: number } | undefined) : undefined;
       const quiet = Date.now() - Math.max(lastPress, A?.last || 0);   // since anybody last pressed Log in
@@ -114,7 +127,7 @@ async function login(w: Window, onStep: (s: string) => void) {
         const known = /InitLoginSession|UserLoginCheck/i.test(st.box);   // PACT's page closes this one itself and presses again
         if (st.box && !known && Date.now() - boxSince > 6000) ask(`PACT asks: "${st.box.slice(0, 90)}". Answer it in PACT. It continues by itself.`);
         else if (st.filled && !st.box && !asked && onLogin > 25000 && pressed < 3 && quiet > 12000) press();
-        else if (!asked && onLogin > (st.filled || pactInPanel() ? 70000 : 15000)) ask(st.filled ? "PACT did not accept its saved login. Press Log in in PACT. It continues by itself." : "Log in to PACT (tick Remember me). It continues by itself.");
+        else if (!asked && onLogin > (st.filled || pactInPanel() ? 70000 : pactRemembered() === false ? 2500 : 15000)) ask(st.filled ? "PACT did not accept its saved login. Press Log in in PACT. It continues by itself." : pactRemembered() === false ? "Only once on this computer: log in to PACT and leave Remember Me ticked. It continues by itself." : "Log in to PACT (leave Remember Me ticked). It continues by itself.");
       } else if (st.filled && pressed < 3 && Date.now() - lastPress > 6000 && !asked) press();
       else if (!st.filled || pressed >= 3) { asked = true; onStep("Log in to PACT in the window that opened (tick Remember me). It continues by itself."); }
     }
@@ -123,6 +136,16 @@ async function login(w: Window, onStep: (s: string) => void) {
       throw new Error((asked ? "nobody logged in to PACT within 5 minutes" : st && st.dead ? "PACT is not reachable from this PC right now" : "PACT did not open within 90 s") + (said ? ` (PACT said: ${said})` : ""));
     }
   }
+}
+
+/** Logs this computer in to PACT once, before any bill is posted. "" when PACT keeps the login, else what to do. */
+export async function setUpPact(onStep: (s: string) => void = () => {}): Promise<string> {
+  const w = openPactWindow("Logging in to PACT on this computer");
+  if (!w) return "Chrome blocked the PACT window. Allow pop-ups for this site and press it again.";
+  let ok = false;
+  try { await login(w, (s) => { try { if ((w as any).__isPanel) (w as any).__panelStep(s); } catch { /* closed */ } onStep(s); }); ok = true; return pactRemembered() === false ? NOT_KEPT : ""; }
+  catch (e) { return String((e as Error).message || e); }
+  finally { try { if ((w as any).__isPanel) (w as any).__keep(ok); } catch { /* closed */ } try { w.close(); } catch { /* closed */ } }
 }
 
 /** Posts a Stock Inward (or job.mode "labels": Save & Barcode on a saved voucher) in the PACT window.
@@ -175,8 +198,16 @@ export async function runInPact(w: Window, job: object, step0: (s: string) => vo
     const took = L ? L.speedEnd(!!(res && res.ok) && !String(res.labels || "").startsWith("not printed"), res && (res.error || res.labels)) : "";
     if (res) (res as any).took = took;
     if (L && L.noPrint() && (job as { mode?: string }).mode === "labels" && res && res.ok) res.labels = `speed test, nothing sent to the printer: ${took}`;
-    // Keep the screens' PACT only after a label print; a posted voucher stays open in PACT, so start clean then.
-    try { if ((w as any).__isPanel) (w as any).__keep(!!(res && res.ok) && (job as { mode?: string }).mode === "labels"); } catch { /* closed */ }
+    // The logged-in PACT is kept for the next bill (owner 2027-01-01: "do not create a fresh session for every bill"). After a posting only when
+    // the filler has closed the voucher and PACT shows nothing else; otherwise the next bill starts from a clean PACT.
+    try {
+      if ((w as any).__isPanel) {
+        const d = w.document, clean = () => ![...d.querySelectorAll(".PACTTabItemTitle")].some((x) => vis(x) && /stock\s*inward|STI-/i.test(x.textContent || "")) && ![...d.querySelectorAll("modal-container")].some(vis);
+        let keep = !!(res && res.ok);
+        if (keep && posting) { for (let i = 0; i < 8 && !clean(); i++) await sleep(250); keep = clean(); }
+        (w as any).__keep(keep);
+      }
+    } catch { /* closed */ }
     return res;
   } catch (e) {
     return { ok: false, error: String((e as Error).message || e) + " (nothing posted)" };
