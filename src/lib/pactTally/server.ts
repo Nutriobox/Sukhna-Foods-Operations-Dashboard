@@ -264,10 +264,17 @@ export async function fetchInward(from: string, to: string) {
 }
 export type OutDoc = { id: string; date: string; party: string; lines: number; products: number; items: { name: string; qty: number; unit: string }[] };
 const outward = (from: string, to: string, one?: string) => rpc<{ last: string | null; first: string | null; docs: OutDoc[] }>("pact_tally_outward", { p_from: from, p_to: to, p_doc: one || null });
+/** A long period in parts of two months, three at a time: a whole year in one question takes the database longer than it allows. Each voucher once. */
+async function outwardParts(from: string, to: string) {
+  const m = months(from, to), parts: [string, string][] = []; for (let i = 0; i < m.length; i += 2) parts.push([m[i][0], (m[i + 1] || m[i])[1]]);
+  const got: Awaited<ReturnType<typeof outward>>[] = []; let at = 0; const work = async () => { while (at < parts.length) { const k = at++; got[k] = await outward(...parts[k]); } };
+  await Promise.all([work(), work(), work()]);
+  return { ...got[got.length - 1], docs: [...new Map(got.flatMap((x) => x.docs).map((x) => [x.id, x])).values()] };
+}
 /** Stock Outward: PACT's outward report, plus vouchers its feed sent after that report was read. Prices are read when one is opened (a voucher can have 700 lines). */
 export async function fetchOutward(from: string, to: string) {
   const four = [0, 1, 2, 3].map((k) => `,i${k}:raw->items->${k}->>name,q${k}:raw->items->${k}->>qty,u${k}:raw->items->${k}->>unit_name`).join("");
-  const [rep, heads, last] = await Promise.all([outward(from, to), pages<any>(`pact_events?${SEL},p:raw->party->>name${four}&${evs("outward")}&raw->>voucher_date=gte.${from}&raw->>voucher_date=lte.${to}T99&order=id.asc`), lastReceived("outward")]);
+  const [rep, heads, last] = await Promise.all([outwardParts(from, to), pages<any>(`pact_events?${SEL},p:raw->party->>name${four}&${evs("outward")}&raw->>voucher_date=gte.${from}&raw->>voucher_date=lte.${to}T99&order=id.asc`), lastReceived("outward")]);
   const has = new Set(rep.docs.map((x) => x.id)), newer = newestHeads(heads.filter(usable) as any[]).filter((h) => !has.has(h.voucher_no));
   return { rep, last, newer: newer.map((h) => ({ id: h.voucher_no as string, date: parseDate(h.d), party: String(h.p || ""), items: [0, 1, 2, 3].filter((k) => h["i" + k]).map((k) => ({ name: String(h["i" + k]), qty: Number(h["q" + k]) || 0, unit: String(h["u" + k] || "") })) })) };
 }
