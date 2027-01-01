@@ -34,6 +34,8 @@ export type Item = {
   mfgAsk?: string;      // the manufactured date was read but not surely (what is on the paper): a person confirms it before posting
   expAsk?: string;      // the same for the expiry date
   datesRead?: boolean;  // the dates were looked for on the photo (bills saved before 25/12/2026 are read once more)
+  datesRules?: number;  // 2: the photo was read again with the product beside a date counting more than its number (kept on the first line)
+  skipFrom?: string;    // left out of PACT because a person left it out on this earlier bill
   datesFrom?: string;   // PACT voucher or bill copy the dates were taken from, or "receiving day"
   pactWith?: string;    // code of the product PACT books beside this one in the same quantity (a bowl's lid). "": a person left it out
   packs?: ({ l: string; s: number } | null)[];   // Packing Size / UOM changed by hand, one per batch row (src/lib/packing.ts)

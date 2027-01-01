@@ -9,7 +9,7 @@
  */
 import { keyOf } from "./historyMatch";
 
-export type PastItem = { name: string; pactCode?: string; pactDocNo?: string; uploaded?: boolean; autoPick?: boolean; confirmed?: boolean; pactSupplier?: string };
+export type PastItem = { name: string; pactCode?: string; pactDocNo?: string; uploaded?: boolean; autoPick?: boolean; confirmed?: boolean; pactSupplier?: string; skip?: boolean };
 export type PastBill = { id?: number; vendor: string; vendorGst?: string; voided?: boolean; items: PastItem[] };
 
 /** Capitals, spaces and punctuation do not matter; everything else does. "" for a name with hardly any letters. */
@@ -41,6 +41,18 @@ export function confirmedCode(bills: PastBill[], me: { id?: number; vendor: stri
     }
   }
   return only(codes);
+}
+
+/** The bill number of a posted bill of this supplier on which a person left this very wording out of PACT, and no posted bill booked it. */
+export function leftBefore(bills: (PastBill & { invoice?: string })[], me: { id?: number; vendor: string; vendorGst?: string }, name: string, supplierOf: (b: PastBill) => string): string | undefined {
+  const k = nameKey(name);
+  if (!k) return undefined;
+  let left: string | undefined;
+  for (const x of bills) {
+    if ((me.id != null && x.id === me.id) || !Array.isArray(x.items) || !x.items.some((it) => it.uploaded && it.pactDocNo) || !sameSupplier(x, me, supplierOf)) continue;
+    for (const it of x.items) if (nameKey(it.name) === k) { if (!it.skip) return undefined; left ||= x.invoice || "an earlier bill"; }
+  }
+  return left;
 }
 
 /** The PACT supplier a person picked before for a bill with this printed name (and GSTIN). Undefined when picks differ. */

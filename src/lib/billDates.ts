@@ -107,6 +107,22 @@ export function addDates(own: Kept, read: Kept): Kept | null {
   return Object.keys(out).length ? out : null;
 }
 
+type Dated = Kept & { qty?: number; uploaded?: boolean; skip?: boolean; pactLines?: unknown[] };
+/** Has this line the dates of a batch of another line? Then one of the two is wrong, and the photo is read again. */
+const total = (x: Dated) => (x.batches || []).reduce((a, b) => a + (Number(b.qty) || 0), 0);
+const sameBatches = (items: Dated[], i: number) => (items[i].batches?.length || 0) > 1 && total(items[i]) !== items[i].qty && items.some((o, k) => k !== i && total(o) === o.qty && JSON.stringify(o.batches) === JSON.stringify(items[i].batches));
+export const borrowed = (items: Dated[], i: number) => sameBatches(items, i) || !!items[i].mfg && !!items[i].exp && !items[i].batches?.length && items.some((o, k) => k !== i && (o.batches?.length || 0) > 1 && o.batches!.some((x) => x.mfg === items[i].mfg && x.exp === items[i].exp));
+/** Lines read before the product written beside a date counted more than its number (2027-01-01): worth one more look at the photo. */
+export const reread = (items: Dated[]) => items.some((it, i) => !it.uploaded && !it.skip && ((!!it.batches?.length && it.mfgAsk === "compare the batches") || borrowed(items, i)));
+/** What that look changes on a line. The same batches, now read alike every time: no question is left. Dates that belong to another line go. */
+export function afterReread(items: Dated[], i: number, read: Dated | undefined): Kept | null {
+  const own = items[i], list = (x?: Kept) => (x?.batches || []).map((b) => [b.mfg, b.exp, b.qty ?? ""].join(">")).sort().join("|");
+  if (!read || own.uploaded || own.skip) return null;
+  if (own.batches?.length && own.mfgAsk === "compare the batches" && list(own) === list(read) && !read.mfgAsk && !read.expAsk) return { mfgAsk: undefined, expAsk: undefined };
+  if (borrowed(items, i) && !read.mfg && !read.exp && !read.batches?.length) return { mfg: "", exp: "", mfgAsk: undefined, expAsk: undefined, mfgMonth: undefined, expMonth: undefined, batches: undefined };
+  return null;
+}
+
 const iso = (d: string, m: string, y: string) => made(`${d}/${m}/${y}`).iso;
 /** Dates on the bill that say when it was written, gated in or checked, never when goods were made: its own, and those in our stamps. */
 export function stampDates(note: unknown, billDate: string): Set<string> {

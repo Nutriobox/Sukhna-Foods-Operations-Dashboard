@@ -3,6 +3,7 @@
  * the bill's own voucher; an earlier bill of the same supplier with the same wording, as PACT saved it; what this supplier sells us at
  * exactly this price. Pure functions only. Test: tests/known-units.test.mjs
  */
+import { hsnKey, otherKind, shareWord } from "./historyMatch";
 import { nameKey, sameSupplier, type PastBill } from "./confirmedPicks";
 
 type Level = { u: string; s: number | null };
@@ -77,16 +78,34 @@ export function byPrice(it: { name: string; price: number | null }, bought: Boug
  * ("PAPER POUCH (SEALED)", HSN 4811, 1.90 = "Cutlery Pouches"). It is offered; a person says yes once.
  */
 export function byHsnPrice(it: { price: number | null; hsn?: string; uom: string }, bought: Bought[], prod: (code: string) => Prod | undefined): { code: string; unit: string } | null {
-  const h = String(it.hsn || "").replace(/\D/g, "");
+  const h = hsnKey(it.hsn);
   if (h.length < 4 || !it.price || it.price <= 0) return null;
   const hits = bought.flatMap((b) => {
     const p = prod(b.code), one = p?.levels.L1;
-    if (!p || !one || !(b.hsn || []).some((x) => x.startsWith(h) || h.startsWith(x))) return [];
+    if (!p || !one || !(b.hsn || []).map(hsnKey).some((x) => x.startsWith(h) || h.startsWith(x))) return [];
     const lv = Object.values(p.levels).find((l) => l.s && (unitKey(l.u) === unitKey(it.uom) || (l === one && PIECE.test(it.uom) && PIECE.test(l.u))));
     return lv && (b.rates || []).some((r) => Math.abs((r * lv.s!) / it.price! - 1) <= 0.003) ? [{ code: b.code, unit: lv.u }] : [];
   });
   return hits.length === 1 ? hits[0] : null;
 }
+/**
+ * The only product this supplier ever sold us under this full HSN code (8 digits), with a word of its name on the bill, at a price inside
+ * the range PACT has for it: "Anandam - Diced Pizza Cheese" of Hyperpure, 04062000, 365 a kilo = "Mozzarella Cheese" (350 to 415). That
+ * is the product; no question is asked. Anything less is left to a person.
+ */
+export function byHsnAlone(it: { name: string; price: number | null; hsn?: string; uom: string; qty: number }, bought: Bought[], prod: (code: string) => Prod | undefined, unitOf: (p: Prod) => string | undefined): { code: string; unit: string } | null {
+  const h = hsnKey(it.hsn);
+  if (h.length !== 8 || !it.price || it.price <= 0) return null;
+  const same = bought.filter((b) => (b.hsn || []).map(hsnKey).includes(h) && prod(b.code));
+  if (same.length !== 1) return null;
+  const b = same[0], p = prod(b.code)!, unit = unitOf(p), lv = Object.values(p.levels).find((l) => l.u === unit), rates = (b.rates || []).filter((r) => r > 0);
+  if (!lv?.s || rates.length < 2 || !shareWord(it.name, p.name)) return null;
+  const per = it.price / lv.s;
+  return per >= Math.min(...rates) * 0.95 && per <= Math.max(...rates) * 1.05 ? { code: b.code, unit: lv.u } : null;
+}
+/** Bought from this supplier as another kind of thing altogether (food for a steel scale)? */
+export const wrongKind = (hsn: string | undefined, code: string, bought: Bought[]) => otherKind(hsn, bought.find((b) => b.code.toUpperCase() === code.toUpperCase())?.hsn || []);
+
 const PIECE = /^(pcs?|pieces?|nos?|units?|each|ea)\.?$/i;
 /** The pack PACT always buys it in ("Carton"), when the line stands in single pieces and comes to whole packs. The stock is the same either way. */
 export function usualPack(p: Prod, qty: number, unit: string, usual?: string): string | null {

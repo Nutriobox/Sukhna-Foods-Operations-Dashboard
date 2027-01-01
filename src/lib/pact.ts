@@ -81,12 +81,16 @@ export const idealWarehouse = (code?: string | null, name?: string | null): stri
   return (p?.idealWarehouse || "").trim();
 };
 
+// Numbers, units and pack words say nothing about the article: "Steel Scale, 12 Inch (Pack of 10)" became "Tortilla 10 (12 Pcs)" (2027-01-01).
+const PLAIN_WORD = /^(\d.*|pcs?|nos?|pkts?|packs?|packets?|box|boxes|bags?|cartons?|bunch|rolls?|units?|count|pair|inch|inches|mm|cm|ml|ltrs?|lts?|litres?|liters?|kgs?|gms?|grams?|of|and|with|for|the|per|in|x)$/;
 function score(qTokens: string[], t: string[]): number {
   // Each word counts once: "Diet Coke - box [24 can/box]" says "box" twice, and that made it "RE232 box" (2026-12-24).
   const a = new Set(qTokens), b = new Set(t);
   if (!a.size || !b.size) return 0;
   let inter = 0;
-  a.forEach((w) => { if (b.has(w)) inter++; });
+  let real = false;
+  a.forEach((w) => { if (b.has(w)) { inter++; real ||= !PLAIN_WORD.test(w); } });
+  if (!real) return 0;
   return inter / Math.min(a.size, b.size);
 }
 

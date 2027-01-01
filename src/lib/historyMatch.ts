@@ -46,6 +46,14 @@ type Levels = Record<string, { u: string; s: number | null }>;
 
 export const keyOf = (v: unknown) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 
+/** HSN digits; PACT drops the leading zero of a food code: its "4062000" is "04062000" on the bill (bill ZHPUP27-00306126, 2027-01-01). */
+export const hsnKey = (v: unknown) => { const d = String(v ?? "").replace(/\D/g, ""); return d.length > 4 && d.length % 2 ? "0" + d : d; };
+/** Food (HSN chapters 1 to 24) is never the same article as a mug, a scale or a box. True only when both sides are known. */
+export function otherKind(hsn: unknown, theirs: unknown[]): boolean {
+  const food = (h: string) => Number(h.slice(0, 2)) <= 24, a = hsnKey(hsn), b = theirs.map(hsnKey).filter((h) => h.length >= 4);
+  return a.length >= 4 && b.length > 0 && b.every((h) => food(h) !== food(a));
+}
+
 const STOP = new Set("of and with for the per in pack packing packed loose unbranded flavour flavoured flavored flv premium pkt pcs nos".split(" "));
 
 // "White Sugar 1.5 Kg" -> ["white", "sugar", "1500g"]: sizes become one token, plurals and filler words go.
@@ -132,7 +140,7 @@ export function matchLines(rows: HistoryRow[], vendorKey: string, lines: BillLin
   return lines.map((line) => {
     const q = tokens(line.name);
     const qTotal = q.reduce((s, w) => s + weight(w), 0);
-    const hsn = String(line.hsn || "").replace(/\D/g, "");
+    const hsn = hsnKey(line.hsn);
     const scored = products.map((p) => {
       // "pineapple" on the bill also counts as "Pine Apple"
       const hit = p.tk.filter((w, i) => q.some((x) => sameWord(x, w) || x === w + p.tk[i + 1] || x === p.tk[i - 1] + w));
@@ -142,7 +150,7 @@ export function matchLines(rows: HistoryRow[], vendorKey: string, lines: BillLin
       const cover = total ? got / total : 0;             // how much of the PACT name is on the bill
       const back = qTotal ? Math.min(1, got / qTotal) : 0; // how much of the bill name is in the PACT name
       const hist = p.own.length ? p.own : p.all;
-      const sameHsn = hsn.length >= 4 && hist.some((r) => String(r.hsn || "").startsWith(hsn) || (!!r.hsn && hsn.startsWith(r.hsn)));
+      const sameHsn = hsn.length >= 4 && hist.some((r) => hsnKey(r.hsn).startsWith(hsn) || (hsnKey(r.hsn).length >= 4 && hsn.startsWith(hsnKey(r.hsn))));
       let samePrice = false;
       const lv = line.price ? Object.values(levelsOf(p.code) || {}).find((l) => unitKey(l.u) === unitKey(line.uom || "")) : undefined;
       if (lv?.s) {

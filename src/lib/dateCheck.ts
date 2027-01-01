@@ -12,7 +12,7 @@ export const DATES_PROMPT =
   "anywhere (bottom of the page, margins, between lines, beside stamps). Labels: MFG, MFR, MFD, Mfg Dt, PKD, Manufacturing Date; EXP, Expiry Date, Use By, Best Before.\n" +
   "Copy each date character by character, exactly as it is written: every digit, and only the slashes, dashes or dots that are really there. When a separator is missing, leave it missing. " +
   "Do not correct, complete, convert or reorder it. Look at each handwritten digit by itself: digits of similar shape are easily confused, and two digits are often written close together.\n" +
-  "A number in a circle, or at the start of a group (1, 2, 3, 4), is the serial number (S No.) of the item in the table that the dates below or beside it belong to.\n" +
+  "A number in a circle, or at the start of a group (1, 2, 3, 4), is the serial number (S No.) of the item in the table that the dates below or beside it belong to, unless a product is written beside the number: copy that product into item, the same product can be written again under the next number for another batch.\n" +
   "Do NOT copy the invoice, order, due, e-way bill, acknowledgement, digital signature, gate stamp or store stamp dates. Rubber stamps (\"INWARD\", \"GATE NO\", \"STORE CHECKED\", \"MIS ENTRY\") have a date filled in by pen: it is never a manufacturing or expiry date, also when it touches a table row. A date with none of the labels above beside it or above its column is left out.\n" +
   'Return ONLY JSON: {"dates":[{"no": string (serial number written beside the dates, else the S No. of the table row they are printed in, else ""), "item": string (product name written or printed beside the dates, else ""), "mfg": string, "exp": string, "handwritten": boolean (true when these dates are written by hand with a pen, false when they are printed), "qty": number|null (quantity written for this batch)}]}. ' +
   'One entry per item; several entries with the same no only when one item has several batches. {"dates":[]} when there are none.';
@@ -48,15 +48,15 @@ export function asWritten(raw: unknown, field: "mfg" | "exp"): One {
 const words = (s: string) => new Set(s.toUpperCase().split(/[^A-Z0-9]+/).filter((w) => w.length > 2));
 /** Which item of the bill each entry belongs to: the serial number, else the product name, else the only item. -1: not known. */
 export function itemOf(d: DateRead, items: { name: string; sno?: string }[]): number {
+  // The store numbers its own list too: "3 Diced Pizza cheese" is the second batch of item 2, not item 3, a Measuring Mug (2027-01-01).
+  const said = d.item ? words(d.item) : new Set<string>(), fits = items.map((x) => Array.from(words(x.name)).filter((k) => said.has(k)).length), most = Math.max(0, ...fits);
+  const named = most && fits.filter((x) => x === most).length === 1 ? fits.indexOf(most) : -1;
   if (d.no) {
     const hit = items.map((x, i) => (x.sno && Number(x.sno) === Number(d.no) ? i : -1)).filter((i) => i >= 0);
-    if (hit.length === 1) return hit[0];
-    if (!items.some((x) => x.sno) && items[Number(d.no) - 1]) return Number(d.no) - 1;
+    if (hit.length === 1) return named >= 0 && !fits[hit[0]] ? named : hit[0];
+    if (!items.some((x) => x.sno) && items[Number(d.no) - 1]) return named >= 0 && !fits[Number(d.no) - 1] ? named : Number(d.no) - 1;
   }
-  if (d.item) {
-    const w = words(d.item), score = items.map((x) => Array.from(words(x.name)).filter((k) => w.has(k)).length), top = Math.max(0, ...score);
-    if (top && score.filter((x) => x === top).length === 1) return score.indexOf(top);
-  }
+  if (named >= 0) return named;
   return !d.no && items.length === 1 ? 0 : -1;
 }
 
@@ -85,6 +85,12 @@ export function checkDates(items: Item[], reads: (DateRead[] | null)[], invoiceD
   reads = reads.map((r) => r && r.filter((d) => { const m = asWritten(d.mfg, "mfg"), e = asWritten(d.exp, "exp"); return !(isStamp({ mfg: m.iso, exp: e.iso, expMonth: e.month }, stamps, invoiceDate) || (d.hand && m.iso && !e.iso && !m.month && stamps.has(m.iso))); }));
   for (const it of items) if (isStamp(it, stamps, invoiceDate)) it.exp = "";
   const warn: string[] = [], by = reads.map((r) => items.map((_, i) => (r || []).filter((d) => itemOf(d, items) === i)));
+  // The reading of the whole bill gave a line the dates that every other reading has on another product: they are not its own.
+  const read = reads.filter(Boolean).length, pair = (d: DateRead) => asWritten(d.mfg, "mfg").iso + ">" + asWritten(d.exp, "exp").iso;
+  items.forEach((it, i) => {
+    if (!read || !(it.mfg || it.exp) || by.some((r) => r[i].length)) return;
+    if (reads.every((r, k) => !r || by[k].some((l, j) => j !== i && l.some((d) => pair(d) === it.mfg + ">" + it.exp)))) { it.mfg = ""; it.exp = ""; delete it.batches; delete it.mfgMonth; delete it.expMonth; }
+  });
   const lost = new Set(reads.flatMap((r) => (r || []).filter((d) => itemOf(d, items) < 0).map((d) => [d.mfg, d.exp].filter(Boolean).join(" to "))));
   items.forEach((it, i) => {
     const own = by.map((r) => r[i]), many = Math.max(it.batches?.length || 0, ...own.map((x) => x.length));
@@ -93,7 +99,9 @@ export function checkDates(items: Item[], reads: (DateRead[] | null)[], invoiceD
       const key = (l: { mfg: string; exp: string }[]) => l.map((x) => x.mfg + ">" + x.exp).sort().join("|");
       const lists = own.map((l) => l.map((x) => { const m = asWritten(x.mfg, "mfg"), e = asWritten(x.exp, "exp"); return { mfg: m.iso, exp: e.iso, ...(x.qty ? { qty: x.qty } : {}), ...(m.month ? { mfgMonth: true } : {}), ...(e.month ? { expMonth: true } : {}), fixed: m.fixed || e.fixed }; }).filter((x) => x.mfg || x.exp));
       const main = it.batches || [{ mfg: it.mfg, exp: it.exp }], list = [main, ...lists].sort((a, b) => b.length - a.length)[0];
-      const sure = lists.every((l) => key(l) === key(main) && !l.some((x) => x.fixed));
+      const plain = lists.every((l) => !l.some((x) => x.fixed)), sum = list.reduce((a, x) => a + (Number(x.qty) || 0), 0);
+      // Or: both extra readings are alike, every batch has its quantity, and together they are exactly the quantity of the line.
+      const sure = plain && (lists.every((l) => key(l) === key(main)) || (lists.length > 1 && lists.every((l) => key(l) === key(list)) && list.every((x) => Number(x.qty) > 0) && Math.abs(sum - Number(it.qty)) < 1e-6));
       if (list !== main) {
         it.batches = list.map(({ fixed: _f, ...x }: { fixed?: boolean; mfg: string; exp: string }) => x);
         Object.assign(it, { mfg: list[0].mfg, exp: list[0].exp });

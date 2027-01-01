@@ -504,7 +504,7 @@ export async function POST(req: Request) {
     "    // exp = expiry date of THIS item (EXP, Use By, Best Before when it is a date), printed or handwritten, same format, else \"\".\n" +
     "    //       Two dates written together for an item are mfg and exp. Numbered dates (1., 2., 3., or the number in a circle) belong to the lines with those serial numbers.\n" +
     "    //       NEVER use the invoice, order, delivery, e-way bill, due, acknowledgement, gate or store stamp date as mfg or exp. NEVER guess or calculate a date: no date for the item -> \"\".\n" +
-    "    // batches = [] normally. ONLY when ONE line has two or more manufacturing batches with different dates: one entry per batch, with its own mfg, exp and qty (in the unit of the line; null if not given). mfg and exp of the line are then those of the first batch.\n" +
+    "    // batches = [] normally. ONLY when ONE line has two or more manufacturing batches with different dates (also when they are written by hand as a list of their own at the bottom, where the same product stands under several numbers: go by the product name written there, not by that number): one entry per batch, with its own mfg, exp and qty (in the unit of the line; null if not given). mfg and exp of the line are then those of the first batch.\n" +
     "    // batch = batch/lot number if printed or handwritten, else \"\".\n" +
     "  ],\n" +
     '  "otherCharges": [ { "label": string, "amount": number } ]  // only freight/packing/handling/EPR; NEVER IGST/CGST/SGST/Round Off; [] if none\n' +

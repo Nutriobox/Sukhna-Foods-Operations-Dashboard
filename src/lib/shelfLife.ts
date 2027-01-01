@@ -7,7 +7,7 @@
  * a pack (often too long), so it is never used for those; `typed` is right 8 in 10. Otherwise the date is typed by hand.
  */
 export type PastLine = { doc_date: string | null; mfg_date: string | null; exp_date: string | null };
-export type ShelfLife = { usual?: number; typed?: number; received?: boolean /* PACT's own entries of it carry the receiving day as manufactured date (8 of the last 10) */ };
+export type ShelfLife = { usual?: number; typed?: number; seen?: number[] /* the lengths typed from its packs at least 3 times in the last 20 */; received?: boolean /* PACT's own entries of it carry the receiving day as manufactured date (8 of the last 10) */ };
 
 const days = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 864e5);
 
@@ -29,8 +29,9 @@ export function shelfLife(lines: PastLine[]): ShelfLife {
   }
   // Or: the last five all agree, a day more or less (packaging: 364 days since September, other lengths before).
   const five = own.slice(0, 5), usual = agreed(own) ?? (five.length === 5 && Math.max(...five) - Math.min(...five) <= 1 ? five[0] : undefined), typed = agreed(pack);
+  const seen = Array.from(new Set(pack.slice(0, 20))).filter((n) => n > 1 && pack.slice(0, 20).filter((x) => x === n).length >= 3);
   const dated = lines.filter((l) => l.doc_date && l.mfg_date).slice(0, 10), received = dated.length >= 3 && dated.filter((l) => l.doc_date === l.mfg_date).length / dated.length >= 0.8;
-  return { ...(usual ? { usual } : {}), ...(typed ? { typed } : {}), ...(received ? { received } : {}) };
+  return { ...(usual ? { usual } : {}), ...(typed ? { typed } : {}), ...(seen.length ? { seen } : {}), ...(received ? { received } : {}) };
 }
 
 /** Expiry date (YYYY-MM-DD) for a manufactured date; "" when it cannot be worked out reliably. */
@@ -42,4 +43,4 @@ export function expiryFor(life: ShelfLife | undefined, mfg: string, today: strin
 }
 
 /** Both dates of a pack are as far apart as this product's packs always are: a reading that is right, no question needed. */
-export const provenByLife = (life: ShelfLife | undefined, mfg: string, exp: string) => !!life && !!mfg && !!exp && [life.typed, life.usual].some((n) => n != null && n > 1 && n === days(mfg, exp));
+export const provenByLife = (life: ShelfLife | undefined, mfg: string, exp: string) => !!life && !!mfg && !!exp && [life.typed, life.usual, ...(life.seen || [])].some((n) => n != null && n > 1 && n === days(mfg, exp));

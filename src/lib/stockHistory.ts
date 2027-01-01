@@ -12,7 +12,7 @@ import { nearInvoice } from "./purchaseInvoice";
 import { CATALOG, activeByCode, isInactive, productByCode } from "./pact";
 import { confirmedCode, exactProduct, type PastBill } from "./confirmedPicks";
 import { shelfLife, type PastLine, type ShelfLife } from "./shelfLife";
-import { BILL_NAMES, aliasOf, keyOf, knownVendor, matchLines, sameBillNo, tokens, type Alias, type BillLine, type HistoryRow, type LineMatch } from "./historyMatch";
+import { BILL_NAMES, otherKind, aliasOf, keyOf, knownVendor, matchLines, sameBillNo, tokens, type Alias, type BillLine, type HistoryRow, type LineMatch } from "./historyMatch";
 
 // Wording confirmed against PACT voucher STI-26-27/1440 (delivery order 212932). These papers carry no vendor
 // name, and print PCS / KG for what PACT buys in packets.
@@ -201,7 +201,8 @@ export async function billHistory(bill: { vendor: string; vendorGst: string; inv
       const picks = await reviewLines(askDeepseek(key), rows, vendorKey, open.map((i) => bill.items[i]));
       picks.forEach((code, k) => {
         const p = code ? productByCode(code) : undefined;
-        if (p) items[open[k]] = { ...items[open[k]], status: "matched", auto: true, code: p.code, name: p.name };
+        const hsns = code ? rows.filter((r) => r.product_code === code && r.hsn).map((r) => r.hsn) : [];
+        if (p && !otherKind(bill.items[open[k]].hsn, hsns)) items[open[k]] = { ...items[open[k]], status: "matched", auto: true, code: p.code, name: p.name };
       });
     }
     // A product that is switched off in PACT is neither booked nor suggested, however often it was bought before (owner 2026-12-31).

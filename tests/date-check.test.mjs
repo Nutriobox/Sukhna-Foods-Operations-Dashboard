@@ -62,7 +62,9 @@ test("several batches of one item", () => {
   const two = [{ no: "1", item: "", mfg: "1/2/26", exp: "1/2/27", qty: 4 }, { no: "1", item: "", mfg: "5/3/26", exp: "5/3/27", qty: 6 }];
   const it = [{ name: "Oil", sno: "1", mfg: "2026-02-01", exp: "2027-02-01", qty: 10 }];
   checkDates(it, [two, two], "2026-12-28");
-  assert.equal(it[0].batches.length, 2); assert.ok(it[0].mfgAsk);
+  assert.equal(it[0].batches.length, 2); assert.equal(it[0].mfgAsk, undefined);   // alike twice, and 4 + 6 is the whole line (owner 2027-01-01)
+  const less = [{ name: "Oil", sno: "1", mfg: "2026-02-01", exp: "2027-02-01", qty: 12 }];
+  checkDates(less, [two, two], "2026-12-28"); assert.ok(less[0].mfgAsk);
   const same = [{ name: "Oil", sno: "1", mfg: "2026-02-01", exp: "2027-02-01", batches: [{ mfg: "2026-02-01", exp: "2027-02-01", qty: 4 }, { mfg: "2026-03-05", exp: "2027-03-05", qty: 6 }] }];
   checkDates(same, [two, two], "2026-12-28");
   assert.ok(!same[0].mfgAsk);
