@@ -17,6 +17,7 @@ import { hsnKey, BILL_NAMES, aliasOf, keyOf, shareWord, type LineMatch } from "@
 import { billOfVoucher, billsWithoutVoucher, photoName, photoOf, photoPage, vouchersOfBill, PHOTO_DIR, type Found } from "@/lib/voucherBill";
 import { PactSynced, checkPactNow, usePactPosts, usePactReportAt, useWatchPact } from "@/components/PactLive";
 import { packed, withPosts } from "@/lib/pactLive";
+import { batchFactor, isManual, qtyInUnit, qtyMoney, qtyToConfirm, savedDiffers, setQty } from "@/lib/purchaseQty";
 import { linesOnItems, patchesFrom, postedRow, surelyThis, type PactVoucher, type PostedLine } from "@/lib/postedLines";
 import { resolveLine, productByName, productByCode, activeByCode, isInactive, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, setCatalog, fromLiveMaster, catalogVersion, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
 import { chargeGstRate } from "@/lib/charges";
@@ -1468,6 +1469,17 @@ async function postedElsewhere(id: number, looked: boolean): Promise<{ why: stri
   } catch { return { why: "Not posted: the bill could not be read from the database. Check the internet and press it again." }; }
 }
 const readingDates = new Set<number>();   // bills whose photo is being read again for the dates
+/** The purchase quantity being typed: taken over half a second after the last key, on Enter and on leaving the field. */
+function QtyInput({ value, onSet, label, placeholder, title, disabled }: { value: string; onSet: (n: number | null) => void; label: string; placeholder: string; title: string; disabled: boolean }) {
+  const [text, setText] = useState<string | null>(null), wait = useRef<ReturnType<typeof setTimeout>>(), last = useRef<string | null>(null);
+  const set = useRef(onSet); set.current = onSet;
+  const take = () => { clearTimeout(wait.current); const v = last.current; last.current = null; if (v != null && v.trim() !== value) set.current(Number(v) > 0 ? Number(v) : null); };
+  const go = useRef(take); go.current = take;
+  useEffect(() => () => go.current(), []);   // "Done" pressed while typing
+  return <input type="number" min={0} step="any" className="pnuminp tnum" value={text ?? value} placeholder={placeholder} aria-label={label} title={title} disabled={disabled}
+    onChange={(e) => { setText(e.target.value); last.current = e.target.value; clearTimeout(wait.current); wait.current = setTimeout(() => go.current(), 500); }}
+    onKeyDown={(e) => { if (e.key === "Enter") take(); }} onBlur={() => { take(); setText(null); }} />;
+}
 function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchItem, patchItems, patchFresh, claimPost, setBillNo }: { claimPost: (b: Bill, supplier: string, looked: boolean, cancelled: string[]) => Promise<{ why: string; unsure?: boolean; held?: boolean }>; patchFresh: (id: number, patch: Partial<Item>) => Promise<unknown>; setBillNo: (id: number, invoice: string) => void; b: Bill; bills: Bill[]; onSync: (id: number) => Promise<PactLook>; onClose: () => void; onConfirm: (labels?: "printed" | "failed") => void; uploadItem: (id: number, i: number) => void; patchItem: (id: number, idx: number, patch: Partial<Item>) => void; patchItems: (id: number, patches: Record<number, Partial<Item>>) => void }) {
   const [vEdit, setVEdit] = useState<string | null>(null);   // PACT voucher correction (posted bills)
   const lines: PactLine[] = useMemo(() => b.items.map((it) => resolveLine(it)), [b]);
@@ -1569,7 +1581,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
   // The rows with their quantity in the purchase unit picked now.
   const batches: Record<number, Batch[]> = Object.fromEntries(b.items.map((it, i) => {
     // No product yet: the batches show the quantities read from the bill, in the bill's own unit.
-    const f = selUnit[i] ? lineFactor(prodFor(i, lines[i].billName), it, selUnit[i]) : 1;
+    const f = selUnit[i] ? batchFactor(prodFor(i, lines[i].billName), it, selUnit[i]) : 1;
     return [i, (batchRows[i] || []).map((x) => ({ ...x, qty: rowQty(x, f) }))];
   }));
 
@@ -1579,7 +1591,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
   const saveRows = useRef(() => {});
   saveRows.current = () => {
     const out: Record<number, Partial<Item>> = {};
-    unsaved.current.forEach((i) => { if (!b.items[i].uploaded && batchRows[i]?.length) out[i] = rowsToSave(batchRows[i], selUnit[i] ? lineFactor(prodFor(i, lines[i].billName), b.items[i], selUnit[i]) : null); });
+    unsaved.current.forEach((i) => { if (!b.items[i].uploaded && batchRows[i]?.length) out[i] = rowsToSave(batchRows[i], selUnit[i] ? batchFactor(prodFor(i, lines[i].billName), b.items[i], selUnit[i]) : null); });
     unsaved.current.clear();
     if (Object.keys(out).length) patchItems(b.id, out);
     savePacks.current();
@@ -1646,7 +1658,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
     if (!open || !offLines) return;
     const at = offLines.split(",").map(Number);
     setSelProduct((m) => ({ ...m, ...Object.fromEntries(at.map((i) => [i, ""])) })); setSelUnit((m) => ({ ...m, ...Object.fromEntries(at.map((i) => [i, ""])) }));
-    patchItems(b.id, Object.fromEntries(at.map((i) => [i, { pactProduct: undefined, pactCode: undefined, pactUnit: undefined, pactQty: undefined, confirmed: undefined, autoPick: undefined, review: true }])));
+    patchItems(b.id, Object.fromEntries(at.map((i) => [i, { pactProduct: undefined, pactCode: undefined, pactUnit: undefined, pactQty: undefined, qtyManual: undefined, qtyWas: undefined, qtyOk: undefined, confirmed: undefined, autoPick: undefined, review: true }])));
   }, [b.id, offLines]);   // eslint-disable-line react-hooks/exhaustive-deps
   // First of all: is this very bill in PACT already? Then it is shown as posted, with everything PACT has, and not posted again.
   const [looked, setLooked] = useState(!open);
@@ -1673,11 +1685,11 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
     b.items.forEach((it, i) => {
       if (it.skip || it.uploaded) return;
       // In single pieces, although PACT always buys it by the carton or bag: the same stock, and one label per pack instead of one per piece.
-      if (unitSettled(it) && !it.unitSet && bought) {
+      if (unitSettled(it) && !it.unitSet && !it.qtyManual && bought) {
         const p = productByCode(itemCode(it))!, u = it.pactUnit || selUnit[i], f = u ? lineFactor(p, it, u) : null, pack = f != null ? usualPack(p, it.qty * f, u, bought.find((x) => x.code.toUpperCase() === itemCode(it).toUpperCase())?.unit) : null;
         if (pack && !typed.current.has(i) && !it.batches) { out[i] = { pactUnit: pack, pactQty: undefined, unitSet: true }; return; }
       }
-      if (it.confirmed || unitSettled(it)) return;
+      if (it.confirmed || it.qtyManual || unitSettled(it)) return;
       const v = pair[i] ? fromLines(pair[i]!, productByCode) : null, k = v || fromEarlier(bills, { id: b.id, vendor: b.vendor, vendorGst: b.vendorGst, dateFull: b.dateFull }, it, activeByCode, pactSupplierOf);
       const has = itemCode(it).toUpperCase();
       if (k && (!has || has === k.code.toUpperCase())) { const d = knownPatch(it, k); if (d.pactCode && (d.pactCode !== it.pactCode || d.pactUnit !== it.pactUnit || d.pactQty !== it.pactQty)) out[i] = { ...d, review: undefined, autoPick: true }; return; }
@@ -1745,9 +1757,9 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
   const removeBatch = (i: number, bi: number) => { touch(i); if (batchRows[i]?.some((x) => x.pk)) packTyped.current.add(i); setBatches((m) => ({ ...m, [i]: m[i].filter((_, k) => k !== bi) })); };
   const pickProduct = (i: number, name: string) => {
     setSelProduct((s) => ({ ...s, [i]: name }));
-    // Keep the code in step with the product, and a pick settles a line flagged for review.
-    const it = b.items[i];
-    patchItem(b.id, i, { pactProduct: name, pactCode: name === it.pactProduct && it.pactCode ? it.pactCode : productByName(name)?.code || undefined, review: undefined, autoPick: undefined, confirmed: true, pactQty: name === selProduct[i] ? it.pactQty : undefined, skip: undefined });
+    // Keep the code in step with the product, and a pick settles a line flagged for review. A quantity corrected by hand stays when its unit does.
+    const it = b.items[i], keepQty = !!it.qtyManual && !!productByName(name)?.units.includes(it.pactUnit || "");
+    patchItem(b.id, i, { pactProduct: name, pactCode: name === it.pactProduct && it.pactCode ? it.pactCode : productByName(name)?.code || undefined, review: undefined, autoPick: undefined, confirmed: true, pactQty: name === selProduct[i] || keepQty ? it.pactQty : undefined, ...(keepQty ? {} : { qtyManual: undefined, qtyWas: undefined, qtyOk: undefined }), skip: undefined });
     // The new product may not come in the old unit: work it out again.
     const np = productByName(name);
     if (np && !np.units.some((u) => canonUnit(u) === canonUnit(selUnit[i]))) {
@@ -1796,7 +1808,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
   const hsnSays = (i: number) => { const it = b.items[i], m = open && !it.skip && !it.uploaded && !!selProduct[i] && bought ? byHsnAlone(it, bought, activeByCode, (p) => pactPack(p as PactProduct, it.qty, it.uom, it.name)?.unit) : null, p = m ? productByCode(m.code) : undefined; return p && p.name !== selProduct[i] ? p.name : ""; };
   // Loose caps on the bill, and beside them a product that PACT counts with its lid, in the same number.
   const lidOf = (i: number) => (/\b(caps?|lids?)\b/i.test(b.items[i].name) ? b.items.findIndex((x, k) => k !== i && !x.skip && x.qty === b.items[i].qty && /\bwith (lid|cap)/i.test(selProduct[k] || "") && !/\b(caps?|lids?)\b/i.test(x.name)) : -1);
-  const purchaseOf = (i: number) => b.items[i].qty * (lineFactor(prodFor(i, lines[i].billName), b.items[i], selUnit[i] || "") ?? 1);
+  const purchaseOf = (i: number) => isManual(b.items[i], selUnit[i] || "") ? b.items[i].pactQty! : b.items[i].qty * (lineFactor(prodFor(i, lines[i].billName), b.items[i], selUnit[i] || "") ?? 1);
   const withOf = (i: number) => (b.items[i].pactWith && !b.items[i].skip ? productByCode(b.items[i].pactWith) : undefined);
 
   // Lines whose number of packs still has to be counted: the bill gives only a weight.
@@ -1862,7 +1874,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
     const q = lines[i2].qty;
     const prod2 = prodFor(i2, lines[i2].billName);
     const f2 = lineFactor(prod2, itm, selUnit[i2] || "");
-    const dq = q != null ? q * (f2 ?? 1) : null;
+    const dq = isManual(itm, selUnit[i2] || "") ? itm.pactQty! : q != null ? q * (f2 ?? 1) : null;
     const sum2 = bs2.reduce((a, x) => a + (typeof x.qty === "number" ? x.qty : 0), 0);
     return dq != null && Math.abs(sum2 - dq) < 0.0001;
   });
@@ -1874,7 +1886,9 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
   const approvable = (i: number) => { const it = b.items[i], p = selProduct[i]; return !!it.review && !it.uploaded && !it.skip && !!p && !!productCode(p) && !!selUnit[i] && lines[i].confidence >= (bought?.some((x) => x.code.toUpperCase() === productCode(p).toUpperCase()) ? 50 : 75) && !wrongKind(it.hsn, productCode(p), bought || []) && shareWord(lines[i].billName, p) && !isMade(p, prodFor(i, lines[i].billName).code); };
   const toApprove = checkOn("review") ? b.items.map((_, i) => i).filter(approvable) : [];
   const toReview = odd + (checkOn("review") ? b.items.filter((it, i) => it.review && !it.uploaded && !it.skip && !approvable(i)).length : 0);
-  const canConfirm = looked && noEdit === null && !allLeft && !postedTwice && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && (!unsure || ackUnsure) && toReview === 0 && unmatched === 0 && datesOk && !allUp && qtyAllOK && supplierOk;
+  // A corrected quantity changes the rate, because the amount of the bill stays: a person says once that this is right.
+  const qtyAsk = b.items.map((it, i) => (!it.skip && !it.uploaded && qtyToConfirm(it, selUnit[i] || "") ? i + 1 : 0)).filter(Boolean);
+  const canConfirm = looked && !qtyAsk.length && noEdit === null && !allLeft && !postedTwice && (!duplicate || ackDuplicate) && !!pactAsked && (!inPact.length || ackInPact) && (!unsure || ackUnsure) && toReview === 0 && unmatched === 0 && datesOk && !allUp && qtyAllOK && supplierOk;
 
   // A line without a product has one thing open, the product: its unit, dates and quantities follow from it.
   const noProd = b.items.map((it, i) => (!it.skip && !it.uploaded && !selProduct[i] ? i + 1 : 0)).filter(Boolean), noProdReview = checkOn("review") ? noProd.filter((n) => b.items[n - 1].review).length : 0;
@@ -1893,6 +1907,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
     expNeed.length > 0 && `enter the expiry date of ${nos(expNeed)}`,
     expEarly.length > 0 && `the expiry date of ${nos(expEarly)} must be after the manufactured date`,
     !qtyAllOK && "the batch quantities must add up to the purchase quantity",
+    qtyAsk.length > 0 && `confirm the changed quantity of ${nos(qtyAsk)}: the rate changes with it`,
     !supplierOk && "pick the supplier",
     inPact.length > 0 && !ackInPact && "the bill looks to be in PACT already",
     duplicate && !ackDuplicate && "tick that this is a different delivery",
@@ -1938,7 +1953,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
       const l1u = prod.levels.L1 ? prod.levels.L1.u : (prod.units[0] || unit);
       const uf = lineFactor(prod, b.items[i], unit);
       if (uf == null && needsCount(prod, b.items[i].uom, unit, b.items[i].name)) return `Line ${i + 1}: enter how many ${unit} came. The bill gives only ${b.items[i].qty} ${b.items[i].uom}.`;
-      const purchaseQty = l.qty != null ? l.qty * (uf ?? 1) : 0;
+      const purchaseQty = isManual(b.items[i], unit) ? b.items[i].pactQty! : l.qty != null ? l.qty * (uf ?? 1) : 0;
       const packSize = convFactor(prod, unit, l1u);
       if (!(purchaseQty > 0)) return `Line ${i + 1}: quantity must be more than 0.`;
       // Post at the level of the unit chosen (L1 / L2 / L3); fall back to L1 (base) units.
@@ -1987,7 +2002,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
 
   // After PACT confirms: keep each line's PACT batch on the bill. The labels are printed by PACT itself
   // (the robot reopens the voucher and presses Save & Barcode), not by this page.
-  function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string; qty?: number }[] | null | undefined, labels: "printed" | "failed" | undefined, sent: PactStockInwardItem[]) {
+  function afterPosted(doc: string, batches: { line: number; batch: string; mfg: string; exp: string; qty?: number }[] | null | undefined, labels: "printed" | "failed" | undefined, sent: PactStockInwardItem[], stay = false) {
     const byLine = new Map((batches || []).map((x) => [Number(x.line), x]));
     // Marked as posted at once and in one save: closing the page now must not leave it looking unposted.
     const patches: Record<number, Partial<Item>> = Object.fromEntries(b.items.map((_, i) => [i, { uploaded: true, ...(i ? {} : { pactSaving: undefined, pactFailed: undefined }) }]));
@@ -2006,7 +2021,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
       });
     } catch { /* ignore */ }
     patchItems(b.id, patches);
-    setTimeout(() => onConfirm(labels), 3500);
+    if (!stay) setTimeout(() => onConfirm(labels), 3500);
   }
 
   async function doPush() {
@@ -2057,9 +2072,16 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
     if (fin.ok && fin.posted) {
       markUnsure(false);
       const sure = fin.docNoConfirmed !== false && !!fin.docNo;
+      // The quantities PACT really saved: read back from the voucher, and from the message PACT itself sends within seconds of the save.
+      let wrong = fin.qtyWrong || "", checked = !!fin.qtys;
+      if (sure) {
+        const seen = await fetch("/api/in-pact?" + new URLSearchParams({ doc: fin.docNo! }), { cache: "no-store", signal: AbortSignal.timeout(8000) }).then((r) => r.json()).then((d) => (d?.ok ? (d.vouchers?.[0] as SiVoucher | undefined) : undefined)).catch(() => undefined);
+        if (seen?.lines.length) { const d = savedDiffers(job.bill.items, seen.lines); if (d) wrong = wrong || d; else checked = !wrong; }
+      }
       const lab = fin.labels === "printed" ? (fin.labelVia === "bridge" ? ` ${fin.labelCount && fin.labelCount > 0 ? fin.labelCount + " labels" : "Labels"} sent to ${fin.labelTo || "the printer"}.` : " The label print box is open, set to your sticker roll: choose the label printer and press Print.") : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): the print window opens now.` : "";
-      setPushDone(sure ? (fin.verified ? `Posted in PACT as Stock Inward ${fin.docNo} and checked there (took ${took}).${fin.packs ? ` Packing size checked: ${fin.packs}.` : ""}${lab}` : `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}). It could not be opened again to check it${fin.verifyWhy ? ` (${fin.verifyWhy})` : ""}: look at it in PACT.${lab}`) : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
-      afterPosted(sure ? fin.docNo || "" : "", fin.batches, fin.labels === "printed" ? "printed" : sure ? "failed" : undefined, job.bill.items);
+      setPushDone(sure ? (fin.verified ? `Posted in PACT as Stock Inward ${fin.docNo} and checked there (took ${took}).${checked ? " Quantities checked." : ""}${fin.packs ? ` Packing size checked: ${fin.packs}.` : ""}${lab}` : `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}). It could not be opened again to check it${fin.verifyWhy ? ` (${fin.verifyWhy})` : ""}: look at it in PACT.${lab}`) : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
+      if (wrong) setPushErr(`PACT saved another quantity in ${fin.docNo}: ${wrong}. Correct it in that voucher in PACT. Do not post the bill again.`);
+      afterPosted(sure ? fin.docNo || "" : "", fin.batches, fin.labels === "printed" ? "printed" : sure ? "failed" : undefined, job.bill.items, !!wrong);
       return;
     }
     if (fin.unsure) { markUnsure(true); setPushErr(`PACT did not confirm this bill (after ${took}), so it may or may not be saved. ${fin.error || ""}. Search bill ${b.invoice} in PACT's Stock Inward list before you post it again.`); return; }
@@ -2128,11 +2150,12 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
             const unitInMaster = !!unit && prod.units.some((u) => canonUnit(u) === canonUnit(unit));
             const factor = lineFactor(prod, it, unit);
             const count = needsCount(prod, it.uom, unit, it.name);
-            const dispQty = l.qty != null && (factor != null || !count) ? l.qty * (factor ?? 1) : null;
+            const manual = isManual(it, unit), money = done ? null : qtyMoney(it, unit);
+            const dispQty = manual ? it.pactQty! : l.qty != null && (factor != null || !count) ? l.qty * (factor ?? 1) : null;
             const packSize = convFactor(prod, unit, l1Uom);            // L1 base units per purchase unit
             const receiptQty = dispQty != null && (done || unitInMaster) ? dispQty * (packSize ?? 1) : null;  // Packing Size x Purchase Qty (L1)
             const effQty = dispQty;
-            const dispRate = l.rate != null && (factor != null || !count) ? l.rate / (factor ?? 1) : null;
+            const dispRate = manual && it.net ? it.net / it.pactQty! : l.rate != null && (factor != null || !count) ? l.rate / (factor ?? 1) : null;
             const splitMode = bs.length > 1;
             const batchSum = bs.reduce((a, x) => a + (typeof x.qty === "number" ? x.qty : 0), 0);
             const qtyOK = !splitMode || (effQty != null && Math.abs(batchSum - effQty) < 0.0001);
@@ -2180,7 +2203,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
                   </div>
                   <div className="pf"><span className="pk">Purchase Unit{unit && !unitInMaster ? <span className="ureview" title="This unit is not one of the product's PACT units (e.g. Gms / Kg / Bags). Click Edit to pick a PACT unit."><Icon n="alert" size={11} />review</span> : ""}</span>
                     {ed
-                      ? <select className={"psel" + (unit && !unitInMaster ? " warn" : "")} value={unit} onChange={(e) => { const v = e.target.value; setSelUnit((s) => ({ ...s, [i]: v })); patchItem(b.id, i, { pactUnit: v, pactQty: undefined }); }}>
+                      ? <select className={"psel" + (unit && !unitInMaster ? " warn" : "")} value={unit} onChange={(e) => { const v = e.target.value; setSelUnit((s) => ({ ...s, [i]: v })); patchItem(b.id, i, it.qtyManual ? qtyInUnit(prod, it, v) : { pactUnit: v, pactQty: undefined }); }}>
                           <option value="">— select —</option>
                           {prod.units.map((u) => <option key={u} value={u}>{u}</option>)}
                         </select>
@@ -2188,8 +2211,8 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
                         ? <span className="pv">{unit}</span>
                         : none ? <span className="pv">—</span> : <span className="pv bad"><Icon n="alert" size={11} />Not matched</span>}
                   </div>
-                  <div className="pf"><span className="pk">Purchase Quantity{factor != null && factor !== 1 ? <span className="pedit"> · {it.uom}→{unit}</span> : ""}</span>{count && !done
-                    ? <input type="number" min={0} className="pnuminp tnum" key={unit} defaultValue={it.pactQty ?? ""} placeholder={`How many ${unit}?`} aria-label={`How many ${unit} came`} title={`The bill gives only ${it.qty} ${it.uom}`} onBlur={(e) => { const n = Number(e.target.value); patchItem(b.id, i, { pactUnit: unit, pactQty: n > 0 ? n : undefined }); }} />
+                  <div className="pf"><span className="pk">Purchase Quantity{manual ? <span className="pedit" title={it.qtyWas ? `Changed by hand. The bill came to ${fmtQty(it.qtyWas)} ${unit}` : "Entered by hand"}> · Manual</span> : factor != null && factor !== 1 ? <span className="pedit"> · {it.uom}→{unit}</span> : ""}</span>{!done && !none && !!unit && (ed || count)
+                    ? <QtyInput key={unit + selProduct[i]} value={dispQty != null ? String(Math.round(dispQty * 1000) / 1000) : ""} disabled={pushing} placeholder={`How many ${unit}?`} label={`How many ${unit} came`} title={`On the bill: ${fmtQty(it.qty)} ${it.uom}. Empty: back to the bill's quantity`} onSet={(n) => patchItem(b.id, i, setQty(prod, it, unit, n, manual ? null : dispQty))} />
                     : dispQty != null ? <span className="pv tnum">{fmtQty(dispQty)}</span> : none ? <span className="pv">—</span> : <span className="pv bad">Requires unit</span>}</div>
                   <div className="pf"><span className="pk">Receipt Quantity{packSize != null && packSize !== 1 ? <span className="pedit"> · {fmtQty(packSize)}×qty (L1)</span> : <span className="pedit"> · L1</span>}</span>{receiptQty != null ? <span className="pv tnum">{fmtQty(receiptQty)} {l1Uom}</span> : none ? <span className="pv">—</span> : <span className="pv bad">Requires unit</span>}</div>
                   <div className="pf"><span className="pk">Purchase Rate</span><span className="pv tnum">{dispRate != null ? "₹" + inr(dispRate) : "—"}</span></div>
@@ -2264,6 +2287,11 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
                   <span>HSN {it.hsn} at this price has always been &ldquo;{hsnSays(i)}&rdquo; in PACT for this supplier, but &ldquo;{selProduct[i]}&rdquo; is chosen. Check the pack.</span>
                   <button type="button" className="pmini" disabled={pushing} onClick={() => pickProduct(i, hsnSays(i))}>Use {hsnSays(i)}</button>
                 </div>}
+                {money && <div className="perr" style={{ flexWrap: "wrap", ...(qtyAsk.includes(i + 1) ? {} : { background: "#f0fdf4", color: "#166534", borderColor: "#bbf7d0" }) }}><Icon n={qtyAsk.includes(i + 1) ? "alert" : "check"} size={14} />
+                  <span>Quantity changed by hand from {fmtQty(money.was)} to {fmtQty(it.pactQty!)} {unit}. The bill amount stays ₹{inr(it.net)}, so the rate goes from ₹{money.rateWas < 1 ? Number(money.rateWas.toPrecision(3)) : inr(money.rateWas)} to ₹{money.rateNow < 1 ? Number(money.rateNow.toPrecision(3)) : inr(money.rateNow)} per {unit}. At the old rate it would be ₹{inr(money.atOldRate)} (₹{inr(Math.abs(money.diff))} {money.diff > 0 ? "more" : "less"} than the bill).</span>
+                  {qtyAsk.includes(i + 1) && <button type="button" className="pmini" disabled={pushing} onClick={() => patchItem(b.id, i, { qtyOk: it.pactQty })}>Quantity is right</button>}
+                  <button type="button" className="pmini" disabled={pushing} onClick={() => patchItem(b.id, i, setQty(prod, it, unit, null, null))}>Back to {fmtQty(money.was)}</button>
+                </div>}
                 {!matched && !none && !oddName(i) && <div className="perr"><Icon n="alert" size={14} />No purchase unit matched for "{b.items[i].uom}" — click Edit to pick one from the master. Upload is blocked until then.</div>}
 
                 {/* Per-item action — Edit (centred) */}
@@ -2286,7 +2314,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
         </div>
 
         <div className="pfoot">
-          <span className={"pstatus " + (allLeft || (postedTwice && !allUp) || unmatched > 0 || toReview > 0 || !qtyAllOK || (((inPact.length > 0 && !ackInPact) || (unsure && !ackUnsure)) && !allUp) ? "bad" : allUp ? "ok" : !datesOk ? "bad" : !supplierOk ? "warn" : "ok")}>
+          <span className={"pstatus " + (allLeft || (postedTwice && !allUp) || unmatched > 0 || toReview > 0 || !qtyAllOK || qtyAsk.length > 0 || (((inPact.length > 0 && !ackInPact) || (unsure && !ackUnsure)) && !allUp) ? "bad" : allUp ? "ok" : !datesOk ? "bad" : !supplierOk ? "warn" : "ok")}>
             {allLeft
               ? <><Icon n="alert" size={16} />Every item is left out, so there is nothing to post</>
               : !allUp && postedTwice
@@ -2301,6 +2329,8 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
                 ? <><Icon n="check" size={16} />Uploaded to PACT{billVoucher(b.items) ? ` · ${billVoucher(b.items)}` : ""}</>
                 : !datesOk
                   ? <><Icon n="alert" size={16} />{todo[0] ? todo[0][0].toUpperCase() + todo[0].slice(1) : ""}</>
+                  : qtyAllOK && qtyAsk.length
+                    ? <><Icon n="alert" size={16} />{todo[0] ? todo[0][0].toUpperCase() + todo[0].slice(1) : ""}</>
                   : !qtyAllOK
                     ? <><Icon n="alert" size={16} />Split quantities must equal the purchase quantity</>
                     : !pactAsked
@@ -2388,7 +2418,7 @@ function labelRowFor(it: Item) {
     const ok = !!masterUnit && packYnum != null && packYnum > 0 && !(needsCount(prod, it.uom, masterUnit, it.name) && lineFactor(prod, it, masterUnit) == null);
     // Purchase qty in the chosen unit (mirror the modal: fall back to x1 when the bill
     // unit can't be converted, e.g. Pcs -> Pkt).
-    const qtyInUnit = ok ? it.qty * (lineFactor(prod, it, masterUnit as string) ?? 1) : null;
+    const qtyInUnit = ok ? isManual(it, masterUnit as string) ? it.pactQty! : it.qty * (lineFactor(prod, it, masterUnit as string) ?? 1) : null;
     // Size (in L1 base) of the chosen purchase unit, from its packaging level.
     const unitLvl = masterUnit ? Object.values(prod.levels).find((L) => canonUnit(L.u) === canonUnit(masterUnit as string)) : undefined;
     const unitS = unitLvl && unitLvl.s != null ? unitLvl.s : null;
@@ -3831,7 +3861,8 @@ function keepChoices(now: Item, was: Item): Item {
   const other = now.name !== was.name;
   if (other) pick();
   if (other || now.uom !== was.uom) x.pactUnit = undefined;
-  if (other || now.uom !== was.uom || now.qty !== was.qty) { x.pactQty = undefined; x.batches = x.batches?.map((k) => ({ ...k, qty: undefined })); }
+  if (other || now.uom !== was.uom || now.qty !== was.qty) { x.pactQty = x.qtyManual = x.qtyWas = x.qtyOk = undefined; x.batches = x.batches?.map((k) => ({ ...k, qty: undefined })); }
+  if (now.net !== was.net) x.qtyOk = undefined;
   x.mfgAsk = now.mfgAsk;   // answered in the form: not asked again
   if (now.mfg !== was.mfg) { x.mfg = now.mfg; x.datesFrom = undefined; if (x.exp && x.mfg && x.exp <= x.mfg) x.exp = x.expMonth = undefined; }
   return x;

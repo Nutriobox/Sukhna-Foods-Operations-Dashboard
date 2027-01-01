@@ -562,6 +562,23 @@ async function sukhnaFillStockInward(job) {
       packs = good.join(', '); packWrong = bad.join(', ');
       step(packWrong ? `PACT saved another packing size: ${packWrong}` : `Packing size in PACT: ${packs}`);
     }
+    // The quantities as PACT has saved them. A cell that is not on the screen is no proof of anything: the web app then compares with PACT's own message.
+    let qtys = '', qtyWrong = '';
+    if (verified) {
+      const bad = []; let seen = 0;
+      for (let r = 0; r < items.length; r++) {
+        const it = items[r], read = () => cellText(r, 2).toUpperCase() === String(it.code).toUpperCase() && cellText(r, 8) !== '';
+        await until(() => read() && Math.abs(num(cellText(r, 8)) - Number(it.qty)) < 1e-3, { timeout: seen < r ? 300 : 4000, what: 'x' }).catch(() => {});
+        if (!read()) continue;
+        seen++;
+        if (Math.abs(num(cellText(r, 8)) - Number(it.qty)) >= 1e-3) bad.push(`line ${r + 1} ${cellText(r, 4)}: ${cellText(r, 8)} instead of ${it.qty} ${it.unit}`);
+      }
+      // The same lines in another order are the same voucher.
+      const key = (l) => l.map(([c, q]) => `${String(c).toUpperCase()} ${Math.round(num(String(q)) * 1000) / 1000}`).sort().join('|');
+      const moved = seen === items.length && key(items.map((it, r) => [cellText(r, 2), cellText(r, 8)])) === key(items.map((it) => [it.code, it.qty]));
+      qtyWrong = moved ? '' : bad.join(', '); if (!qtyWrong && seen === items.length) qtys = `${seen} line${seen > 1 ? 's' : ''}`;
+      if (qtyWrong) step(`PACT saved another quantity: ${qtyWrong}`); else if (qtys) step(`Quantities in PACT checked: ${qtys}`);
+    }
     const finalNo = verified || savedNo || docNo;
     const docNoConfirmed = !!verified || !!banner;
     step(docNoConfirmed ? `Posted: ${finalNo}` : `Posted. PACT did not show the number (the form said ${expectedNo} before posting; check PACT's list)`, { docNo: finalNo });
@@ -569,6 +586,7 @@ async function sukhnaFillStockInward(job) {
     let labels = 'not printed';
     if (job.printLabels === false) labels = 'not asked';
     else if (!docNoConfirmed) labels = 'not printed: PACT did not show the voucher number';
+    else if (qtyWrong) labels = `not printed: PACT saved another quantity, correct it in voucher ${finalNo} first (${qtyWrong})`;
     else if (packWrong) labels = `not printed: PACT saved another packing size, correct it in voucher ${finalNo} first (${packWrong})`;
     else if (!verified) labels = 'not printed: ' + (verifyWhy || 'the voucher could not be opened again');
     else {
@@ -579,7 +597,7 @@ async function sukhnaFillStockInward(job) {
     // close the posted voucher's tab so the next entry starts on a fresh form
     await sleep(1500);
     try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
-    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, verified: !!verified, verifyWhy, packs, packWrong, expectedNo, title: result.title, toast: result.toast || '', summary, batches, labels, labelUrl, log };
+    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, verified: !!verified, verifyWhy, packs, packWrong, qtys, qtyWrong, expectedNo, title: result.title, toast: result.toast || '', summary, batches, labels, labelUrl, log };
   } catch (e) {
     try { if (typeof window.__sukhnaUnhook === 'function') window.__sukhnaUnhook(); } catch (x) { /* ignore */ }
     const msg = e && e.message ? e.message : String(e);

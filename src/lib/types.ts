@@ -13,6 +13,9 @@ export type Item = {
   pactUnit?: string;    // purchase unit chosen in the Upload-to-PACT modal (overrides auto-match); "" = pick the pack before posting
   pactCode?: string;    // PACT product code chosen with "Add bill" (names are not unique in PACT)
   pactQty?: number;     // quantity in pactUnit, counted by hand, when the bill gives only a weight
+  qtyManual?: boolean;  // pactQty is a person's correction of the purchase quantity (src/lib/purchaseQty.ts)
+  qtyWas?: number;      // the purchase quantity the bill came to before that
+  qtyOk?: number;       // the corrected quantity whose effect on the rate a person confirmed
   autoPick?: boolean;   // product picked by the automatic check, not known from past purchases
   confirmed?: boolean;  // a person picked or confirmed the product (remembered for this supplier, see confirmedPicks.ts)
   pactSupplier?: string; // PACT supplier a person picked for this bill (kept on the first line)

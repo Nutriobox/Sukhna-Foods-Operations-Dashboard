@@ -23,7 +23,7 @@ export function fromLines(lines: VLine[], prod: (code: string) => Prod | undefin
   return p.levels.L1 && sum > 0 ? { code: lines[0].code, unit: p.levels.L1.u, qty: r6(sum) } : null;
 }
 
-type Item = { name: string; uom: string; qty: number; pactCode?: string; pactLines?: VLine[]; uploaded?: boolean };
+type Item = { name: string; uom: string; qty: number; pactCode?: string; pactLines?: VLine[]; uploaded?: boolean; qtyManual?: boolean; qtyWas?: number };
 type Past = Omit<PastBill, "items"> & { dateFull?: string; items: Item[] };
 const DAY = 864e5, unitKey = (u: string) => u.toLowerCase().replace(/[^a-z]/g, "").replace(/s$/, "");
 /**
@@ -39,6 +39,7 @@ export function fromEarlier(bills: Past[], me: { id: number; vendor: string; ven
     const d = Date.parse(b.dateFull || "");
     if (!Number.isFinite(day) || !Number.isFinite(d) || Math.abs(d - day) > 120 * DAY) continue;
     for (const x of b.items) {
+      if (x.qtyManual && x.qtyWas) continue;   // a corrected quantity says nothing about the size of a pack
       if (!x.uploaded || !x.pactLines?.length || nameKey(x.name) !== k || unitKey(x.uom) !== unitKey(it.uom) || !(x.qty > 0)) continue;
       const v = fromLines(x.pactLines, prod), p = v && prod(v.code), lv = p && Object.values(p.levels).find((l) => l.u === v!.unit);
       if (!v || !p) continue;

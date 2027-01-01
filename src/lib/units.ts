@@ -104,7 +104,8 @@ function pieceFactor(prod: { levels: LevelMap }, it: { name?: string; uom: strin
 }
 
 /** convFactor for one bill line, using the counted quantity when there is one. */
-export function lineFactor(prod: { levels: LevelMap }, it: { name?: string; qty: number; uom: string; pactUnit?: string; pactQty?: number }, to: string): number | null {
+export function lineFactor(prod: { levels: LevelMap }, it: { name?: string; qty: number; uom: string; pactUnit?: string; pactQty?: number; qtyManual?: boolean }, to: string): number | null {
+  if (it.qtyManual && Number(it.pactQty) > 0 && it.qty > 0 && it.pactUnit === to) return it.pactQty! / it.qty;   // corrected by a person (purchaseQty.ts)
   if (it.pactQty && it.pactQty > 0 && it.qty > 0 && it.pactUnit === to && convFactor(prod, it.uom, to) == null) return it.pactQty / it.qty;
   return convFactor(prod, it.uom, to) ?? pieceFactor(prod, it, to);
 }
