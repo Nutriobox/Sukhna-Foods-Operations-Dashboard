@@ -1252,7 +1252,7 @@
           + ((WK === 'fg' || WK === 'sp') && editable && !wipIsSample ? '<div class="fgos" id="jos-' + idx + '"></div>' : '');   // owner 1 Jan 2027: Secondary test carton too
           // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
-          : !issued ? ['lock', WK === 'sp' && b.sp_fg_lot ? 'FG not passed' : wkWipItpKnown(b) ? 'No stock production' : !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
+          : !issued ? ['lock', WK === 'sp' && b.sp_fg_lot ? 'FG not passed' : wkWipItpKnown(b) ? 'No stock production' : WK === 'fg' ? 'WIP not done' : !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
           : smWait ? ['lock', 'Sample first'] : ['open', 'Open'];
         body += '<tr class="brow b-' + state[0] + '">'
           + '<td><div class="bcell"><span class="bnum">' + bn + '</span><div><div class="bname">' + (b.batch || 'Batch ' + bn) + '</div>'
@@ -2063,7 +2063,10 @@
      01-01-2027). Stock Production stays mandatory. Older cache without the ITP flag: store issue as before. FG and
      Secondary unchanged. */
   function wkWipItpKnown(b){ return WK === 'wip' && typeof b.stock_production === 'boolean'; }
-  function wkOpen(b){ return WK === 'sp' ? (wkIssued(b) || spFgPassed(b)) : wkWipItpKnown(b) ? b.stock_production : wkIssued(b) && (WK === 'fg' ? wkWipDone(b) : wkProduced(b)); }
+  /* FG (owner 2027-01-01, "update FG also"): the store issue (SIP) is no longer required on FG either; an FG batch opens
+     once its WIP is done (punched in PACT or a WIP challan the robot posted), as before. The batch-by-batch rule, the
+     test label and the server checks are unchanged. */
+  function wkOpen(b){ return WK === 'sp' ? (wkIssued(b) || spFgPassed(b)) : wkWipItpKnown(b) ? b.stock_production : WK === 'fg' ? wkWipDone(b) : wkIssued(b) && wkProduced(b); }
   function wkHash(rest){ return '#' + (WK !== 'wip' ? WK + (rest ? '&' : '') : '') + (rest || ''); }
   function wipSetKind(k){
     WK = (k === 'fg' || k === 'sp') ? k : 'wip';
@@ -4945,7 +4948,7 @@
         // colour collapse into one row, e.g. "Batch 1 to 5" green, "Batch 1, 6" red.
         var merged = [], byKey = {};
         (q ? jobMatches : wkJobs(g)).forEach(function(j){
-          var iss = wkOpen(j), why = iss ? '' : WK === 'sp' && j.sp_fg_lot ? 'fg' : wkWipItpKnown(j) ? 'prod' : !wkIssued(j) ? 'issue' : WK === 'fg' ? (wkWipDone(j) ? 'pm' : 'wip') : 'prod';
+          var iss = wkOpen(j), why = iss ? '' : WK === 'sp' && j.sp_fg_lot ? 'fg' : wkWipItpKnown(j) ? 'prod' : WK === 'fg' ? 'wip' : !wkIssued(j) ? 'issue' : WK === 'fg' ? (wkWipDone(j) ? 'pm' : 'wip') : 'prod';
           if (WK === 'sp' && !iss && spJobDone(j)) why = 'done';   // owner 2026-12-30 "Yes, show Done": only a locked row; an open one keeps Edit Post (Reprint stickers)
           var green = wipRowGreen(j, iss);
           var k = (j.name || '') + '|' + (iss ? 1 : 0) + why + '|' + (green ? 'g' : 'r');
