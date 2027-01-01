@@ -21,6 +21,9 @@ test("the switch is on only for a clear yes; the MIS address must be one plain a
   for (const v of [undefined, "", "mis", "a@b", "a@b.com, c@d.com", "a b@c.com", "<a@b.com>"]) assert.equal(O.otpTo(v), "", String(v));
   assert.equal(O.otpMask("mis@example.com"), "m**@example.com");
   assert.equal(O.otpMask("production@example.com"), "p******@example.com");
+  assert.deepEqual(O.otpRecipients("mis@example.com"), ["mis@example.com", "quality@sukhnafoods.com"]);
+  assert.deepEqual(O.otpRecipients("quality@sukhnafoods.com"), ["quality@sukhnafoods.com"], "never twice");
+  assert.deepEqual(O.otpRecipients(""), [], "no main address = refused as before");
 });
 
 test("a code is 6 digits; anything else typed is not a code", () => {
@@ -164,9 +167,9 @@ test("switch on but not set up (no MIS address, no mail key, no table): refused,
 test("send: one mail to MIS, the row is the log, the code itself is stored nowhere", async () => {
   fresh();
   const r = await ask();
-  assert.equal(r.ok, true); assert.match(r.otp_id, /^[0-9a-f-]{36}$/); assert.equal(r.valid_s, 300); assert.equal(r.to, "m**@example.com");
+  assert.equal(r.ok, true); assert.match(r.otp_id, /^[0-9a-f-]{36}$/); assert.equal(r.valid_s, 300); assert.equal(r.to, "m**@example.com and q******@sukhnafoods.com");
   assert.equal(r.what, "FGRN-26-27/9302 · 10 stickers · MIS Section");
-  assert.equal(db.mails.length, 1); assert.deepEqual(db.mails[0].to, ["mis@example.com"]);
+  assert.equal(db.mails.length, 1); assert.deepEqual(db.mails[0].to, ["mis@example.com", "quality@sukhnafoods.com"]);   // owner 1 Jan 2027: same code to quality too
   const code = mailedCode(), row = db.rows[0];
   assert.equal(db.rows.length, 1);
   assert.ok(!JSON.stringify(row).includes(code), "the code is not in the database");

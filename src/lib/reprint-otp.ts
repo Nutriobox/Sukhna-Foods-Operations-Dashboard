@@ -33,6 +33,9 @@ export const otpOn = (v: unknown) => /^(on|1|true|yes)$/i.test(String(v ?? "").t
 /** The MIS mailbox from the setting: one plain address, else "" (= not set up). */
 export const otpTo = (v: unknown) => { const e = String(v ?? "").trim().toLowerCase(); return e.length <= 200 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(e) ? e : ""; };
 /** The mailbox as the page may show it: "m**@nutriobox.com". */
+/** owner 1 Jan 2027: the same code also goes to the quality mailbox; either inbox's copy works (one code per request). */
+export const OTP_EXTRA_TO = ["quality@sukhnafoods.com"];
+export const otpRecipients = (main: string): string[] => main ? [main, ...OTP_EXTRA_TO.filter((e) => e !== main)] : [];
 export const otpMask = (e: string) => { const i = e.indexOf("@"); return i < 1 ? "" : e[0] + "*".repeat(Math.min(6, Math.max(2, i - 1))) + e.slice(i); };
 export const newOtp = () => String(randomInt(0, 1000000)).padStart(6, "0");
 export const otpShape = (v: unknown) => { const c = String(v ?? "").replace(/\s+/g, ""); return /^\d{6}$/.test(c) ? c : null; };
