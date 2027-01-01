@@ -81,7 +81,7 @@ test("the routes: Submit, the first slip, stickers, checks, queues and PACT valu
   const fg = src("src/app/api/fg-print/route.ts"), wip = src("src/app/api/wip-print/route.ts"), page = src("public/wip/index.html");
   // FG: only the two Reprint slip paths; the data the robot reads for the first slip is PACT's own
   assert.match(fg, /slip: slipLines\(d\.data\.values\) \}\);/);
-  assert.match(fg, /slipEscPos\(slipLines\(withSlipQty\(d\.data\.values, typed\)\)\)/);     // challan Reprint slip
+  assert.match(fg, /slipEscPos\(slipLines\(\{ \.\.\.withSlipQty\(d\.data\.values, typed\), \.\.\.sid \}\)\)/);     // challan Reprint slip (+ its Slip ID, 1 Jan 2027)
   assert.match(fg, /queueSlip\(d\.device_id, values\.fgrn, withSlipQty\(values, typed\)/);    // receipt entered by hand
   assert.equal((fg.match(/withSlipQty\(/g) || []).length, 2);
   // WIP: only a slip asked with Reprint, and after the PACT check, which stays on the voucher's quantity

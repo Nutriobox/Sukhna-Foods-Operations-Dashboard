@@ -27,6 +27,7 @@ import { DEVICES, REQUESTS, deviceIdOf } from "@/lib/print-devices";
 import { noteSlipScreen, readSlipScreen } from "@/lib/wip-slip-screen";
 import { rfpDoc, slipQty, slipQtyText, slipUnit, withSlipQty } from "@/lib/slip-qty";
 import { noteSlipQty, readSlipQty } from "@/lib/slip-qty-server";
+import { firstPrintAt, withSlipId } from "@/lib/slip-id-server";
 import { autoPrintable, buildWipPrintData, cleanWipSettings, sentId, sentNote, sentScreen, slipFromResult, slipOutcome, slipRef, slipScreenProblem, wipSlipLines, type SlipRequest, type SlipScreen, type WipPrintSettings, type WipQueueRow, type WipRobotSlip } from "@/lib/wip-print";
 
 export const dynamic = "force-dynamic";
@@ -172,8 +173,13 @@ export async function GET(req: Request) {
         // above is on the voucher's own quantity and is not changed by it.
         const typed = d.ready && /^(re)?print requested/i.test(j.note || "") ? await readSlipQty(j.entry_id) : null;
         if (typed === undefined) continue;                                   // not readable now: asked again in 3 s
-        const values = withSlipQty(d.values, typed);
-        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values, slip: typed ? wipSlipLines(values) : d.slip, ...(screen ? { screen } : {}) });
+        // owner 1 Jan 2027: the slip's Unique Slip ID + QR code. One ID per challan slip (its print reference), so a
+        // reprint or a retry gets the same one; linked to the voucher's own values (an edited quantity is not stored).
+        // No ID (table not there / not reachable) = the slip as before.
+        const values = d.ready ? await withSlipId(withSlipQty(d.values, typed), "WIP", slipRef(j.ref), q.finished_at, {
+          product: d.values.product, job: q.job_name || "", batch: d.values.batch_alloc, qty: d.values.qty, uom: d.values.uom, receipt: d.values.rfp, lots: d.values.lot, entry_id: j.entry_id })
+          : withSlipQty(d.values, typed);
+        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values, slip: typed || values.slip_id ? wipSlipLines(values) : d.slip, ...(screen ? { screen } : {}) });
       }
       return json({ ok: true, settings: s, jobs: out });
     }
@@ -261,8 +267,11 @@ export async function POST(req: Request) {
       const waiting = (await rows<{ id: number }>(`${REQUESTS}?select=id&ref=eq.${encodeURIComponent(ref)}&device_id=eq.${device}&status=in.(queued,sending)&limit=1`)) || [];
       if (waiting.length) return json({ ok: true, unchanged: true, id: waiting[0].id, device: dev.name });
       const dm = /^(\d{4})-(\d{2})-(\d{2})/.exec(hit.date);
-      const values = withSlipQty({ rfp: doc, product: hit.name, code: hit.code, batch_alloc: `Batch ${batch}`, lot: "", mfg: "", exp: "",
+      const values0 = withSlipQty({ rfp: doc, product: hit.name, code: hit.code, batch_alloc: `Batch ${batch}`, lot: "", mfg: "", exp: "",
         qty: slipQtyText(hit.qty), uom: slipUnit(body.unit), date_time: dm ? `${dm[3]}/${dm[2]}/${dm[1]}` : "", ref: "" }, typed);
+      // owner 1 Jan 2027: Unique Slip ID + QR code; one per receipt slip, the same on every reprint of it
+      const values = await withSlipId(values0, "WIP", ref, await firstPrintAt(ref), {
+        product: hit.name, job: jobName, batch: `Batch ${batch}`, qty: slipQtyText(hit.qty), uom: slipUnit(body.unit), receipt: doc });
       // no challan and no lot is known for a receipt entered in PACT: those two lines are left out, never guessed
       const lines = wipSlipLines(values).filter((l) => !/^(Challan|Lot No)\s*:/.test(l.text));
       const bytes = slipEscPos(lines);

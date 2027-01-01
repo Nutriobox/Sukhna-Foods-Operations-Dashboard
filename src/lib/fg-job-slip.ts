@@ -84,6 +84,9 @@ export type SlipIO = {
   device(id: string): Promise<{ id: string; name: string } | null>;
   queuePrint(device: string, ref: string, values: Values, note: string, now: string): Promise<boolean>;   // today's slip (slipEscPos(slipLines(values)))
   printStatus(refs: string[]): Promise<Map<string, { status: string; device_id: string; at: string }> | null>;
+  /** Owner 1 Jan 2027: the Unique Slip ID of slips, by print reference (sql/slip_ids.sql: the slip's own ID, or a new
+   *  one the first time it is asked). A slip missing from the answer has no ID now. Not given = no IDs at all. */
+  slipIds?(items: { ref: string; at: string; details: Record<string, string> }[]): Promise<Map<string, { id: string; qr: string[] }>>;
 };
 
 // ---------------------------------------------------------------- pure parts
@@ -207,10 +210,12 @@ const voidedOf = (L: Loaded) => new Set(L.slips.filter((s) => { const st = L.sta
 const unitOf = (rs: Receipt[]) => { const u = [...new Set(rs.map((r) => String(r.units || "").trim()).filter(Boolean))]; return u.length === 1 ? u[0] : ""; };
 
 export type HistoryRow = { no: number | null; kind: "job" | "batch"; ref: string; qty: number; uom: string; at: string; operator: string; device: string; device_id: string;
-  status: string; counted: boolean; vouchers: string; batches: string; lots: string };
+  status: string; counted: boolean; vouchers: string; batches: string; lots: string; slip_id: string };
 export type View = { ok: true; job: string; punched: number; issued: number; available: number; uom: string; count: number; rows: HistoryRow[] };
 
-export async function jobSlipView(io: SlipIO, job: string): Promise<View | { ok: false; error: string }> {
+/** `ids` (the Slip History only, not the Jobs List totals): each issued slip's Unique Slip ID; an older slip gets its
+ *  stable ID here the first time it is shown (no slip, print or PACT entry is made for that). */
+export async function jobSlipView(io: SlipIO, job: string, ids = false): Promise<View | { ok: false; error: string }> {
   if (!up(job)) return { ok: false, error: "bad_input" };
   const L = await load(io, job);
   if (!L) return { ok: false, error: "unavailable" };
@@ -219,13 +224,22 @@ export async function jobSlipView(io: SlipIO, job: string): Promise<View | { ok:
   for (const o of L.old.list) {
     const st = L.status.get(up(o.ref));
     rows.push({ no: null, kind: "batch", ref: o.ref, qty: o.qty, uom, at: o.at, operator: "", device: "", device_id: o.device_id, status: st ? st.status : o.status,
-      counted: issuedStatus(o.status), vouchers: /^FGRN-/i.test(o.doc) ? o.doc : "FGRN-" + o.doc, batches: o.batch ? `Batch ${o.batch}` : "", lots: "" });
+      counted: issuedStatus(o.status), vouchers: /^FGRN-/i.test(o.doc) ? o.doc : "FGRN-" + o.doc, batches: o.batch ? `Batch ${o.batch}` : "", lots: "", slip_id: "" });
   }
   for (const s of L.slips) {
     const st = L.status.get(up(s.ref));
     rows.push({ no: s.no, kind: "job", ref: s.ref, qty: s.qty, uom: s.uom, at: s.at, operator: s.operator, device: s.device, device_id: s.device_id,
       status: s.void ? "not sent" : st ? st.status : "unknown", counted: !s.void && !voided.has(s.no),
-      vouchers: s.values.fgrn, batches: s.values.batch_alloc, lots: s.values.batch_no });
+      vouchers: s.values.fgrn, batches: s.values.batch_alloc, lots: s.values.batch_no, slip_id: "" });
+  }
+  if (ids && io.slipIds) {
+    // a challan's batch slip was issued when its receipt was posted; any other slip when it was first sent to print
+    const postedAt = new Map(L.ch.filter((c) => c.finished_at).map((c) => [up(`${c.ref}-SLIP`), c.finished_at as string]));
+    const product = new Map(L.slips.map((s) => [up(s.ref), s.values.product]));
+    const ask = rows.filter((r) => r.counted || (r.kind === "job" && r.status !== "not sent"));
+    const got = await io.slipIds(ask.map((r) => ({ ref: r.ref, at: postedAt.get(up(r.ref)) || r.at,
+      details: { job, product: product.get(up(r.ref)) || "", batch: r.batches, qty: qty3(r.qty), uom: r.uom, receipt: r.vouchers, lots: r.lots } }))).catch(() => null);
+    if (got) for (const r of rows) r.slip_id = got.get(up(r.ref))?.id || "";
   }
   rows.sort((a, b) => b.at.localeCompare(a.at));
   return { ok: true, job, punched: t.punched, issued: t.issued, available: t.available, uom, count: rows.length, rows };
@@ -298,12 +312,16 @@ export async function jobSlipPrint(io: SlipIO, a: { job: unknown; qty: unknown; 
     const c = await io.createSlip(slipPath(job, no), rec);
     if (c === "error") return { ok: false, error: "unavailable" };
     if (c === "taken") continue;   // another screen took this number a moment ago: read again, check again
+    // owner 1 Jan 2027: the slip's Unique Slip ID + QR code, taken only now that this screen holds the slip number
+    // (the ID is kept by the slip's print reference, so it can never change or go to another slip). No ID = as before.
+    const sid = io.slipIds ? (await io.slipIds([{ ref: rec.ref, at: a.now, details: { job, product, batch: values.batch_alloc, qty: values.qty, uom, receipt: values.fgrn, lots: values.batch_no } }]).catch(() => null))?.get(up(rec.ref)) : null;
+    if (sid) { values.slip_id = sid.id; values.slip_qr = sid.qr; }
     const sent = await io.queuePrint(dev.id, rec.ref, values, `FG job slip ${no} (${qty3(qty)} ${uom}) asked on the FG page by ${operator || "operator"}`, a.now);
     if (!sent) {
       await io.rewriteSlip(slipPath(job, no), { ...rec, void: true, void_why: "could not be put in the print queue" });
       return { ok: false, error: "unavailable" };
     }
-    const view = await jobSlipView(io, job);
+    const view = await jobSlipView(io, job, true);
     return { ok: true, no, qty, uom, device: dev.name, device_id: dev.id, ref: rec.ref, values, view: view.ok ? view : { ok: true, job, punched: t.punched, issued: r3(t.issued + qty), available: r3(t.available - qty), uom, count: 0, rows: [] } };
   }
   return { ok: false, error: "busy" };

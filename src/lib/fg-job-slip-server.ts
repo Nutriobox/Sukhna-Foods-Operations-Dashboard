@@ -4,6 +4,7 @@
  *  and its print_requests row, exactly as the existing slip reprint does. Never PACT, a queue, a challan or a sticker. */
 import { slipEscPos, slipLines } from "@/lib/fg-print";
 import { FG_QUEUE, SERVICE_KEY, SUPABASE_URL, sb } from "@/lib/wip-entries";
+import { qrRowsFor, slipIdsFor } from "@/lib/slip-id-server";
 import { SLIP_DIR, jobKey, type Challan, type OldReq, type PactPost, type Receipt, type SlipIO, type SlipRec } from "@/lib/fg-job-slip";
 
 const BUCKET = "fg-robot";
@@ -120,6 +121,12 @@ export const liveSlipIO: SlipIO = {
       if (!part) return null;
       for (const p of part) out.set(up(p.ref), { status: p.status, device_id: p.device_id, at: p.printed_at || p.updated_at });
     }
+    return out;
+  },
+  async slipIds(items) {
+    const got = await slipIdsFor("FG", items.map((x) => ({ ref: x.ref, at: x.at, details: x.details })));
+    const out = new Map<string, { id: string; qr: string[] }>();
+    for (const [ref, id] of got) out.set(ref, { id, qr: qrRowsFor(id) });
     return out;
   },
 };
