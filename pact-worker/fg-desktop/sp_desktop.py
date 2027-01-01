@@ -1226,6 +1226,28 @@ def lot_seen(text, want):
     return bool(text) and bool(want) and look(want) in look(text)
 
 
+MB_LOOK = str.maketrans("OQDCIL|ZSB3", "00001112588")   # the product code part only: B, 3 and 8 read alike there
+
+
+def manualbatch_shows(text, want):
+    """Pure, tested. The line's ManualBatch cell right after the robot pasted the lot into it: does the screen read
+    show that lot? As lot_seen, or (1 Jan DASH-SP-1418: F1B048/31122601 was read "Fl 3048/31122601", 1 as l and B as
+    3) the same date + batch digits after "/" and a code before it of the same length that is the wanted one once
+    look-alike characters are read alike (O Q D C = 0, I L | = 1, Z = 2, S = 5, B 3 = 8). The digits after "/"
+    are never read loosely, so another day's or another batch's lot does not pass."""
+    if lot_seen(text, want):
+        return True
+    w = re.fullmatch(r"([A-Z0-9]{3,10})/(\d{8})", re.sub(r"[\s.]+", "", str(want or "").upper()))
+    if not w:
+        return False
+    t = re.sub(r"\s+", "", str(text or "").upper())
+    basic = str.maketrans("OCDQIL|", "0000111")
+    for m in re.finditer(r"(?=([A-Z0-9|]{%d})/([0-9OCDQIL|]{8})(?![0-9]))" % len(w.group(1)), t):
+        if m.group(2).translate(basic) == w.group(2) and m.group(1).translate(MB_LOOK) == w.group(1).translate(MB_LOOK):
+            return True
+    return False
+
+
 def lot_box_shows(text, want):
     """Pure, tested. The greyed lot window box (faint for OCR) shows the lot: exact (O/0 alike), or the
     same date+batch part after "/" and a code before it that starts as the wanted one (FN..., or FG...: 26 Dec
@@ -2385,8 +2407,14 @@ def fill_draft(w, form_el, FD, D, row, line, out_dir, log, tick):
         said = " | ".join(l["text"] for l in D.ocr_rect(R0))[:300]
         D.shot(os.path.join(out_dir, "3e0-pop-up-after-manualbatch.jpg"), R0)
         raise Stop("PACT answered ManualBatch %s with a pop-up: %s (nothing saved)" % (want_lot, said))
-    strip = " ".join(l["text"] for l in D.ocr(int(mb[1]) - 120, int(mb[2]) - 12, int(mb[1]) + 160, int(mb[2]) + 12, scale=3))
-    out["cells"]["ManualBatch"] = {"typed": want_lot, "shown": strip, "ok": lot_seen(strip, want_lot)}
+    strip = ""
+    for scale in (3, 2, 4):   # 1 Jan DASH-SP-1418: one read gave "Fl 3048" for F1B048; read again at another size first
+        strip = " ".join(l["text"] for l in D.ocr(int(mb[1]) - 120, int(mb[2]) - 12, int(mb[1]) + 160, int(mb[2]) + 12, scale=scale))
+        if lot_seen(strip, want_lot):
+            break
+    if not lot_seen(strip, want_lot) and manualbatch_shows(strip, want_lot):
+        log("ManualBatch read as %r: the pasted lot %s with look-alike characters (same digits after '/')" % (strip, want_lot))
+    out["cells"]["ManualBatch"] = {"typed": want_lot, "shown": strip, "ok": manualbatch_shows(strip, want_lot)}
     if not out["cells"]["ManualBatch"]["ok"]:
         raise Stop("ManualBatch shows %r, not the FG receipt's Batch No %s: stopped, nothing saved" % (strip, want_lot))
     D.shot(os.path.join(out_dir, "3d2-manualbatch.jpg"), w.rectangle())

@@ -1637,6 +1637,17 @@ class FillRules(unittest.TestCase):
         with self.assertRaises(S.Stop):
             S.sp_used_up({"Qty": 81.0, "Recieved": 72.0, "Balance": 80000.0})
 
+    def test_manualbatch_shows(self):   # 1 Jan DASH-SP-1418: F1B048 read "Fl 3048"
+        seen = "Carton Mandi (32 Fl 3048/31122601"
+        self.assertTrue(S.manualbatch_shows(seen, "F1B048/31122601"))
+        self.assertTrue(S.manualbatch_shows("20 Grns/l: FN0652/31122601 Carton", "FNO652/31122601"))   # as before
+        self.assertTrue(S.manualbatch_shows("F1B048/31122601.", "F1B048/31122601."))
+        for other in ("F1B048/30122601", "F1B048/31122602", "F1B049/31122601", "F2B048/31122601", "FNO652/31122601"):
+            self.assertFalse(S.manualbatch_shows(seen, other), other)
+        self.assertFalse(S.manualbatch_shows("", "F1B048/31122601"))
+        self.assertFalse(S.manualbatch_shows("Carton Mandi (32", "F1B048/31122601"))
+        self.assertFalse(S.manualbatch_shows(seen, ""))
+
     def test_used_up_lost_dot_nothing_received(self):   # 1 Jan DASH-SP-1398: Recieved not read (0), Balance 7.0000 read as 70000
         self.assertIsNone(S.sp_used_up({"Qty": 7.0, "Balance": 70000.0}))
         self.assertIsNone(S.sp_used_up({"Qty": 7.0, "Recieved": 0.0, "Balance": 70000.0}))
