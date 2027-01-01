@@ -18,25 +18,34 @@ const txt = (v) => String(v == null ? '' : v).trim();
 const head = () => [{ t: 'title', text: COMPANY[0] }, { t: 'center', text: COMPANY[1] }, { t: 'center', text: COMPANY[2] }, { t: 'rule' }];
 const foot = () => [{ t: 'dash' }, { t: 'sign', left: 'MIS', right: 'Production' }, { t: 'dash' }, { t: 'note', text: NOTE }];
 const field = (label, value) => ({ t: 'field', label, value: txt(value) });
+// Unique Slip ID (owner 1 Jan 2027): the dashboard sends the ID (values.slip_id, "WIP-20270101-000001") and its QR code
+// as rows of 0 / 1 (values.slip_qr). Both there and well formed -> a "Slip ID" line at the top and the QR code with the
+// ID under it above the signatures. Anything else -> the slip exactly as before.
+const SLIP_ID_RE = /^(WIP|FG)-\d{8}-\d{6}$/;
+const qrOk = (rows) => Array.isArray(rows) && rows.length >= 21 && rows.length <= 57
+  && rows.every((r) => typeof r === 'string' && r.length === rows.length && /^[01]+$/.test(r));
+const slipIdOf = (v) => (v && SLIP_ID_RE.test(txt(v.slip_id)) && qrOk(v.slip_qr) ? txt(v.slip_id) : '');
+const idField = (v) => (slipIdOf(v) ? [field('Slip ID', slipIdOf(v))] : []);
+const idQr = (v) => (slipIdOf(v) ? [{ t: 'qr', rows: v.slip_qr, text: slipIdOf(v) }] : []);
 
 /** Pure, tested. The WIP slip: the same information as the text slip (src/lib/wip-print.ts wipSlipLines). */
 function wipItems(v) {
   v = v || {};
-  const it = head().concat([field('Voucher No', v.rfp), field('Voucher Type', 'Receipts From Production - WIP'),
+  const it = head().concat(idField(v), [field('Voucher No', v.rfp), field('Voucher Type', 'Receipts From Production - WIP'),
     field('Date & Time', v.date_time), field('Challan', v.ref), { t: 'rule' }, field('Product Name', v.product)]);
   if (txt(v.code)) it.push(field('Product Code', v.code));
   it.push(field('Batch Allocation', v.batch_alloc), field('Lot No', txt(v.lot) || '-'));
   if (txt(v.lot) && (txt(v.mfg) || txt(v.exp))) it.push(field('Mfg Date', txt(v.mfg) || '-'), field('Expiry Date', txt(v.exp) || '-'));
   it.push(field('Quantity', v.qty), field('UOM', v.uom));
-  return it.concat(foot());
+  return it.concat(idQr(v), foot());
 }
 
 /** Pure, tested. The FG slip: the same information as the text slip (src/lib/fg-print.ts slipLines). */
 function fgItems(v) {
   v = v || {};
-  return head().concat([field('Voucher No', v.fgrn), field('Voucher Type', 'FG Receipt from Production'), field('Date & Time', v.date_time),
+  return head().concat(idField(v), [field('Voucher No', v.fgrn), field('Voucher Type', 'FG Receipt from Production'), field('Date & Time', v.date_time),
     { t: 'rule' }, field('Product Name', v.product), field('Batch Allocation', v.batch_alloc), field('Batch No', v.batch_no),
-    field('Quantity', v.qty), field('UOM', v.uom)], foot());
+    field('Quantity', v.qty), field('UOM', v.uom)], idQr(v), foot());
 }
 
 /** Pure, tested. Why a set of values must not be drawn (the text slip is printed instead), else null. */
@@ -108,7 +117,7 @@ async function slipPictureBytes(items, opts = {}) {
   try { return { ok: true, bytes: rasterEscPos(d.bits, d.stride, d.height), height: d.height }; } catch (e) { return { ok: false, error: e.message }; }
 }
 
-module.exports = { COMPANY, NOTE, WIDTH, FONT, wipItems, fgItems, itemsProblem, rasterEscPos, parseDrawn, draw, slipPictureBytes };
+module.exports = { COMPANY, NOTE, WIDTH, FONT, SLIP_ID_RE, qrOk, slipIdOf, wipItems, fgItems, itemsProblem, rasterEscPos, parseDrawn, draw, slipPictureBytes };
 
 if (require.main === module) {
   // node slip_picture.js --preview wip|fg <out.png> [values.json]   draws a PNG only; nothing is sent to a printer

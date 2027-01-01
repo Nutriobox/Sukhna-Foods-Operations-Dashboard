@@ -11,6 +11,8 @@
 #   { "t": "field",  "label": "...", "value": "..." } label, colon, value (the value wraps in its column)
 #   { "t": "sign",   "left": "MIS", "right": "Production" }   room to sign, two lines, a bold name under each
 #   { "t": "note",   "text": "..." }                  small centred line
+#   { "t": "qr",     "rows": ["0101...", ...], "text": "WIP-20270101-000001" }   QR code (rows of 0 / 1, 1 = black,
+#                                                     6 dots a module, 4 modules white around it), the text bold under it
 # -Out gets the picture as packed bits, one row after another, <stride> bytes a row, bit 1 = black.
 # Prints one line: "OK <width> <height> <stride>" or "ERR <reason>". Draws only; sends nothing to a printer.
 param([Parameter(Mandatory = $true)][string]$Json, [string]$Out = "", [string]$Png = "")
@@ -128,6 +130,34 @@ try {
                 Write-Centered ([string]$it.left) $fBold ($lx + $lw / 2) $y
                 Write-Centered ([string]$it.right) $fBold ($rx + $lw / 2) $y
                 $y += $lineH + 6 * $k
+            }
+            "qr" {
+                # Slip ID QR code (owner 1 Jan 2027). The modules come ready from the dashboard; this only draws them.
+                $rows = @($it.rows | ForEach-Object { [string]$_ })
+                $n = $rows.Count
+                if ($n -lt 21 -or $n -gt 57) { throw "QR code has $n rows" }
+                foreach ($r in $rows) { if ($r.Length -ne $n -or $r -notmatch '^[01]+$') { throw "QR code row is not $n modules of 0 / 1" } }
+                $dot = [int][Math]::Max(4, [Math]::Round(6 * $k))
+                $quiet = 4 * $dot
+                $x0 = [int][Math]::Floor(($W - $n * $dot) / 2)
+                $y0 = [int][Math]::Ceiling($y) + $quiet
+                for ($r = 0; $r -lt $n; $r++) {
+                    $row = $rows[$r]
+                    $c = 0
+                    while ($c -lt $n) {                                   # one rectangle for each run of black modules
+                        if ($row[$c] -eq '1') {
+                            $e = $c
+                            while ($e + 1 -lt $n -and $row[$e + 1] -eq '1') { $e++ }
+                            $g.FillRectangle($black, $x0 + $c * $dot, $y0 + $r * $dot, ($e - $c + 1) * $dot, $dot)
+                            $c = $e + 1
+                        } else { $c++ }
+                    }
+                }
+                $y = $y0 + $n * $dot + $quiet
+                if ([string]$it.text) {
+                    Write-Centered ([string]$it.text) $fBold ($W / 2) $y
+                    $y += $lineH + 4 * $k
+                }
             }
             "note" {
                 Write-Centered ([string]$it.text) $fNote ($W / 2) $y

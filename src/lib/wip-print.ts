@@ -8,7 +8,7 @@
 // (no imports: node --test runs this file directly)
 export const COMPANY = ["Allsure Services Pvt. Ltd.", "Plot A-181, Sector 63, Gautam Buddha", "Nagar, Noida, Uttar Pradesh - 201301"];
 export const SLIP_COLS = 48;   // 80 mm roll Font A; also fits a 4 in label at 16 dots a letter
-export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean };
+export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean; qr?: string[] };
 const pad2 = (n: number) => String(n).padStart(2, "0");
 /** India time "12/12/2026 12:26:45". */
 export function slipDateTime(iso: string | null | undefined): string {
@@ -73,6 +73,9 @@ export type WipRobotSlip = {
 export type WipValues = {
   rfp: string; product: string; code: string; batch_alloc: string; lot: string; mfg: string; exp: string;
   qty: string; uom: string; date_time: string; ref: string;
+  /** Owner 1 Jan 2027: the slip's Unique Slip ID (sql/slip_ids.sql) and its QR code as rows of "0" / "1".
+   *  Not set = the slip exactly as before. */
+  slip_id?: string; slip_qr?: string[];
 };
 export type WipPrintData = { ref: string; entry_id: number; posted: boolean; ready: boolean; problems: string[]; values: WipValues };
 
@@ -126,6 +129,7 @@ export function wipSlipLines(v: WipValues): SlipLine[] {
   wrap(COMPANY[0], 32).forEach((t) => L.push({ text: t, bold: true, center: true, big: true }));
   COMPANY.slice(1).forEach((c) => wrap(c, SLIP_COLS).forEach((t) => L.push({ text: t, center: true })));
   rule();
+  if (v.slip_id) field("Slip ID", v.slip_id, true);
   field("Voucher No", v.rfp);
   field("Voucher Type", WIP_VOUCHER_TYPE);
   field("Date & Time", v.date_time);
@@ -139,6 +143,8 @@ export function wipSlipLines(v: WipValues): SlipLine[] {
   field("Quantity", v.qty, true);
   field("UOM", v.uom);
   rule();
+  // the QR code of the Slip ID (exactly the ID) with the ID under it; the same block as the FG slip (fg-print.ts slipQrLines)
+  if (v.slip_id && Array.isArray(v.slip_qr) && v.slip_qr.length >= 21) L.push({ text: "", qr: v.slip_qr }, { text: v.slip_id, bold: true, center: true }, { text: "-".repeat(SLIP_COLS) });
   L.push({ text: "" }, { text: "" });
   L.push({ text: "  " + "-".repeat(16) + "        " + "-".repeat(16) });
   L.push({ text: "  " + "MIS".padStart(9).padEnd(16) + "        " + "Production".padStart(13).padEnd(16) });

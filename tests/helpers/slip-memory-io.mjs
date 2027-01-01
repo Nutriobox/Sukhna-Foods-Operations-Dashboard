@@ -50,5 +50,24 @@ export function memoryIO(seed = {}) {
       return m;
     },
   };
+  // Unique Slip ID (owner 1 Jan 2027): only when the test asks for it (seed.slipIds), so older tests run without IDs.
+  // Behaves like sql/slip_ids.sql slip_id_for: one ID per print reference for ever, a running number per India day.
+  if (seed.slipIds) {
+    db.slipIds = new Map(); db.slipSeq = new Map(); db.slipAsked = [];
+    io.slipIds = async (items) => {
+      const out = new Map();
+      for (const it of items) {
+        const k = up(it.ref);
+        db.slipAsked.push({ ...it });
+        if (!db.slipIds.has(k)) {
+          const d = new Date(Date.parse(it.at) + 330 * 60000), day = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
+          const n = (db.slipSeq.get(day) || 0) + 1; db.slipSeq.set(day, n);
+          db.slipIds.set(k, `FG-${day}-${String(n).padStart(6, "0")}`);
+        }
+        out.set(k, { id: db.slipIds.get(k), qr: seed.slipIds(db.slipIds.get(k)) });
+      }
+      return out;
+    };
+  }
   return { io, db };
 }

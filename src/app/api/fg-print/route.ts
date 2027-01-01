@@ -42,6 +42,7 @@ import { slipPdf, stickerPdf } from "@/lib/fg-print-pdf";
 import { slipQty, withSlipQty } from "@/lib/slip-qty";
 import { jobSlipPrint, jobSlipTotals, jobSlipView } from "@/lib/fg-job-slip";
 import { liveSlipIO } from "@/lib/fg-job-slip-server";
+import { firstPrintAt, withSlipId } from "@/lib/slip-id-server";
 import { otpDone, otpStep } from "@/lib/reprint-otp-server";
 import { OS_BATCH, adjustedDoc, cleanBatch, cleanKey, verifiedDoc } from "@/lib/fg-one-sample";
 import { autoRetrySticker, claim, entryExists, readDoc, reprintSample, statusOf, writeDoc } from "@/lib/fg-one-sample-server";
@@ -106,7 +107,10 @@ const docKey = (d: unknown) => String(d || "").trim().toUpperCase().replace(/^FG
 /** Owner 2026-12-25 ("not depend on the TSC printer"): an FG slip is queued with size "slip", like a WIP slip, so a
  *  screen sends it to its slip printer (TVS). Before it was "big": the screen app then refused it when no TSC label
  *  printer was plugged in, and a screen with chosen label printers could even send it to the TSC. */
-async function queueSlip(device: string, ref: string, values: Values, note: string, stamp: string): Promise<boolean> {
+async function queueSlip(device: string, ref: string, values0: Values, note: string, stamp: string): Promise<boolean> {
+  // owner 1 Jan 2027: Unique Slip ID + QR code; one per receipt slip (its print reference), the same on every reprint
+  const values = await withSlipId(values0, "FG", `${ref}-SLIP`, await firstPrintAt(`${ref}-SLIP`), {
+    product: values0.product, batch: values0.batch_alloc, qty: values0.qty, uom: values0.uom, receipt: values0.fgrn, lots: values0.batch_no });
   const bytes = slipEscPos(slipLines(values));
   const path = `_print/jobs/${device}/${ref.replace(/[^A-Za-z0-9_-]/g, "")}-slip-${stamp.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
   const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, {
@@ -204,7 +208,7 @@ export async function GET(req: Request) {
 
     // Owner 31 Dec 2026 (final approval): FG job-wise slip. Totals + Slip History of one job (read only).
     const jobOf = sp.get("job_slips");
-    if (jobOf !== null) return json(await jobSlipView(liveSlipIO, jobOf));
+    if (jobOf !== null) return json(await jobSlipView(liveSlipIO, jobOf, true));   // true: with each slip's Unique Slip ID
     // Owner 31 Dec 2026 (FG Jobs List columns): slip totals of many jobs, ?job_slip_totals=["job 1","job 2"] (read only)
     const totOf = sp.get("job_slip_totals");
     if (totOf !== null) {
@@ -278,7 +282,18 @@ export async function GET(req: Request) {
       const s = await loadSettings();
       const d = await dataFor(entryId, s);
       if (!d) return json({ ok: false, error: "not_found" }, 404);
-      if (file === "data") return json({ ok: true, ...d.data, sticker: stickerLayout(d.data.values, s), slip: slipLines(d.data.values) });
+      if (file === "data") {
+        // owner 1 Jan 2027: the FG robot asks for these lines only when it is about to print a challan's batch slip
+        // (fg_slip.py, its own User-Agent), so that slip gets its Unique Slip ID here: a "Slip ID" line. The robot
+        // prints text lines only, so the QR code is not in its lines (its slip code is not changed). Any other reader
+        // of this data gets it as before and no ID is taken.
+        const forRobot = d.data.posted && req.headers.get("user-agent") === "sukhna-fg-robot";
+        const sid = forRobot ? (await withSlipId({}, "FG", `${d.q.ref}-SLIP`, d.q.finished_at, {
+          product: d.data.values.product, job: d.q.job_name || "", batch: d.data.values.batch_alloc, qty: d.data.values.qty, uom: d.data.values.uom,
+          receipt: d.data.values.fgrn, lots: d.data.values.batch_no, entry_id: d.q.entry_id })).slip_id : undefined;
+        if (sid) return json({ ok: true, ...d.data, sticker: stickerLayout(d.data.values, s), slip: slipLines({ ...d.data.values, slip_id: sid }) });
+        return json({ ok: true, ...d.data, sticker: stickerLayout(d.data.values, s), slip: slipLines(d.data.values) });
+      }
       if (!d.data.posted) return json({ ok: false, error: "not_posted", problems: d.data.problems }, 409);
       const guide = sp.get("guide") === "1";
       const bytes = file === "sticker" ? await stickerPdf(d.data.values, s, d.data.count || 1, guide)
@@ -562,7 +577,12 @@ export async function POST(req: Request) {
       const slipRef = `${q.ref}-SLIP`;
       const waiting = (await rows<{ id: number }>(`print_requests?select=id&ref=eq.${encodeURIComponent(slipRef)}&device_id=eq.${device}&status=in.(queued,sending)&limit=1`)) || [];
       if (waiting.length) return json({ ok: true, unchanged: true, device: dev.name, device_id: device });
-      const bytes = slipEscPos(slipLines(withSlipQty(d.data.values, typed)));
+      // owner 1 Jan 2027: the challan slip's own Unique Slip ID + QR code (the same as on its first print; linked to
+      // the voucher's own values, an edited quantity is not stored)
+      const sid = await withSlipId({}, "FG", slipRef, q.finished_at, {
+        product: d.data.values.product, job: q.job_name || "", batch: d.data.values.batch_alloc, qty: d.data.values.qty, uom: d.data.values.uom,
+        receipt: d.data.values.fgrn, lots: d.data.values.batch_no, entry_id: q.entry_id });
+      const bytes = slipEscPos(slipLines({ ...withSlipQty(d.data.values, typed), ...sid }));
       const path = `_print/jobs/${device}/${q.ref}-slip-${now.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
       const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, {
         method: "POST", headers: sh({ "content-type": "application/octet-stream", "x-upsert": "true" }), body: Buffer.from(bytes),

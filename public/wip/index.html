@@ -186,6 +186,7 @@
   .jsl-pop .jsl-list{max-height:300px;overflow:auto}
   .jsl-pop .jsl-sum{border-top:1px solid var(--line);margin-top:8px;padding-top:8px;font-size:12.5px;font-weight:700;display:flex;gap:14px;flex-wrap:wrap}
   .jsl-pop .jsl-sub{color:var(--mut);font-size:11px}
+  .jsl-pop .jsl-id{font-family:ui-monospace,Consolas,monospace;font-weight:700;font-size:12px;white-space:nowrap}
   .jsl-pop .st-printed{color:#14653a;font-weight:700}.jsl-pop .st-failed,.jsl-pop .st-cancelled,.jsl-pop .st-nots{color:#b91c1c;font-weight:700}
   .jsl-pop .st-queued,.jsl-pop .st-sending{color:#b45309;font-weight:700}
   .jact .jsub{padding:9px 16px;font-size:13.5px;border-radius:10px;box-shadow:0 4px 12px -4px rgba(11,122,59,.5)}
@@ -3087,13 +3088,14 @@
     var stName = function(r){ var s = r.status || 'unknown'; return '<span class="st-' + (s === 'not sent' ? 'nots' : fgJsEsc(s)) + '">' + fgJsEsc(s === 'queued' ? 'waiting' : s) + '</span>' + (r.counted ? '' : '<div class="jsl-sub">not counted</div>'); };
     var when = function(t){ var d = t ? new Date(t) : null; return d && !isNaN(d) ? d.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '&ndash;'; };
     var list = (v.rows || []).map(function(r){
-      // owner 1 Jan 2027: Receipts / Lots first; Slip No. and Screen columns removed (the records keep them)
-      return '<tr><td>' + fgJsEsc(r.vouchers) + (r.lots ? '<div class="jsl-sub">' + fgJsEsc(r.lots) + '</div>' : '') + (r.kind === 'batch' ? '<div class="jsl-sub">old batch slip</div>' : '') + '</td>'
+      // owner 1 Jan 2027: Unique Slip ID first, in place of Receipts / Lots (FGRN and lot numbers are not shown in this
+      // table; the records and the printed slip keep them). A slip that was never issued has no ID.
+      return '<tr><td>' + (r.slip_id ? '<span class="jsl-id">' + fgJsEsc(r.slip_id) + '</span>' : '&ndash;') + (r.kind === 'batch' ? '<div class="jsl-sub">old batch slip</div>' : '') + '</td>'
         + '<td><b>' + fgJsNum(r.qty) + '</b> ' + fgJsEsc(r.uom || v.uom) + '<div class="jsl-sub">' + fgJsEsc(r.batches) + '</div></td>'
         + '<td>' + when(r.at) + '</td><td>' + (fgJsEsc(r.operator) || '&ndash;') + '</td><td>' + stName(r) + '</td></tr>';
     }).join('');
     pop.innerHTML = head
-      + (list ? '<div class="jsl-list"><table><thead><tr><th>Receipts / Lots</th><th>Quantity</th><th>Date / Time</th><th>Operator</th><th>Status</th></tr></thead><tbody>' + list + '</tbody></table></div>'
+      + (list ? '<div class="jsl-list"><table><thead><tr><th>Unique Slip ID</th><th>Quantity</th><th>Date / Time</th><th>Operator</th><th>Status</th></tr></thead><tbody>' + list + '</tbody></table></div>'
         : '<div class="jsl-empty">No slips issued yet</div>')
       + '<div class="jsl-sum"><span>Total slips: ' + v.count + '</span><span>Total issued: ' + fgJsNum(v.issued) + ' ' + u + '</span><span>Remaining: ' + fgJsNum(v.available) + ' ' + u + '</span><span class="jsl-sub" style="font-weight:600">Punched FG: ' + fgJsNum(v.punched) + ' ' + u + '</span></div>';
     fgJsPlace();

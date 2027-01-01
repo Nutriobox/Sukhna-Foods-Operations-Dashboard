@@ -56,11 +56,13 @@ export async function slipPdf(v: Values, guide: boolean): Promise<Uint8Array> {
   const W = 80, margin = 4, cw = (W - 2 * margin) / SLIP_COLS;          // mm a character
   const pt = cw * MM / 0.6;                                                 // Courier is 0.6 em wide
   const lh = 3.7;
-  const H = margin * 2 + 6 + lines.reduce((h, l) => h + (l.big ? lh * 1.6 : lh), 0) + 8;
+  const qrMm = 24;                                                          // Slip ID QR code (owner 1 Jan 2027): 29 modules x 6 dots at 8 dots/mm
+  const H = margin * 2 + 6 + lines.reduce((h, l) => h + (l.qr ? qrMm : l.big ? lh * 1.6 : lh), 0) + 8;
   const page = doc.addPage([W * MM, H * MM]);
   if (guide) page.drawRectangle({ x: 0.5, y: 0.5, width: W * MM - 1, height: H * MM - 1, borderColor: rgb(0.75, 0.75, 0.75), borderWidth: 0.8, opacity: 0 });
   let y = margin + 4;
   for (const l of lines) {
+    if (l.qr) { drawQr(page, v.slip_id || "", (W - 18) / 2, y + 3, 18, H); y += qrMm; continue; }
     const size = l.big ? pt * 1.5 : pt;
     const f = l.bold ? monoB : mono;
     const text = ascii(l.text);

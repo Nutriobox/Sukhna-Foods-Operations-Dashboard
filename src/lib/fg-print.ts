@@ -177,6 +177,9 @@ export type RobotSlip = { product?: string; uom?: string; batch_alloc?: string; 
 export type Values = {
   fgrn: string; product: string; batch_alloc: string; batch_no: string; mfg: string; exp: string;
   mfg_iso: string; exp_iso: string; net_weight: string; qty: string; uom: string; date_time: string; qr: string;
+  /** Owner 1 Jan 2027: the slip's Unique Slip ID (sql/slip_ids.sql) and its QR code as rows of "0" / "1". Only the
+   *  receipt SLIP shows them; stickers keep their own QR (qr above). Not set = the slip exactly as before. */
+  slip_id?: string; slip_qr?: string[];
 };
 export type PrintData = {
   ref: string; entry_id: number;
@@ -244,7 +247,7 @@ export function buildPrintData(q: QueueRow, slip: RobotSlip, stickers: number | 
     mfg: stickerDate(mfgIso), exp: stickerDate(expIso), mfg_iso: mfgIso, exp_iso: expIso,
     net_weight: netWeight, qty: qty3(q.qty), uom, date_time: slipDateTime(q.finished_at), qr: "",
   };
-  v.qr = s.qr_template.replace(/\{(\w+)\}/g, (_, k) => (k in v ? String((v as Record<string, string>)[k]) : ""));
+  v.qr = s.qr_template.replace(/\{(\w+)\}/g, (_, k) => (k in v ? String((v as unknown as Record<string, string>)[k]) : ""));
   if (!v.qr.replace(/\|/g, "").trim()) problems.push("QR code text is empty (Print settings > QR template)");
   return { ref: q.ref, entry_id: q.entry_id, posted, ready: posted && problems.length === 0, problems, count: Number.isInteger(count) && count > 0 ? count : 0, count_from: countFrom, values: v };
 }
@@ -275,7 +278,7 @@ export function stickerLayout(v: Values, s: PrintSettings): StickerItem[] {
 }
 
 export const SLIP_COLS = 48;   // 80 mm roll, Font A
-export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean };
+export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean; qr?: string[] };
 function wrap(text: string, width: number): string[] {
   const out: string[] = []; let line = "";
   for (const w0 of String(text ?? "").split(/\s+/).filter(Boolean)) {
@@ -297,6 +300,7 @@ export function slipLines(v: Values): SlipLine[] {
   wrap(COMPANY[0], 32).forEach((t) => L.push({ text: t, bold: true, center: true, big: true }));
   COMPANY.slice(1).forEach((c) => wrap(c, SLIP_COLS).forEach((t) => L.push({ text: t, center: true })));
   rule();
+  if (v.slip_id) field("Slip ID", v.slip_id, true);
   field("Voucher No", v.fgrn);
   field("Voucher Type", VOUCHER_TYPE);
   field("Date & Time", v.date_time);
@@ -307,6 +311,7 @@ export function slipLines(v: Values): SlipLine[] {
   field("Quantity", v.qty, true);
   field("UOM", v.uom);
   rule();
+  slipQrLines(L, v);
   L.push({ text: "" }, { text: "" }, { text: "" });
   L.push({ text: "  " + "-".repeat(16) + "        " + "-".repeat(16) });
   L.push({ text: "  " + "MIS".padStart(9).padEnd(16) + "        " + "Production".padStart(13).padEnd(16) });
@@ -315,11 +320,45 @@ export function slipLines(v: Values): SlipLine[] {
   return L;
 }
 
+/** Owner 1 Jan 2027: the QR code of the Slip ID (exactly the ID, nothing else) with the ID printed under it, after
+ *  the quantity block. Nothing when the slip has no ID. Shared by the WIP slip (wip-print.ts). */
+export function slipQrLines(L: SlipLine[], v: { slip_id?: string; slip_qr?: string[] }): void {
+  if (!v.slip_id || !qrRowsOk(v.slip_qr)) return;
+  L.push({ text: "", qr: v.slip_qr }, { text: v.slip_id, bold: true, center: true }, { text: "-".repeat(SLIP_COLS) });
+}
+
+/** QR modules as rows of "0" / "1" (1 = dark): square, 21..57 modules. */
+export function qrRowsOk(rows: unknown): rows is string[] {
+  return Array.isArray(rows) && rows.length >= 21 && rows.length <= 57
+    && rows.every((r) => typeof r === "string" && r.length === rows.length && /^[01]+$/.test(r));
+}
+/** The QR code as an ESC/POS raster picture (GS v 0, the command the WIP picture slip already prints with on the
+ *  TVS), centred on an 80 mm roll (576 dots), `dot` printer dots a module, 4-module quiet zone. */
+export function qrRaster(rows: string[], dot = 6, width = 576): number[] {
+  if (!qrRowsOk(rows)) return [];
+  const n = rows.length, quiet = 4, side = (n + 2 * quiet) * dot;
+  const stride = width / 8, left = Math.max(0, Math.floor((width - side) / 2));
+  const out: number[] = [0x1d, 0x76, 0x30, 0, stride & 255, stride >> 8, side & 255, side >> 8];
+  for (let y = 0; y < side; y++) {
+    const row = new Array<number>(stride).fill(0);
+    const my = Math.floor(y / dot) - quiet;
+    if (my >= 0 && my < n) {
+      for (let x = 0; x < side; x++) {
+        const mx = Math.floor(x / dot) - quiet;
+        if (mx >= 0 && mx < n && rows[my][mx] === "1") { const px = left + x; row[px >> 3] |= 0x80 >> (px & 7); }
+      }
+    }
+    for (const b of row) out.push(b);
+  }
+  return out;
+}
+
 /** Owner 2026-12-22 ("Reprint option slip and sticker both"): the slip lines as ESC/POS bytes for an 80 mm
  *  receipt printer (the screen's Print Bridge sends ESC/POS to the TVS). Same bytes the FG robot sends (fg_slip.py). */
 export function slipEscPos(lines: SlipLine[]): Uint8Array {
   const out: number[] = [0x1b, 0x40];
   for (const ln of lines) {
+    if (ln.qr) { for (const b of qrRaster(ln.qr)) out.push(b); continue; }   // the Slip ID's QR code (owner 1 Jan 2027)
     out.push(0x1b, 0x61, ln.center ? 1 : 0, 0x1b, 0x45, ln.bold ? 1 : 0, 0x1d, 0x21, ln.big ? 0x11 : 0);
     for (const ch of String(ln.text || "")) { const c = ch.charCodeAt(0); out.push(c >= 32 && c < 127 ? c : 63); }
     out.push(10);
