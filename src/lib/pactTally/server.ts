@@ -264,17 +264,10 @@ export async function fetchInward(from: string, to: string) {
 }
 export type OutDoc = { id: string; date: string; party: string; lines: number; products: number; items: { name: string; qty: number; unit: string }[] };
 const outward = (from: string, to: string, one?: string) => rpc<{ last: string | null; first: string | null; docs: OutDoc[] }>("pact_tally_outward", { p_from: from, p_to: to, p_doc: one || null });
-/** A long period in parts of two months, three at a time: a whole year in one question takes the database longer than it allows. Each voucher once. */
-async function outwardParts(from: string, to: string) {
-  const m = months(from, to), parts: [string, string][] = []; for (let i = 0; i < m.length; i += 2) parts.push([m[i][0], (m[i + 1] || m[i])[1]]);
-  const got: Awaited<ReturnType<typeof outward>>[] = []; let at = 0; const work = async () => { while (at < parts.length) { const k = at++; got[k] = await outward(...parts[k]); } };
-  await Promise.all([work(), work(), work()]);
-  return { ...got[got.length - 1], docs: [...new Map(got.flatMap((x) => x.docs).map((x) => [x.id, x])).values()] };
-}
 /** Stock Outward: PACT's outward report, plus vouchers its feed sent after that report was read. Prices are read when one is opened (a voucher can have 700 lines). */
-export async function fetchOutward(from: string, to: string) {
+export async function fetchOutward(from: string, to: string, light = false) {   // light: number, date and outlet only (a year in 0.2 instead of 8 seconds)
   const four = [0, 1, 2, 3].map((k) => `,i${k}:raw->items->${k}->>name,q${k}:raw->items->${k}->>qty,u${k}:raw->items->${k}->>unit_name`).join("");
-  const [rep, heads, last] = await Promise.all([outwardParts(from, to), pages<any>(`pact_events?${SEL},p:raw->party->>name${four}&${evs("outward")}&raw->>voucher_date=gte.${from}&raw->>voucher_date=lte.${to}T99&order=id.asc`), lastReceived("outward")]);
+  const [rep, heads, last] = await Promise.all([light ? rpc<Awaited<ReturnType<typeof outward>>>("pact_tally_outward_list", { p_from: from, p_to: to }) : outward(from, to), pages<any>(`pact_events?${SEL},p:raw->party->>name${four}&${evs("outward")}&raw->>voucher_date=gte.${from}&raw->>voucher_date=lte.${to}T99&order=id.asc`), lastReceived("outward")]);
   const has = new Set(rep.docs.map((x) => x.id)), newer = newestHeads(heads.filter(usable) as any[]).filter((h) => !has.has(h.voucher_no));
   return { rep, last, newer: newer.map((h) => ({ id: h.voucher_no as string, date: parseDate(h.d), party: String(h.p || ""), items: [0, 1, 2, 3].filter((k) => h["i" + k]).map((k) => ({ name: String(h["i" + k]), qty: Number(h["q" + k]) || 0, unit: String(h["u" + k] || "") })) })) };
 }
@@ -577,7 +570,7 @@ const newestFirst = (a: Row, b: Row) => b.date.localeCompare(a.date) || b.id.loc
 export async function records(reg: "sales" | "outward", from: string, to: string, l: Link) {
   const [a, posted, parties] = await Promise.all([autoRow(), postedList(), partyMap(l.cfg?.company_guid || undefined)]), M: Ledger[] = l.masters?.companyGuid === l.cfg?.company_guid ? l.masters?.ledgers || [] : [];
   if (reg === "outward") {
-    const [r, read] = await Promise.all([fetchOutward(from, to), lastPull("outward")]);
+    const [r, read] = await Promise.all([fetchOutward(from, to, true), lastPull("outward")]);
     const cur = a.since <= to ? (await current(await records1(`register=eq.outward&doc_date=gte.${from > a.since ? from : a.since}&doc_date=lte.${to}`))).filter((x) => x.branch !== "TEST") : [], ctx = cur.length ? await context(l, "", { from, to }) : null, js = await jobs(l, cur.map((x) => x.documentId)), stop = writeStop(l);
     const B = ledgerBook(parties, null, M), old = (d: string): string => (d < a.since ? outOld(a.since) : "PACT's newest message about it is still being read. It is checked again in a minute, while the Tally PC is on.");
     const done = new Map(cur.map((i) => { const e = evaluate(i, ctx!), n = next(i, e, js.get(i.documentId), a, null, stop); return [i.documentId, { total: e.voucher?.voucherType && !e.issues.some((x) => x.code === "tax") ? e.total : null, green: n.green, led: B.sale(i), review: review(e), push: pushOf(n, js.get(i.documentId), e) }]; }));

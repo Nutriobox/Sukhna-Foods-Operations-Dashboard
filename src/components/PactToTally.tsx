@@ -20,7 +20,7 @@ export default function PactToTally() {
   const go = useCallback(async (name: string, fn: (mine: () => boolean) => Promise<void>) => { const id = ++run.current, mine = () => run.current === id; setBusy(name); setErr(""); setMsg(""); try { await fn(mine); } catch (e) { if (mine()) setErr((e as Error).message); } finally { if (mine()) setBusy(""); } }, []);
   const open = useCallback((f: string, t: string, r: string) => {
     setFrom(f); setTo(t); setReg(r); setShow(PAGE); window.history.replaceState(null, "", `?register=${r}&from=${f}&to=${t}`);
-    go("load", (mine) => load(f, t, r, mine));
+    go("load", async (mine) => { try { await load(f, t, r, mine); } catch (e) { if (mine()) setData(null); throw e; } });   // never the old counts under new dates
   }, [go, load]);
   useEffect(() => {   // coming back from View keeps the same list
     const q = new URLSearchParams(window.location.search), D = /^\d{4}-\d{2}-\d{2}$/, f = q.get("from") || "", t = q.get("to") || "", m = q.get("map"); if (m) setMap({ sync: false, focus: m });   // back from the sign-in: the same party again

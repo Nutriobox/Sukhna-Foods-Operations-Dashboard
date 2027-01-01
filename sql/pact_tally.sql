@@ -309,6 +309,20 @@ do $$ begin
   end if;
 end $$;
 
+-- The same vouchers for the list: number, date and outlet only
+create or replace function public.pact_tally_outward_list(p_from text, p_to text) returns jsonb language sql stable set search_path = public as $$
+  with n as (select doc_no id, max(doc_date)::text date, max(coalesce(nullif(outlet_name, ''), transfer_location)) party from pact_stock_outlet_outward where doc_date between p_from::date and p_to::date group by 1),
+  o as (select doc_no id, max(doc_date)::text date, max(coalesce(nullif(outlet_name, ''), transfer_location)) party from pact_tally_old_outward where doc_date between p_from::date and p_to::date group by 1)
+  select jsonb_build_object('last', (select max(scraped_at) from pact_stock_outlet_outward), 'docs', coalesce((select jsonb_agg(x) from (select * from n union all select * from o where not exists (select 1 from pact_stock_outlet_outward s where s.doc_no = o.id)) x), '[]'::jsonb));
+$$;
+revoke all on function public.pact_tally_outward_list(text, text) from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke all on function public.pact_tally_outward_list(text, text) from anon, authenticated;
+    grant execute on function public.pact_tally_outward_list(text, text) to service_role;
+  end if;
+end $$;
+
 -- 'imports' = read the vouchers the PACT import made in Tally (looks only)
 alter table public.pact_tally_commands drop constraint if exists pact_tally_commands_op_check;
 alter table public.pact_tally_commands add constraint pact_tally_commands_op_check check (op in ('check','masters','vouchers','reference','import','reconcile','imports','books'));
