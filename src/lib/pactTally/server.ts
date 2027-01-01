@@ -248,7 +248,7 @@ async function runHistory(a: Auto, from: string, l: Link, d: { name: string; gui
       const e = evaluate(inv, ctx), j = js.get(h.document_id), n = next(inv, e, j, { ...a, since: from }, ctx.posted, stop, now), total = e.issues.some((x) => x.code === "tax") ? null : e.total;
       let status = n.green ? "posted" : "pending", why = n.why, at = againIn(n);
       if (n.go) {
-        status = "ready"; if (!fresh) { wait = true; } else if (sent < HIST_SEND) {
+        status = "ready"; at = -86400000;   /* first in the next round */ if (!fresh) { wait = true; } else if (sent < HIST_SEND) {
           let id = j?.status === "approved" && j.fingerprint === e.fingerprint ? j.id : "";
           if (!id) { const r = await rpc("pact_tally_approve", { p: { source_company: inv.company, branch: inv.branch, financial_year: inv.financialYear, register: inv.register, document_id: inv.documentId, dest_company_guid: d.guid, dest_company: d.name, invoice_date: inv.date, party: e.voucher!.party, total: e.total, fingerprint: e.fingerprint, voucher: e.voucher, actor: by } }); id = r.ok ? r.job.id : ""; }
           if (id) { await submitJob(id, by, l); sent++; status = "sent"; why = ["It is on its way to Tally. It turns green after it is read back."]; at = 3 * 60000; }
