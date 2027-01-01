@@ -130,12 +130,13 @@
         <label class="l">Production date</label>
         <div class="daterow">
           <button class="step" onclick="shiftDate(-1)">‹</button>
-          <input type="date" id="date" onchange="state.date=this.value">
+          <input type="date" id="date" onchange="state.date=this.value;paintDate()">
           <button class="step" onclick="shiftDate(1)">›</button>
           <button class="quick" onclick="setDate(todayIso())">Today</button>
           <button class="quick" onclick="setDate(addDays(todayIso(),1))">Tomorrow</button>
           <span class="muted" id="bomCount" style="margin-left:auto;font-size:12.5px">Loading BOMs…</span>
         </div>
+        <div id="dateWords" style="margin-top:8px;font-size:15px;font-weight:700"></div>
         <div class="syncrow"><span id="syncTxt" class="muted">BOM list not loaded yet</span><button class="btn prim" id="syncBtn" onclick="syncFromPact()">⟳ Sync from PACT</button></div>
         <div class="err" id="planErr"></div>
         <div id="planBody"></div>
@@ -384,7 +385,24 @@ function showTab(t) {
   $('tabPlan').classList.toggle('on', t === 'plan'); $('tabSub').classList.toggle('on', t === 'sub');
   if (t === 'sub') loadSubmitted();
 }
-function setDate(iso) { state.date = iso; $('date').value = iso; }
+function setDate(iso) { state.date = iso; $('date').value = iso; paintDate(); }
+// The production date in words, and how far it is from today: the date box alone cannot show a day/month mix-up.
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'], WDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function dateWords(iso) { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || '')); if (!m) return String(iso || ''); const d = new Date(+m[1], +m[2] - 1, +m[3]); return WDAYS[d.getDay()] + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear(); }
+function dayDiff(iso) { const a = new Date(String(iso).slice(0, 10) + 'T00:00:00'), b = new Date(todayIso() + 'T00:00:00'); return Math.round((a - b) / 86400000); }
+function dateHow(iso) { const n = dayDiff(iso); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? 'yesterday' : n > 0 ? n + ' days from today' : (-n) + ' days ago'; }
+// the same date with day and month the other way round, when that is a real date close to today (02-01 typed as 01-02)
+function swappedDate(iso) { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || '')); if (!m || +m[3] > 12 || m[2] === m[3]) return ''; const alt = m[1] + '-' + m[3] + '-' + m[2], n = dayDiff(alt); return n >= -1 && n <= 2 ? alt : ''; }
+function dateOdd(iso) { const n = dayDiff(iso); return n < 0 || n > 2; }
+function paintDate() {
+  const el = $('dateWords'); if (!el) return;
+  if (!state.date) { el.textContent = ''; return; }
+  const odd = dateOdd(state.date), alt = odd ? swappedDate(state.date) : '';
+  el.style.color = odd ? 'var(--red, #b91c1c)' : 'var(--green, #15803d)';
+  el.innerHTML = esc(dateWords(state.date)) + ' <span style="font-weight:500">· ' + esc(dateHow(state.date)) + '</span>' +
+    (alt ? ' <button class="quick" style="margin-left:8px" onclick="setDate(\'' + alt + '\')">Use ' + esc(dateWords(alt)) + ' (' + esc(dateHow(alt)) + ')</button>' : '');
+  if (state.rows && state.rows.length && !state.busy) { try { renderPlan(); } catch (e) { /* the page is still starting */ } }
+}
 function shiftDate(n) { setDate(addDays(state.date, n)); }
 
 // ---------- BOM list: read from PACT in this Chrome, kept in this browser ----------
@@ -507,7 +525,7 @@ function renderPlan() {
         '<td>' + (auto ? '' : '<button class="rm" title="Remove" onclick="removeRow(\'' + c + '\')">✕</button>') + '</td></tr>';
     });
     const nPmr = rows.reduce((n, r) => n + (r.autoFromSecondaryOf || (state.byCode[r.bomCode] || {}).isPackBom ? 1 : pmrCount(r.batches)), 0);
-    h += '</tbody></table></div><div class="summary">Will create ' + rows.length + ' job' + (rows.length !== 1 ? 's' : '') + ' and ' + nPmr + ' PMR' + (nPmr !== 1 ? 's' : '') + '.</div>' +
+    h += '</tbody></table></div><div class="summary">Will create ' + rows.length + ' job' + (rows.length !== 1 ? 's' : '') + ' and ' + nPmr + ' PMR' + (nPmr !== 1 ? 's' : '') + ' for <b>' + esc(dateWords(state.date)) + '</b> (' + esc(dateHow(state.date)) + ').</div>' +
       '<div class="bar"><button class="btn" onclick="state.rows=[];renderPlan()">Clear</button><button class="btn prim" id="submitBtn" onclick="submitPlan()"' + (state.busy ? ' disabled' : '') + '>' + (state.busy ? 'Submitting…' : 'Submit to PACT') + '</button></div>';
   }
   body.innerHTML = h;
@@ -524,6 +542,12 @@ async function submitPlan() {
   if (!state.rows.length) { alert('Add at least one product.'); return; }
   if (!state.date) { alert('Pick a production date.'); return; }
   if (state.syncing) { alert('The BOM list is being read from PACT. Submit when it has finished.'); return; }
+  if (dateOdd(state.date)) {
+    const alt = swappedDate(state.date);
+    if (!confirm('The production date is ' + dateWords(state.date) + ': ' + dateHow(state.date) + '.\n\n' +
+      (alt ? 'Did you mean ' + dateWords(alt) + ' (' + dateHow(alt) + ')? Day and month look swapped.\n\n' : '') +
+      'OK = make the jobs and PMRs for ' + dateWords(state.date) + '.\nCancel = go back and correct the date.')) return;
+  }
   // Owner 2026-12-19: post in this Chrome, not on AWS (much faster). PACT is opened now, inside the click, or Chrome
   // blocks the window.
   let plan;
@@ -620,7 +644,7 @@ function renderSubmitted() {
     if (prog) extra += '<div class="track"><div class="fill" style="width:' + prog.pct + '%"></div></div><div class="prog">' + prog.pct + '% · ' + esc(prog.label) + '</div>';
     else if (it.status === 'queued') extra = '<div class="prog">' + (it.note && !String(it.note).startsWith('progress:') ? esc(it.note) : 'Waiting for PACT…') + '</div>';
     else if (it.note && !String(it.note).startsWith('progress:')) extra = '<div class="note">' + esc(it.note) + '</div>';
-    let h = '<div class="grp"><div class="ghead" onclick="state.open[' + it.id + ']=!state.open[' + it.id + '];renderSubmitted()"><div style="flex:1"><div class="gname">' + esc(it.group_name) + ' <span class="muted" style="font-size:12px;font-weight:500">#' + it.id + '</span></div>' +
+    let h = '<div class="grp"><div class="ghead" onclick="state.open[' + it.id + ']=!state.open[' + it.id + '];renderSubmitted()"><div style="flex:1"><div class="gname">' + esc(it.group_name) + ((it.production_date || ((it.payload || {}).group || {}).productionDate) ? ' <span style="font-weight:600;color:' + (dayDiff(it.production_date || it.payload.group.productionDate) > 7 ? 'var(--red, #b91c1c)' : 'inherit') + '">· ' + esc(dateWords(it.production_date || it.payload.group.productionDate)) + '</span>' : '') + ' <span class="muted" style="font-size:12px;font-weight:500">#' + it.id + '</span></div>' +
       '<div class="gmeta">Jobs ' + postedJobs + '/' + jobs.length + ' · PMRs ' + postedPmrs + '/' + allPmrs.length + ' posted · ' + esc(new Date(it.created_at).toLocaleString()) + '</div>' + extra + '</div>' +
       ((it.status === 'queued' || it.status === 'error') && !state.running ? '<button class="cx go" title="' + (postedJobs || postedPmrs ? 'Starts where it stopped: the jobs and PMRs that are already in PACT are not made again' : 'Makes the jobs and PMRs of this plan in PACT, in this Chrome') + '" onclick="event.stopPropagation();postInChrome(' + it.id + ')">' + (postedJobs || postedPmrs ? 'Continue in Chrome' : 'Post in Chrome') + '</button>' : '') +
       (it.status === 'processing' && (it.result || {}).by === 'chrome' && state.running !== it.id ? '<button class="cx go" title="Use this if the Chrome that was posting it was closed" onclick="event.stopPropagation();if(confirm(\'Is the Chrome that was posting #' + it.id + ' closed? Continue it here.\'))postInChrome(' + it.id + ',null,true)">Continue here</button>' : '') +
