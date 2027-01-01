@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import QRCode from "qrcode";
-import { SLIP_ID_RE, formatSlipId, isSlipId, istDay, slipKey } from "../src/lib/slip-id.ts";
+import { SLIP_ID_RE, cleanCode, formatSlipId, isSlipId, istDay, plainQty, qrBody, qrText, slipKey } from "../src/lib/slip-id.ts";
 import { qrRaster, qrRowsOk, slipEscPos, slipLines } from "../src/lib/fg-print.ts";
 import { wipSlipLines } from "../src/lib/wip-print.ts";
 import { jobSlipPrint, jobSlipTotals, jobSlipView } from "../src/lib/fg-job-slip.ts";
@@ -68,6 +68,28 @@ test("a slip with an ID: the ID line, the QR code of exactly that ID, the ID und
   }
 });
 
+test("second request: product code in the ID, slip details as plain text in the QR code", () => {
+  assert.equal(formatSlipId("WIP", "20270101", 47, "WP0261"), "WIP-WP0261-20270101-000047");
+  assert.equal(formatSlipId("FG", "20270101", 48, "fg0356"), "FG-FG0356-20270101-000048");
+  assert.equal(formatSlipId("FG", "20270101", 48, ""), "FG-20270101-000048");         // no code known: the older form
+  assert.ok(isSlipId("WIP-WP0261-20270101-000047") && isSlipId("FG-FG0356-20270101-000048") && isSlipId("FG-A004464-20270101-000001"));
+  assert.ok(isSlipId("WIP-20270101-000047"));                                          // IDs issued before stay valid
+  for (const bad of ["WIP-wp0261-20270101-000047", "WIP-WP 0261-20270101-000047", "WIP-W-20270101-000047", "WIP-WP0261-WP0261-20270101-000047", "SP-WP0261-20270101-000047"]) assert.ok(!isSlipId(bad), bad);
+  assert.deepEqual([cleanCode(" wp0261 "), cleanCode("WP-0261"), cleanCode("W"), cleanCode(null), cleanCode("X".repeat(17))], ["WP0261", "WP0261", "", "", ""]);
+  assert.deepEqual([plainQty("200.000"), plainQty("1.500"), plainQty("0.250"), plainQty("1,200.000"), plainQty("abc")], ["200", "1.5", "0.25", "1200", "abc"]);
+  const body = qrBody({ code: "WP0261", product: "Created by AI - VEG. SPRING ROLL - APNI MANDI (36 GMS/500 GMS)", batch: "Batch 4", qty: "200.000", uom: "Pcs", date: "01/01/2027 18:26:29" });
+  assert.equal(qrText("WIP-WP0261-20270101-000047", body),
+    "Slip ID: WIP-WP0261-20270101-000047\nProduct Code: WP0261\nProduct Name: Created by AI - VEG. SPRING ROLL - APNI MANDI (36 GMS/500 GMS)\nBatch: Batch 4\nQuantity: 200 Pcs\nDate: 01/01/2027");
+  assert.equal(qrBody({ code: "", product: "X", batch: "Batch 1", qty: "1", uom: "Kg", date: "01/01/2027" }), "");      // no code: the QR code is the ID alone
+  assert.equal(qrText("WIP-20270101-000047", ""), "WIP-20270101-000047");
+  // the longest slip (16-letter code, 90-letter name, three batches) still fits the printer's QR size
+  const long = qrText("FG-" + "X".repeat(16) + "-20270101-000001", qrBody({ code: "X".repeat(16), product: "W".repeat(200), batch: "Batch 1, Batch 2, Batch 3, Batch 4, Batch 5, Batch 6, Batch 7, Batch 8", qty: "123456.789", uom: "Container", date: "01/01/2027" }));
+  assert.ok(qrRowsOk(rowsFor(long)), String(rowsFor(long).length));
+  assert.equal(qrRaster(rowsFor(long)).length, 8 + 72 * (rowsFor(long).length + 8) * 6);
+  // control characters and other alphabets never reach the QR text
+  assert.ok(!/[^\x20-\x7e\n]/.test(qrBody({ code: "WP1", product: "Momo\u0000 \u0915 (x)\n", batch: "B\t1", qty: "1", uom: "Pcs", date: "01/01/2027" })));
+});
+
 test("the QR picture: every module is printed where the QR code has it, white all around", () => {
   const rows = rowsFor("WIP-20270101-000001"), r = qrRaster(rows), dot = 6, left = (576 - 29 * dot) / 2;
   const px = (x, y) => (r[8 + y * 72 + (x >> 3)] >> (7 - (x & 7))) & 1;
@@ -96,8 +118,8 @@ test("the office slip drawer (picture slip): Slip ID line first, QR item above t
 
 const JOB = "TEST JAMUN KALA KHATTA (300 ML) 01-01-2027 2BATCH", DEV = "11111111-2222-3333-4444-555555555555";
 const seed = (more = {}) => memoryIO({
-  receipts: [{ job: JOB, doc: "FGRN-26-27/9404", batch: 1, qty: 300, date: "2027-01-01", seen: "2027-01-01T05:00:00Z", units: "Pcs", product: "Test Jamun" },
-    { job: JOB, doc: "FGRN-26-27/9410", batch: 2, qty: 400, date: "2027-01-01", seen: "2027-01-01T06:00:00Z", units: "Pcs", product: "Test Jamun" }],
+  receipts: [{ job: JOB, doc: "FGRN-26-27/9404", batch: 1, qty: 300, date: "2027-01-01", seen: "2027-01-01T05:00:00Z", units: "Pcs", product: "Test Jamun", code: "FG0356" },
+    { job: JOB, doc: "FGRN-26-27/9410", batch: 2, qty: 400, date: "2027-01-01", seen: "2027-01-01T06:00:00Z", units: "Pcs", product: "Test Jamun", code: "FG0356" }],
   challans: [{ job: JOB, ref: "DASH-FG-10", entry_id: 10, batch: 1, qty: 300, pact_doc: "FGRN-26-27/9404", finished_at: "2026-12-31T18:40:00Z" },
     { job: JOB, ref: "DASH-FG-11", entry_id: 11, batch: 2, qty: 400, pact_doc: "FGRN-26-27/9410", finished_at: "2027-01-01T05:59:20Z" }],
   posts: [{ voucher_no: "FGRN-26-27/9404", received_at: "2027-01-01T04:59:05Z", production_order: JOB, items: [{ batch: "FN0356/01012701", quantity: 300, unit: "Pcs" }] },
@@ -108,18 +130,24 @@ test("FG job slip: gets its ID when it is issued, prints it with its QR code, an
   const { io, db } = seed();
   const r1 = await jobSlipPrint(io, { job: JOB, qty: 350, device_id: DEV, operator: "rahul", now: "2027-01-01T09:00:00.000Z" });
   assert.ok(r1.ok);
-  assert.equal(r1.values.slip_id, "FG-20270101-000001");
+  assert.equal(r1.values.slip_id, "FG-FG0356-20270101-000001");                      // with the receipts' PACT product code
   const p = db.printed[0];
-  assert.equal(p.values.slip_id, "FG-20270101-000001");
-  assert.ok(Buffer.from(p.bytes).includes(Buffer.from("Slip ID         : FG-20270101-000001")));
-  assert.ok(Buffer.from(p.bytes).includes(Buffer.from([0x1d, 0x76, 0x30, 0, 72, 0, 174, 0])));
+  assert.equal(p.values.slip_id, "FG-FG0356-20270101-000001");
+  assert.ok(Buffer.from(p.bytes).includes(Buffer.from("Slip ID         : FG-FG0356-20270101-000001")));
+  // the QR code holds the ID and the slip's own details, as plain text
+  const text = "Slip ID: FG-FG0356-20270101-000001\nProduct Code: FG0356\nProduct Name: Test Jamun\nBatch: Batch 1, Batch 2\nQuantity: 350 Pcs\nDate: 01/01/2027";
+  assert.equal(db.slipQr.get("FGJS-" + r1.ref.slice(5)), text);
+  assert.deepEqual(p.values.slip_qr, rowsFor(text));
+  const n = p.values.slip_qr.length;
+  assert.ok(n > 21 && n <= 77 && Buffer.from(p.bytes).includes(Buffer.from([0x1d, 0x76, 0x30, 0, 72, 0, ((n + 8) * 6) & 255, ((n + 8) * 6) >> 8])));
   // linked to the slip's own details
-  assert.deepEqual(db.slipAsked[0].details, { job: JOB, product: "Test Jamun", batch: "Batch 1, Batch 2", qty: "350.000", uom: "Pcs", receipt: "FGRN-26-27/9404, FGRN-26-27/9410", lots: "FN0356/01012701, FN0356/01012702" });
+  assert.deepEqual(db.slipAsked[0].details, { job: JOB, product: "Test Jamun", batch: "Batch 1, Batch 2", qty: "350.000", uom: "Pcs", receipt: "FGRN-26-27/9404, FGRN-26-27/9410", lots: "FN0356/01012701, FN0356/01012702",
+    date: r1.values.date_time, code: "FG0356" });
   const r2 = await jobSlipPrint(io, { job: JOB, qty: 100, device_id: DEV, operator: "rahul", now: "2027-01-01T09:05:00.000Z" });
-  assert.equal(r2.values.slip_id, "FG-20270101-000002");
+  assert.equal(r2.values.slip_id, "FG-FG0356-20270101-000002");
   for (let i = 0; i < 3; i++) {                                                       // History read again and again: the same IDs
     const v = await jobSlipView(io, JOB, true);
-    assert.deepEqual(v.rows.map((x) => [x.slip_id, x.qty]), [["FG-20270101-000002", 100], ["FG-20270101-000001", 350]]);
+    assert.deepEqual(v.rows.map((x) => [x.slip_id, x.qty]), [["FG-FG0356-20270101-000002", 100], ["FG-FG0356-20270101-000001", 350]]);
     assert.deepEqual([v.count, v.issued, v.available, v.punched], [2, 450, 250, 700]);  // the summary is as before
   }
   assert.equal(db.slipIds.size, 2);
@@ -178,6 +206,6 @@ test("the page: Slip History shows Unique Slip ID first, no FGRN / lot numbers; 
   assert.ok(!/Slip Tracking|slip-tracking|getUserMedia|BarcodeDetector|\.xlsx/i.test(paint));
   // the routes: the ID is only read / taken where a slip is built; queues and PACT values are not written by it
   const lib = src("src/lib/slip-id-server.ts");
-  assert.deepEqual([...lib.matchAll(/sb\(([^,)]+)/g)].map((m) => m[1].slice(0, 22)), ['"rpc/slip_id_for"', "`print_requests?select"]);
+  assert.deepEqual([...lib.matchAll(/sb\(([^,)]+)/g)].map((m) => m[1].slice(0, 22)), ['"rpc/slip_issue"', '"rpc/slip_id_for"', "`print_requests?select"]);
   assert.ok(!/method: "(PATCH|DELETE)"/.test(lib));
 });

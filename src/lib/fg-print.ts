@@ -320,16 +320,16 @@ export function slipLines(v: Values): SlipLine[] {
   return L;
 }
 
-/** Owner 1 Jan 2027: the QR code of the Slip ID (exactly the ID, nothing else) with the ID printed under it, after
- *  the quantity block. Nothing when the slip has no ID. Shared by the WIP slip (wip-print.ts). */
+/** Owner 1 Jan 2027: the slip's QR code with the ID printed under it, after the quantity block. The QR code holds the
+ *  ID and the slip's details as plain text (an older slip's: the ID alone); the rows come ready from slip-id-server.ts. Nothing when the slip has no ID. Shared by the WIP slip (wip-print.ts). */
 export function slipQrLines(L: SlipLine[], v: { slip_id?: string; slip_qr?: string[] }): void {
   if (!v.slip_id || !qrRowsOk(v.slip_qr)) return;
   L.push({ text: "", qr: v.slip_qr }, { text: v.slip_id, bold: true, center: true }, { text: "-".repeat(SLIP_COLS) });
 }
 
-/** QR modules as rows of "0" / "1" (1 = dark): square, 21..57 modules. */
+/** QR modules as rows of "0" / "1" (1 = dark): square, 21..77 modules (77 at 6 dots + border = 510 of the 576 dots). */
 export function qrRowsOk(rows: unknown): rows is string[] {
-  return Array.isArray(rows) && rows.length >= 21 && rows.length <= 57
+  return Array.isArray(rows) && rows.length >= 21 && rows.length <= 77
     && rows.every((r) => typeof r === "string" && r.length === rows.length && /^[01]+$/.test(r));
 }
 /** The QR code as an ESC/POS raster picture (GS v 0, the command the WIP picture slip already prints with on the

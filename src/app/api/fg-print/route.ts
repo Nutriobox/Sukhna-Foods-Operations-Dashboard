@@ -107,10 +107,23 @@ const docKey = (d: unknown) => String(d || "").trim().toUpperCase().replace(/^FG
 /** Owner 2026-12-25 ("not depend on the TSC printer"): an FG slip is queued with size "slip", like a WIP slip, so a
  *  screen sends it to its slip printer (TVS). Before it was "big": the screen app then refused it when no TSC label
  *  printer was plugged in, and a screen with chosen label printers could even send it to the TSC. */
-async function queueSlip(device: string, ref: string, values0: Values, note: string, stamp: string): Promise<boolean> {
+/** Second request, 1 Jan 2027 (Slip ID with the product code): the PACT product code of an FG job, from PACT's own FG
+ *  receipts as the dashboard has them (pact_fg_receipts): this job's, else the same product's from another job (a
+ *  first batch posted a moment ago is not in the copy yet). "" = not known: the ID is then made without a code. */
+async function fgCode(jobName: string | null | undefined, product: string): Promise<string> {
+  const like = (v: string) => encodeURIComponent(v.replace(/[*%(),]/g, "*"));
+  for (const f of [jobName ? `job_name=ilike.${like(jobName)}` : "", product ? `product_name=ilike.${like(product)}` : ""].filter(Boolean)) {
+    const rs = (await rows<{ product_code: string | null }>(`pact_fg_receipts?select=product_code&${f}&product_code=not.is.null&limit=20`)) || [];
+    const codes = [...new Set(rs.map((r) => String(r.product_code || "").trim().toUpperCase()).filter(Boolean))];
+    if (codes.length === 1) return codes[0];
+  }
+  return "";
+}
+async function queueSlip(device: string, ref: string, values0: Values, note: string, stamp: string, code = ""): Promise<boolean> {
   // owner 1 Jan 2027: Unique Slip ID + QR code; one per receipt slip (its print reference), the same on every reprint
   const values = await withSlipId(values0, "FG", `${ref}-SLIP`, await firstPrintAt(`${ref}-SLIP`), {
-    product: values0.product, batch: values0.batch_alloc, qty: values0.qty, uom: values0.uom, receipt: values0.fgrn, lots: values0.batch_no });
+    product: values0.product, batch: values0.batch_alloc, qty: values0.qty, uom: values0.uom, receipt: values0.fgrn, lots: values0.batch_no,
+    code, date: values0.date_time });
   const bytes = slipEscPos(slipLines(values));
   const path = `_print/jobs/${device}/${ref.replace(/[^A-Za-z0-9_-]/g, "")}-slip-${stamp.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
   const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, {
@@ -290,7 +303,8 @@ export async function GET(req: Request) {
         const forRobot = d.data.posted && req.headers.get("user-agent") === "sukhna-fg-robot";
         const sid = forRobot ? (await withSlipId({}, "FG", `${d.q.ref}-SLIP`, d.q.finished_at, {
           product: d.data.values.product, job: d.q.job_name || "", batch: d.data.values.batch_alloc, qty: d.data.values.qty, uom: d.data.values.uom,
-          receipt: d.data.values.fgrn, lots: d.data.values.batch_no, entry_id: d.q.entry_id })).slip_id : undefined;
+          receipt: d.data.values.fgrn, lots: d.data.values.batch_no, entry_id: d.q.entry_id,
+          code: await fgCode(d.q.job_name, d.data.values.product), date: d.data.values.date_time })).slip_id : undefined;
         if (sid) return json({ ok: true, ...d.data, sticker: stickerLayout(d.data.values, s), slip: slipLines({ ...d.data.values, slip_id: sid }) });
         return json({ ok: true, ...d.data, sticker: stickerLayout(d.data.values, s), slip: slipLines(d.data.values) });
       }
@@ -513,7 +527,7 @@ export async function POST(req: Request) {
       };
       if (!(await putJson(path, { ...d, slip_sent: true }))) return json({ ok: false, error: "unavailable" });
       const typed = slipQty(d.slip_qty);
-      const ok = await queueSlip(d.device_id, values.fgrn, withSlipQty(values, typed), "slip of a receipt entered in PACT, asked on the FG page" + (typeof typed === "number" ? `, quantity edited to ${typed}` : ""), now);
+      const ok = await queueSlip(d.device_id, values.fgrn, withSlipQty(values, typed), "slip of a receipt entered in PACT, asked on the FG page" + (typeof typed === "number" ? `, quantity edited to ${typed}` : ""), now, String(d.code || ""));
       return json({ ok, device: d.device_name });
     }
 
@@ -581,7 +595,8 @@ export async function POST(req: Request) {
       // the voucher's own values, an edited quantity is not stored)
       const sid = await withSlipId({}, "FG", slipRef, q.finished_at, {
         product: d.data.values.product, job: q.job_name || "", batch: d.data.values.batch_alloc, qty: d.data.values.qty, uom: d.data.values.uom,
-        receipt: d.data.values.fgrn, lots: d.data.values.batch_no, entry_id: q.entry_id });
+        receipt: d.data.values.fgrn, lots: d.data.values.batch_no, entry_id: q.entry_id,
+        code: await fgCode(q.job_name, d.data.values.product), date: d.data.values.date_time });
       const bytes = slipEscPos(slipLines({ ...withSlipQty(d.data.values, typed), ...sid }));
       const path = `_print/jobs/${device}/${q.ref}-slip-${now.replace(/[^0-9]/g, "").slice(0, 14)}.prn`;
       const up = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${path}`, {
