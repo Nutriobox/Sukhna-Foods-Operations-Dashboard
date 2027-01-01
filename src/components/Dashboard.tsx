@@ -5,6 +5,7 @@ import type { Bill, Item } from "@/lib/types";
 import { byHsnPrice, byPrice, usualPack, fromEarlier, fromLines, type Bought } from "@/lib/knownUnits";
 import { expiryFor, provenByLife, type ShelfLife } from "@/lib/shelfLife";
 import { billToReopen, refreshIfOutdated } from "@/lib/freshPage";
+import { packForPact, packLabels, packsOf, withPacks, type PackText } from "@/lib/packing";
 import DateInput from "@/components/DateInput";
 import { addDates, expState, fromVoucher, isStamp, pairLines, stampDates, voucherDates, localDay, mfgState, readDates, rowQty, rowsToSave, sameLine, startBatches, type BatchRow, type DateState } from "@/lib/billDates";
 import { isoDate } from "@/lib/purchaseInvoice";
@@ -14,6 +15,8 @@ import { nextForDrive, type Tries } from "@/lib/driveRetry";
 import { confirmedCode, confirmedSupplier, exactProduct } from "@/lib/confirmedPicks";
 import { BILL_NAMES, aliasOf, keyOf, shareWord, type LineMatch } from "@/lib/historyMatch";
 import { billOfVoucher, billsWithoutVoucher, photoName, photoOf, photoPage, vouchersOfBill, PHOTO_DIR, type Found } from "@/lib/voucherBill";
+import { PactSynced, checkPactNow, usePactPosts, usePactReportAt, useWatchPact } from "@/components/PactLive";
+import { packed, withPosts } from "@/lib/pactLive";
 import { linesOnItems, patchesFrom, postedRow, surelyThis, type PactVoucher, type PostedLine } from "@/lib/postedLines";
 import { resolveLine, productByName, productByCode, activeByCode, isInactive, productCode, matchProduct, canonUnit, ALL_UNITS, CATALOG, setCatalog, fromLiveMaster, catalogVersion, idealWarehouse, candidates, type PactLine, type PactProduct } from "@/lib/pact";
 import { chargeGstRate } from "@/lib/charges";
@@ -81,6 +84,8 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [search, setSearch] = useState("");
   const [modalId, setModalId] = useState<number | null>(null);
   const [pactId, setPactId] = useState<number | null>(null);
+  const [billsRead, setBillsRead] = useState(false);
+  const openBill = useRef<number | null>(null);   // the bill open in the PACT, print or edit window: left alone meanwhile
   const [pmOpen, setPmOpen] = useState(false);
   const [smOpen, setSmOpen] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);   // the bill open in the Edit window
@@ -201,21 +206,30 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     if (!supabase) return;
     (async () => {
       const { data, error } = await supabase.from("bills").select("*").order("id", { ascending: false });
-      if (!error && data && data.length) setBills(data.map(rowToBill));
+      if (!error && data && data.length) { setBills(data.map(rowToBill)); setBillsRead(true); }
     })();
-    // Bills that arrive by email show up without reloading the page.
-    const t = window.setInterval(() => { if (!document.hidden) fetchNewBills(); }, 60000);
-    return () => window.clearInterval(t);
+    // Bills that arrive by email, and bills posted on another computer, show up without reloading the page.
+    let busy = false;
+    const look = async () => { if (busy || document.hidden) return; busy = true; try { await fetchNewBills(); } catch { /* next time */ } busy = false; };
+    const t = window.setInterval(look, 15000);
+    document.addEventListener("visibilitychange", look);
+    return () => { window.clearInterval(t); document.removeEventListener("visibilitychange", look); };
   }, []);
 
-  // Adds bills saved since the page opened. Bills already on screen are left alone, so nothing being edited changes.
+  // Adds bills saved since the page opened, and marks those posted on another computer meanwhile. Only a short list of numbers is read;
+  // the whole bill only for these. Other bills on screen are left alone, so nothing being edited changes.
   async function fetchNewBills(): Promise<number | null> {
     if (!supabase) return null;
-    const { data, error } = await supabase.from("bills").select("*").order("id", { ascending: false }).limit(200);
+    const cut = () => AbortSignal.timeout(12000);
+    const short = await supabase.from("bills").select("id,up:items->0->uploaded").order("id", { ascending: false }).limit(200).abortSignal(cut());
+    if (short.error || !short.data) return null;
+    const have = new Map(billsRef.current.map((b) => [b.id, b]));
+    const want = (short.data as { id: number; up: unknown }[]).filter((r) => { const b = have.get(r.id); return !b || (r.up === true && !b.items[0]?.uploaded && openBill.current !== r.id); }).map((r) => r.id);
+    if (!want.length) return 0;
+    const { data, error } = await supabase.from("bills").select("*").in("id", want).order("id", { ascending: false }).abortSignal(cut());
     if (error || !data) return null;
-    const have = new Set(billsRef.current.map((b) => b.id));
-    const fresh = data.map(rowToBill).filter((b) => !have.has(b.id));
-    if (fresh.length) setBills((prev) => [...fresh.filter((b) => !prev.some((p) => p.id === b.id)), ...prev]);
+    const read = data.map(rowToBill), fresh = read.filter((b) => !have.has(b.id)), posted = new Map(read.filter((b) => have.has(b.id) && allUploaded(b)).map((b) => [b.id, b]));
+    if (read.length) setBills((prev) => [...fresh.filter((b) => !prev.some((p) => p.id === b.id)), ...prev.map((b) => posted.get(b.id) || b)]);
     return fresh.length;
   }
   async function refreshBills() {
@@ -493,6 +507,37 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
     return p;
   }
 
+  // What PACT posts is taken over by the bill it belongs to within seconds (owner 2027-01-01): an entry made in PACT itself marks the
+  // bill as posted, a changed entry changes what is kept on it. Only the sure match of syncPosted; else the voucher is named on the row.
+  useWatchPact();
+  const posts = usePactPosts();
+  openBill.current = pactId ?? printId ?? editId;
+  const [inPactAs, setInPactAs] = useState<Record<number, string>>({});
+  const postsNow = useRef(posts); postsNow.current = posts;
+  const postDone = useRef(new Map<string, number>()), firstLook = useRef(true), looking = useRef(false);
+  const [lookAgain, setLookAgain] = useState(0);
+  useEffect(() => {
+    if (!billsRead || !posts.length || looking.current) return;
+    looking.current = true;
+    (async () => {
+      const first = firstLook.current; firstLook.current = false;
+      let wait = false;
+      for (const v of posts) {
+        if (postDone.current.get(v.docNo) === v.id) continue;
+        const mine = billsNow.current.filter((b) => (allUploaded(b) ? !first && billVoucher(b.items) === v.docNo : !b.voided && !!billOfVoucher(v, [b], (x) => pactSupplierOf(x))));
+        // A bill that is open, or being saved in PACT at this moment, is looked at a little later.
+        const held = mine.some((b) => b.id === openBill.current || Date.now() - (Date.parse(b.items[0]?.pactSaving || "") || 0) < 3 * 60e3);
+        if (held) { wait = true; continue; }
+        let ok = true;
+        for (const b of mine) { const r = await syncPosted(b.id); ok = ok && r.read; const like = r.like || []; if (like.length) setInPactAs((m) => ({ ...m, [b.id]: like.includes(v.docNo) ? v.docNo : like[0] })); }
+        if (ok) postDone.current.set(v.docNo, v.id); else wait = true;
+      }
+      looking.current = false;
+      if (wait) setTimeout(() => setLookAgain((x) => x + 1), 10000);
+      else if (posts !== postsNow.current) setLookAgain((x) => x + 1);   // something came in meanwhile
+    })().catch(() => { looking.current = false; });
+  }, [posts, billsRead, lookAgain]);   // eslint-disable-line react-hooks/exhaustive-deps
+
   // Save the product/unit fix (chosen in the Upload-to-PACT modal) onto the item
   // so the Print popup and future re-opens reflect it, and it persists to Supabase.
   function patchItem(id: number, idx: number, patch: Partial<Item>) { patchItems(id, { [idx]: patch }); }
@@ -769,7 +814,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
           <input ref={soInputRef} type="file" accept=".xlsx,.xls,.csv" style={{ display: "none" }} onChange={onSalesOrderFile} />
           <div className="spacer" />
           <div className="mailpill"><Icon n="mail" size={15} /> mis@nutriobox.com</div>
-          <div className="sync"><span className="pulse" /> Synced just now</div>
+          <PactSynced />
           <button className="iconbtn"><span className="badge">{kpis.err}</span><Icon n="bell" size={17} /></button>
           {view === "stock" && checksOff.length > 0 && <button className="chkoff" onClick={() => setChecksOpen(true)} title={"Switched off: " + SI_CHECKS.filter((c) => checksOff.includes(c.key)).map((c) => c.name).join(", ")}><Icon n="alert" size={13} />{checksOff.length} check{checksOff.length > 1 ? "s" : ""} off</button>}
           <div className="tb-av" title={`${BUYER_NAME} · double-click for the validation switches`} onDoubleClick={() => setChecksOpen(true)}>S</div>
@@ -880,7 +925,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
                                   return <button className="btn btn-primary" onClick={(e) => { e.stopPropagation(); setPactId(b.id); }} title="Added by hand (no scanned bill): the Gate No. and Store Checked stamp checks were not run"><Icon n="upload" size={14} />Upload to Pact</button>;
                                 return <button className="btn btn-primary" disabled title={st === "CHECKING" ? "Verifying bill stamps…" : "All 5 checks must pass before upload, or switch Validation off"}><Icon n="upload" size={14} />Upload to Pact</button>;
                               })()}
-                              <span className="upfrac">{upCount}/{b.items.length} items to Pact</span>
+                              <span className="upfrac">{inPactAs[b.id] ? <b style={{ color: "#b45309" }} title="PACT has an entry of this supplier with this bill number. Open the bill and compare before posting">Check {inPactAs[b.id]} in PACT</b> : `${upCount}/${b.items.length} items to Pact`}</span>
                             </span>}
                       {(up || !b.voided) && (printedIds.has(b.id)
                         ? <button className="btn btn-printed" style={{ cursor: "pointer" }} onClick={(e) => { e.stopPropagation(); setPrintId(b.id); }} title="Printed already. Click to print again, also on another printer"><Icon n="printer" size={14} />Print again</button>
@@ -1244,7 +1289,7 @@ function BillDetail({ b, tab, setTab, onClose, uploadItem, openPact, voidBill, s
   );
 }
 
-type Batch = BatchRow;   // exp "" = worked out from past purchases (see expOf); expSet: a person typed or cleared it
+type Batch = BatchRow & { pk?: PackText /* Packing Size / UOM changed by hand */ };   // exp "" = worked out from past purchases (see expOf); expSet: a person typed or cleared it
 const monthEnd = (ym: string) => new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5), 0)).toISOString().slice(0, 10);   // "2026-06" -> 2026-06-30
 const monthWord = (ym: string) => `${MONTHS[+ym.slice(5, 7) - 1]} ${ym.slice(0, 4)}`;
 const DATE_WORD: Record<DateState, string> = { "": "", missing: "enter date", future: "in the future", before: "before mfg", expired: "expired" };
@@ -1504,7 +1549,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
 
   // Dates come from the bill, or are typed in: a date that was not read stays blank (owner 2026-12-25).
   const [batchRows, setBatches] = useState<Record<number, Batch[]>>(() =>
-    Object.fromEntries(b.items.map((it, i) => [i, startBatches(it, noteExp(b, i))])));
+    Object.fromEntries(b.items.map((it, i) => [i, withPacks(startBatches(it, noteExp(b, i)), it.packs)])));
   const [editing, setEditing] = useState<Record<number, boolean>>({});
   const [selProduct, setSelProduct] = useState<Record<number, string>>(() =>
     Object.fromEntries(b.items.map((it, i) => [i, offInPact(it) ? "" : it.pactProduct || (it.review && !lines[i].confidence ? "" : lines[i].product)])));
@@ -1515,9 +1560,10 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
     || productByName(selProduct[i]) || (selProduct[i] ? matchProduct(billName).product : NO_PRODUCT);
   const [selUnit, setSelUnit] = useState<Record<number, string>>(() =>
     Object.fromEntries(b.items.map((it, i) => [i, selProduct[i] ? unitFor(it, prodFor(i, lines[i].billName), lines[i].unit) : ""])));
-  // Packaging level + manual packing size are per batch row, keyed `${i}:${batchId}`.
-  const [selLevel, setSelLevel] = useState<Record<string, string>>({});
-  const [packEdit, setPackEdit] = useState<Record<string, string | undefined>>({});
+  // Packing Size and UOM changed by hand stand on the batch row (pk) and are saved on the bill, apart from the dates: changing them says
+  // nothing about the dates of the line.
+  const packTyped = useRef(new Set<number>());
+  const savePacks = useRef(() => {});
   const [pushing, setPushing] = useState(false);
   const [pushErr, setPushErr] = useState<string>(() => (b.items[0]?.pactFailed && b.items.some((it) => !it.uploaded) ? `Last try was not posted: ${b.items[0].pactFailed}` : ""));
   // The rows with their quantity in the purchase unit picked now.
@@ -1535,11 +1581,21 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
     unsaved.current.forEach((i) => { if (!b.items[i].uploaded && batchRows[i]?.length) out[i] = rowsToSave(batchRows[i], selUnit[i] ? lineFactor(prodFor(i, lines[i].billName), b.items[i], selUnit[i]) : null); });
     unsaved.current.clear();
     if (Object.keys(out).length) patchItems(b.id, out);
+    savePacks.current();
   };
   useEffect(() => { if (!unsaved.current.size) return; const t = setTimeout(() => saveRows.current(), 900); return () => clearTimeout(t); }, [batchRows]);
   useEffect(() => () => saveRows.current(), []);
+  savePacks.current = () => {
+    const out: Record<number, Partial<Item>> = {};
+    packTyped.current.forEach((i) => { const p = packsOf(batchRows[i] || []); if (!b.items[i].uploaded && JSON.stringify(p) !== JSON.stringify(b.items[i].packs)) out[i] = { packs: p }; });
+    packTyped.current.clear();
+    if (Object.keys(out).length) patchItems(b.id, out);
+  };
+  useEffect(() => { if (!packTyped.current.size) return; const t = setTimeout(() => savePacks.current(), 900); return () => clearTimeout(t); }, [batchRows]);
+  useEffect(() => () => savePacks.current(), []);
+  const setPack = (i: number, bi: number, pk: PackText) => { packTyped.current.add(i); setBatches((m) => ({ ...m, [i]: m[i].map((x, k) => (k === bi ? { ...x, pk } : x)) })); };
   // Dates that arrive while this window is open (read from the photo, or found in PACT) go into the lines nobody has changed.
-  useEffect(() => { setBatches((m) => Object.fromEntries(b.items.map((it, i) => [i, !it.pactLines?.length && (typed.current.has(i) || it.uploaded) ? m[i] : startBatches(it, noteExp(b, i))]))); }, [b.items]);   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setBatches((m) => Object.fromEntries(b.items.map((it, i) => [i, !it.pactLines?.length && (typed.current.has(i) || it.uploaded) ? m[i] : withPacks<Batch>(startBatches(it, noteExp(b, i)), packTyped.current.has(i) ? null : it.packs).map((r, k) => (packTyped.current.has(i) ? { ...r, pk: m[i]?.[k]?.pk } : r))]))); }, [b.items]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   // A bill saved without dates: its photo is read once more, and the dates go to the same lines.
   const open = !b.voided && !b.items.every((it) => it.uploaded);
@@ -1659,10 +1715,8 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
     if (!cur.length) return;
     touch(i);
     const nid = Math.max(-1, ...cur.map((x) => x.id)) + 1;
-    const lastId = cur[cur.length - 1].id;
     // New row inherits the source row's per-row packaging selections.
-    setSelLevel((s) => (s[`${i}:${lastId}`] !== undefined ? { ...s, [`${i}:${nid}`]: s[`${i}:${lastId}`] } : s));
-    setPackEdit((s) => (s[`${i}:${lastId}`] !== undefined ? { ...s, [`${i}:${nid}`]: s[`${i}:${lastId}`] } : s));
+    if (cur.some((x) => x.pk)) packTyped.current.add(i);
     setBatches((m) => {
       const c = m[i];
       // First split (1 -> 2) zeroes the original row too, so all rows start at 0 for manual entry.
@@ -1670,7 +1724,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
       return { ...m, [i]: [...base, { ...c[c.length - 1], id: nid, qty: 0, read: undefined }] };
     });
   };
-  const removeBatch = (i: number, bi: number) => { touch(i); setBatches((m) => ({ ...m, [i]: m[i].filter((_, k) => k !== bi) })); };
+  const removeBatch = (i: number, bi: number) => { touch(i); if (batchRows[i]?.some((x) => x.pk)) packTyped.current.add(i); setBatches((m) => ({ ...m, [i]: m[i].filter((_, k) => k !== bi) })); };
   const pickProduct = (i: number, name: string) => {
     setSelProduct((s) => ({ ...s, [i]: name }));
     // Keep the code in step with the product, and a pick settles a line flagged for review.
@@ -1684,8 +1738,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
       patchItem(b.id, i, { pactUnit: u });
     }
     // Reset this item's per-row packaging so it re-derives from the new product.
-    setSelLevel((s) => { const c = { ...s }; Object.keys(c).forEach((k) => { if (k.startsWith(`${i}:`)) delete c[k]; }); return c; });
-    setPackEdit((s) => { const c = { ...s }; Object.keys(c).forEach((k) => { if (k.startsWith(`${i}:`)) delete c[k]; }); return c; });
+    if (batchRows[i]?.some((x) => x.pk)) { packTyped.current.add(i); setBatches((m) => ({ ...m, [i]: m[i].map((x) => ({ ...x, pk: undefined })) })); }
   };
 
   // A line left for review whose wording is known by now (BILL_NAMES): settle it when the bill is opened.
@@ -1832,11 +1885,11 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
   // product). Rows with the same dates are one batch.
   const pactRows = (i: number, whole: number) => {
     const bs = batches[i] || [];
-    const out: { mfg: string; exp: string; qty: number }[] = [];
+    const out: { mfg: string; exp: string; qty: number; pk?: PackText }[] = [];
     bs.forEach((x) => {
       const mfg = isoToDMY(x.mfg || ""), exp = isoToDMY(expOf(i, x)), qty = bs.length > 1 ? Number(x.qty) || 0 : whole;
-      const same = out.find((o) => o.mfg === mfg && o.exp === exp);
-      if (same) same.qty += qty; else out.push({ mfg, exp, qty });
+      const same = out.find((o) => o.mfg === mfg && o.exp === exp && o.pk?.l === x.pk?.l && o.pk?.s === x.pk?.s);
+      if (same) same.qty += qty; else out.push({ mfg, exp, qty, pk: x.pk });
     });
     return out;
   };
@@ -1863,11 +1916,13 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
       const wrong = batchParts(purchaseQty, (batches[i] || []).map((x) => ({ qty: x.qty, mfg: x.mfg, exp: expOf(i, x) })));
       if (typeof wrong === "string") return `Line ${i + 1}: ${wrong}`;
       const parts = pactRows(i, purchaseQty);
-      for (const { mfg, exp, qty } of parts) {
+      for (const { mfg, exp, qty, pk } of parts) {
+        const pack = packForPact(pk, prod.levels);
+        if (typeof pack === "string") return `Line ${i + 1}: ${pack}`;
         const baseQty = Math.round(qty * (packSize ?? 1) * 1000) / 1000;
         items.push(lvl
-          ? { code, name: prod.name, unitLevel: lvl, unit: prod.levels[lvl]!.u, qty: Math.round(qty * 1000) / 1000, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) }
-          : { code, name: prod.name, unitLevel: "L1", unit: l1u, qty: baseQty, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}) });
+          ? { code, name: prod.name, unitLevel: lvl, unit: prod.levels[lvl]!.u, qty: Math.round(qty * 1000) / 1000, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}), ...(pack ? { pack } : {}) }
+          : { code, name: prod.name, unitLevel: "L1", unit: l1u, qty: baseQty, baseQty, mfgDate: mfg, ...(exp ? { expDate: exp } : {}), ...(pack ? { pack } : {}) });
       }
       const two = withOf(i);
       if (two) {
@@ -1915,6 +1970,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
         const iso = (d?: string) => (d || "").replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, "$3-$2-$1");
         const ls = sent.slice(from, line).map((j, k) => { const y = byLine.get(from + k + 1); return { code: j.code, name: j.name, unit: j.unit, qty: j.qty, base: j.baseQty, batch: y?.batch || "", mfg: iso(y?.mfg || j.mfgDate), exp: iso(y?.exp || j.expDate) }; });
         if (ls.length) patches[i].pactLines = ls;
+        if (it.packs || packsOf(batchRows[i] || [])) patches[i].packs = packsOf(pactRows(i, 0));   // one per PACT line now
         if (withOf(i)) line += pactRows(i, 0).length;   // the second product's lines stand in the voucher, not on this item
       });
     } catch { /* ignore */ }
@@ -1971,7 +2027,7 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
       markUnsure(false);
       const sure = fin.docNoConfirmed !== false && !!fin.docNo;
       const lab = fin.labels === "printed" ? (fin.labelVia === "bridge" ? ` ${fin.labelCount && fin.labelCount > 0 ? fin.labelCount + " labels" : "Labels"} sent to ${fin.labelTo || "the printer"}.` : " The label print box is open, set to your sticker roll: choose the label printer and press Print.") : fin.labels ? ` Labels NOT printed (${fin.labels.replace(/^not printed: ?/, "")}): the print window opens now.` : "";
-      setPushDone(sure ? (fin.verified ? `Posted in PACT as Stock Inward ${fin.docNo} and checked there (took ${took}).${lab}` : `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}). It could not be opened again to check it${fin.verifyWhy ? ` (${fin.verifyWhy})` : ""}: look at it in PACT.${lab}`) : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
+      setPushDone(sure ? (fin.verified ? `Posted in PACT as Stock Inward ${fin.docNo} and checked there (took ${took}).${fin.packs ? ` Packing size checked: ${fin.packs}.` : ""}${lab}` : `Posted in PACT as Stock Inward ${fin.docNo} (took ${took}). It could not be opened again to check it${fin.verifyWhy ? ` (${fin.verifyWhy})` : ""}: look at it in PACT.${lab}`) : `Posted in PACT in ${took}. PACT did not show the voucher number (form said ${fin.expectedNo || fin.docNo || "?"}); check PACT's Stock Inward list.${lab}`);
       afterPosted(sure ? fin.docNo || "" : "", fin.batches, fin.labels === "printed" ? "printed" : sure ? "failed" : undefined, job.bill.items);
       return;
     }
@@ -2121,12 +2177,11 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
                 </div>
                 {bs.map((bt, bi) => {
                   const qtyEditable = splitMode && !done;
-                  const rk = `${i}:${bt.id}`;
-                  const rLevel = prod.levels[selLevel[rk]] ? selLevel[rk] : (prod.printLevel && prod.levels[prod.printLevel] ? prod.printLevel : (levelKeys[0] || ""));
+                  const rLevel = bt.pk && prod.levels[bt.pk.l] ? bt.pk.l : (prod.printLevel && prod.levels[prod.printLevel] ? prod.printLevel : (levelKeys[0] || ""));
                   const rLvl = prod.levels[rLevel];
                   const rPrintUom = rLvl ? rLvl.u : "—";
                   const rPackNum = rLvl && rLvl.s != null ? String(rLvl.s) : "—";
-                  const rPackVal = packEdit[rk] !== undefined ? (packEdit[rk] || "—") : rPackNum;
+                  const rPackVal = bt.pk ? (bt.pk.s || "—") : rPackNum;
                   const exp = expOf(i, bt), ms = done ? "" : mfgState(bt.mfg, today), es0 = done || (!bt.mfg && !exp && !bt.expMonth) ? "" : expState(exp, bt.mfg, today), es = es0 === "expired" && /^STI-/.test(it.datesFrom || "") ? "" : es0, calc = !done && !bt.exp && !!exp;
                   const mfgWord = ms !== "missing" ? "" : bt.month ? `${monthWord(bt.month)}: pick the day` : reading ? "reading the photo" : "", expWord = es === "missing" && bt.expMonth ? `${monthWord(bt.expMonth)}: pick the day` : "";
                   const fromPact = !done && !ms && !typed.current.has(i) && /^STI-/.test(it.datesFrom || "") ? it.datesFrom! : "";
@@ -2150,14 +2205,14 @@ function PactUpload({ b, bills, onSync, onClose, onConfirm, uploadItem, patchIte
                       <div className="pf"><span className="pk">UOM</span>{unit ? <span className="pv">{unit}</span> : <span className="pv bad"><Icon n="alert" size={11} />—</span>}</div>
                       <div className="pf"><span className="pk">Packaging size UOM{ed ? <span className="pedit"> · level</span> : ""}</span>
                         {ed
-                          ? <select className="psel" value={rLevel} onChange={(e) => { const v = e.target.value; setSelLevel((s) => ({ ...s, [rk]: v })); setPackEdit((s) => ({ ...s, [rk]: undefined })); }}>
+                          ? <select className="psel" value={rLevel} onChange={(e) => { const v = e.target.value, n = prod.levels[v]; setPack(i, bi, { l: v, s: n && n.s != null ? String(n.s) : "" }); }}>
                               {levelKeys.map((k) => <option key={k} value={k}>{k} · {prod.levels[k].u}</option>)}
                             </select>
                           : <span className="pv">{rPrintUom}</span>}
                       </div>
                       <div className="pf"><span className="pk">Packing size{ed ? <span className="pedit"> · manual</span> : ""}</span>
                         {ed
-                          ? <input type="number" min={0} className="pnuminp tnum" value={packEdit[rk] !== undefined ? packEdit[rk] : rPackNum} onChange={(e) => { const v = e.target.value; setPackEdit((s) => ({ ...s, [rk]: v })); }} />
+                          ? <input type="number" min={0} className="pnuminp tnum" value={bt.pk ? bt.pk.s : rPackNum} onChange={(e) => setPack(i, bi, { l: rLevel, s: e.target.value })} />
                           : <span className="pv tnum">{rPackVal}</span>}
                       </div>
                       <div className="pf"><span className="pk">L1 UOM</span><span className="pv">{l1Uom}</span></div>
@@ -2313,6 +2368,10 @@ function labelRowFor(it: Item) {
       ? (totalL1 != null && packYnum ? Math.ceil(totalL1 / (packYnum as number)) : Math.ceil(qtyInUnit as number))
       : null;
     const purchaseQty = ok ? qtyInUnit : null;
+    // Packing Size / UOM changed by hand for this bill: its labels follow it (src/lib/packing.ts).
+    const perRow = (it.batches || []).length > 1 ? it.batches!.map((x) => Number(x.qty) || 0) : [it.qty], rowSum = perRow.reduce((a, x) => a + x, 0);
+    const own = ok && totalL1 != null ? packLabels(perRow.map((q) => (rowSum > 0 ? (totalL1 * q) / rowSum : 0)), it.packs, lvl, prod.levels) : null;
+    if (own) return { product: prod.name, ok, purchaseUnit: masterUnit as string, purchaseQty, pkgUom: own.uom, pkgSize: own.size, l1, labels: own.labels };
     return { product: prod.name, ok, purchaseUnit: ok ? (masterUnit as string) : "", purchaseQty, pkgUom, pkgSize: packYnum != null ? String(packYnum) : "", l1, labels };
 }
 
@@ -2343,7 +2402,7 @@ function PrintLabel({ b: bill, printed, onSync, onFix, onClose, onPrinted }: { b
   const doc = billVoucher(b.items) || pact?.voucher?.docNo || "", inPact = !!doc || b.items.every((it) => it.uploaded);
   const v = pact?.voucher || null;
   const on = useMemo(() => (v ? linesOnItems(b.items, v.lines, itemCode) : { of: b.items.map((it) => (it.pactLines?.length ? it.pactLines : null)), extra: [] as PostedLine[] }), [b, v]);
-  const rows = useMemo(() => [...b.items.map((it, i) => { const l = on.of[i]; return l ? postedRow(l, productByCode(l[0].code)) : { ...labelRowFor(it), ...(v ? { ok: false } : {}) }; }), ...on.extra.map((l) => postedRow([l], productByCode(l.code)))], [b, on, v]);
+  const rows = useMemo(() => [...b.items.map((it, i) => { const l = on.of[i]; return l ? postedRow(l, productByCode(l[0].code), it.packs) : { ...labelRowFor(it), ...(v ? { ok: false } : {}) }; }), ...on.extra.map((l) => postedRow([l], productByCode(l.code)))], [b, on, v]);
   const lost = inPact && v ? b.items.map((_, i) => i).filter((i) => !on.of[i]) : [];   // on the bill, not on the voucher
   // Print labels (owner 2026-12-16): PACT prints its own labels. Ask the Stock Inward robot to load this
   // voucher in PACT and press Save & Barcode; show how it went.
@@ -5359,7 +5418,7 @@ function SiHome({ pending, onBills, onAdd, onInbox }: { pending: number; onBills
 // "See all bills": Stock Inward vouchers from PACT's "List Of Stock Inward Reports Detailed" (the synced
 // copy the Rate dashboard uses, /api/si-list), last 15 days, shown at once. Print = open PACT in this
 // Chrome, SEARCH that voucher number, check it is the one on screen, then Barcode with the chosen layout.
-type SiVoucher = { gone?: boolean; key?: string /* "bill-12": a bill of this dashboard, not a voucher */; docNo: string; date: string; supplier: string; billNo: string; value: number; lines: { code: string; name: string; uom?: string; qty?: number; baseQty: number; rate: number; value: number; batch?: string; labels?: number | null; mfg?: string; exp?: string }[] };
+type SiVoucher = { gone?: boolean; key?: string /* "bill-12": a bill of this dashboard, not a voucher */; docNo: string; date: string; supplier: string; billNo: string; value: number; lines: { code: string; name: string; uom?: string; qty?: number; baseQty: number; rate: number; value: number; batch?: string; labels?: number | null; mfg?: string; exp?: string; pack?: string }[] };
 const SI_BILLS_KEY = "si-bills-v1";
 // Preview of a voucher (owner 2026-12-24): the scanned bill on the left, what is in PACT on the right.
 // `own` = a bill of this dashboard with no voucher in the list: everything shown is from the bill itself.
@@ -5555,7 +5614,7 @@ function ManyPictures({ vouchers, hasPic, onPhoto, onClose, files }: { vouchers:
 function SiBills({ bills, onOpen }: { bills: Bill[]; onOpen: (id: number) => void }) {
   // Screens: start the kept PACT now (hidden, logs in by itself) so Print labels does not wait for PACT to load.
   useEffect(() => { let n = 0; const t = setInterval(() => { if ((window as any).SukhnaPactPanel || ++n > 20) { clearInterval(t); warmPact(); } }, 500); return () => clearInterval(t); }, []);
-  const [data, setData] = useState<{ synced_at: string; from: string; to: string; vouchers: SiVoucher[] } | null>(() => {
+  const [read, setRead] = useState<{ synced_at: string; from: string; to: string; vouchers: SiVoucher[] } | null>(() => {
     try { const v = sessionStorage.getItem(SI_BILLS_KEY); return v ? JSON.parse(v) : null; } catch { return null; }
   });
   const [err, setErr] = useState("");
@@ -5571,11 +5630,19 @@ function SiBills({ bills, onOpen }: { bills: Bill[]; onOpen: (id: number) => voi
     try {
       const d = await (await fetch("/api/si-list?days=15", { cache: "no-store" })).json();
       if (!d.ok) setErr(d.error === "no_snapshot" ? "The Stock Inward report has not been synced from PACT yet." : "Could not load the Stock Inward list (" + (d.error || "error") + ").");
-      else { setData(d); try { sessionStorage.setItem(SI_BILLS_KEY, JSON.stringify(d)); } catch { /* too big */ } }
+      else { setRead(d); try { sessionStorage.setItem(SI_BILLS_KEY, JSON.stringify(d)); } catch { /* too big */ } }
     } catch { setErr("Could not load the Stock Inward list. Check the internet connection."); }
     setLoading(false);
   }, []);
   useEffect(() => { load(); }, [load]);
+  // PACT's hourly report was read again: cancelled vouchers go, and its own label counts come.
+  const reportAt = usePactReportAt(), asked = useRef("");
+  useEffect(() => {
+    if (!reportAt || !read || Date.parse(reportAt) <= Date.parse(read.synced_at) || asked.current === reportAt) return;
+    asked.current = reportAt;
+    const t = setTimeout(load, 61000);   // the server keeps its copy for a minute
+    return () => clearTimeout(t);
+  }, [reportAt, read, load]);
 
   async function print(v: SiVoucher) {
     if (busy) return;
@@ -5593,6 +5660,21 @@ function SiBills({ bills, onOpen }: { bills: Bill[]; onOpen: (id: number) => voi
     setNote((m) => ({ ...m, [v.docNo]: r.ok && r.labels === "printed" ? (r.labelVia === "bridge" ? `Labels sent to ${r.labelTo || "the printer"}` + took : "Labels ready: choose the label printer and press Print") : "Not printed: " + (r.error || r.labels || "PACT stopped") }));
   }
 
+  // The report as it was read, brought up to date with every entry PACT posted since (within seconds).
+  const posts = usePactPosts();
+  const data = useMemo(() => {
+    if (!read) return null;
+    const docs = new Map(bills.filter((b) => billVoucher(b.items)).map((b) => [billVoucher(b.items), b]));
+    const vouchers = withPosts(read as Parameters<typeof withPosts>[0], posts).map((v) => ({ ...v, lines: v.lines.map((l) => {
+      const prod = productByCode(l.code);
+      if (!prod || !(l.baseQty > 0)) return l;
+      let own: NonNullable<Item["packs"]> | undefined;   // a packing size changed on the bill when it was posted from here
+      for (const it of docs.get(v.docNo)?.items || []) { const k = (it.pactLines || []).findIndex((x) => x.code === l.code && (!l.batch || x.batch === l.batch)); if (k >= 0 && it.packs?.some(Boolean)) own = [it.packs[k] ?? (it.packs.length === 1 ? it.packs[0] : null)]; }
+      return packed(l, postedRow([{ code: l.code, name: l.name, unit: l.uom || "", qty: l.qty || 0, base: l.baseQty, batch: l.batch || "", mfg: "", exp: "" }], prod, own));
+    }) }));
+    const to = vouchers.length && vouchers[0].date > read.to ? vouchers[0].date : read.to;
+    return { ...read, to, vouchers: vouchers as SiVoucher[] };
+  }, [read, posts, bills]);
   const [look, setLook] = useState<SiVoucher | null>(null);   // voucher shown by Preview
   const closeLook = useCallback(() => setLook(null), []);
   const all = data ? data.vouchers : [];
@@ -5660,11 +5742,11 @@ function SiBills({ bills, onOpen }: { bills: Bill[]; onOpen: (id: number) => voi
     <div className="content">
       <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
         <h1 style={{ fontSize: 22, margin: 0, color: "#101828" }}>All bills</h1>
-        <span style={{ color: "#667085", fontSize: 13 }}>{data ? `Double-click a bill for its items · ${dmy(data.from)} to ${dmy(data.to)} · PACT report synced ${new Date(data.synced_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}` : loading ? "Loading…" : ""}</span>
+        <span style={{ color: "#667085", fontSize: 13 }}>{data ? `Double-click a bill for its items · ${dmy(data.from)} to ${dmy(data.to)} · ` : loading ? "Loading…" : ""}{data && <span title={`New and changed entries come from PACT by themselves. PACT's full report was last read ${new Date(data.synced_at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}: it takes cancelled vouchers off the list.`}><PactSynced plain /></span>}</span>
         <span style={{ flex: 1 }} />
         <input ref={manyRef} type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf" hidden onChange={(e) => { const l = [...(e.target.files || [])]; e.target.value = ""; if (l.length) setMany(l); }} />
         <button className="btn btn-print" style={{ padding: "7px 13px", fontSize: 13 }} disabled={!data} onClick={() => manyRef.current?.click()} title="Choose many photos or PDFs of bills: each one is put on its own voucher"><Icon n="image" size={14} />Add bill pictures</button>
-        <button className="mini" disabled={loading} onClick={load}>{loading ? "Loading…" : "Reload"}</button>
+        <button className="mini" disabled={loading} onClick={() => { void checkPactNow(); load(); }}>{loading ? "Loading…" : "Reload"}</button>
       </div>
       {many && <ManyPictures files={many} vouchers={all} hasPic={(d) => !!(photoUrl(d) || found.get(d)?.bill.scanUrl)} onPhoto={addPhoto} onClose={() => setMany(null)} />}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, marginBottom: 14 }}>
@@ -5720,16 +5802,19 @@ function SiBills({ bills, onOpen }: { bills: Bill[]; onOpen: (id: number) => voi
                   </tr>
                   {isOpen && <tr><td colSpan={9} style={{ padding: "2px 16px 14px", background: "#fcfdfc", borderBottom: "1px solid #eaecf0" }}>
                     <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                      <thead><tr>{["Item", "UOM", "Qty", "Batch", "Labels to print"].map((h, k) => <th key={h} style={{ ...th, position: "static", background: "transparent", fontSize: 11, textAlign: k === 2 || k === 4 ? "right" : "left" }}>{h}</th>)}</tr></thead>
+                      <thead><tr>{["Item", "UOM", "Qty", "Packing size", "Batch", "Mfg", "Expiry", "Labels to print"].map((h, k) => <th key={h} style={{ ...th, position: "static", background: "transparent", fontSize: 11, textAlign: k === 2 || k === 7 ? "right" : "left" }}>{h}</th>)}</tr></thead>
                       <tbody>
                       {v.lines.map((l, i) => <tr key={i}>
                         <td style={{ ...td, fontSize: 13 }}><b style={{ fontWeight: 600, color: "#101828" }}>{l.name}</b><div style={{ fontSize: 11, color: "#98a2b3" }}>{l.code}</div></td>
                         <td style={{ ...td, fontSize: 13 }}>{l.uom || <span style={{ color: "#98a2b3" }}>—</span>}</td>
                         <td style={{ ...td, fontSize: 13, textAlign: "right", whiteSpace: "nowrap" }}>{l.qty != null && l.uom ? l.qty.toLocaleString("en-IN") : `${l.baseQty.toLocaleString("en-IN")} base`}</td>
+                        <td style={{ ...td, fontSize: 12, color: "#475467", whiteSpace: "nowrap" }}>{l.pack || "—"}</td>
                         <td style={{ ...td, fontSize: 12, color: "#475467" }}>{l.batch || "—"}</td>
+                        <td style={{ ...td, fontSize: 12, color: "#475467", whiteSpace: "nowrap" }}>{l.mfg ? dmy(l.mfg) : "—"}</td>
+                        <td style={{ ...td, fontSize: 12, color: "#475467", whiteSpace: "nowrap" }}>{l.exp ? dmy(l.exp) : "—"}</td>
                         <td style={{ ...td, fontSize: 13, textAlign: "right", fontWeight: 600 }}>{l.labels != null ? l.labels.toLocaleString("en-IN") : <span style={{ color: "#98a2b3", fontWeight: 400 }}>—</span>}</td>
                       </tr>)}
-                      {v.lines.some((l) => l.labels != null) && <tr><td colSpan={4} style={{ ...td, fontSize: 12, color: "#475467", textAlign: "right" }}>Total labels</td><td style={{ ...td, fontSize: 13, textAlign: "right", fontWeight: 700 }}>{v.lines.reduce((a, l) => a + (l.labels || 0), 0).toLocaleString("en-IN")}</td></tr>}
+                      {v.lines.some((l) => l.labels != null) && <tr><td colSpan={7} style={{ ...td, fontSize: 12, color: "#475467", textAlign: "right" }}>Total labels</td><td style={{ ...td, fontSize: 13, textAlign: "right", fontWeight: 700 }}>{v.lines.reduce((a, l) => a + (l.labels || 0), 0).toLocaleString("en-IN")}</td></tr>}
                     </tbody></table>
                   </td></tr>}
                 </Fragment>

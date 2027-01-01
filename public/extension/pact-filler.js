@@ -113,6 +113,41 @@ async function sukhnaFillStockInward(job) {
     return x;
   };
   const editorIn = (x) => x.querySelector('input, select');
+  // Packing (owner 2027-01-01): 15 PrintUnitsLevel, 16 Packing Units, 17 PackingSize, 18 Barcode Net Weight. PACT draws only the columns
+  // near the screen: in a narrow window they are brought in first, and the grid goes back to its first column after.
+  const showCol = async (r, c) => { if (!cell(r, c)) await firstCol(); const g = grid(); for (let i = 0; i < 20 && g && !cell(r, c); i++) { g.scrollLeft += 250; g.dispatchEvent(new Event('scroll')); await sleep(120); } return cell(r, c); };
+  const firstCol = async () => { const g = grid(); if (g && g.scrollLeft) { g.scrollLeft = 0; g.dispatchEvent(new Event('scroll')); await sleep(200); } };
+  const packText = (r) => `${cellText(r, 15)} ${cellText(r, 16)} ${num(cellText(r, 17))}`;
+  const packIs = (r, p) => cellText(r, 15) === p.level && norm(cellText(r, 16)) === norm(p.unit) && Math.abs(num(cellText(r, 17)) - Number(p.size)) < 0.005;
+  // The packing size changed in the dashboard, for this line of this voucher only. PACT works out the net weight and the number of labels
+  // from it by its own formulas; quantity, rate and amount must stay as they were.
+  const setPacking = async (r, p, tag) => {
+    const money = async () => { const v = []; for (const c of [8, 9, 19, 20]) { await showCol(r, c); v.push(num(cellText(r, c))); } return v.join(' / '); };
+    const packCols = async () => { for (const c of [15, 17]) await showCol(r, c); };
+    const editor = (c, t) => { const x = cell(r, c); return x && x.querySelector(t); };
+    const before = await money(); await packCols(); const was = packText(r);
+    step(`${tag}: packing ${p.level} ${p.unit} ${p.size}`);
+    if (cellText(r, 15) !== p.level) {
+      await clickCell(r, 15); const sel = await until(() => editor(15, 'select'), { timeout: 4000, what: `${tag} packing level list` });
+      if (![...sel.options].some((o) => o.value === p.level)) fail(`${tag}: packing level ${p.level} is not offered by PACT`);
+      sel.value = p.level; sel.dispatchEvent(new Event('change', { bubbles: true })); sel.dispatchEvent(new Event('input', { bubbles: true }));
+      key(sel, 'Enter');
+      await until(() => cellText(r, 15) === p.level && norm(cellText(r, 16)) === norm(p.unit), { timeout: 5000, what: `${tag} packing unit ${p.unit}` });
+    }
+    // Typed also when it stands there already: PACT works out the net weight only when the size is entered.
+    await clickCell(r, 17); const se = await until(() => editor(17, 'input'), { timeout: 4000, what: `${tag} PackingSize box` });
+    setVal(se, String(p.size)); se.dispatchEvent(new Event('change', { bubbles: true })); key(se, 'Enter');
+    await packCols();
+    await until(() => { checkError(); return packIs(r, p); }, { timeout: 5000, what: `${tag} PackingSize ${p.size}` });
+    await sleep(300);
+    if (document.activeElement && document.activeElement.closest && document.activeElement.closest('.slick-cell')) { key(document.activeElement, 'Escape'); await sleep(200); }
+    await packCols();
+    if (!packIs(r, p)) fail(`${tag}: PackingSize shows "${packText(r)}", expected ${p.level} ${p.unit} ${p.size}`);
+    const now = packText(r); await showCol(r, 18); step(`${tag}: packing size ${was} -> ${now}, net weight ${cellText(r, 18)}`);
+    const after = await money();
+    if (after !== before) fail(`${tag}: PACT changed the quantity or amount with the packing size (${before} became ${after})`);
+    await firstCol();
+  };
   const titleText = () => { const h = [...document.querySelectorAll('h1,h2,.page-title,.pageTitle')].find((e) => vis(e) && /Stock Inward/i.test(e.innerText)); return h ? h.innerText.replace(/\s+/g, ' ').trim() : ''; };
 
   // PACT labels (owner 2026-12-18): on the SAVED voucher go to Actions > Barcode, choose the Print Layout
@@ -340,6 +375,7 @@ async function sukhnaFillStockInward(job) {
         const close = [...dlg.querySelectorAll('button')].find((b) => /close/i.test(b.innerText));
         if (close) close.click();
         await sleep(600);
+        if (it.pack) await setPacking(r, it.pack, tag);
         continue;
       }
       const footer = () => { const m = (dlg.innerText || '').match(/Added:[^\n]*?([\d.,]+)\s*of\s*([\d.,]+)/i); return m ? { added: num(m[1]), total: num(m[2]) } : null; };
@@ -363,6 +399,7 @@ async function sukhnaFillStockInward(job) {
       if (document.activeElement && document.activeElement.closest && document.activeElement.closest('.slick-cell')) { key(document.activeElement, 'Escape'); await sleep(200); }
       batches.push({ line: r + 1, code: it.code, name: cellText(r, 4), batch: lineBatch, mfg: cellText(r, 13), exp: cellText(r, 14), qty: num(cellText(r, 8)), unit: cellText(r, 7), baseQty: num(cellText(r, 9)), baseUnit: cellText(r, 10) });
       step(`${tag}: batch saved ${lineBatch} (mfg ${cellText(r, 13)}, exp ${cellText(r, 14)})`, { batch: made });
+      if (it.pack) await setPacking(r, it.pack, tag);
     }
 
     // ---------- 4. check every line before Post ----------
@@ -371,6 +408,10 @@ async function sukhnaFillStockInward(job) {
       if (cellText(r, 2).toUpperCase() !== String(it.code).toUpperCase()) fail(`line ${r + 1}: code shows "${cellText(r, 2)}"`);
       if (Math.abs(num(cellText(r, 8)) - Number(it.qty)) > 1e-6) fail(`line ${r + 1}: quantity shows "${cellText(r, 8)}"`);
     }
+    // Nothing PACT did for a later line may have put its own packing size back.
+    const packed = items.map((it, r) => [it, r]).filter(([it]) => it.pack);
+    for (const [it, r] of packed) { await showCol(r, 15); await showCol(r, 17); if (!packIs(r, it.pack)) fail(`line ${r + 1}: PackingSize shows "${packText(r)}", expected ${it.pack.level} ${it.pack.unit} ${it.pack.size}`); }
+    if (packed.length) await firstCol();
     if (cellText(items.length, 2)) fail(`the grid has an extra line ${items.length + 1} (${cellText(items.length, 2)})`);
     const summary = items.map((it, r) => `${cellText(r, 2)} ${cellText(r, 4)} ${cellText(r, 8)} ${cellText(r, 7)}`);
     if (dryRun) {
@@ -508,6 +549,19 @@ async function sukhnaFillStockInward(job) {
       try { await openVoucher(no.replace(/^.*\//, ''), who, `Saved. Checking voucher ${no} in PACT`); verified = no; verifyWhy = ''; break; }
       catch (e) { verifyWhy = e && e.message ? e.message : String(e); }
     }
+    // The packing sizes as PACT has saved them, read from the voucher just opened.
+    let packs = '', packWrong = '';
+    if (verified && packed.length) {
+      const bad = [], good = [];
+      for (const [it, r] of packed) {
+        const same = cellText(r, 2).toUpperCase() === String(it.code).toUpperCase();
+        await showCol(r, 15); await showCol(r, 17); await until(() => packIs(r, it.pack), { timeout: 4000, what: 'x' }).catch(() => {});
+        (same && packIs(r, it.pack) ? good : bad).push(`line ${r + 1} ${packText(r)}${same && packIs(r, it.pack) ? '' : ` instead of ${it.pack.level} ${it.pack.unit} ${it.pack.size}`}`);
+        await firstCol();
+      }
+      packs = good.join(', '); packWrong = bad.join(', ');
+      step(packWrong ? `PACT saved another packing size: ${packWrong}` : `Packing size in PACT: ${packs}`);
+    }
     const finalNo = verified || savedNo || docNo;
     const docNoConfirmed = !!verified || !!banner;
     step(docNoConfirmed ? `Posted: ${finalNo}` : `Posted. PACT did not show the number (the form said ${expectedNo} before posting; check PACT's list)`, { docNo: finalNo });
@@ -515,6 +569,7 @@ async function sukhnaFillStockInward(job) {
     let labels = 'not printed';
     if (job.printLabels === false) labels = 'not asked';
     else if (!docNoConfirmed) labels = 'not printed: PACT did not show the voucher number';
+    else if (packWrong) labels = `not printed: PACT saved another packing size, correct it in voucher ${finalNo} first (${packWrong})`;
     else if (!verified) labels = 'not printed: ' + (verifyWhy || 'the voucher could not be opened again');
     else {
       try { labels = await printLabelsFor(String(finalNo).replace(/^.*\//, ''), who, !!verified); }
@@ -524,7 +579,7 @@ async function sukhnaFillStockInward(job) {
     // close the posted voucher's tab so the next entry starts on a fresh form
     await sleep(1500);
     try { if (!modals().length && siTab()) { const x = siTab().closest('li').querySelector('.tabclose'); if (x) x.click(); } } catch (e) { /* leave it open */ }
-    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, verified: !!verified, verifyWhy, expectedNo, title: result.title, toast: result.toast || '', summary, batches, labels, labelUrl, log };
+    return { ok: true, posted: true, docNo: finalNo, docNoConfirmed, verified: !!verified, verifyWhy, packs, packWrong, expectedNo, title: result.title, toast: result.toast || '', summary, batches, labels, labelUrl, log };
   } catch (e) {
     try { if (typeof window.__sukhnaUnhook === 'function') window.__sukhnaUnhook(); } catch (x) { /* ignore */ }
     const msg = e && e.message ? e.message : String(e);

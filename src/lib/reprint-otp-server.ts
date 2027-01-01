@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { SERVICE_KEY, json, rest } from "@/lib/sp-store";
 import {
   OTP_BURST, OTP_BURST_MIN, OTP_MAX_TRIES, OTP_MINUTES, OTP_TABLE, newOtp, otpBind, otpClean, otpHash, otpLive, otpMail, otpMask, otpOn, otpShape,
-  otpTo, otpVerdict, otpVoucher, otpWaitS, otpWhat, type OtpFacts, type OtpRow,
+  otpRecipients, otpTo, otpVerdict, otpVoucher, otpWaitS, otpWhat, type OtpFacts, type OtpRow,
 } from "@/lib/reprint-otp";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -67,7 +67,7 @@ async function send(f: OtpFacts, b: Body, key: string): Promise<OtpStep> {
   if (!prev) return refuse("otp_setup", {}, 503);                       // the table is not there (SQL not run) or not readable
   const wait = otpWaitS(prev[0]?.created_at, now);
   if (wait > 0) {                                                       // asked again within the gap: no second mail
-    if (otpLive(prev[0], now)) return { stop: json({ ok: true, otp_id: prev[0].id, valid_s: Math.max(0, Math.floor((Date.parse(prev[0].expires_at) - now) / 1000)), to: otpMask(to), what, again_in: wait, same: true }) };
+    if (otpLive(prev[0], now)) return { stop: json({ ok: true, otp_id: prev[0].id, valid_s: Math.max(0, Math.floor((Date.parse(prev[0].expires_at) - now) / 1000)), to: otpRecipients(to).map(otpMask).join(" and "), what, again_in: wait, same: true }) };
     return refuse("otp_wait", { wait_s: wait }, 429);
   }
   const recent = await list<{ id: string }>(`select=id&created_at=gte.${encodeURIComponent(new Date(now - OTP_BURST_MIN * 60000).toISOString())}&limit=${OTP_BURST + 1}`);
@@ -88,13 +88,13 @@ async function send(f: OtpFacts, b: Body, key: string): Promise<OtpStep> {
   const mail = otpMail(f, screen, otpClean(b?.operator, 40), code, at);
   const sent = await fetch("https://api.resend.com/emails", {
     method: "POST", headers: { Authorization: `Bearer ${mailKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from, to: [to], subject: mail.subject, html: mail.html }),
+    body: JSON.stringify({ from, to: otpRecipients(to), subject: mail.subject, html: mail.html }),
   }).catch(() => null);
   if (!sent || !sent.ok) {
     await patch(`id=eq.${id}`, { status: "mail_failed", expires_at: at.toISOString() });
     return refuse("otp_mail", {}, 502);
   }
-  return { stop: json({ ok: true, otp_id: id, valid_s: OTP_MINUTES * 60, to: otpMask(to), what, again_in: otpWaitS(at.toISOString(), now) }) };
+  return { stop: json({ ok: true, otp_id: id, valid_s: OTP_MINUTES * 60, to: otpRecipients(to).map(otpMask).join(" and "), what, again_in: otpWaitS(at.toISOString(), now) }) };
 }
 
 async function check(f: OtpFacts, b: Body, key: string, use: boolean): Promise<OtpStep> {

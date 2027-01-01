@@ -63,3 +63,27 @@ export async function feedVouchers(bill: { vendor: string; vendorGst: string; in
   } catch { /* not known: a person is asked as before */ }
   return found;
 }
+
+export type LivePost = FeedVoucher & { id: number };
+/**
+ * For the dashboard's 15 second sync (owner 2027-01-01): what PACT posted after post number `after`, oldest first, or without it the
+ * newest post of each voucher of the last `days` days. A voucher changed in PACT is posted again under a higher number.
+ */
+export async function feedSince(after: number | null, days = 16): Promise<LivePost[]> {
+  const since = new Date(Date.now() - days * 864e5).toISOString();
+  const rows = await feed<Post & { id: number }>(`select=id,voucher_no,received_at,raw&${after != null ? `id=gt.${after}&order=id.asc&limit=200` : `received_at=gte.${since}&order=id.desc&limit=1000`}`);
+  const by = new Map<string, LivePost>();
+  for (const p of rows) { if (!p.voucher_no || !p.raw?.items?.length) continue; const old = by.get(p.voucher_no); if (!old || p.id > old.id) by.set(p.voucher_no, { ...toVoucher(p), id: p.id }); }
+  return [...by.values()].sort((a, b) => a.id - b.id);
+}
+
+/** When PACT last sent anything at all, and when its full Stock Inward report was last read. */
+export async function feedHealth(): Promise<{ lastPostAt: string; reportAt: string }> {
+  const url = (process.env.AIFI_SUPABASE_URL || "").replace(/\/$/, ""), key = process.env.AIFI_SUPABASE_SERVICE_KEY || "";
+  const first = async (r: Response, k: string) => (r.ok ? s(((await r.json()) as Record<string, unknown>[])[0]?.[k]) : "");
+  const [a, b] = await Promise.all([
+    fetch(`${url}/rest/v1/pact_events?select=received_at&token_ok=is.true&order=id.desc&limit=1`, { cache: "no-store", signal: AbortSignal.timeout(8000), headers: { apikey: key, authorization: `Bearer ${key}` } }).then((r) => first(r, "received_at")).catch(() => ""),
+    sb("costing_snapshots?select=synced_at&report=eq.si&row_count=gt.0&order=synced_at.desc&limit=1").then((r) => first(r, "synced_at")).catch(() => ""),
+  ]);
+  return { lastPostAt: a, reportAt: b };
+}
