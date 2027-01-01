@@ -3075,13 +3075,13 @@
     var stName = function(r){ var s = r.status || 'unknown'; return '<span class="st-' + (s === 'not sent' ? 'nots' : fgJsEsc(s)) + '">' + fgJsEsc(s === 'queued' ? 'waiting' : s) + '</span>' + (r.counted ? '' : '<div class="jsl-sub">not counted</div>'); };
     var when = function(t){ var d = t ? new Date(t) : null; return d && !isNaN(d) ? d.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '&ndash;'; };
     var list = (v.rows || []).map(function(r){
-      return '<tr><td><b>' + (r.kind === 'job' ? r.no : 'Batch') + '</b>' + (r.kind === 'batch' ? '<div class="jsl-sub">old batch slip</div>' : '') + '</td>'
+      // owner 1 Jan 2027: Receipts / Lots first; Slip No. and Screen columns removed (the records keep them)
+      return '<tr><td>' + fgJsEsc(r.vouchers) + (r.lots ? '<div class="jsl-sub">' + fgJsEsc(r.lots) + '</div>' : '') + (r.kind === 'batch' ? '<div class="jsl-sub">old batch slip</div>' : '') + '</td>'
         + '<td><b>' + fgJsNum(r.qty) + '</b> ' + fgJsEsc(r.uom || v.uom) + '<div class="jsl-sub">' + fgJsEsc(r.batches) + '</div></td>'
-        + '<td>' + when(r.at) + '</td><td>' + (fgJsEsc(r.operator) || '&ndash;') + '</td><td>' + (fgJsEsc(r.device) || '&ndash;') + '</td><td>' + stName(r) + '</td>'
-        + '<td class="jsl-sub">' + fgJsEsc(r.vouchers) + (r.lots ? '<br>' + fgJsEsc(r.lots) : '') + '</td></tr>';
+        + '<td>' + when(r.at) + '</td><td>' + (fgJsEsc(r.operator) || '&ndash;') + '</td><td>' + stName(r) + '</td></tr>';
     }).join('');
     pop.innerHTML = head
-      + (list ? '<div class="jsl-list"><table><thead><tr><th>Slip No.</th><th>Quantity</th><th>Date / time</th><th>Operator</th><th>Screen</th><th>Status</th><th>Receipts / lots</th></tr></thead><tbody>' + list + '</tbody></table></div>'
+      + (list ? '<div class="jsl-list"><table><thead><tr><th>Receipts / Lots</th><th>Quantity</th><th>Date / Time</th><th>Operator</th><th>Status</th></tr></thead><tbody>' + list + '</tbody></table></div>'
         : '<div class="jsl-empty">No slips issued yet</div>')
       + '<div class="jsl-sum"><span>Total slips: ' + v.count + '</span><span>Total issued: ' + fgJsNum(v.issued) + ' ' + u + '</span><span>Remaining: ' + fgJsNum(v.available) + ' ' + u + '</span><span class="jsl-sub" style="font-weight:600">Punched FG: ' + fgJsNum(v.punched) + ' ' + u + '</span></div>';
     fgJsPlace();
