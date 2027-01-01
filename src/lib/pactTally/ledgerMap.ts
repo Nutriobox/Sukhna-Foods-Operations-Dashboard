@@ -5,7 +5,7 @@
  * two names ("Nutriobox (Janakpuri)" and "Allsure Services Pvt Ltd-Janakpuri"). Outlets are told apart by place, never by company name or GSTIN, because
  * they share both. Everything doubtful is "review" with the reason.
  */
-export type Ledger = { name: string; guid?: string; gstin?: string; pan?: string; parent?: string; party?: boolean; state?: string };
+export type Ledger = { name: string; guid?: string; gstin?: string; pan?: string; parent?: string; party?: boolean; state?: string; /** Tally's own number of the ledger, its main group and what else Tally holds; only shown */ id?: string; main?: string; reg?: string; addr?: string[]; pin?: string; terms?: string };
 export type Party = { key: string; name: string; gstin: string; pan: string; kinds: string[]; aliases: string[] };
 export type MapRow = Party & { status: "matched" | "review" | "unmatched"; confirmed: boolean; ledger: string; ledger_guid: string; ledger_gstin: string; how: string; reason: string; hint: string; outlet: string; evidence: string[] };
 export type Link = { tally: string; guid?: string; was?: string[]; /** who both were when a person confirmed the link */ seen?: Seen };
@@ -150,5 +150,15 @@ export function ledgerChanges(before: Ledger[] | null, now: Ledger[]) {
   const old = new Map(before.map((l) => [l.guid!, l.name])), cur = new Map(now.map((l) => [l.guid!, l.name]));
   return { added: now.filter((l) => !old.has(l.guid!)).map((l) => l.name), renamed: now.filter((l) => old.has(l.guid!) && old.get(l.guid!) !== l.name).map((l) => [old.get(l.guid!)!, l.name] as [string, string]), gone: before.filter((l) => !cur.has(l.guid!)).map((l) => l.name) };
 }
+/** One row per ledger: Tally's id decides, so a ledger that comes twice is kept once. */
+export const oneEach = (l: Ledger[]): Ledger[] => [...new Map(l.map((x) => [x.guid || x.name, x])).values()];
+const all = (l: Ledger) => JSON.stringify(Object.entries(l).filter(([, v]) => v !== "" && v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)));
+/** Names of the ledgers that kept their name but changed anything else: GSTIN, group, state, address ... Details that were never read before are no change. */
+export function ledgerUpdates(before: Ledger[] | null, now: Ledger[]): string[] {
+  const old = new Map((before || []).filter((l) => l.guid).map((l) => [l.guid!, l])), known = new Set((before || []).flatMap((l) => Object.keys(l)));
+  return now.filter((l) => { const o = old.get(l.guid!); return o && o.name === l.name && all(o) !== all(Object.fromEntries(Object.entries(l).filter(([k]) => known.has(k))) as Ledger); }).map((l) => l.name);
+}
+/** Is anything at all different from what is stored? */
+export const ledgersSame = (a: Ledger[], b: Ledger[]): boolean => { const k = (l: Ledger[]) => l.map(all).sort().join("\n"); return k(a) === k(b); };
 /** The next time the clock in India shows hh:mm. */
 export function nextRun(at: string, now = Date.now()): string { const [h, m] = at.split(":").map(Number), ist = 5.5 * 3600000, d = Math.floor((now + ist) / 86400000) * 86400000 + (h * 60 + m) * 60000 - ist; return new Date(d > now ? d : d + 86400000).toISOString(); }

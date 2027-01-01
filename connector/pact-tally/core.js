@@ -65,8 +65,9 @@
   async function ledgers(send, company) {
     const G = blocks(await send(collection('PTGrp', 'Group', 'Name, Parent', '', company)), 'GROUP'), up = new Map(G.map(b => [norm(nameOf(b)), norm(tg(b, 'PARENT'))]));
     const isParty = g => { let x = norm(g); for (let i = 0; x && i < 20; i++) { if (/^(sundry debtors|sundry creditors|branch ?\/ ?divisions)$/.test(x)) return true; x = up.get(x) || ''; } return false; };
-    const L = blocks(await send(collection('PTLed', 'Ledger', 'Name, Parent, GUID, PartyGSTIN, LedGSTRegDetails.GSTIN, IncomeTaxNumber, LedStateName, Address, PinCode, BillCreditPeriod', '', company)), 'LEDGER');
-    return L.map(b => { const pan = tg(b, 'INCOMETAXNUMBER').toUpperCase(), guid = tg(b, 'GUID'); return { name: nameOf(b), parent: tg(b, 'PARENT'), ...(guid ? { guid } : {}), party: isParty(tg(b, 'PARENT')), gstin: (tg(b, 'PARTYGSTIN') || tg(b, 'GSTIN')).toUpperCase(), ...(pan ? { pan } : {}), state: tg(b, 'LEDSTATENAME'), ...where(b) }; });
+    const own = new Map(G.map(b => [norm(nameOf(b)), nameOf(b)])), top = g => { let x = norm(g), l = x; for (let i = 0; up.get(x) && own.has(up.get(x)) && i < 20; i++) l = x = up.get(x); return own.get(l) || ''; };   // the main group above the ledger's own group
+    const L = blocks(await send(collection('PTLed', 'Ledger', 'Name, Parent, GUID, MasterId, PartyGSTIN, LedGSTRegDetails.GSTIN, GSTRegistrationType, LedGSTRegDetails.GSTRegistrationType, IncomeTaxNumber, LedStateName, Address, PinCode, BillCreditPeriod', '', company)), 'LEDGER');
+    return L.map(b => { const pan = tg(b, 'INCOMETAXNUMBER').toUpperCase(), guid = tg(b, 'GUID'), id = tg(b, 'MASTERID'), main = top(tg(b, 'PARENT')), reg = [...b.matchAll(/<GSTREGISTRATIONTYPE[^>]*>([^<]*)<\/GSTREGISTRATIONTYPE>/g)].map(m => unesc(m[1]).trim()).filter(Boolean).pop() || ''; return { name: nameOf(b), parent: tg(b, 'PARENT'), ...(guid ? { guid } : {}), ...(id ? { id } : {}), ...(main && main !== tg(b, 'PARENT') ? { main } : {}), ...(reg ? { reg } : {}), party: isParty(tg(b, 'PARENT')), gstin: (tg(b, 'PARTYGSTIN') || tg(b, 'GSTIN')).toUpperCase(), ...(pan ? { pan } : {}), state: tg(b, 'LEDSTATENAME'), ...where(b) }; });
   }
   async function masters(send, company) {
     const q = async (id, t, f) => blocks(await send(collection(id, t, f, '', company)), t.toUpperCase());

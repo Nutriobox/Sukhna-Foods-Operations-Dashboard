@@ -80,3 +80,14 @@ test("memory: a confirmed link is flagged only when somebody else stands behind 
   assert.match(one(P(1, "Om Sweets"), [L("a", "Om", G2)], { "party:1": { tally: "Om", guid: "a", seen: { ...seen, gstin: "", ledgerGstin: G1 } } }).reason, /Tally changed the GSTIN/);
 });
 test("a spelling mistake gives a suggestion, never a match", () => { const r = one(P(1, "Subhash Sales Privates Lemited"), [L("a", "Subhas Sales Private Limited")]); assert.deepEqual([r.status, r.hint], ["review", "Subhas Sales Private Limited"]); });
+test("every ledger once; only real changes count", async () => {
+  const M = await import("../src/lib/pactTally/ledgerMap.ts"), a = { guid: "a", name: "Om", parent: "Sundry Debtors", state: "Delhi", party: true }, b = { guid: "b", name: "Cash", parent: "Cash-in-Hand" };
+  assert.deepEqual(M.oneEach([a, b, { ...a, name: "Om 2" }]).map((x) => x.name), ["Om 2", "Cash"]);
+  assert.ok(M.ledgersSame([a, b], [{ ...b }, { party: true, state: "Delhi", parent: "Sundry Debtors", name: "Om", guid: "a", gstin: "" }])); assert.ok(!M.ledgersSame([a, b], [{ ...a, parent: "Sundry Creditors" }, b])); assert.ok(!M.ledgersSame([a], [a, b]));
+  assert.deepEqual(M.ledgerUpdates([a, b], [{ ...a, parent: "Sundry Creditors" }, b]), ["Om"]); assert.deepEqual(M.ledgerUpdates([a, b], [{ ...a, name: "New" }, b]), [], "a rename is told as a rename");
+  assert.deepEqual(M.ledgerUpdates([a, b], [{ ...a, id: "503", main: "Current Assets" }, { ...b, id: "1" }]), [], "details read for the first time are no change"); assert.deepEqual(M.ledgerUpdates(null, [a]), []);
+});
+test("the connector also reads ledger id, main group and registration type, still only by export", async () => {
+  const asked = [], send = async (x) => { asked.push(x); return /<TYPE>Group</.test(x) ? '<GROUP NAME="Current Assets" R=""><PARENT>&#4; Primary</PARENT></GROUP><GROUP NAME="Sundry Debtors" R=""><PARENT TYPE="String">Current Assets</PARENT></GROUP><GROUP NAME="Delhi Parties" R=""><PARENT>Sundry Debtors</PARENT></GROUP>' : '<LEDGER NAME="Om" R=""><GUID>g-1</GUID><MASTERID TYPE="Number"> 503</MASTERID><PARENT>Delhi Parties</PARENT><GSTREGISTRATIONTYPE></GSTREGISTRATIONTYPE><LEDGSTREGDETAILS.LIST><GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE></LEDGSTREGDETAILS.LIST></LEDGER>'; };
+  const [l] = await C.ledgers(send, "PACT Test Company"); assert.deepEqual([l.id, l.main, l.reg, l.party], ["503", "Current Assets", "Regular", true]); assert.ok(asked.every((x) => /<TALLYREQUEST>Export</.test(x) && !/Import/.test(x)));
+});

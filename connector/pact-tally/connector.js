@@ -7,7 +7,7 @@
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), net = require('net');
 const C = require('./core.js');
-const VERSION = '1.6.0', DIR = process.env.PACT_TALLY_DIR || __dirname;
+const VERSION = '1.7.0', DIR = process.env.PACT_TALLY_DIR || __dirname;
 const CFG = path.join(DIR, 'config.json'), JOURNAL = path.join(DIR, 'journal.json'), LOG = path.join(DIR, 'connector.log');
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return d; } };
 const cfg = readJson(CFG, null);
@@ -147,6 +147,9 @@ function serveMenu() {
   }).on('error', e => { log('Tally menu link not started: ' + e.message); if (e.code === 'EADDRINUSE') { log('Another connector is already running on this PC. This one stops.'); process.exit(3); } }).listen(mp, '127.0.0.1');
 }
 
+// New program files on this PC: start again with them, only between two commands. start-connector.bat starts it again after 15 seconds.
+const FILES = ['connector.js', 'core.js'].map(f => path.join(__dirname, f)), stamp = () => FILES.map(f => { try { return fs.statSync(f).mtimeMs; } catch (e) { return 0; } }), born = stamp();
+const renewed = () => { const s = stamp(); return s.some((t, i) => t && t !== born[i]) && s.every(t => Date.now() - t > 10000); };
 async function turn() {
   const state = await C.check(send, want());
   state.writeMode = C.writeBlock(cfg, cfg.companyGuid) ? 'off' : cfg.writeMode;
@@ -184,6 +187,7 @@ if (SELFTEST) selftest(); else (async () => {
     try { more = await turn(); if (bad) log('Connected again.'); bad = 0; }
     catch (e) { if (!bad++ || bad % 20 === 0) log('Problem: ' + ((e && e.message) || e) + ' - trying again.'); }
     if (once && !more) break;
+    if (!more && !once && renewed()) { log('New program files were found. Starting again.'); process.exit(0); }
     if (!more) await new Promise(r => setTimeout(r, Math.min(60000, 5000 * Math.max(1, bad))));
   }
 })();

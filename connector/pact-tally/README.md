@@ -51,3 +51,8 @@ Undo: switch it off there, or put back connector 1.3.1 from `Backup 2026-12-30`.
 The `ledgers` operation reads every ledger with its Tally id (GUID), group, GSTIN and PAN. It only exports; it never writes. The dashboard then decides (`src/lib/pactTally/ledgerMap.ts`) and stores `pact_tally_parties`.
 When: every day at 4:00 AM India time (`pact_tally_config.ledger_sync_at`), and at once with "Sync from Tally". One run at a time (`pact_tally_ledger_syncs`). The PC must be on with TallyPrime and this connector open; a missed run starts by itself when they are back.
 A person's links are in `pact_tally_settings` (`party:<key>`) and always win; they follow a rename by the ledger's id.
+
+## Every ledger of Tally (1.7.0, 1 Jan 2027)
+
+The `ledgers` operation also reads the ledger's own number (MasterId), its main group and the GST registration type. It only asks Tally for exports. It runs about every 5 minutes, at 4:00 AM and on Sync again; Ledger Mapping > Total Ledgers lists all of them. Balances, phone numbers and e-mail addresses are not read.
+New program files in this folder: the connector starts again by itself between two commands.

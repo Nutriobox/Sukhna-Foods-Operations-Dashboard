@@ -14,7 +14,7 @@ import { matcher, type Matcher } from "./automatch";
 import { contentText, fold, need, outwardFinal, salesFinal, settle, sign, unsign, type Final, type Fold, type Log, type Order, type Other } from "./hits";
 import { bookStop, compareBooks, evidence, type Book, type PairSetting, type Src } from "./books";
 import { againIn, historyFrom, next, OLD_WHY, outOld, review, type Auto, type Next, type Review } from "./auto";
-import { decide, joinParties, ledgerChanges, linkStop, nameKey, nextRun, type Ledger, type MapRow, type Party } from "./ledgerMap";
+import { decide, joinParties, ledgerChanges, ledgersSame, ledgerUpdates, linkStop, nameKey, nextRun, oneEach, type Ledger, type MapRow, type Party } from "./ledgerMap";
 import { historyPost, months, readReport, REGISTERS, type LiveDoc, type Reg } from "./registers";
 
 const SB = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
@@ -717,13 +717,18 @@ async function writeMap(guid: string, parties: Party[], ledgers: Ledger[], synce
   return rows;
 }
 const count = (rows: MapRow[], L: Ledger[]) => ({ ledgers: L.filter((l) => l.party).length, all: L.length, parties: rows.length, matched: rows.filter((r) => r.status === "matched").length, review: rows.filter((r) => r.status === "review").length, unmatched: rows.filter((r) => r.status === "unmatched").length });
-/** The 5-minute look: only when a ledger was added, renamed, removed or got another GSTIN is anything stored and matched again. */
+/** The 5-minute look, also when no page is open. It counts as a good reading; only a change is stored and matched again. Tally is only read. */
 async function ledgersLook(r: any) {
-  const g = (await config()).company_guid, L = r.ledgers as Ledger[]; if (!g || r.error || r.companyGuid !== g || !Array.isArray(L) || !L.length || L.some((l) => !l.name || !l.guid)) return;
-  const had = (await db<any[]>(`pact_tally_ledger_base?${at(g)}&select=ledgers`))[0]?.ledgers as Ledger[] | undefined, face = (l: Ledger[]) => JSON.stringify(l.map((x) => [x.guid, x.name, x.gstin || "", x.pan || "", x.state || "", !!x.party]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))); if (!had || face(had) === face(L)) return;
-  const con = (await db<any[]>(`pact_tally_connector?id=eq.${CONNECTOR}&select=masters`))[0]; if (con?.masters?.companyGuid === g) await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: REP, body: JSON.stringify({ masters: { ...con.masters, ledgers: L } }) });
-  await storeMap(g, null, L, null); await db(`pact_tally_ledger_base?${at(g)}`, { method: "PATCH", headers: REP, body: JSON.stringify({ ledgers: L, read_at: new Date().toISOString() }) }); const ch = ledgerChanges(had, L); await audit("Change check", "ledgers changed in Tally", { detail: ch });
+  const g = (await config()).company_guid; if (!g || r.error || r.companyGuid !== g || !Array.isArray(r.ledgers)) return; const L = oneEach(r.ledgers as Ledger[]); if (!L.length || L.some((l) => !l.name || !l.guid)) return;
+  const had = (await db<any[]>(`pact_tally_ledger_base?${at(g)}&select=ledgers`))[0]?.ledgers as Ledger[] | undefined, now = new Date().toISOString(); if (!had) return reconnected(g);   // never read before: a whole synchronisation
+  if (ledgersSame(had, L)) { await db(`pact_tally_ledger_base?${at(g)}`, { method: "PATCH", headers: REP, body: JSON.stringify({ read_at: now }) }); return; }
+  await keepLedgers(g, L); await storeMap(g, null, L, null); await db(`pact_tally_ledger_base?${at(g)}`, { method: "PATCH", headers: REP, body: JSON.stringify({ ledgers: L, read_at: now, ...changeNote(had, L, now) }) });
+  const ch = { ...ledgerChanges(had, L), updated: ledgerUpdates(had, L) }; if (ch.added.length + ch.renamed.length + ch.gone.length + ch.updated.length) await audit("Change check", "ledgers changed in Tally", { detail: ch });
 }
+/** What was different in Tally the last time something was. Nothing new keeps the old note. */
+const changeNote = (had: Ledger[] | null, L: Ledger[], now: string) => { const c = ledgerChanges(had, L), updated = ledgerUpdates(had, L).slice(0, 50); return c.added.length + c.renamed.length + c.gone.length + updated.length ? { changes: { at: now, added: c.added.slice(0, 50), renamed: c.renamed.slice(0, 50), gone: c.gone.slice(0, 50), updated } } : {}; };
+/** The same ledgers for the checks of the invoices. */
+async function keepLedgers(g: string, L: Ledger[]) { const con = (await db<any[]>(`pact_tally_connector?id=eq.${CONNECTOR}&select=masters`))[0]; if (con?.masters?.companyGuid === g) await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: REP, body: JSON.stringify({ masters: { ...con.masters, ledgers: L } }) }); }
 /** The ledgers of a synchronisation have arrived. A problem keeps every mapping as it is and the run is tried again by itself. */
 export async function ledgersArrived(command: string, r: any) {
   const run = (await db<any[]>(`pact_tally_ledger_syncs?command_id=eq.${command}&status=eq.running&select=*`))[0]; if (!run) return ledgersLook(r);
@@ -731,11 +736,11 @@ export async function ledgersArrived(command: string, r: any) {
   try {
     if (r.error || !Array.isArray(r.ledgers)) throw new Fail(502, String(r.message || "Tally sent no ledgers."));
     const cfg = await config(); if (r.companyGuid !== run.company_guid || r.companyGuid !== cfg.company_guid) throw new Fail(409, "Another Tally company answered. Nothing was changed.");
-    const L = r.ledgers as Ledger[]; if (!L.length || L.some((l) => !l.name || !l.guid)) throw new Fail(502, "Tally's ledger list is not complete. Nothing was changed.");
+    const L = oneEach(r.ledgers as Ledger[]); if (!L.length || L.some((l) => !l.name || !l.guid)) throw new Fail(502, "Tally's ledger list is not complete. Nothing was changed.");
     const g = run.company_guid as string, now = new Date().toISOString(), before = (await db<any[]>(`pact_tally_ledger_base?${at(g)}&select=ledgers`))[0]?.ledgers || null, { raw, notes } = await pactParties(g, /\btest\b/i.test(cfg.company_name || ""));
     const rows = await storeMap(g, joinParties(raw), L, now), ch = ledgerChanges(before, L);
-    const con = (await db<any[]>(`pact_tally_connector?id=eq.${CONNECTOR}&select=masters`))[0]; if (con?.masters?.companyGuid === g) await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: REP, body: JSON.stringify({ masters: { ...con.masters, ledgers: L } }) });
-    await db("pact_tally_ledger_base?on_conflict=company_guid", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ company_guid: g, ledgers: L, read_at: now }) });
+    await keepLedgers(g, L);
+    await db("pact_tally_ledger_base?on_conflict=company_guid", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify({ company_guid: g, ledgers: L, read_at: now, ...changeNote(before, L, now) }) });
     const counts = { ...count(rows, L), added: ch.added.slice(0, 50), renamed: ch.renamed.slice(0, 50), gone: ch.gone.slice(0, 50), notes };
     await patch({ status: "done", finished_at: new Date().toISOString(), error: null, counts }); await audit(run.asked_by, "ledgers synchronised", { dest_company: cfg.company_name, detail: counts });
   } catch (e) {
@@ -771,10 +776,13 @@ export const tick = (l: { guid: string; ok: boolean; message: string }) => rpc("
 /** What the Ledger Mapping section shows. */
 export async function ledgerView(l: Link) {
   const g = l.cfg?.company_guid; if (!g) throw new Fail(409, "No Tally company is set for this page.");
-  const S = "pact_tally_ledger_syncs?" + at(g), [rows, last, open, base] = await Promise.all([partyRows(g), db<any[]>(`${S}&status=eq.done&order=finished_at.desc&limit=1`), db<any[]>(`${S}&status=neq.done&limit=1`), db<any[]>(`pact_tally_ledger_base?${at(g)}&select=ledgers`)]);
-  const L: Ledger[] = base[0]?.ledgers || [], o = open[0], down = l.status !== "connected" ? `${l.message} ${l.next || ""}`.trim() : !l.tally?.ok ? String(l.tally?.message || "Tally is not ready.") : l.tally.company.guid !== g ? "Another company is open in Tally." : "";
+  const S = "pact_tally_ledger_syncs?" + at(g), [rows, last, open, base] = await Promise.all([partyRows(g), db<any[]>(`${S}&status=eq.done&order=finished_at.desc&limit=1`), db<any[]>(`${S}&status=neq.done&limit=1`), db<any[]>(`pact_tally_ledger_base?${at(g)}&select=ledgers,read_at,changes`)]);
+  const L: Ledger[] = base[0]?.ledgers || [], of = new Map<string, string[]>(); for (const r of rows) if (r.status === "matched" && r.ledger_guid) of.set(r.ledger_guid, [...(of.get(r.ledger_guid) || []), r.name]);
+  const o = open[0], down = l.status !== "connected" ? `${l.message} ${l.next || ""}`.trim() : !l.tally?.ok ? String(l.tally?.message || "Tally is not ready.") : l.tally.company.guid !== g ? "Another company is open in Tally." : "";
   const rank = { review: 0, unmatched: 1, matched: 2 } as Record<string, number>;
-  return { company: l.cfg!.company_name, auto: { on: true, matched: rows.filter((r) => r.status === "matched" && !r.confirmed).length }, counts: count(rows, L), last: last[0] ? { at: last[0].finished_at, kind: last[0].kind, added: last[0].counts?.added || [], renamed: last[0].counts?.renamed || [], gone: last[0].counts?.gone || [], notes: last[0].counts?.notes || [] } : null, next: nextRun(l.cfg!.ledger_sync_at || "04:00"), down,
+  return { company: l.cfg!.company_name, auto: { on: true, matched: rows.filter((r) => r.status === "matched" && !r.confirmed).length }, counts: count(rows, L), read: base[0]?.read_at || null, change: base[0]?.changes || null,
+    ledgers: L.map((x) => ({ key: x.guid || x.name, id: x.id || "", name: x.name, gstin: x.gstin || "", pan: x.pan || "", group: (x.parent || "").replace(/[^\x20-\uFFFF]/g, "").trim(), main: x.main || "", state: x.state || "", reg: x.reg || "", addr: x.addr || [], pin: x.pin || "", terms: x.terms || "", party: !!x.party, pact: of.get(x.guid || "") || [] })).sort((a, b) => a.name.localeCompare(b.name)),
+    last: last[0] ? { at: last[0].finished_at, kind: last[0].kind, added: last[0].counts?.added || [], renamed: last[0].counts?.renamed || [], gone: last[0].counts?.gone || [], notes: last[0].counts?.notes || [] } : null, next: nextRun(l.cfg!.ledger_sync_at || "04:00"), down,
     open: o ? { status: o.status, kind: o.kind, error: (o.status === "waiting" && (down || o.error)) || null, tries: o.tries, nextTry: o.next_try } : null, options: L.filter((x) => x.party).map((x) => ({ name: x.name, gstin: x.gstin || "" })).sort((a, b) => a.name.localeCompare(b.name)),
     rows: rows.map((r) => ({ key: r.key, code: r.key === nameKey(r.name) ? "" : r.key.slice(6), name: r.name, gstin: r.gstin, kinds: r.kinds, ledger: r.ledger, ledgerGstin: r.ledger_gstin, status: r.status, confirmed: r.confirmed, how: r.how, reason: r.reason, hint: r.hint, evidence: r.evidence || [], at: r.synced_at })).sort((a, b) => rank[a.status] - rank[b.status] || a.name.localeCompare(b.name)) };
 }

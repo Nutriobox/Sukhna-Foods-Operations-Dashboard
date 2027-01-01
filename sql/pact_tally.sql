@@ -417,7 +417,8 @@ create table if not exists public.pact_tally_ledger_syncs (
 );
 create unique index if not exists pact_tally_ledger_syncs_open on public.pact_tally_ledger_syncs (company_guid) where status <> 'done';
 create unique index if not exists pact_tally_ledger_syncs_slot on public.pact_tally_ledger_syncs (company_guid, slot) where slot is not null;
-create table if not exists public.pact_tally_ledger_base (company_guid text primary key, ledgers jsonb not null, feed_id bigint not null default 0, read_at timestamptz not null);
+create table if not exists public.pact_tally_ledger_base (company_guid text primary key, ledgers jsonb not null, feed_id bigint not null default 0, read_at timestamptz not null);   -- read_at: the last good reading, also when nothing changed
+alter table public.pact_tally_ledger_base add column if not exists changes jsonb;   -- what was different in Tally the last time something was
 alter table public.pact_tally_parties enable row level security;
 alter table public.pact_tally_ledger_syncs enable row level security;
 alter table public.pact_tally_ledger_base enable row level security;
