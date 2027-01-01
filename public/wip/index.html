@@ -441,7 +441,7 @@
   #calBox .calmsg{margin-top:12px;border-radius:10px;padding:9px 11px;background:#f3f4f6}#calBox .calmsg.good{background:#ecfdf3}#calBox .calmsg.bad{background:#fef2f2}
   #calBox .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}#calBox .btn:disabled{opacity:.5;cursor:default}
   /* Sample button + its box, beside Settings on FG (owner 2026-12-30): same look as Settings */
-  .fgos{font-size:11px;margin:4px auto 0;white-space:normal;max-width:230px;line-height:1.3}
+  .fgos{font-size:11px;margin:0 auto;white-space:normal;max-width:230px;line-height:1.3}
   .fgos .qbtn{margin:2px 0}
   /* owner 1 Jan 2027 (FG + Secondary): the test label button / the Verify button stand where the quantity box is; never together with it */
   .fgos .qbtn.osbig{display:block;width:100%;min-width:170px;margin:0 auto;font-size:13px;font-weight:800;padding:8px 10px;border-radius:10px;border:1.5px solid #7cc196;white-space:nowrap}
@@ -1243,6 +1243,8 @@
         var chalCell = '<input class="chal jchal" id="jchal-' + idx + '" data-i="' + idx + '" type="number" inputmode="numeric" min="0" step="1"'
           + ' value="" oninput="wipJobInput(this)" placeholder="' + (editable ? '0' : '&mdash;') + '"' + (editable ? '' : ' disabled')
           + '>'
+          // owner 1 Jan 2027: the test label step (FG + Secondary) stands in the quantity box's own place, above Type / Size
+          + ((WK === 'fg' || WK === 'sp') && editable && !wipIsSample ? '<div class="fgos" id="jos-' + idx + '"></div>' : '')
           // Secondary (owner 2026-12-23): the most this challan can be, from the FG lot stock (sum shown in the FG lot cell)
           + (WK === 'sp' && editable && spMaxOf(b) !== null ? '<div class="stk" title="' + (b.sp_cartons && b.sp_cartons.status === 'ok' ? spCalcText(b.sp_cartons).replace(/"/g, '') : '') + '">max ' + spMaxOf(b) + '</div>' : '')
           // FG (owner 2026-12-19): two choices under the qty. Type = PACT's Print Layout, picked by the robot in PACT
@@ -1252,7 +1254,7 @@
              + '<div class="stk">Size <select class="jsmall" id="jsmall-' + idx + '" onchange="fgSmallInput(' + idx + ')" title="Sticker roll size">'
              + '<option value="big" selected>Big 100 x 100 mm</option><option value="small">Small 50 x 50 mm</option></select></div>' : '')
           + (smElig ? '<div class="fgsm" id="jsm-' + idx + '">' + fgSmCell(date, key, idx) + '</div>' : '')
-          + ((WK === 'fg' || WK === 'sp') && editable && !wipIsSample ? '<div class="fgos" id="jos-' + idx + '"></div>' : '');   // owner 1 Jan 2027: Secondary test carton too
+          ;
           // FG (owner 2026-12-12): no Stickers box; stickers printed = the Challan FG qty, then the slip
         var state = chal ? ['pact', 'In PACT']
           : !issued ? ['lock', WK === 'sp' && b.sp_fg_lot ? 'FG not passed' : wkWipItpKnown(b) ? 'No stock production' : WK === 'fg' ? 'WIP not done' : !wkIssued(b) ? 'Not issued' : WK === 'fg' ? (wkWipDone(b) ? 'PM not issued' : 'WIP not done') : 'No stock production']
