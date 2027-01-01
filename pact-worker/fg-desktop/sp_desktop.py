@@ -681,7 +681,7 @@ def sp_used_up(nums):
     if abs(rec + bal - qty) > 1e-6:
         # 22 Dec: "9.0000" read as 90000 (the dot lost; PACT shows 4 decimals). Taken /10000 only when the
         # numbers then add up exactly; any other mismatch still stops.
-        fix = [(r, b) for r in (rec, rec / 1e4) for b in (bal, bal / 1e4) if abs(r + b - qty) <= 1e-6]
+        fix = sorted({(r, b) for r in (rec, rec / 1e4) for b in (bal, bal / 1e4) if abs(r + b - qty) <= 1e-6})   # 1 Jan DASH-SP-1398: Recieved 0 = 0/10000, one pair not two
         if len(fix) == 1:
             rec, bal = fix[0]
     if abs(rec + bal - qty) > 1e-6 and not (bal == 0 and rec > qty):

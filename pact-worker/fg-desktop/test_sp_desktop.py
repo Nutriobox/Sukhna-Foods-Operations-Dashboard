@@ -1637,6 +1637,13 @@ class FillRules(unittest.TestCase):
         with self.assertRaises(S.Stop):
             S.sp_used_up({"Qty": 81.0, "Recieved": 72.0, "Balance": 80000.0})
 
+    def test_used_up_lost_dot_nothing_received(self):   # 1 Jan DASH-SP-1398: Recieved not read (0), Balance 7.0000 read as 70000
+        self.assertIsNone(S.sp_used_up({"Qty": 7.0, "Balance": 70000.0}))
+        self.assertIsNone(S.sp_used_up({"Qty": 7.0, "Recieved": 0.0, "Balance": 70000.0}))
+        self.assertEqual(S.sp_used_up({"Qty": 7.0, "Recieved": 70000.0}), ("7", "7"))
+        with self.assertRaises(S.Stop):
+            S.sp_used_up({"Qty": 7.0, "Balance": 60000.0})
+
     def test_lot_row_ok(self):   # 22 Dec: the lot window's row 1 after the lot is chosen from its list
         row = "1 F1B038/21122601. 21/12/2026 20/12/2027"
         self.assertTrue(S.lot_row_ok(row, "F1B038/21122601", "21/12/2026", "20/12/2027"))
