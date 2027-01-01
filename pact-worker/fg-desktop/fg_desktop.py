@@ -2802,6 +2802,45 @@ def packing_problem(rows):
 
 PACK_SHORT = []      # packing lines with VarQty <= 0 at the last packing Ok (code + name as PACT shows them)
 PACK_REFUSED_WAIT = 20   # s the packing window may stay open after its Ok when a line is short, then Cancel
+PACK_SAVE_WAIT = 180     # s the packing window may stay open after its Ok (PACT still saving), then Cancel
+PACK_WIP_LOTS = []       # WIP lines of the last packing window as PACT showed them: "WP0198 lot 267"
+
+
+def note_state(before, after):
+    """Pure, tested. 2027-01-01 DASH-FG-1415: the Doc No read after Post was "0" (a misread), so the self-check looked
+    at receipts 1-3. A number under 100 read after Post is replaced by the Draft number read before Post."""
+    a = dict(after or {})
+    no = str(a.get("no") or "")
+    if not (no.isdigit() and int(no) >= 100) and str((before or {}).get("no") or "").isdigit():
+        a["no"] = before["no"]
+        a["prefix"] = a.get("prefix") or before.get("prefix") or ""
+    return a
+
+
+def packing_wait_step(since_ok):
+    """Pure, tested. Seconds since the packing Ok, window still open, no message -> 'wait' or 'cancel'."""
+    return "wait" if since_ok <= PACK_SAVE_WAIT else "cancel"
+
+
+def packing_wip_lots(lines):
+    """Pure, tested. OCR lines of the packing window -> ["WP0198 lot 267", ...]: each WIP row (code WP....)
+    with the last word of its row (the BatchNo column is the grid's right-most column), for the note."""
+    out = []
+    for l in lines or []:
+        ws = [wd["text"].strip() for wd in sorted(l.get("words") or [], key=lambda wd: wd["x"])]
+        codes = [t for t in ws if re.fullmatch(r"WP\d{3,5}", code_key(t))]
+        if codes and len(ws) > 3:
+            out.append("%s lot %s" % (code_key(codes[0]), ws[-1]))
+    return out
+
+
+def packing_stuck_note(wip):
+    """Pure, tested. The challan note when the packing window stayed open PACK_SAVE_WAIT s after Ok, no message."""
+    what = (" The WIP line(s): %s; check that lot in PACT (or enter this receipt by hand, choosing the WIP lot)."
+            % "; ".join(wip)) if wip else ""
+    return ("NOT posted: PACT kept the Packing Material Consumptions window open %d s after Ok and gave no message, "
+            "so the robot pressed Cancel and closed the draft (nothing saved).%s Then press Retry once."
+            % (PACK_SAVE_WAIT, what))
 
 
 def short_line_text(lines, code, var):
@@ -2915,6 +2954,9 @@ def packing_ok(w, pk, batch, out_dir, log):
     if len(oks) != 1:
         raise Stop("POSTED? check PACT: Packing Material Consumptions Ok not read once (%d); left open" % len(oks))
     PACK_SHORT[:] = [short_line_text(ls, c, v) for c, v in neg]
+    PACK_WIP_LOTS[:] = packing_wip_lots(ls)
+    if PACK_WIP_LOTS:
+        log("Packing WIP line(s): %s" % PACK_WIP_LOTS)
     press(oks[0]["x"] + oks[0]["w"] / 2, oks[0]["y"] - 12, label="Ok")
     WRITES.append("packing ok")
     log("Packing Material Consumptions: Batch %s, VarQty %s, Ok pressed" % (
@@ -2971,6 +3013,7 @@ def post_receipt(w, out_dir, log, really, batch=None, pre=None):
     if not really:
         return {"before": before, "post_at": [how, x, y], "note": "no-save check: Post not pressed"}
     del PACK_SHORT[:]
+    del PACK_WIP_LOTS[:]
     press(x, y, label="Post")
     WRITES.append("post")
     msgs, doc, yes_done, packed, blank_seen = [], None, False, False, False
@@ -3077,6 +3120,25 @@ def post_receipt(w, out_dir, log, really, batch=None, pre=None):
                 raise NotPosted(packing_refused_note(PACK_SHORT))
             if packed and re.search(r"Packing\s*Material\s*Consumptions|Saving|please\s*wait", text, re.I) \
                     and not re.search(r"Saved\s*as", text, re.I):
+                # 2027-01-01 DASH-FG-1415 (Vada Pao): PACT took about a minute over the packing Ok; the 90 s wait
+                # ended while its window was still open, so the 2nd Post never came and Draft 9499 was left.
+                # Now: keep waiting while the window is open (up to PACK_SAVE_WAIT after the Ok), then Cancel.
+                step = packing_wait_step(time.time() - packed_at)
+                if step == "wait":
+                    end = max(end, time.time() + 15)
+                    continue
+                if re.search(r"Packing\s*Material\s*Consumptions", text, re.I):
+                    cancels = [wd for l in lines for wd in l["words"] if wd["text"].strip().lower() == "cancel"
+                               and wd["y"] < R.top + (R.bottom - R.top) * 0.25]
+                    if len(cancels) != 1:
+                        raise Stop("check PACT: the packing window stayed open %d s after Ok and its Cancel was not "
+                                   "read once; left open" % (time.time() - packed_at))
+                    press(cancels[0]["x"] + cancels[0]["w"] / 2, cancels[0]["y"] - 12, label="Cancel"); nap(2.0)
+                    log("packing window still open %d s after Ok, no PACT message: Cancel pressed" % (time.time() - packed_at))
+                    if not D.dialogs(w):
+                        close_fg_tabs(w)
+                        log("FG draft closed without saving")
+                    raise NotPosted(packing_stuck_note(PACK_WIP_LOTS))
                 continue        # still saving after the packing Ok
             if re.search(r"Saved\s*as|Posted|Succes", text, re.I):
                 ok = next((wd for l in lines for wd in l["words"] if re.fullmatch(r"[O0]k", wd["text"].strip(), re.I)), None)
@@ -3140,7 +3202,7 @@ def post_receipt(w, out_dir, log, really, batch=None, pre=None):
             log("PACT saved the receipt and opened new draft %s%s: receipt number is one of %s (to confirm)"
                 % (after.get("prefix", ""), after["no"], range_text(rng)))
             return {"before": before, "after": after, "messages": msgs, "doc": None, "doc_range": rng}
-        raise Stop("POSTED? check PACT: no FG receipt number read after Post (%s)" % json.dumps(after))
+        raise Stop("POSTED? check PACT: no FG receipt number read after Post (%s)" % json.dumps(note_state(before, after)))
     return {"before": before, "after": after, "messages": msgs, "doc": doc}
 
 

@@ -249,6 +249,8 @@ def self_check_span(note):
         m = re.search(r'"prefix":\s*"(\d{2}-\d{2}/)",\s*"no":\s*"(\d+)"(?:,\s*"badge":\s*"(\w*)")?', n)
         if m:
             no = int(m.group(2))
+            if no < 1:   # 2027-01-01 DASH-FG-1415: "0" was a misread, not a receipt number
+                return None
             lo = max(1, no - SELF_BACK) if (m.group(3) or "").lower() == "draft" else no
             return m.group(1), lo, no + SELF_EXTRA
     return None
