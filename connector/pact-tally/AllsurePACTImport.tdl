@@ -467,7 +467,7 @@
 
 [Field: PTAppr]
     Use    : Name Field
-    Set As : $PACTApprBy
+    Set As : IF $PACTApprBy STARTING WITH "AUTO" THEN "Automatic" ELSE $PACTApprBy
     Width  : 13
     Border : Thin Right
 
