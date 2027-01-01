@@ -310,12 +310,14 @@ test("routes: the three sticker reprints ask for the code before they write; sli
 
 test("page: the code box is asked by the three sticker reprints only", () => {
   const page = src("public/wip/index.html");
-  assert.equal(page.split("rpOtpGate('").length - 1, 4);   // + owner 31 Dec: fgOsVerify (test label check)
+  assert.equal(page.split("rpOtpGate('").length - 1, 3);   // fgOsVerify (test label check) asks through fgOsUrl() (owner 1 Jan 2027: FG and Secondary)
+  assert.equal(page.split("rpOtpGate(fgOsUrl(),").length - 1, 1);
+  assert.ok(page.includes("function fgOsUrl(){ return WK === 'sp' ? '/api/sp-inbox' : '/api/fg-print'; }"));
   const fn = (name) => { const a = page.indexOf(`function ${name}(`); assert.ok(a >= 0, name); return page.slice(a, page.indexOf("\n  function ", a + 10)); };
   assert.ok(fn("fgReprintGo").includes("rpOtpGate('/api/fg-print'"));
   assert.ok(fn("fgRcptSend").includes("rpOtpGate('/api/fg-print'"));
   assert.ok(fn("spRpSend").includes("rpOtpGate('/api/sp-reprint'"));
-  assert.ok(fn("fgOsVerify").includes("rpOtpGate('/api/fg-print'"));
+  assert.ok(fn("fgOsVerify").includes("rpOtpGate(fgOsUrl(), body"));
   assert.ok(fn("fgRcptSend").indexOf("if (what !== 'stickers'){ fgRcptSendGo(x, what, body, dev); return; }") < fn("fgRcptSend").indexOf("rpOtpGate("), "a receipt slip leaves before the code");
   for (const name of ["fgReprintSlip", "fgReprintSlipGo", "wipReprint", "wipReprintGo", "wipRcptSend", "wipRcptOpen", "wipLockShow"]) assert.ok(!fn(name).includes("rpOtp"), name);
   assert.ok(!/otp_code[^\n]*localStorage|localStorage[^\n]*otp_code/.test(page), "a typed code is not kept on the screen");

@@ -26,6 +26,7 @@ import {
 import { USE_FILE, canChoose, choiceFits, cleanUse, isStickerRef, printerForJob, printerInPath, screenTells, type Choice, type Use } from "@/lib/printer-calibrate";
 import { readChoice } from "@/lib/printer-choice";
 import { doubleLabels, doubleOn, doubledPath, isSpCartonSticker } from "@/lib/sp-sticker-double";
+import { isSingle } from "@/lib/sp-one-sample-server";
 import { SERVICE_KEY, SUPABASE_URL, json, sb } from "@/lib/wip-entries";
 import { heldIdOf as fgSampleHeldId, inScope as fgSampleInScope } from "@/lib/fg-sample-check";
 import { firstJob as fgSampleFirst, holdForSample, txOn as fgSampleTxOn, type SJob } from "@/lib/fg-sample-check-server";
@@ -75,6 +76,8 @@ async function signedUrl(path: string): Promise<string | null> {
  *  "" = this job is not doubled (sent as it is). */
 async function doubledUrl(j: Job): Promise<string | null> {
   if (!doubleOn(process.env.SP_STICKER_DOUBLE) || !isSpCartonSticker(j)) return "";
+  // owner 1 Jan 2027: the one-time test carton's sticker prints once (src/lib/sp-one-sample.ts); not readable = asked again
+  if (/^DASH-SP-\d{1,9}$/.test(String(j.ref || ""))) { const one = await isSingle(String(j.ref)); if (one === undefined) return null; if (one) return ""; }
   const h = { apikey: SERVICE_KEY, authorization: `Bearer ${SERVICE_KEY}` };
   const r = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${j.file_path}`, { headers: h, cache: "no-store" });
   if (!r.ok) return null;

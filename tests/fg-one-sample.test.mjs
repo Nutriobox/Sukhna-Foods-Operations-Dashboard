@@ -112,7 +112,9 @@ test("page: the test label is asked on Batch 1 only (owner 31 Dec go-live word)"
 test("page: the first quantity after a verified test label is checked as typed - 1 against the FG left (owner 31 Dec)", async () => {
   const { readFileSync } = await import("node:fs");
   const h = readFileSync(new URL("../public/wip/index.html", import.meta.url), "utf8");
-  assert.match(h, /function fgOsFirstOff\(r\)\{ return WK === 'fg' && !wipIsSample && fgOsView\(r\) === 'verified' \? 1 : 0; \}/);
+  // owner 1 Jan 2027: the same rule serves Secondary (fgOsOn = FG or Secondary); FG unchanged
+  assert.match(h, /function fgOsFirstOff\(r\)\{ return fgOsOn\(\) && !wipIsSample && fgOsView\(r\) === 'verified' \? 1 : 0; \}/);
+  assert.match(h, /function fgOsOn\(\)\{ return WK === 'fg' \|\| WK === 'sp'; \}/);
   assert.match(h, /return v - fgOsFirstOff\(r\) > Math\.round\(\(fg - \(wipJobPunched\(x\.i\) \|\| 0\)\) \* 100\) \/ 100 \+ 1e-9;/);
   // the rule as numbers: FG left 206 after the test unit; first quantity 207 fits (206 posted), 208 does not
   const fits = (typed, off, left) => !(typed - off > left + 1e-9);
