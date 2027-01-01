@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-registerHooks({ resolve: (s, c, next) => next(/^\.\/(historyMatch|billDates)$/.test(s) ? s + ".ts" : s, c) });
+registerHooks({ resolve: (s, c, next) => next(/^\.\/(historyMatch|billDates|packing)$/.test(s) ? s + ".ts" : s, c) });
 const { linesOnItems, patchesFrom, postedRow, surelyThis } = await import("../src/lib/postedLines.ts");
 
 const codeOf = (it) => it.pactCode || "";

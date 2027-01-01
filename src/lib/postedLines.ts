@@ -6,6 +6,7 @@
  */
 import { keyOf } from "./historyMatch";
 import { pairLines } from "./billDates";
+import { packLabels, type Pack } from "./packing";
 
 /** One line of the voucher as PACT has it (dates yyyy-mm-dd). */
 export type VoucherLine = { code: string; name: string; uom?: string; qty?: number; baseQty: number; batch?: string; mfg?: string; exp?: string };
@@ -80,10 +81,12 @@ export function surelyThis(invoice: string, items: ItemRef[], vouchers: PactVouc
 
 export type LabelRow = { product: string; ok: boolean; purchaseUnit: string; purchaseQty: number | null; pkgUom: string; pkgSize: string; l1: string; labels: number | null };
 /** The label row of voucher lines. No. of labels is worked out as before: all material in L1 / the packing size, rounded up. */
-export function postedRow(l: PostedLine[], prod?: Prod): LabelRow {
+export function postedRow(l: PostedLine[], prod?: Prod, packs?: (Pack | null)[]): LabelRow {
   const sum = (f: (x: PostedLine) => number) => Math.round(l.reduce((a, x) => a + f(x), 0) * 1000) / 1000;
   const keys = Object.keys(prod?.levels || {}), lvl = prod?.levels[prod.printLevel && prod.levels[prod.printLevel] ? prod.printLevel : keys[0] || ""];
   const l1 = prod?.levels.L1?.u || prod?.units[0] || "", oneUnit = l.every((x) => x.unit === l[0].unit) && l[0].unit;
   const base = sum((x) => x.base), qty = oneUnit ? sum((x) => x.qty) : base;
+  const own = packLabels(l.map((x) => x.base), packs, lvl, prod?.levels || {});
+  if (own) return { product: l[0].name, ok: true, purchaseUnit: oneUnit || l1, purchaseQty: qty, pkgUom: own.uom, pkgSize: own.size, l1, labels: own.labels };
   return { product: l[0].name, ok: true, purchaseUnit: oneUnit || l1, purchaseQty: qty, pkgUom: lvl?.u || "", pkgSize: lvl?.s != null ? String(lvl.s) : "", l1, labels: Math.ceil(base > 0 && lvl?.s ? base / lvl.s : qty) };
 }

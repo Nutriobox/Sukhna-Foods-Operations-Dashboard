@@ -13,6 +13,7 @@ export type PactStockInwardItem = {
   baseQty: number;       // quantity in the base (L1) unit (PACT "Base Qty" and batch qty)
   mfgDate: string;       // DD/MM/YYYY
   expDate?: string;      // DD/MM/YYYY; PACT fills it from the product's shelf life when left out
+  pack?: { level: string; unit: string; size: number };   // PrintUnitsLevel, Packing Units and PackingSize changed by hand; left out: PACT's default
 };
 export type PactStockInwardJob = {
   jobId: string;
@@ -97,7 +98,7 @@ export const billVoucher = (items: { pactDocNo?: string }[]): string => {
 // in PACT web and presses Save & Barcode (PACT prints the labels on this PC's label printer).
 export const LOCAL_HELPER = "http://127.0.0.1:8791";
 export const HELPER_ZIP = "/extension/sukhna-pact-helper.zip";
-export type LocalResult = { ok?: boolean; posted?: boolean; unsure?: boolean /* Save was pressed but PACT did not confirm: it may be saved */; labelsOnly?: boolean; docNo?: string; docNoConfirmed?: boolean; verified?: boolean /* the voucher was opened again in PACT and is this bill */; verifyWhy?: string; expectedNo?: string; error?: string; labels?: string; labelUrl?: string; labelVia?: string; labelTo?: string; labelCount?: number; batches?: { line: number; batch: string; mfg: string; exp: string }[]; log?: string[] };
+export type LocalResult = { ok?: boolean; posted?: boolean; unsure?: boolean /* Save was pressed but PACT did not confirm: it may be saved */; labelsOnly?: boolean; docNo?: string; docNoConfirmed?: boolean; packs?: string; packWrong?: string; verified?: boolean /* the voucher was opened again in PACT and is this bill */; verifyWhy?: string; expectedNo?: string; error?: string; labels?: string; labelUrl?: string; labelVia?: string; labelTo?: string; labelCount?: number; batches?: { line: number; batch: string; mfg: string; exp: string }[]; log?: string[] };
 
 /** { host } when the helper answers on this PC, else null. */
 export async function localHelper(): Promise<{ host: string; running: number } | null> {
