@@ -62,6 +62,26 @@ class Forbidden(unittest.TestCase):
                 F.press(1, 1, b)
 
 
+class SlowSteps(unittest.TestCase):
+    def test_whole_run_and_slowest_steps(self):
+        notes = ["09:00:00 claimed DASH-FG-1", "09:00:30 FG Receipt draft open", "09:00:31 PACT job code A1",
+                 "no time on this line", "09:02:31 no PACT pop-up after Qty", "09:02:33 Post button found", "09:03:10 saved"]
+        run, steps = F.slow_steps(notes)
+        self.assertEqual(run, 190)
+        self.assertEqual([x["s"] for x in steps], [120, 37, 30])
+        self.assertEqual(steps[0]["step"], "no PACT pop-up after Qty")
+        self.assertEqual(F.slow_steps(["23:59:50 a", "00:00:10 b"]), (20, [{"s": 20, "step": "b"}]))   # midnight
+        self.assertEqual(F.slow_steps([]), (None, []))
+        self.assertEqual(len(F.slow_steps(["09:00:%02d x" % (i * 4) for i in range(15)] + ["09:05:00 y"], top=5)[1]), 5)
+
+    def test_report_keeps_the_last_40_lines_and_adds_the_times(self):
+        notes = ["09:%02d:00 step %d" % (i // 60, i) for i in range(0, 3000, 60)]
+        rep = F.run_report({"ok": True, "doc": "26-27/1"}, notes, {"ref": "DASH-FG-1", "batch": 1, "job_name": "J"})
+        self.assertEqual(rep["log"], notes[-40:])
+        self.assertEqual(rep["run_s"], 49 * 60)
+        self.assertTrue(rep["slow_steps"] and rep["slow_steps"][0]["s"] == 60)
+
+
 class SearchHit(unittest.TestCase):
     def setUp(self):
         F.D.norm = lambda s: " ".join(str(s or "").upper().split())

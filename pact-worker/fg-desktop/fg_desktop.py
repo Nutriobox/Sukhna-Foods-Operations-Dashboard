@@ -3585,6 +3585,23 @@ def last_step_shot(names):
     return max(steps, key=key) if steps else None
 
 
+def slow_steps(notes, min_s=3, top=15):
+    """Pure, tested. Owner 2 Jan 2027 ("i want take less time"): from the WHOLE run's log (the report keeps only
+    the last 40 lines), how long the run took and its slowest steps: each line's time minus the line before it.
+    -> (run seconds or None, [{"s": seconds, "step": text}] slowest first, at most `top`, each >= min_s)."""
+    t = []
+    for n in notes or []:
+        m = re.match(r"(\d{2}):(\d{2}):(\d{2}) (.*)", str(n))
+        if m:
+            t.append((int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3)), m.group(4)[:90]))
+    if len(t) < 2:
+        return None, []
+    gap = lambda a, b: (b - a) % 86400   # a run across midnight
+    steps = [{"s": gap(t[i - 1][0], t[i][0]), "step": t[i][1]} for i in range(1, len(t))]
+    steps = sorted((x for x in steps if x["s"] >= min_s), key=lambda x: -x["s"])[:top]
+    return gap(t[0][0], t[-1][0]), steps
+
+
 def run_report(res, notes, held):
     """Pure, tested. What the dashboard shows under a challan: why it stopped, the batch names
     PACT offered, the last steps of the log. No passwords / keys are in the log."""
@@ -3607,6 +3624,9 @@ def run_report(res, notes, held):
         "slip": slip_fields(res, held),
         "sticker": res.get("sticker"),
         "log": notes[-40:],
+        # owner 2 Jan 2027: the whole run's time and its slowest steps (reads only; the run is not changed)
+        "run_s": slow_steps(notes)[0],
+        "slow_steps": slow_steps(notes)[1],
     }
 
 
