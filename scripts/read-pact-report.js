@@ -72,7 +72,7 @@ const keep = async (name, kind, rows, data, period) => {
     const before = got.length;
     await page.getByRole('button', { name: 'OK', exact: true }).filter({ visible: true }).first().click({ timeout: 6000 }).catch(() => {});
     const big = () => got.filter((g) => /ReportDataSet/i.test(g.path)).sort((a, b) => b.body.length - a.body.length)[0];
-    for (let i = 0; i < 240 && !(big() && big().body.length > 3000 && got.length > before); i++) await page.waitForTimeout(1000);
+    for (let i = 0; i < 110 && !(big() && big().body.length > 3000 && got.length > before); i++) await page.waitForTimeout(1000);
     await page.waitForTimeout(3000);
     const b = big(), j = b && json(b.body), rows = j && Array.isArray(j.Tables) ? Math.max(0, ...j.Tables.map((t) => (Array.isArray(t) ? t.length : 0))) : 0;
     const defs = got.filter((g) => g !== b && g.body.length < 3e6).map((g) => ({ path: g.path, ask: g.ask, body: json(g.body) }));
