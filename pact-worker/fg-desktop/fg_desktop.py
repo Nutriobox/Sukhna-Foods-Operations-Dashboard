@@ -570,9 +570,30 @@ def code_words(line):
     return out
 
 
-def search_hit(lines, code, job, header_y):
+NAME_EMPTY = "name '' does not start like the job"
+
+
+def name_strip_box(wd, R):
+    """Pure, tested. 2 Jan 2027 DASH-FG-1507 (Zepto That Brown Girl, A004564): the Search row's code was read but
+    NO word of its Name (whole-window read, 3 runs). The screen box to read again alone: the same row, from just
+    right of the code to the window's right edge, one row high (left, top, right, bottom)."""
+    h = max(float(wd["h"]), 10.0)
+    return (int(wd["x"] + wd["w"] + 4), int(wd["y"] - 0.8 * h), int(R.right - 8), int(wd["y"] + 1.8 * h))
+
+
+def name_from_strip(strip, wd):
+    """Pure, tested. The words of the enlarged strip read on the code's row (centre within one row height),
+    left to right, as one name. Words of the rows above / below are not taken."""
+    cy, h = wd["y"] + wd["h"] / 2, max(float(wd["h"]), 10.0)
+    ws = [x for l in strip for x in l["words"] if abs(x["y"] + x["h"] / 2 - cy) < h and x["x"] > wd["x"] + wd["w"]]
+    return " ".join(x["text"] for x in sorted(ws, key=lambda x: x["x"]))
+
+
+def search_hit(lines, code, job, header_y, name_again=None):
     """Pure, tested. OCR lines of PACT's Search window -> the one row whose Code is `code` and whose
-    (cut-off) Name starts like the job name. Returns the code word box or raises Stop."""
+    (cut-off) Name starts like the job name. Returns the code word box or raises Stop.
+    name_again(wd) -> text: only when NO word of the Name was read (2 Jan 2027 DASH-FG-1507), the Name read again
+    alone; the same name check decides. A name that was read and differs stops as before."""
     hits = []
     want = job_code_key(code)
     for l in lines:
@@ -589,9 +610,15 @@ def search_hit(lines, code, job, header_y):
     if len(hits) != 1:
         raise Stop("Search shows %d rows with code %s (expected 1)" % (len(hits), code))
     wd, name = hits[0]
+    if not name.strip() and name_again is not None:
+        name = name_again(wd) or ""
+        NAME_AGAIN.append(name)
     if name_like(D.norm(job), D.norm(name)) < NAME_LIKE:   # OCR reads "AI" as "A1", "O" as "0"
         raise Stop("Search row %s name %r does not start like the job %r" % (code, name, job))
     return wd
+
+
+NAME_AGAIN = []   # what the Name read again gave in this run (log only)
 
 
 def batch_key(text):
@@ -798,16 +825,26 @@ def search_pick_job(w, dlg, code, job, out_dir, log):
     nap(2.5)
     # 2026-12-30 DASH-FG-1166 / 1174: "Search shows 0 rows" although the row was in the screenshot taken just
     # after the read -> when no row is read, look again (up to 2 more reads, nothing pressed in between)
+    # 2 Jan 2027 DASH-FG-1507: the row's code read, its Name not at all -> that Name is read again alone,
+    # enlarged (3x); still nothing -> the whole window read again (same 3 looks). Nothing is pressed meanwhile.
+    again = lambda wd: name_from_strip(D.ocr(*name_strip_box(wd, R), scale=3), wd)
     for look in (1, 2, 3):
         lines = D.ocr_rect(R)
         D.shot(os.path.join(out_dir, "2a-search-typed.jpg"), R)
+        del NAME_AGAIN[:]
         try:
-            wd = search_hit(lines, code, job, (hdr["y"] + hdr["h"]) if hdr else R.top + 140)
+            wd = search_hit(lines, code, job, (hdr["y"] + hdr["h"]) if hdr else R.top + 140, again)
+            if NAME_AGAIN:
+                log("Search: row %s Name not read at first; read alone (3x): %r" % (code, NAME_AGAIN[-1]))
             break
         except Stop as e:
-            if look == 3 or not str(e).startswith("Search shows 0 rows"):
+            empty = NAME_EMPTY in str(e)
+            if look == 3 or not (str(e).startswith("Search shows 0 rows") or empty):
                 raise
-            log("Search: no row with code %s read yet (look %d), reading again" % (code, look))
+            if empty:
+                log("Search: row %s found but its Name not read, also alone at 3x (look %d), reading again" % (code, look))
+            else:
+                log("Search: no row with code %s read yet (look %d), reading again" % (code, look))
             nap(1.5)
     D.click(*D.center(wd)); nap(1.0)
     D.shot(os.path.join(out_dir, "2b-search-row-picked.jpg"), R)
@@ -3522,7 +3559,9 @@ def new_run_dir(stamp):
 
 
 REPORT_BUCKET = "fg-robot"   # private Supabase Storage bucket, one folder per challan ref
-REPORT_SHOTS = (("batch-list.jpg", "7a-batch-allocation-list.jpg"),)
+REPORT_SHOTS = (("batch-list.jpg", "7a-batch-allocation-list.jpg"),
+                # 2 Jan 2027 DASH-FG-1507: the whole Search window (the crop kept before showed no Name column)
+                ("search.jpg", "2a-search-typed.jpg"))
 
 
 def batch_list_seen(notes):

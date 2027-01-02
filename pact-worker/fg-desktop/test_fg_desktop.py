@@ -79,6 +79,44 @@ class SearchHit(unittest.TestCase):
         lines = [self.row(200, "A003781", "Created by A1 - WHOLE WHEAT R...")]
         F.search_hit(lines, "A003781", "Created by AI - WHOLE WHEAT ROTI 07-12-2026 2BATCH", 150)
 
+    def test_name_not_read_read_again_alone_1507(self):
+        # 2 Jan 2027 DASH-FG-1507 (A004564): code read, no word of the Name -> the Name read again alone decides
+        job = "Created by AI - ZEPTO-THAT BROWN GIRL (200ML) 02/01/2027 8BATCH"
+        row = self.row(200, "A004564", "x")
+        row["words"] = row["words"][:2]                      # NO + code, nothing to the right
+        asked = []
+        again = lambda wd: (asked.append(wd["text"]), "Created by A1 - ZEPTO-THAT BROWN GIRL (20...")[1]
+        self.assertEqual(F.search_hit([row], "A004564", job, 150, again)["text"], "A004564")
+        self.assertEqual(asked, ["A004564"])
+        # read again and still nothing / another product: stops as before
+        for got in ("", None, "PIZZA BASE (150 GMS/4 PCS) 26-06-2026 Batch - 2"):
+            with self.assertRaises(F.Stop, msg=repr(got)):
+                F.search_hit([row], "A004564", job, 150, lambda wd: got)
+        try:
+            F.search_hit([row], "A004564", job, 150, lambda wd: "")
+        except F.Stop as e:
+            self.assertIn(F.NAME_EMPTY, str(e))
+        # without the reader (as before) the empty name stops at once
+        with self.assertRaises(F.Stop):
+            F.search_hit([row], "A004564", job, 150)
+
+    def test_name_read_and_different_never_read_again(self):
+        asked = []
+        with self.assertRaises(F.Stop):
+            F.search_hit([self.row(200, "A004564", "PIZZA BASE (150 GMS/4 PCS) 26-06-2026 Batch - 2")], "A004564",
+                         "Created by AI - ZEPTO-THAT BROWN GIRL (200ML) 02/01/2027 8BATCH", 150, lambda wd: asked.append(1) or "")
+        self.assertEqual(asked, [])
+
+    def test_name_strip_box_and_words_of_the_row_only(self):
+        class R: right = 1500
+        wd = {"text": "A004564", "x": 1050, "y": 300, "w": 60, "h": 12}
+        self.assertEqual(F.name_strip_box(wd, R), (1114, 290, 1492, 321))
+        strip = [{"words": [{"text": "BROWN", "x": 1250, "y": 301, "w": 40, "h": 11}, {"text": "Created", "x": 1120, "y": 300, "w": 50, "h": 12},
+                            {"text": "GIRL", "x": 1295, "y": 302, "w": 30, "h": 11}]},
+                 {"words": [{"text": "PIZZA", "x": 1120, "y": 330, "w": 40, "h": 12}]},       # the next row
+                 {"words": [{"text": "A004564", "x": 1050, "y": 300, "w": 60, "h": 12}]}]     # the code itself
+        self.assertEqual(F.name_from_strip(strip, wd), "Created BROWN GIRL")
+
     def test_code_read_with_look_alikes(self):
         # 2026-12-30 DASH-FG-1166 / 1174 (Hazelnut Coffee, A004464): row on the screen, code not matched
         job = "Created by AI - HAZELNUT COFFEE (300ML) 30-12-2026 4BATCH"
