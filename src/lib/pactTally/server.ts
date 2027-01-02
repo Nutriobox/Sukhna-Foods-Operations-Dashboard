@@ -125,6 +125,11 @@ export async function fetchOne(id: string): Promise<Invoice | null> {
   const heads = await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=eq.${encodeURIComponent(id)}&order=id.asc`);
   const one = (await newest(heads))[0]; return one?.authentic ? one : (await oldSales([id])).get(id) || one || null;
 }
+/** Many sales invoices at once, each as fetchOne gives it. */
+async function fetchMany(ids: string[]): Promise<Map<string, Invoice>> {
+  const all: Head[] = []; for (let i = 0; i < ids.length; i += 40) all.push(...(await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=${inList(ids.slice(i, i + 40))}&order=id.asc`)));
+  const out = new Map((all.length ? await newest(all) : []).map((x) => [x.documentId, x])), rest = ids.filter((x) => !out.has(x)); for (const [k, x] of await oldSales(rest)) out.set(k, x); return out;
+}
 /**
  * Sales invoices from before PACT's messages had prices: PACT's own "Detail Factory Sales Invoices" report, read only and kept as it came (pact_tally_sources), one row per invoice in
  * pact_tally_old_sales. Quantity, unit, value, HSN and GST are the report's own. Only the product code is added, where PACT's Product Master has that exact name once.
@@ -259,12 +264,13 @@ async function runHistory(a: Auto, from: string, l: Link, d: { name: string; gui
   if (!due.length) return "";
   const first = plus(from, -1), last = plus(iso(0).slice(0, 10), 15), had = l.vouchers?.companyGuid === d.guid ? l.vouchers : null;
   if (!had || !(had.from <= first) || !(had.to >= due.reduce((s, x) => (x.doc_date > s ? x.doc_date : s), ""))) { await queue("vouchers", readWindow({ from: first, to: last }, had, 400)); return ""; }   // Tally's vouchers of the whole period first: no duplicates
-  const past = await pastOutward(due.filter((x) => x.register === "outward").map((x) => x.document_id)), olds = await oldSales(due.filter((x) => x.register === "sales" && x.doc_date < FEED_FROM).map((x) => x.document_id)), ctx = await context(l, by, { from, to: last }), js = await jobs(l, due.map((x) => x.document_id)), fresh = now - Date.parse(l.vouchersAt || "") < 5 * 60000; let sent = 0, wait = false;
+  const past = await pastOutward(due.filter((x) => x.register === "outward").map((x) => x.document_id)), olds = await oldSales(due.filter((x) => x.register === "sales" && x.doc_date < FEED_FROM).map((x) => x.document_id)), many = await fetchMany(due.filter((x) => x.register === "sales" && !olds.has(x.document_id)).map((x) => x.document_id)), ctx = await context(l, by, { from, to: last }), js = await jobs(l, due.map((x) => x.document_id)), fresh = now - Date.parse(l.vouchersAt || "") < 5 * 60000; let sent = 0, wait = false;
   const put: object[] = [];
   for (const h of due) {
+    if (Date.now() - now > 35000) break;   // the rest in the next round: the server stops a round after 60 seconds
     const base = { document_id: h.document_id, register: h.register, doc_date: h.doc_date, party: h.party, checked_at: iso(0) };
     try {
-      const inv = h.register === "outward" ? past.get(h.document_id) : olds.get(h.document_id) || (await fetchOne(h.document_id));
+      const inv = h.register === "outward" ? past.get(h.document_id) : olds.get(h.document_id) || many.get(h.document_id);
       if (!inv) { put.push({ ...base, total: null, status: "pending", why: ["PACT never sent the prices of this document, only its name in a report. It cannot be posted without them."], next_at: iso(7 * 86400000) }); continue; }
       const e = evaluate(inv, ctx), j = js.get(h.document_id), n = next(inv, e, j, { ...a, since: from }, ctx.posted, stop, now), total = e.issues.some((x) => x.code === "tax") ? null : e.total;
       let status = n.green ? "posted" : "pending", why = n.why, at = againIn(n);
@@ -278,9 +284,9 @@ async function runHistory(a: Auto, from: string, l: Link, d: { name: string; gui
       put.push({ ...base, total, status, why: why.map((x) => x.slice(0, 400)), next_at: iso(at) });
     } catch (x) { put.push({ ...base, total: h.total, status: "pending", why: [x instanceof Fail ? x.message : "It could not be checked just now. It is tried again by itself."], next_at: iso(10 * 60000) }); if (!(x instanceof Fail)) console.error("pact-tally history", (x as Error).message); }
   }
-  await db("pact_tally_history?on_conflict=document_id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(put) });
+  if (put.length) await db("pact_tally_history?on_conflict=document_id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify(put) });
   if (wait) await queue("vouchers", readWindow({ from: first, to: last }, had, 400));
-  return `Older documents: ${due.length} checked, ${sent} sent.`;
+  return `Older documents: ${put.length} checked, ${sent} sent.`;
 }
 /** Every document of these days that automatic posting looks at. */
 const openDocs = async (from: string, to: string, test: boolean) => (await current(await records1(`register=in.(sales,outward)&doc_date=gte.${from}&doc_date=lte.${to}`))).filter((x) => test || x.branch !== "TEST");
