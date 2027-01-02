@@ -1,0 +1,55 @@
+name: pact-read-report
+
+# Reads PACT reports as they are into public.pact_tally_sources (PACT to Tally page only). PACT is only read. ON-DEMAND ONLY.
+# The log is public, so only report names and counts are kept in it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      reports:
+        description: "Report names, one after another with | between. Empty = list of all reports"
+        required: false
+      from:
+        description: "From day, YYYY-MM-DD"
+        required: false
+      to:
+        description: "To day, YYYY-MM-DD"
+        required: false
+
+concurrency:
+  group: pact-read-report
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm install
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-1.49.1
+      - run: npx playwright install --with-deps chromium
+      - name: Read from PACT
+        shell: bash
+        env:
+          REPORTS: ${{ inputs.reports }}
+          READ_FROM: ${{ inputs.from }}
+          READ_TO: ${{ inputs.to }}
+          PACT_USER: ${{ secrets.PACT_USER }}
+          PACT_PASS: ${{ secrets.PACT_PASS }}
+          PACT_URL: ${{ secrets.PACT_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          names=(); [ -z "$REPORTS" ] || IFS='|' read -ra names <<< "$REPORTS"
+          node scripts/read-pact-report.js "${names[@]}"
