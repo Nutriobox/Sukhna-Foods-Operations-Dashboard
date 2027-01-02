@@ -30,7 +30,7 @@ export default function PactToTally() {
     if (!data || busy || hist || map) return;
     let on = false; const k = setInterval(async () => {   // a light look every 15 seconds; the whole list only when something changed, or after five minutes
       if (on || document.visibilityState !== "visible") return; const id = run.current; on = true;
-      try { const s = await status(), now = face(s.pact?.last, s); if (now === seen.current.key && Date.now() - seen.current.at < 5 * 60000) return; await load(data.from, data.to, data.reg, () => run.current === id); } catch { /* the next look tries again */ } finally { on = false; }
+      try { const s = await status(), now = face(data.reg === "outward" ? s.pact?.lastOut : s.pact?.last, s); if (now === seen.current.key && Date.now() - seen.current.at < 5 * 60000) return; await load(data.from, data.to, data.reg, () => run.current === id); } catch { /* the next look tries again */ } finally { on = false; }
     }, REFRESH_MS);
     return () => clearInterval(k);
   }, [data, busy, hist, map, load, status]);

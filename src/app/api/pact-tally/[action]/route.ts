@@ -1,6 +1,6 @@
 import core from "../../../../../connector/pact-tally/core.js";
 import { CHECKS, next, OLD_WHY, outOld } from "@/lib/pactTally/auto";
-import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, mark, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, hsnOf, invoiceFoot, outletReq, saleOrderOf } from "@/lib/pactTally/server";
+import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, lastReceived, mark, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, hsnOf, invoiceFoot, outletReq, saleOrderOf } from "@/lib/pactTally/server";
 import { toImported } from "@/lib/pactTally/imports";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, months, REGISTERS, regOf } from "@/lib/pactTally/registers";
@@ -36,7 +36,7 @@ const wrap = (fn: (req: Request, a: string) => Promise<Response>) => async (req:
 export const GET = wrap(async (req, a) => {
   const me = await who(req), q = new URL(req.url).searchParams;
   if (a === "status") {
-    const [pact, l] = await Promise.all([feedReady() ? feedPing().then((r) => ({ status: "connected", message: "Connected", last: r.last })).catch((e) => ({ status: "offline", message: e.message, last: null })) : { status: "not_configured", message: "PACT feed is not configured.", last: null }, link()]);
+    const [pact, l] = await Promise.all([feedReady() ? Promise.all([feedPing(), lastReceived("outward")]).then(([r, lastOut]) => ({ status: "connected", message: "Connected", last: r.last, lastOut })).catch((e) => ({ status: "offline", message: e.message, last: null, lastOut: null })) : { status: "not_configured", message: "PACT feed is not configured.", last: null, lastOut: null }, link()]);
     const d = lastDest(l), posted = await postedList(), look = mayLook(me, d?.name);
     const open = l.tables ? await db<any[]>("pact_tally_commands?select=op,status,result,created_at&op=neq.imports&order=created_at.desc&limit=12") : [];
     const ref = open.find((x) => x.op === "reference" && x.status === "done" && x.result?.companyGuid === d?.guid);
