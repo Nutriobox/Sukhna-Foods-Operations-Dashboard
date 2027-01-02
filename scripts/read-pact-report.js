@@ -52,7 +52,11 @@ const keep = async (name, kind, rows, data, period) => {
       for (let t = 0; t < 12 && !(await link.count()); t++) await page.waitForTimeout(500);
       if (!(await link.count())) await keep('(menu ' + i + ')', 'screen', 0, { html: await page.evaluate(() => (document.querySelector('app-sidemenu') || document.body).outerHTML.slice(0, 60000)), png: (await page.screenshot({ type: 'jpeg', quality: 40 })).toString('base64') });
     }
-    await link.click(); await page.waitForTimeout(4000);
+    await link.click({ timeout: 4000 }).catch(async () => {
+      console.log('List of Reports: clicked in the page');
+      await page.evaluate(() => { const l = [...document.querySelectorAll('a, li, span')].filter((x) => /^\s*List of Reports\s*$/i.test(x.textContent || '')); const e = l.find((x) => x.tagName === 'A') || l[l.length - 1]; if (e) e.click(); });
+    });
+    await page.getByPlaceholder('Search...').filter({ visible: true }).first().waitFor({ timeout: 30000 }); await page.waitForTimeout(3000);
   };
   const run = async (name) => {
     got = [];
