@@ -17,10 +17,8 @@ const keep = async (name, kind, rows, data, period) => {
   if (error) { console.log('not kept: ' + error.message.slice(0, 100)); process.exitCode = 1; }
 };
 
-(async () => {
-  if (!process.env.PACT_PASSWORD) process.env.PACT_PASSWORD = process.env.PACT_PASS;
-  const browser = await chromium.launch({ args: ['--window-size=1680,1050'] });
-  const page = await (await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1680, height: 1050 } })).newPage();
+async function visit(NAMES, browser) {
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1680, height: 1050 } }), page = await ctx.newPage();
   page.setDefaultTimeout(20000);
   let got = [], refused = 0; const said = new Set();
   await page.route(/\/api\//i, async (route) => {
@@ -87,8 +85,8 @@ const keep = async (name, kind, rows, data, period) => {
       await keep('(all reports)', 'list', all.length, all);
       console.log('report list kept, answers: ' + all.length);
     }
-    for (const [i, name] of NAMES.entries()) {
-      try { if (i) { await page.reload(); await page.waitForTimeout(5000); await openList(); } await run(name); }
+    for (const name of NAMES) {
+      try { await run(name); }
       catch (e) { console.log(`"${name}": not read, ${short(e)}`); process.exitCode = 1; }
     }
     console.log('refused calls: ' + refused);
@@ -98,6 +96,15 @@ const keep = async (name, kind, rows, data, period) => {
     throw e;
   } finally {
     await page.getByText('Signout', { exact: true }).filter({ visible: true }).first().click({ timeout: 4000 }).catch(() => {});
-    await page.waitForTimeout(2000); await browser.close().catch(() => {});
+    await page.waitForTimeout(2000); await ctx.close().catch(() => {});
   }
+}
+
+// One login for each report: PACT's menu does not open a second time in the same window.
+(async () => {
+  if (!process.env.PACT_PASSWORD) process.env.PACT_PASSWORD = process.env.PACT_PASS;
+  const browser = await chromium.launch({ args: ['--window-size=1680,1050'] });
+  try {
+    for (const one of NAMES.length ? NAMES.map((n) => [n]) : [[]]) await visit(one, browser).catch((e) => { console.log((one[0] ? `"${one[0]}": ` : 'FATAL ') + short(e)); process.exitCode = 1; });
+  } finally { await browser.close().catch(() => {}); }
 })().catch((e) => { console.log('FATAL ' + short(e)); process.exit(1); });
