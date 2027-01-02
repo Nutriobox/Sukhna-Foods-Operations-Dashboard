@@ -22,10 +22,10 @@ const keep = async (name, kind, rows, data, period) => {
   const browser = await chromium.launch({ args: ['--window-size=1680,1050'] });
   const page = await (await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1680, height: 1050 } })).newPage();
   page.setDefaultTimeout(20000);
-  let got = [], refused = 0;
+  let got = [], refused = 0; const said = new Set();
   await page.route(/\/api\//i, async (route) => {
     const r = route.request(), u = r.url();
-    if (WRITES.test(u.split('?')[0]) || !/^(GET|POST|OPTIONS)$/.test(r.method())) { refused++; return route.abort().catch(() => {}); }
+    if (WRITES.test(u.split('?')[0]) || !/^(GET|POST|OPTIONS)$/.test(r.method())) { refused++; const w = u.split('?')[0].split('/api/')[1]; if (!said.has(w)) { said.add(w); console.log('refused ' + w); } return route.abort().catch(() => {}); }
     if (!/\/api\/(Report\/(ReportDataSet|GetReport)|Common\/GetCostCenterSummary)/i.test(u)) return route.continue().catch(() => {});
     try {
       const resp = await route.fetch({ timeout: 280000 }), body = await resp.text();
@@ -77,6 +77,9 @@ const keep = async (name, kind, rows, data, period) => {
       catch (e) { console.log(`"${name}": not read, ${short(e)}`); process.exitCode = 1; }
     }
     console.log('refused calls: ' + refused);
+  } catch (e) {
+    console.log('on screen: ' + (await page.evaluate(() => [...document.querySelectorAll('span.PACTtxt, a.link, span.page-title, .modal-title')].filter((x) => x.getClientRects().length).map((x) => x.innerText.trim().slice(0, 30)).slice(0, 30).join(' | ')).catch(() => '?')));
+    throw e;
   } finally {
     await page.getByText('Signout', { exact: true }).filter({ visible: true }).first().click({ timeout: 4000 }).catch(() => {});
     await page.waitForTimeout(2000); await browser.close().catch(() => {});
