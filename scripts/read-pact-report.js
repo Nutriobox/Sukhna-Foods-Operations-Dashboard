@@ -25,7 +25,7 @@ const keep = async (name, kind, rows, data, period) => {
   let got = [], refused = 0; const said = new Set();
   await page.route(/\/api\//i, async (route) => {
     const r = route.request(), u = r.url();
-    if (WRITES.test(u.split('?')[0]) || !/^(GET|POST|OPTIONS)$/.test(r.method())) { refused++; const w = u.split('?')[0].split('/api/')[1]; if (!said.has(w)) { said.add(w); console.log('refused ' + w); } return route.abort().catch(() => {}); }
+    if (WRITES.test(u.split('?')[0]) || !/^(GET|POST|OPTIONS)$/.test(r.method())) { refused++; const w = u.split('?')[0].split('/api/')[1]; if (!said.has(w)) { said.add(w); console.log('refused ' + w); } return (/deleteAttachments$/.test(w) ? route.fulfill({ status: 200, contentType: 'application/json', body: '""' }) : route.abort()).catch(() => {}); }
     if (!/\/api\/(Report\/(ReportDataSet|GetReport)|Common\/GetCostCenterSummary)/i.test(u)) return route.continue().catch(() => {});
     try {
       const resp = await route.fetch({ timeout: 280000 }), body = await resp.text();
@@ -44,13 +44,12 @@ const keep = async (name, kind, rows, data, period) => {
   };
   const openList = async () => {
     await calm();
-    const first = async (list, what) => { for (const l of list) { try { await l.first().click({ timeout: 6000 }); return; } catch { /* next */ } } throw new Error('could not click ' + what); };
-    if (!(await page.getByText('List of Reports').filter({ visible: true }).count())) {
-      await first([page.getByRole('listitem', { name: 'BI' }).locator('i'), page.getByRole('listitem', { name: 'BI' }), page.getByText('BI', { exact: true }).filter({ visible: true })], 'BI');
-      await page.waitForTimeout(1200);
+    const link = page.locator('a.link, li, a').filter({ hasText: /^\s*List of Reports\s*$/ }).filter({ visible: true }).first();
+    for (let t = 0; t < 4 && !(await link.count()); t++) {
+      await page.locator('app-sidemenu span.PACTtxt').filter({ hasText: /^\s*BI\s*$/ }).first().click({ timeout: 8000 }).catch((e) => console.log('BI: ' + short(e)));
+      await page.waitForTimeout(2500);
     }
-    await first([page.getByRole('link', { name: 'List of Reports' }), page.getByText('List of Reports').filter({ visible: true })], 'List of Reports');
-    await page.waitForTimeout(4000);
+    await link.click(); await page.waitForTimeout(4000);
   };
   const run = async (name) => {
     got = [];
