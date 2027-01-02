@@ -1,0 +1,126 @@
+{
+  "run_id": "run-seeded-rules",
+  "template_id": "tpl-shift-round-sample",
+  "template_version": 1,
+  "site_id": "TEST-SITE-01",
+  "slot_start": "2027-01-04T13:00:00+05:30",
+  "slot_end": "2027-01-04T14:00:00+05:30",
+  "filled_by": {
+    "kind": "person",
+    "id": "u-test-exec-01"
+  },
+  "answers": [
+    {
+      "question_id": "q01_filler_name",
+      "section_id": "s1",
+      "status": "answered",
+      "value": "Test Executor One",
+      "evidence_ids": [],
+      "basis": "run field executor.name"
+    },
+    {
+      "question_id": "q02_cold_temp_c",
+      "section_id": "s2",
+      "status": "answered",
+      "value": 8.2,
+      "evidence_ids": [
+        "E-R1"
+      ],
+      "basis": "reading cold_room_temp_c=8.2"
+    },
+    {
+      "question_id": "q03_cold_temp_ok",
+      "section_id": "s2",
+      "status": "answered",
+      "value": "no",
+      "evidence_ids": [
+        "E-R1"
+      ],
+      "basis": "reading cold_room_temp_c=8.2 <= 5 is False",
+      "photo_ids": [
+        "E-P2"
+      ]
+    },
+    {
+      "question_id": "q04_cold_deviation_reason",
+      "section_id": "s2",
+      "status": "answered",
+      "value": "Door left open during loading",
+      "evidence_ids": [
+        "E-O4"
+      ],
+      "basis": "observation cold_deviation_reason by u-test-exec-01"
+    },
+    {
+      "question_id": "q05_floor_clean",
+      "section_id": "s3",
+      "status": "answered",
+      "value": "yes",
+      "evidence_ids": [
+        "E-O1"
+      ],
+      "basis": "observation floor_clean by u-test-exec-01",
+      "photo_ids": [
+        "E-P1"
+      ]
+    },
+    {
+      "question_id": "q06_handwash_stocked",
+      "section_id": "s3",
+      "status": "answered",
+      "value": "yes",
+      "evidence_ids": [
+        "E-O2"
+      ],
+      "basis": "observation handwash_stocked by u-test-other-99"
+    },
+    {
+      "question_id": "q07_sanitizer_ppm_ok",
+      "section_id": "s3",
+      "status": "answered",
+      "value": "yes",
+      "evidence_ids": [
+        "E-R2"
+      ],
+      "basis": "reading sanitizer_ppm=120 >= 50 is True"
+    },
+    {
+      "question_id": "q08_cash_tally",
+      "section_id": "s4",
+      "status": "answered",
+      "value": "na",
+      "evidence_ids": [],
+      "basis": "question applies only in slots ['09:00', '21:00']"
+    },
+    {
+      "question_id": "q09_reviewer_name",
+      "section_id": "s5",
+      "status": "answered",
+      "value": "Test Executor One",
+      "evidence_ids": [
+        "E-O3"
+      ],
+      "basis": "observation reviewer_signoff by u-test-exec-01"
+    }
+  ],
+  "mandatory_questions": [
+    "q01_filler_name",
+    "q02_cold_temp_c",
+    "q03_cold_temp_ok",
+    "q04_cold_deviation_reason",
+    "q05_floor_clean",
+    "q06_handwash_stocked",
+    "q07_sanitizer_ppm_ok",
+    "q08_cash_tally",
+    "q09_reviewer_name"
+  ],
+  "missing": [],
+  "proposed_actions": [],
+  "score": {
+    "earned": 4,
+    "possible": 4,
+    "percent": 100.0
+  },
+  "ready_for_verification": true,
+  "status": "submitted"
+}

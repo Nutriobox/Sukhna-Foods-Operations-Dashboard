@@ -1,0 +1,53 @@
+{
+  "agent2_result": "returned_for_correction",
+  "agent2_found": [
+    [
+      "q03_cold_temp_ok",
+      "unsupported_answer"
+    ],
+    [
+      "q05_floor_clean",
+      "proof_missing"
+    ],
+    [
+      "q06_handwash_stocked",
+      "proof_missing"
+    ],
+    [
+      "q07_sanitizer_ppm_ok",
+      "evidence_invalid"
+    ],
+    [
+      "q08_cash_tally",
+      "na_misuse"
+    ]
+  ],
+  "agent3_result": "rejected",
+  "agent3_found": [
+    [
+      "q03_cold_temp_ok",
+      "unsupported_answer"
+    ],
+    [
+      "q05_floor_clean",
+      "proof_missing"
+    ],
+    [
+      "q06_handwash_stocked",
+      "proof_missing"
+    ],
+    [
+      "q07_sanitizer_ppm_ok",
+      "evidence_invalid"
+    ],
+    [
+      "q08_cash_tally",
+      "na_misuse"
+    ]
+  ],
+  "final_result": "returned_for_correction",
+  "missed_by_first": [],
+  "verified_checkpoints": 3,
+  "not_verified_checkpoints": 5,
+  "about": "Filled by a person (synthetic). Five wrong answers are seeded."
+}

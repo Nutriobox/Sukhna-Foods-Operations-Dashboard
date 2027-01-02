@@ -1,0 +1,99 @@
+{
+  "run": {
+    "run_id": "run-seeded-rules",
+    "schedule_id": "sch-test-01",
+    "site_id": "TEST-SITE-01",
+    "slot_start": "2027-01-04T13:00:00+05:30",
+    "slot_end": "2027-01-04T14:00:00+05:30",
+    "executor": {
+      "user_id": "u-test-exec-01",
+      "name": "Test Executor One"
+    }
+  },
+  "evidence": [
+    {
+      "evidence_id": "E-R1",
+      "type": "reading",
+      "metric": "cold_room_temp_c",
+      "value": 8.2,
+      "unit": "synthetic",
+      "site_id": "TEST-SITE-01",
+      "captured_at": "2027-01-04T13:10:00+05:30",
+      "captured_by": "device-test-01"
+    },
+    {
+      "evidence_id": "E-P2",
+      "type": "photo",
+      "tag": "cold_room_display",
+      "sha256": "sha-cold-0002",
+      "site_id": "TEST-SITE-01",
+      "captured_at": "2027-01-04T13:11:00+05:30",
+      "captured_by": "u-test-exec-01",
+      "geo": {
+        "lat": 28.63,
+        "lon": 77.2
+      },
+      "file": "synthetic/E-P2.jpg"
+    },
+    {
+      "evidence_id": "E-O4",
+      "type": "observation",
+      "tag": "cold_deviation_reason",
+      "value": "Door left open during loading",
+      "site_id": "TEST-SITE-01",
+      "captured_at": "2027-01-04T13:16:00+05:30",
+      "captured_by": "u-test-exec-01"
+    },
+    {
+      "evidence_id": "E-O1",
+      "type": "observation",
+      "tag": "floor_clean",
+      "value": "yes",
+      "site_id": "TEST-SITE-01",
+      "captured_at": "2027-01-04T13:15:00+05:30",
+      "captured_by": "u-test-exec-01"
+    },
+    {
+      "evidence_id": "E-P1",
+      "type": "photo",
+      "tag": "floor_photo",
+      "sha256": "sha-old-0001",
+      "site_id": "TEST-SITE-01",
+      "captured_at": "2027-01-04T13:20:00+05:30",
+      "captured_by": "u-test-exec-01",
+      "geo": {
+        "lat": 28.6,
+        "lon": 77.2
+      },
+      "file": "synthetic/E-P1.jpg"
+    },
+    {
+      "evidence_id": "E-O2",
+      "type": "observation",
+      "tag": "handwash_stocked",
+      "value": "yes",
+      "site_id": "TEST-SITE-01",
+      "captured_at": "2027-01-04T13:15:00+05:30",
+      "captured_by": "u-test-other-99"
+    },
+    {
+      "evidence_id": "E-R2",
+      "type": "reading",
+      "metric": "sanitizer_ppm",
+      "value": 120,
+      "unit": "synthetic",
+      "site_id": "TEST-SITE-01",
+      "captured_at": "2027-01-04T13:12:00+05:30",
+      "captured_by": "device-test-01"
+    },
+    {
+      "evidence_id": "E-O3",
+      "type": "observation",
+      "tag": "reviewer_signoff",
+      "value": "Test Executor One",
+      "site_id": "TEST-SITE-01",
+      "captured_at": "2027-01-04T13:40:00+05:30",
+      "captured_by": "u-test-exec-01"
+    }
+  ]
+}
