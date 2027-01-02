@@ -495,18 +495,31 @@ const BASE: Record<Exclude<TileKey, "dispatch2">, Info> = {
   },
 };
 
-// Outlet Order Creation 2 (owner 2 Jan 2027): an independent copy of the tool, so the same guide with its own storage.
+// Outlet Stock Receiving and Scanning (owner 2 Jan 2027, first named Outlet Order Creation 2): an independent copy of the order tool with PACT's Stock Outward on top.
 const INFO: Record<TileKey, Info> = {
   ...BASE,
   dispatch2: {
-    ...BASE.dispatch,
-    title: "Outlet Order Creation 2",
-    notes: ["A separate copy of Outlet Order Creation: its files, settings and history are its own, and changes here never reach the first one.", ...BASE.dispatch.notes],
+    title: "Outlet Stock Receiving and Scanning",
+    mode: "Automated",
+    schedule: "Dispatches show within a minute of saving in PACT; the full report is read every hour",
+    users: "Outlet and dispatch teams",
+    tasks: ["Stock Outward to Outlet List", "Search and filters", "Dispatched lines and batches"],
+    about: "Shows what the factory has dispatched to each outlet, straight from PACT's Stock Outward to Outlet documents, so received stock can be checked against it. Receiving and scanning entries come later; nothing is posted to PACT from here.",
+    overview: [
+      { stage: "Stock Outward to Outlet List", detail: "One row per dispatch number with its date, destination outlet and issue type. Search by number, outlet, product or batch; filter by outlet and dates." },
+      { stage: "Open a dispatch", detail: "Every product line as it stands in PACT, with quantity, unit, batch and expiry. Lines that repeat in PACT stay separate lines." },
+      { stage: "Sync from PACT", detail: "Asks the PACT robot to read the report now instead of waiting for the hourly read." },
+    ],
+    notes: ["Read only: no receiving entry, no PACT posting.", "The order creation pages copied from Outlet Order Creation are still in the menu, with their own files, settings and history."],
     tech: {
-      ...BASE.dispatch.tech,
-      stack: BASE.dispatch.tech.stack.replace("outlet-dispatch/", "outlet-dispatch-2/"),
-      nodes: BASE.dispatch.tech.nodes.map((n) => (n.stage === "/api/dispatch-ref" ? { ...n, stage: "/api/dispatch-ref-2" } : n)),
-      data: BASE.dispatch.tech.data.map((x) => (x.name === "dispatch_ref" ? { ...x, name: "dispatch_ref_2" } : x)),
+      stack: "Static app (public/outlet-dispatch-2/index.html) · Supabase · EC2 PACT worker",
+      nodes: [
+        { stage: "GET /api/outlet-receiving", detail: "List, product search and one document. Puts the report and PACT's own messages together (src/lib/outletReceiving.ts)." },
+        { stage: "Report", detail: "pact_stock_outlet_outward, filled by the worker's hourly outlet-outward sync; POST /api/sync-outlet-outward queues one now." },
+        { stage: "PACT's messages", detail: "pact_events STOCK_OUTWARD_OUTLET in the AI Food Inspector project: every line separately, seconds after saving." },
+      ],
+      data: [{ name: "pact_stock_outlet_outward", what: "PACT's Stock Outlet Outward (Transfer Location) report" }, { name: "pact_events", what: "Documents as PACT sent them" }, { name: "dispatch_ref_2", what: "Files and product links of the copied order creation pages" }],
+      troubleshoot: ["A dispatch is missing: press Sync from PACT; if it stays missing, check that it is posted in PACT as Stock Outward to Outlet.", "A yellow line on a dispatch says why its lines differ from PACT's report."],
     },
   },
 };

@@ -3,13 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Outlet Order Creation 2</title>
+<title>Outlet Stock Receiving and Scanning</title>
 <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=2">
 <link rel="apple-touch-icon" sizes="192x192" href="/icons/icon-192.png?v=2">
 <meta name="color-scheme" content="light">
 
 <script>
-/* ===== Outlet Order Creation 2: its own storage (owner 2 Jan 2027) ==========================================
+/* ===== Outlet Stock Receiving and Scanning (first named Outlet Order Creation 2): its own storage (owner 2 Jan 2027) ==========================================
    This page is an independent copy of /outlet-dispatch. It shares no working data with it:
      - small settings: this browser's storage, every name with "oc2:" in front;
      - the saved Excel files (Ideal, Schedule, Product Master): the browser database "oc2_files", because all pages
@@ -368,7 +368,7 @@ body.nbx #setupHeader{display:none!important}
 #nav{width:236px;flex-shrink:0;background:#173a1b;color:#cfe0d0;position:sticky;top:0;height:100vh;
   display:flex;flex-direction:column;padding:18px 12px 14px;overflow-y:auto}
 #nav .nbrand{display:flex;align-items:center;gap:11px;padding:2px 8px 18px;border-bottom:1px solid rgba(255,255,255,.08);margin-bottom:12px}
-#nav .nbrand .logo{width:38px;height:38px;background:#2f6b34;color:#fff;border-radius:10px;font-size:14px}
+#nav .nbrand .logo{flex-shrink:0;width:38px;height:38px;background:#2f6b34;color:#fff;border-radius:10px;font-size:14px}
 #nav .nbrand b{display:block;color:#fff;font-size:14.5px;font-weight:600;line-height:1.2}
 #nav .nbrand span{font-size:11.5px;opacity:.65}
 #nav .ngroup{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;opacity:.5;padding:14px 10px 6px}
@@ -462,6 +462,10 @@ body.nbx #setupHeader{display:none!important}
 .nbx-toast{position:fixed;right:22px;bottom:22px;z-index:200;background:#173a1b;color:#fff;padding:12px 18px;border-radius:10px;
   font-size:13.5px;box-shadow:0 8px 24px rgba(0,0,0,.2);max-width:420px;opacity:0;transform:translateY(10px);transition:.2s}
 .nbx-toast.on{opacity:1;transform:none}.nbx-toast.err{background:var(--red)}
+.sotbar{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px}.sotbar label{font-size:12.5px;color:var(--muted);flex:0 1 170px}.sotbar label:first-child{flex:1 1 260px}
+.sotbar input,.sotbar select{width:100%;margin-top:6px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;font-size:13.5px;font-family:inherit;background:#fff;color:var(--ink)}
+.sottable{width:100%;border-collapse:collapse;font-size:13px}.sottable th{text-align:left;padding:9px 8px;font-size:12px;white-space:nowrap}.sottable td{padding:8px;border-top:1px solid var(--line)}
+.sotrow{cursor:pointer}.sotrow:hover td{background:var(--green-soft)}.sothead{display:flex;gap:14px 34px;flex-wrap:wrap}
 .nbmodal{position:fixed;inset:0;background:rgba(20,30,20,.45);z-index:150;display:none;align-items:flex-start;justify-content:center;padding:60px 16px}
 .nbmodal.on{display:flex}
 .nbmodal .box{background:#fff;border-radius:12px;width:min(640px,100%);max-height:80vh;overflow:auto;padding:20px 22px}
@@ -492,7 +496,8 @@ body.nbx #setupHeader{display:none!important}
 
 <div id="shell">
 <aside id="nav">
-  <div class="nbrand"><span class="logo">NB</span><div><b>Outlet Order Creation 2</b><span id="navVer">v7.0</span></div></div>
+  <div class="nbrand"><span class="logo">NB</span><div><b>Outlet Stock Receiving and Scanning</b><span id="navVer">v7.0</span></div></div>
+  <a class="ni" data-v="sot"><svg viewBox="0 0 24 24"><path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg>Stock Outward to Outlet</a>
   <a class="ni" data-v="dash"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Dashboard</a>
   <a class="ni" data-v="daily"><svg viewBox="0 0 24 24"><path d="M3 7h13l5 5v5h-3"/><path d="M3 7v10h2"/><circle cx="8" cy="17.5" r="2"/><circle cx="16" cy="17.5" r="2"/><path d="M10 17.5h4"/></svg>Daily working</a>
   <a class="ni" data-v="bread"><svg viewBox="0 0 24 24"><path d="M5 11a3.5 3.5 0 0 1 1-6.8h12a3.5 3.5 0 0 1 1 6.8V19a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"/><path d="M9 9v3M12 9v3M15 9v3"/></svg>Bread Order</a>
@@ -507,6 +512,9 @@ body.nbx #setupHeader{display:none!important}
   <div class="nfoot" id="navFoot"></div>
 </aside>
 <div id="content">
+<section class="view" id="view-sot"><div class="vtop"><div><h1>Stock Outward to Outlet</h1><p id="sotSub">Dispatches to the outlets, as posted in PACT</p></div>
+  <div class="vact"><span id="sotStat" class="hint"></span><button class="btn btn-primary btn-sm" id="sotSync">Sync from PACT</button></div></div>
+  <div class="vbody" id="sotBody"></div></section>
 <section class="view" id="view-dash"><div class="vtop"><div><h1>Dashboard</h1><p id="dashSub"></p></div>
   <div class="vact"><button class="btn btn-primary btn-sm" onclick="NBX.go('daily')">Start daily working</button></div></div>
   <div class="vbody" id="dashBody"></div></section>
@@ -539,7 +547,7 @@ body.nbx #setupHeader{display:none!important}
   <div class="vact" id="dailyRefNote"></div></div>
 <header id="setupHeader">
   <div class="brand"><span class="logo">NB</span>
-    <div><h1>Outlet Order Creation 2</h1><p>Order working &amp; PACT import generator</p></div></div>
+    <div><h1>Outlet Stock Receiving and Scanning</h1><p>Order working &amp; PACT import generator</p></div></div>
   <span class="pill" id="verPill">v7.3 · dashboard · 22-Dec-2026</span>
   <span class="pill" id="voucherPill">Runs entirely in your browser</span>
 </header>
@@ -5258,7 +5266,7 @@ NBX.go=function(v){
   document.querySelectorAll('#nav a.ni').forEach(a=>a.classList.toggle('on',a.dataset.v===v));
   try{OC2_STORE.setItem('nb_view',v);}catch(e){}
   const r={dash:nbRenderDash,master:nbRenderMaster,ideal:nbRenderIdeal,sched:nbRenderSched,
-    outlets:nbRenderOutlets,formats:nbRenderFormats,backup:nbRenderBackup,daily:nbRenderDaily,bread:nbRenderBreadPage}[v];
+    outlets:nbRenderOutlets,formats:nbRenderFormats,backup:nbRenderBackup,daily:nbRenderDaily,bread:nbRenderBreadPage,sot:window.nbRenderSot}[v];
   try{r&&r();}catch(e){console.error(e);nbToast('Could not open this page: '+e.message,true);}
   window.scrollTo({top:0});
 };
@@ -6295,7 +6303,7 @@ NBX.restoreAll=function(){
   document.getElementById('navVer').textContent=APP_VER+' · '+(document.getElementById('verPill').textContent.split('·')[1]||'').trim();
   document.querySelectorAll('#nav a.ni').forEach(a=>a.onclick=()=>NBX.go(a.dataset.v));
   try{NBX_rawCol(S.ideal);}catch(e){}
-  let v='dash';try{const s=OC2_STORE.getItem('nb_view');if(s&&document.getElementById('view-'+s)&&s!=='daily')v=s;}catch(e){}
+  let v='sot';try{const s=OC2_STORE.getItem('nb_view');if(s&&document.getElementById('view-'+s)&&s!=='daily')v=s;}catch(e){}
   try{OC2_STORE.removeItem('nb_view');}catch(e){}
   $('dispatchDate').addEventListener('change',()=>{if(NBX.view==='dash')nbRenderDash();});
   NBX.go(v);
@@ -6832,6 +6840,95 @@ NBX.restoreAll=function(){
    };
  }
  setTimeout(vPaint,0);
+})();
+</script>
+<script>
+/* ===== Stock Outward to Outlet (owner 2 Jan 2027) ===========================================================
+   The dispatches posted in PACT, one row per document, read through /api/outlet-receiving. Reading only: nothing is
+   received, posted or changed here. "Sync from PACT" asks the dashboard's PACT robot to read its report now (it also
+   does so every hour); documents PACT has just saved show up within a minute without it. */
+(function(){
+  const X={docs:[],from:'',to:'',outlet:'',q:'',found:null,doc:null,busy:false,at:null,err:'',open:null,seq:0,syncing:false};
+  const ist=b=>new Date(Date.now()+5.5*3600e3-b*864e5).toISOString().slice(0,10);
+  const dmy=d=>d?d.split('-').reverse().join('-'):'';
+  const clean=s=>String(s||'').replace(/\s+/g,' ').replace(/\( /g,'(').trim();
+  const get=async u=>{const r=await fetch(u,{cache:'no-store'});const j=await r.json().catch(()=>null);if(!j||!j.ok)throw new Error((j&&j.error)||'The dashboard did not answer.');return j;};
+  const body=()=>document.getElementById('sotBody');
+  X.from=ist(6);X.to=ist(0);
+  function stat(t){const e=document.getElementById('sotStat');if(!e)return;
+    e.textContent=t||(X.at?'PACT report read '+new Date(X.at).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Kolkata'}):'');}
+  async function load(quiet){
+    const n=++X.seq;X.busy=true;if(!quiet)rows();
+    try{const j=await get('/api/outlet-receiving?from='+X.from+'&to='+X.to);if(n!==X.seq)return;X.docs=j.docs;X.at=j.reportAt;X.err='';}
+    catch(e){if(n!==X.seq)return;X.err=e.message;}
+    X.busy=false;stat();outlets();rows();if(X.q)find();
+  }
+  /* product or batch: looked up in the report; number, outlet and type: in the list already here */
+  let fT=null,fN=0;
+  function find(){clearTimeout(fT);const q=X.q.trim(),n=++fN;X.found=null;if(q.length<2)return rows();
+    fT=setTimeout(async()=>{try{const j=await get('/api/outlet-receiving?from='+X.from+'&to='+X.to+'&find='+encodeURIComponent(q));if(n===fN){X.found=new Set(j.docs);rows();}}catch(e){if(n===fN){X.found=new Set();rows();}}},350);}
+  function shown(){const q=X.q.trim().toLowerCase();
+    return X.docs.filter(d=>(!X.outlet||clean(d.outlet)===X.outlet)&&(!q||(d.doc+' '+clean(d.outlet)+' '+d.type).toLowerCase().includes(q)||(X.found&&X.found.has(d.doc))));}
+  function outlets(){const e=document.getElementById('sotOutlet');if(!e)return;
+    const L=[...new Set(X.docs.map(d=>clean(d.outlet)).filter(Boolean))].sort();if(X.outlet&&!L.includes(X.outlet))L.unshift(X.outlet);
+    e.innerHTML='<option value="">All outlets</option>'+L.map(o=>`<option ${o===X.outlet?'selected':''}>${esc(o)}</option>`).join('');}
+  function rows(){const e=document.getElementById('sotRows');if(!e)return;
+    const L=shown(),c=document.getElementById('sotCount');if(c)c.textContent=X.busy&&!X.docs.length?'Loading\u2026':L.length+' dispatch'+(L.length===1?'':'es')+(X.q.trim().length>1&&!X.found?' \u00b7 searching products\u2026':'');
+    if(X.err){e.innerHTML=`<tr><td colspan="6"><div class="banner banner-err" style="margin:6px 0">${esc(X.err)} <button class="btn btn-ghost btn-sm" onclick="NBX.sotLoad()">Try again</button></div></td></tr>`;return;}
+    e.innerHTML=L.map(d=>`<tr class="sotrow" tabindex="0" data-doc="${esc(d.doc)}"><td style="white-space:nowrap">${dmy(d.date)} <span class="hint">${esc(d.time)}</span></td>
+      <td style="white-space:nowrap"><b>${esc(d.doc)}</b>${d.fresh?' <span class="tag tag-info">new</span>':''}</td><td>${esc(clean(d.outlet))}</td><td>${esc(d.type||'\u2014')}</td><td style="text-align:right">${d.products}</td><td style="text-align:right"><button class="btn btn-ghost btn-sm" tabindex="-1">Open</button></td></tr>`).join('')
+      ||`<tr><td colspan="6" class="hint" style="padding:18px 8px">${X.busy?'Loading\u2026':'No dispatches for these filters.'}</td></tr>`;}
+  function list(){
+    X.open=null;
+    body().innerHTML=`<section class="card"><div class="card-head"><h2>Stock Outward to Outlet List</h2><span class="hint" id="sotCount" style="margin-left:auto"></span></div>
+      <div class="sotbar"><label>Search<input type="search" id="sotQ" placeholder="Dispatch number, outlet, product or batch" value="${esc(X.q)}"></label>
+        <label>Outlet<select id="sotOutlet"></select></label>
+        <label>From<input type="date" id="sotFrom" value="${X.from}" max="${ist(0)}"></label><label>To<input type="date" id="sotTo" value="${X.to}"></label>
+        <span class="chips" style="margin:0">${[['Today',0],['7 days',6],['30 days',29]].map(([t,n])=>`<button class="chip ${X.from===ist(n)&&X.to===ist(0)?'on':''}" data-n="${n}">${t}</button>`).join('')}</span></div>
+      <div style="overflow-x:auto"><table class="sottable"><thead><tr><th>Date</th><th>Dispatch number</th><th>Destination outlet</th><th>Issue type</th><th style="text-align:right">Products</th><th></th></tr></thead><tbody id="sotRows"></tbody></table></div></section>`;
+    const $i=id=>document.getElementById(id);
+    $i('sotQ').oninput=e=>{X.q=e.target.value;find();rows();};
+    $i('sotOutlet').onchange=e=>{X.outlet=e.target.value;rows();};
+    const day=(k,e)=>{if(!/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)||+e.target.value.slice(0,4)<2020)return;X[k]=e.target.value;if(X.from>X.to)X[k==='from'?'to':'from']=X[k];X.docs=[];list();load();};
+    $i('sotFrom').onchange=e=>day('from',e);$i('sotTo').onchange=e=>day('to',e);
+    body().querySelectorAll('.chip').forEach(c=>c.onclick=()=>{X.from=ist(+c.dataset.n);X.to=ist(0);X.docs=[];list();load();});
+    const go=e=>{const t=e.target.closest('tr[data-doc]');if(t)open(t.dataset.doc);};
+    $i('sotRows').onclick=go;$i('sotRows').onkeydown=e=>{if(e.key==='Enter')go(e);};
+    outlets();rows();
+  }
+  async function open(doc){
+    X.open=doc;const d0=X.docs.find(d=>d.doc===doc)||{};
+    const head=`<button class="btn btn-ghost btn-sm" id="sotBack" style="margin-bottom:12px">\u2190 Stock Outward to Outlet List</button>`;
+    const back=()=>{const b=document.getElementById('sotBack');if(b)b.onclick=()=>{list();};};
+    body().innerHTML=head+`<section class="card"><div class="card-head"><h2>${esc(doc)}</h2></div><p class="hint">Loading\u2026</p></section>`;back();window.scrollTo({top:0});
+    let j;try{j=await get('/api/outlet-receiving?doc='+encodeURIComponent(doc));}catch(e){if(X.open!==doc)return;
+      body().innerHTML=head+`<section class="card"><div class="banner banner-err">${esc(e.message)}</div></section>`;back();return;}
+    if(X.open!==doc)return;
+    const U={};j.lines.forEach(l=>{const u=l.unit||'no unit';U[u]=(U[u]||0)+l.qty;});
+    const q=v=>String(+(+v).toFixed(3)),F=(k,v)=>`<div><div class="hint">${k}</div><b>${esc(v||'\u2014')}</b></div>`;
+    body().innerHTML=head+`<section class="card"><div class="card-head"><h2>${esc(doc)}</h2><span class="hint" style="margin-left:auto">${j.lines.length} line${j.lines.length===1?'':'s'}</span></div>
+      <div class="sothead">${F('Dispatch date',dmy(j.date)+(j.time?' '+j.time:''))}${F('Destination outlet',clean(j.outlet||d0.outlet))}${F('Outlet issue type',j.type)}${F('Total quantity',Object.entries(U).map(([u,n])=>q(n)+' '+u).join(' \u00b7 '))}</div>
+      ${j.narration?`<p class="hint" style="margin:10px 0 0">Narration: ${esc(j.narration)}</p>`:''}
+      ${j.note?`<div class="banner banner-warn" style="margin-top:12px;font-size:13px">${esc(j.note)}</div>`:''}
+      <div style="overflow-x:auto;margin-top:14px"><table class="sottable"><thead><tr><th>#</th><th>Product</th><th style="text-align:right">Outlet qty</th><th>Unit</th><th>Batch no.</th><th>Expiry</th></tr></thead><tbody>
+      ${j.lines.map((l,i)=>`<tr><td class="hint">${i+1}</td><td>${esc(l.name)}${l.code?` <span class="hint">${esc(l.code)}</span>`:''}</td><td style="text-align:right"><b>${q(l.qty)}</b></td><td>${esc(l.unit||'\u2014')}</td><td style="white-space:nowrap">${esc(l.batch||'\u2014')}</td><td style="white-space:nowrap">${dmy(l.exp)||'\u2014'}</td></tr>`).join('')}</tbody></table></div></section>`;back();
+  }
+  async function sync(){
+    if(X.syncing)return;X.syncing=true;const b=document.getElementById('sotSync');b.disabled=true;const was=X.at,t0=Date.now();
+    try{const r=await fetch('/api/sync-outlet-outward',{method:'POST'}).then(r=>r.json());if(!r.ok)throw new Error(r.error||'the PACT robot did not take the request');
+      let done=false;while(Date.now()-t0<240000){await new Promise(r=>setTimeout(r,5000));stat('PACT robot is reading the report\u2026 '+Math.round((Date.now()-t0)/1000)+' s');
+        const j=await get('/api/outlet-receiving?from='+X.to+'&to='+X.to).catch(()=>null);if(j&&j.reportAt&&j.reportAt!==was){done=true;break;}}
+      if(!done)throw new Error('the PACT robot has not finished yet; the list updates by itself when it does');
+      await load(true);nbToast('Stock Outward report read from PACT.');
+    }catch(e){nbToast('Sync from PACT: '+(e.message||e),true);}
+    finally{X.syncing=false;b.disabled=false;stat();}
+  }
+  document.getElementById('sotSync').onclick=sync;
+  NBX.sotLoad=()=>load();
+  window.nbRenderSot=function(){list();load(X.docs.length>0);};
+  /* new dispatches show up by themselves while the list is open */
+  setInterval(()=>{if(NBX.view==='sot'&&!X.open&&!X.busy&&!X.syncing&&document.visibilityState==='visible')load(true);},60000);
+  if(NBX.view==='sot')nbRenderSot();
 })();
 </script>
 <script src="/pact-panel.js"></script>

@@ -1,4 +1,4 @@
-// Outlet Order Creation 2 (owner 2 Jan 2027) shares no storage with Outlet Order Creation.
+// Outlet Stock Receiving and Scanning (first named Outlet Order Creation 2) shares no storage with Outlet Order Creation (owner 2 Jan 2027).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
