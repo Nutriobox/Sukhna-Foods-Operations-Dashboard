@@ -632,3 +632,17 @@ insert into public.pact_tally_history (document_id, register, doc_date, party)
   select id, 'outward', d, p from (select doc_no id, max(doc_date) d, max(coalesce(nullif(outlet_name,''),transfer_location)) p from (select * from pact_stock_outlet_outward union all select * from pact_tally_old_outward) a group by 1) x where d < (select since from pact_tally_auto where id = 1) on conflict do nothing;
 insert into public.pact_tally_history (document_id, register, doc_date, party)
   select r->>0, 'sales', left(r->>2,10)::date, r->>1 from detail_fsi_snapshot, jsonb_array_elements(rows::jsonb) r where id = 1 and left(r->>2,10) >= '2026-10-27' and left(r->>2,10)::date < (select since from pact_tally_auto where id = 1) on conflict do nothing;
+
+-- 2 Jan 2027: what PACT left out of a dispatch, from PACT's own other records (src/lib/pactTally/recover.ts)
+create table if not exists public.pact_tally_sources(name text primary key, kind text not null, period text, rows integer, data jsonb, read_at timestamptz not null default now());
+alter table public.pact_tally_sources enable row level security; revoke all on public.pact_tally_sources from anon, authenticated;
+create table if not exists public.pact_tally_batch_costs(code text not null, batch_key text not null, rate numeric not null, doc_no text not null, doc_date text, source text not null, primary key(code,batch_key,doc_no));
+alter table public.pact_tally_batch_costs enable row level security; revoke all on public.pact_tally_batch_costs from anon, authenticated;
+create or replace function public.pact_tally_recovery() returns jsonb language sql stable security definer set search_path=public as $$
+ select jsonb_build_object(
+  'costs',(select coalesce(jsonb_object_agg(k,v),'{}') from (select code||'|'||batch_key k, jsonb_build_array(max(rate),min(doc_no)) v from pact_tally_batch_costs group by code,batch_key having count(distinct rate)=1) c),
+  'units',(select coalesce(jsonb_object_agg(code,jsonb_build_array(nm,u)),'{}') from (
+     select r->>0 code, max(r->>1) nm, (array_agg(jsonb_build_array(r->2,r->3,r->4,r->5,r->6)))[1] u from (select data::jsonb d from costing_snapshots where report='pm' and status='ok' order by id desc limit 1) s, jsonb_array_elements(d) with ordinality x(r,o)
+     where o>1 and coalesce(r->>0,'')<>'' group by 1 having count(distinct jsonb_build_array(r->2,r->3,r->4,r->5,r->6))=1) p))
+$$;
+revoke all on function public.pact_tally_recovery() from public, anon, authenticated; grant execute on function public.pact_tally_recovery() to service_role;
