@@ -3132,17 +3132,6 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
             <span className="tile-go">Open {TileSvg.arrow}</span>
           </span>
         </a>
-        <a className="tile dispatch" href="/outlet-dispatch-2/index.html">
-          <span className="tile-band" />
-          <TileInfoButton k="dispatch2" />
-          <span className="tile-body">
-            <span className="tile-ic">{TileSvg.truck}</span>
-            <span className="tile-ttl">Outlet Stock Receiving and Scanning</span>
-            <span className="tile-sub">Receive outlet stock, scan dispatched products and verify received quantities against PACT Stock Outward.</span>
-            <span className="tile-meta">Live PACT Stock Outward</span>
-            <span className="tile-go">Open {TileSvg.arrow}</span>
-          </span>
-        </a>
         <button className="tile salesorder" onClick={() => onOpen("salesorder")}>
           <span className="tile-band" />
           <TileInfoButton k="salesorder" />
