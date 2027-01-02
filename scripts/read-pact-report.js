@@ -17,6 +17,21 @@ const keep = async (name, kind, rows, data, period) => {
   if (error) { console.log('not kept: ' + error.message.slice(0, 100)); process.exitCode = 1; }
 };
 
+// "Detail Factory Sales Invoices", invoice by invoice into pact_tally_old_sales: PACT's own rows as they came (report), and the same values in the form of PACT's messages (raw). Small writes only.
+const K = { so: 'C4928f17150264cfca0aee69f860eba28', doc: 'C5136adac41d94901afff056c26d4c63e', date: 'C67c78282d36543bcbe25afbfc0ea971e', party: 'C23bb578f1d6143ecad2bc1d635947019', name: 'C86a3ecbd3928409fb06e5fc953f6dc30', hsn: 'Cb27ab0e749274805bbec5221071a9ce5', wh: 'Ca4bd69a745094c60830165792188fd11', unit: 'Ced93921696524c1cb34d75fae012c4d9', qty: 'Cf4e4b42aa1514d549fcb2e7be51f1e07', base: 'C1f6f56dc67c24c27afcadfaa320c4640', value: 'C58498ba0dd8648be874bcac15b09056c', sgst: 'C22f7dfcca8aa448ab1c6feab17c0bff6', cgst: 'C870e89bb7c35405b890c67fbb73ee7dc', igst: 'C5e6a32f1987e4613bad65b2f64546fd5', batch: 'C39c8fb295b9b491b9f3e8aeee105a01a' };
+async function keepSales(j, period) {
+  const t = (j && j.Tables || []).filter(Array.isArray).sort((a, b) => b.length - a.length)[0] || [], by = new Map(), str = (v) => String(v ?? '').trim(), num = (v) => Number(v) || 0;
+  if (t[0] && Object.values(K).some((k) => !(k in t[0]))) throw new Error('the report has other columns now');
+  for (const r of t) if (/^FSIV-/.test(str(r[K.doc]))) by.set(str(r[K.doc]), [...(by.get(str(r[K.doc])) || []), r]);
+  const names = [...new Set([...by.values()].map((l) => str(l[0][K.party])))], who = new Map();
+  for (const n of names) { const { data } = await sb.from('pact_tally_parties').select('key,gstin').ilike('name', n.replace(/[%_]/g, '\\$&')); const g = [...new Set((data || []).map((x) => x.gstin || ''))], k = [...new Set((data || []).map((x) => x.key))]; who.set(n, { code: k.length === 1 && /^party:\d+$/.test(k[0]) ? k[0].slice(6) : '', gstin: g.length === 1 ? g[0] : '' }); }
+  const rows = [...by].filter(([, l]) => new Set(l.map((r) => r[K.date])).size === 1).map(([doc, l]) => ({ doc_no: doc, doc_date: str(l[0][K.date]).slice(0, 10), party: str(l[0][K.party]), source: 'PACT report Detail Factory Sales Invoices, ' + period, read_at: new Date().toISOString(), report: l,
+    raw: { event: 'FACTORY_SALE_INVOICE', company: 'Factory', voucher_no: doc, voucher_date: str(l[0][K.date]).slice(0, 10), warehouse: str(l[0][K.wh]), ref_voucher_no: str(l[0][K.so]).replace(/^-$/, ''), party: { type: 'Customer', name: str(l[0][K.party]), ...who.get(str(l[0][K.party])) },
+      items: l.map((r) => ({ name: str(r[K.name]), hsn: str(r[K.hsn]), unit_name: str(r[K.unit]), qty: num(r[K.qty]), base_qty: num(r[K.base]), rate: num(r[K.base]) ? num(r[K.value]) / num(r[K.base]) : 0, amount: num(r[K.value]), sgsttax_amount: num(r[K.sgst]), cgsttax_amount: num(r[K.cgst]), igsttax_amount: num(r[K.igst]), batch_no: str(r[K.batch]) })) } }))
+    .filter((r) => r.doc_date < '2026-10-27');
+  for (let i = 0; i < rows.length; i += 10) { const { error } = await sb.from('pact_tally_old_sales').upsert(rows.slice(i, i + 10)); if (error) throw new Error('not kept: ' + error.message.slice(0, 80)); }
+  console.log('invoices kept: ' + rows.length);
+}
 async function visit(NAMES, browser) {
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1680, height: 1050 } }), page = await ctx.newPage();
   page.setDefaultTimeout(20000);
@@ -75,7 +90,8 @@ async function visit(NAMES, browser) {
     const b = big(), j = b && json(b.body), rows = j && Array.isArray(j.Tables) ? Math.max(0, ...j.Tables.map((t) => (Array.isArray(t) ? t.length : 0))) : 0;
     const defs = got.filter((g) => g !== b && g.body.length < 3e6).map((g) => ({ path: g.path, ask: g.ask, body: json(g.body) }));
     console.log(`"${name}": ${rows} rows, dates on form ${n}`);
-    await keep(process.env.READ_KEEP === 'period' && n >= 2 ? `${name} ${FROM}` : name, 'report', rows, { data: j, defs }, n >= 2 ? `${FROM} to ${TO}` : '');
+    if (process.env.READ_KEEP === 'sales') { await keepSales(j, `${FROM} to ${TO}`); return; }
+    await keep(name, 'report', rows, { data: j, defs }, n >= 2 ? `${FROM} to ${TO}` : '');
   };
   try {
     await login(page); await page.waitForTimeout(2500);
