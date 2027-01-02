@@ -9,6 +9,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import core from "../../../connector/pact-tally/core.js";
 import { readToolsCookie, verifyToolsSession } from "@/lib/tools-session";
+import { fillCosts, unitLink, type Recovery } from "./recover";
 import { check, financialYear, fingerprintText, mapping, onlyUnread, itemKey, parseDate, partyKey, readWindow, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
 import { matcher, type Matcher } from "./automatch";
 import { calm, contentText, fold, need, outwardFinal, salesFinal, settle, sign, unsign, type Final, type Fold, type Log, type Order, type Other } from "./hits";
@@ -213,7 +214,7 @@ export async function pastOutward(ids: string[]): Promise<Map<string, Invoice | 
   const out = new Map<string, Invoice | null>(ids.map((x) => [x, null])); if (!ids.length) return out;
   const all: { id: number; event: string; voucher_no: string; received_at: string; raw: any }[] = [];
   for (let i = 0; i < ids.length; i += 10) for (let off = 0; ; off += 40) { const p = await feed<typeof all>(`pact_events?select=id,event,voucher_no,received_at,raw&event=eq.STOCK_OUTWARD_OUTLET&token_ok=is.true&voucher_no=${inList(ids.slice(i, i + 10))}&order=id.asc&limit=40&offset=${off}`); all.push(...p); if (p.length < 40) break; }
-  const [heads, codes] = await Promise.all([rpc<{ id: string; date: string; dates: number; qty: number }[]>("pact_tally_outward_heads", { p_ids: ids }), rpc<Record<string, string>>("pact_tally_code_list", {})]), rep = new Map(heads.map((x) => [x.id, x])), nk = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase(), seen = new Map<string, { name_key: string; code: string }>();
+  const [heads, codes] = await Promise.all([rpc<{ id: string; date: string; dates: number; qty: number }[]>("pact_tally_outward_heads", { p_ids: ids }), Promise.all([rpc<Record<string, string>>("pact_tally_code_list", {}), recoveryData()]).then(([c, r]) => ({ ...masterCodes(r), ...c }))]), rep = new Map(heads.map((x) => [x.id, x])), nk = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase(), seen = new Map<string, { name_key: string; code: string }>();
   for (const id of ids) {
     const l = all.filter((h) => h.voucher_no === id && Array.isArray(h.raw?.items) && h.raw.items.length); if (!l.length) continue;
     const r = recordOf(l, "outward"), d = rep.get(id), fix = (raw: any) => ({ ...raw, voucher_date: txt1(raw.voucher_date) || d?.date || "" });
@@ -438,16 +439,36 @@ export async function settings(guid: string | undefined): Promise<Settings> {
   for (let off = 0; ; off += 1000) { const p = await db<{ key: string; value: any }[]>(`pact_tally_settings?dest_company_guid=eq.${encodeURIComponent(guid)}&select=key,value&order=key.asc&limit=1000&offset=${off}`); rows.push(...p); if (p.length < 1000) break; }
   return Object.fromEntries(rows.map((r) => [r.key, r.value]));
 }
+let recovery: { at: number; r: Recovery } | null = null;
+/** PACT's own pack sizes and batch costs (pact_tally_recovery in sql/pact_tally.sql), kept for ten minutes. Without them nothing is filled in. */
+async function recoveryData(): Promise<Recovery | null> {
+  if (!recovery || Date.now() - recovery.at > 600000) { const r = await rpc<Recovery>("pact_tally_recovery", {}).catch((e) => { console.error("pact-tally recovery", (e as Error).message); return null; }); if (r?.costs && r?.units) recovery = { at: Date.now(), r }; }
+  return recovery?.r || null;
+}
+/** Product name -> code, where PACT's Product Master has that exact name only once. */
+const masterCodes = (r: Recovery | null) => { const by: Record<string, string> = {}; for (const [code, [name]] of Object.entries(r?.units || {})) { const k = String(name).replace(/\s+/g, " ").trim().toLowerCase(); by[k] = k in by ? "" : code; } return by; };
+/** New purchase entries of PACT: what one batch cost. Read by message number, each once. */
+async function newCosts() {
+  const from = Number((await db<any[]>("pact_tally_feed?id=eq.inward&select=last_id"))[0]?.last_id) || 0, got = await feed<{ id: number; voucher_no: string; raw: any }[]>(`pact_events?select=id,voucher_no,raw&event=eq.STOCK_INWARD&token_ok=is.true&id=gt.${from}&order=id.asc&limit=100`); if (!got.length) return;
+  const rows = new Map<string, object>();
+  for (const g of got) for (const i of Array.isArray(g.raw?.items) ? g.raw.items : []) {
+    const code = txt1(i?.code), batch = String(i?.batch_no ?? "").replace(/\s+/g, " ").trim().toLowerCase(), rate = Number(i?.rate), base = Number(i?.base_qty), amount = Number(i?.amount);
+    if (code && batch && rate > 0 && base > 0 && Math.abs(rate * base - amount) <= Math.max(1, amount * 0.002)) rows.set([code, batch, g.voucher_no].join("|"), { code, batch_key: batch, rate, doc_no: g.voucher_no, doc_date: txt1(g.raw?.voucher_date), source: "PACT stock inward message" });
+  }
+  if (rows.size) await db("pact_tally_batch_costs?on_conflict=code,batch_key,doc_no", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify([...rows.values()]) });
+  await db("pact_tally_feed?on_conflict=id", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" }, body: JSON.stringify([{ id: "inward", last_id: got[got.length - 1].id, at: new Date().toISOString() }]) });
+}
 export async function context(l: Link, approver = "", near?: { from: string; to: string }): Promise<Ctx> {
   const shown = lastDest(l), fits = (x: any) => (shown && x && x.companyGuid === shown.guid ? x : null), v = fits(l.vouchers);
-  const [S, parties] = await Promise.all([settings(shown?.guid), partyMap(shown?.guid)]), M = fits(l.masters);
-  return { ...(shown && !/\btest\b/i.test(shown.name) ? { book: near ? await bookCheck(shown.guid, near.from, near.to, S, M) : new Map() } : {}), masters: M, settings: S, parties, vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
+  const [S, parties, recover] = await Promise.all([settings(shown?.guid), partyMap(shown?.guid), recoveryData()]), M = fits(l.masters);
+  return { ...(shown && !/\btest\b/i.test(shown.name) ? { book: near ? await bookCheck(shown.guid, near.from, near.to, S, M) : new Map() } : {}), masters: M, settings: S, parties, recover, vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
 }
 export const fingerprint = (inv: Invoice, c: Checked, dest: { guid: string } | null) => createHash("sha256").update(fingerprintText(inv, c, dest)).digest("hex");
 const matchers = new WeakMap<object, Matcher>();
 export const matcherOf = (M: Ctx["masters"]): Matcher | null => { if (!M) return null; let m = matchers.get(M); if (!m) matchers.set(M, (m = matcher(M))); return m; };
 /** Saved links first; for the rest only a SURE automatic match is used. `S` = the links this result was made with. */
-export function evaluate(inv: Invoice, ctx: Ctx) {
+export function evaluate(sent: Invoice, ctx: Ctx) {
+  const { inv, notes: filled } = fillCosts(sent, ctx.recover);
   const S: Settings = { ...ctx.settings }, m = matcherOf(ctx.masters);
   if (m) {
     const pk = partyKey(inv), row = ctx.parties?.get(pk) || (ctx.parties?.size ? soloMatch(inv, ctx) : null);   // the Ledger Mapping decides; a party that is newer than the last sync is decided by the same rules
@@ -456,9 +477,9 @@ export function evaluate(inv: Invoice, ctx: Ctx) {
     else if (!S[pk]) { const x = m.party(inv.party); if (x?.sure) S[pk] = { tally: x.tally, auto: x.how }; }
     const has = (n: unknown) => ctx.masters!.items.some((x) => x.name === n);   // a saved link whose item was only written differently in Tally still means that item
     for (const l of inv.lines) { const k = S[itemKey(l)]; if (k?.tally && !has(k.tally) && k.factor === 1 && k.basis === "pack") { const t = m.renamed(String(k.tally), l.unit); if (t) S[itemKey(l)] = { ...k, tally: t }; } }
-    for (const l of inv.lines) if (!S[itemKey(l)]) { const x = m.item(l); if (x?.sure) S[itemKey(l)] = { tally: x.tally, factor: 1, basis: "pack", pactUnit: l.unit, auto: x.how }; }
+    for (const l of inv.lines) if (!S[itemKey(l)]) { const x = m.item(l); if (x?.sure) S[itemKey(l)] = { tally: x.tally, factor: 1, basis: "pack", pactUnit: l.unit, auto: x.how }; else { const u = unitLink(inv.lines.filter((y) => itemKey(y) === itemKey(l)), m.named(l.name), ctx.recover); if (u) S[itemKey(l)] = u; } }
   }
-  const c = check(inv, { ...ctx, settings: S }); return { ...c, fingerprint: fingerprint(inv, c, ctx.dest), S };
+  const c = check(inv, { ...ctx, settings: S }); c.notes.push(...filled); return { ...c, fingerprint: fingerprint(inv, c, ctx.dest), S };
 }
 /** How far a document that is only looked at matches Tally: party and items found by saved link or sure match. */
 export function matchCount(party: { name: string; code?: string; gstin?: string }, lines: { name: string; unit: string; code?: string }[], S: Settings, m: Matcher | null) {
@@ -573,7 +594,7 @@ export async function runAuto(): Promise<string> {
   const st = a.state || {}, now = Date.now(), ago = (t?: string) => now - (Date.parse(t || "") || 0); let say = "", keep: any = st;
   try {
     const l = await link(), d = destOf(l), stop = writeStop(l), test = /\btest\b/i.test(l.cfg?.company_name || ""), fresh = await catchUp(a.since, test), cg = l.cfg?.company_guid || "";   // PACT's messages are kept up to date also while Tally is not ready
-    if (cg) { try { await newParties(cg, test); if (ago(st.full) >= 10 * 60000) await remap(cg); } catch (e) { console.error("pact-tally auto-match", (e as Error).message); } }   // new parties now; everything unresolved again every ten minutes
+    if (cg) { try { await newParties(cg, test); await newCosts(); if (ago(st.full) >= 10 * 60000) await remap(cg); } catch (e) { console.error("pact-tally auto-match", (e as Error).message); } }   // new parties now; everything unresolved again every ten minutes
     const mapAt = (await db<any[]>("pact_tally_feed?id=eq.mapping&select=at"))[0]?.at || "";
     if (!d || stop) { say = stop || "Tally is not ready."; return say; }
     if (!isDemo(d.name)) { say = "Automatic posting is allowed only for a demo company."; return say; }

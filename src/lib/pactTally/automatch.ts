@@ -7,8 +7,8 @@
 import type { Masters } from "./validate";
 export type Match = { tally: string; how: string; sure: boolean };
 const norm = (s: string) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
-/** Only spaces, hyphens and brackets go; every letter, digit, point, star and slash stays, so 1.5 Kg is never 15 Kg. */
-const bare = (s: string) => norm(s).replace(/[\s()\-]+/g, "");
+/** Only spaces, hyphens, brackets and quotes (7" or 7'') go; every letter, digit, point, star and slash stays, so 1.5 Kg is never 15 Kg. */
+const bare = (s: string) => norm(s).replace(/[\s()\-"'’”]+/g, "");
 const words = (s: string) => new Set(norm(s).split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !["the", "of", "and", "pvt", "ltd", "private", "limited", "india"].includes(w)));
 const GST = /^\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/;
 function alike(name: string, list: { name: string; w: Set<string> }[]): string {
@@ -24,6 +24,8 @@ export function matcher(M: Pick<Masters, "ledgers" | "items"> | null) {
   const memo = (m: Map<string, Match | null>, k: string, f: () => Match | null) => { if (!m.has(k)) m.set(k, f()); return m.get(k)!; };
   return {
     /** the item a saved link means, after it was written a little differently in Tally; "" when that is not certain */
+    /** the only item with this name, whatever its unit */
+    named: (name: string) => { const l = bare(name).length >= 4 ? plain.get(bare(name)) || [] : []; return l.length === 1 && !/\d-\d/.test(name + "|" + l[0].name) ? l[0] : null; },
     renamed: (tally: string, unit: string) => same(tally, unit),
     party: (p: { name: string; gstin?: string }) => memo(seenP, `${p.gstin || ""}|${p.name}`, () => {
       const g = GST.test(p.gstin || "") ? byGst.get(p.gstin!) || [] : [], n = byName.get(norm(p.name)) || [];
