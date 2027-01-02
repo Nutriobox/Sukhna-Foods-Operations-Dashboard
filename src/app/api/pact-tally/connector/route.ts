@@ -58,6 +58,7 @@ export async function POST(req: Request) {
       const short = { ...r }; delete short.masters; if (Array.isArray(short.ledgers)) short.ledgers = short.ledgers.length; if (Array.isArray(short.vouchers)) short.vouchers = short.vouchers.length;
       const done = await rpc("pact_tally_finish", { p_command: b.command, p_connector: CONNECTOR, p_result: short });
       if (r.masters && r.companyGuid) await remap(s(r.companyGuid, 80), r.masters.ledgers).catch((e) => console.error("pact-tally remap", (e as Error).message)); else if (!done?.repeat) await ledgersArrived(b.command, r);
+      if (Number(r.madeItems) > 0 && !done?.repeat) await db("pact_tally_commands", { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify([{ op: "masters", params: {}, asked_by: "New items from PACT" }]) });   // the next invoice sees them
       return json(done);
     }
     if (b.action === "list") {

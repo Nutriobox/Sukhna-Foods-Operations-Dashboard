@@ -646,3 +646,7 @@ create or replace function public.pact_tally_recovery() returns jsonb language s
      where o>1 and coalesce(r->>0,'')<>'' group by 1 having count(distinct jsonb_build_array(r->2,r->3,r->4,r->5,r->6))=1) p))
 $$;
 revoke all on function public.pact_tally_recovery() from public, anon, authenticated; grant execute on function public.pact_tally_recovery() to service_role;
+
+-- 2 Jan 2027: sales invoices before 27 Oct 2026, from PACT's own "Detail Factory Sales Invoices" report (scripts/read-pact-report.js, READ_KEEP=sales)
+create table if not exists public.pact_tally_old_sales(doc_no text primary key, doc_date date not null, party text, raw jsonb not null, report jsonb, source text not null, read_at timestamptz not null);
+alter table public.pact_tally_old_sales enable row level security; revoke all on public.pact_tally_old_sales from anon, authenticated;

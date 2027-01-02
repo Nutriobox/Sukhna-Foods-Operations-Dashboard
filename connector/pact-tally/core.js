@@ -72,14 +72,64 @@
   async function masters(send, company) {
     const q = async (id, t, f) => blocks(await send(collection(id, t, f, '', company)), t.toUpperCase());
     const I = await q('PTItm', 'StockItem', 'Name, Parent, BaseUnits, GSTDetails');
+    const own = new Map((await pactItems(send, company)).map(i => [i.name, i.key]));
     const V = await q('PTVt', 'VoucherType', 'Name, Parent, NumberingMethod');
     const U = await q('PTUn', 'Unit', 'Name');
     return {
       ledgers: await ledgers(send, company),
-      items: I.map(b => ({ name: nameOf(b), unit: tg(b, 'BASEUNITS'), gst: gstOf(b) })),
+      items: I.map(b => { const n = nameOf(b), key = own.get(n); return Object.assign({ name: n, unit: tg(b, 'BASEUNITS'), gst: gstOf(b) }, key ? { key } : {}); }),
       voucherTypes: V.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), numbering: tg(b, 'NUMBERINGMETHOD') })),
       units: U.map(nameOf)
     };
+  }
+
+  // ------------------------------------------------------------------ stock items from PACT, for Sales Invoice
+  const GROUP = 'All PACT New Data', KEY_RE = /^PACT\|[^|]{1,40}\|[^|]{1,16}$/, UNIT_RE = /^[A-Za-z][A-Za-z0-9 .\-]{0,15}$/;
+  /** The items of the group "All PACT New Data", each with its PACT product and unit (kept in Tally as the item's alias). Looks only. */
+  async function pactItems(send, company) {
+    return blocks(await send(collection('PTNew', 'StockItem', 'Name, Parent, BaseUnits, GSTDetails, LanguageName', '$Parent = "' + GROUP + '"', company)), 'STOCKITEM')
+      .map(b => ({ name: nameOf(b), unit: tg(b, 'BASEUNITS'), gst: gstOf(b), key: [...b.matchAll(/<NAME(?: [^>]*)?>([^<]*)<\/NAME>/g)].map(m => unesc(m[1]).trim()).find(n => KEY_RE.test(n)) || '' })).filter(i => i.key);
+  }
+  const mastersXml = (inner, company) => '<ENVELOPE><HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER><BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME>' +
+    '<STATICVARIABLES><SVCURRENTCOMPANY>' + esc(company) + '</SVCURRENTCOMPANY></STATICVARIABLES></REQUESTDESC><REQUESTDATA><TALLYMESSAGE xmlns:UDF="TallyUDF">' + inner + '</TALLYMESSAGE></REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>';
+  const groupXml = () => '<STOCKGROUP NAME="' + GROUP + '" ACTION="Create"><PARENT/><ISADDABLE>No</ISADDABLE><LANGUAGENAME.LIST><NAME.LIST TYPE="String"><NAME>' + GROUP + '</NAME></NAME.LIST></LANGUAGENAME.LIST></STOCKGROUP>';
+  const unitXml = (u, dec) => '<UNIT NAME="' + esc(u) + '" ACTION="Create"><NAME>' + esc(u) + '</NAME><ISSIMPLEUNIT>Yes</ISSIMPLEUNIT><DECIMALPLACES>' + dec + '</DECIMALPLACES></UNIT>';
+  function itemXml(i, from) {
+    const rate = (h, r) => '<RATEDETAILS.LIST><GSTRATEDUTYHEAD>' + h + '</GSTRATEDUTYHEAD><GSTRATEVALUATIONTYPE>Based on Value</GSTRATEVALUATIONTYPE><GSTRATE> ' + r + '</GSTRATE></RATEDETAILS.LIST>';
+    return '<STOCKITEM NAME="' + esc(i.name) + '" ACTION="Create"><PARENT>' + GROUP + '</PARENT><GSTAPPLICABLE>&#4; Applicable</GSTAPPLICABLE><GSTTYPEOFSUPPLY>Goods</GSTTYPEOFSUPPLY><BASEUNITS>' + esc(i.unit) + '</BASEUNITS>' +
+      '<GSTDETAILS.LIST><APPLICABLEFROM>' + from + '</APPLICABLEFROM><TAXABILITY>Taxable</TAXABILITY><SRCOFGSTDETAILS>Specify Details Here</SRCOFGSTDETAILS><GSTCALCSLABONMRP>No</GSTCALCSLABONMRP><STATEWISEDETAILS.LIST><STATENAME>&#4; Any</STATENAME>' +
+      rate('CGST', i.gst / 2) + rate('SGST/UTGST', i.gst / 2) + rate('IGST', i.gst) + '</STATEWISEDETAILS.LIST></GSTDETAILS.LIST>' +
+      (i.hsn ? '<HSNDETAILS.LIST><APPLICABLEFROM>' + from + '</APPLICABLEFROM><HSNCODE>' + esc(i.hsn) + '</HSNCODE><SRCOFHSNDETAILS>Specify Details Here</SRCOFHSNDETAILS></HSNDETAILS.LIST>' : '') +
+      '<LANGUAGENAME.LIST><NAME.LIST TYPE="String"><NAME>' + esc(i.name) + '</NAME><NAME>' + esc(i.key) + '</NAME></NAME.LIST><LANGUAGEID> 1033</LANGUAGEID></LANGUAGENAME.LIST></STOCKITEM>';
+  }
+  /**
+   * Makes what a Sales Invoice needs and Tally does not have: the group, PACT's units and one item per PACT product and unit. Only in a company with TEST in its name.
+   * Everything is looked up first and read back afterwards. Nothing that exists is ever sent again, so nothing can be changed. -> {stop} or {made}
+   */
+  async function ensureItems(send, company, v, booksFrom) {
+    const need = v.newItems || []; if (!need.length) return { made: 0 };
+    if (v.register !== 'sales') return { stop: 'New stock items are made for sales invoices only.' };
+    if (!/\btest\b/i.test(company || '')) return { stop: 'New stock items are made only in a company with TEST in its name.' };
+    for (const i of need) if (!i || !KEY_RE.test(i.key || '') || !String(i.name || '').trim() || i.name.length > 200 || !UNIT_RE.test(i.unit || '') || !(i.gst > 0 && i.gst <= 40) || (i.hsn && !/^(\d{4}|\d{6}|\d{8})$/.test(i.hsn)) || !v.lines.some(l => l.item === i.name && norm(l.unit) === norm(i.unit))) return { stop: 'A new stock item is not described completely: ' + ((i && i.name) || '-') + '.' };
+    const names = async (id, type) => blocks(await send(collection(id, type, 'Name', '', company)), type.toUpperCase()).map(nameOf), from = (/^\d{4}-\d\d-\d\d$/.test(booksFrom || '') ? booksFrom : v.date).replace(/-/g, '');
+    const units = async () => new Map(blocks(await send(collection('PTUnd', 'Unit', 'Name, DecimalPlaces', '', company)), 'UNIT').map(b => [norm(nameOf(b)), num(tg(b, 'DECIMALPLACES'))]));
+    const problem = r => { const x = importReply(r); return x.lines.join(' | ') || 'no reason given'; };
+    // the group
+    if (!(await names('PTSgr', 'StockGroup')).some(n => norm(n) === norm(GROUP))) { const r = await send(mastersXml(groupXml(), company)); if (!(await names('PTSgr', 'StockGroup')).some(n => norm(n) === norm(GROUP))) return { stop: 'Tally did not make the stock group "' + GROUP + '": ' + problem(r) }; }
+    // the units: a new one keeps as many decimals as PACT's quantities have
+    const dec = u => Math.max(0, ...v.lines.filter(l => norm(l.unit) === norm(u)).map(l => (String(Math.round(l.qty * 1e4) / 1e4).split('.')[1] || '').length));
+    let U = await units();
+    for (const u of [...new Set(need.map(i => i.unit))]) if (!U.has(norm(u))) { const r = await send(mastersXml(unitXml(u, dec(u)), company)); U = await units(); if (!U.has(norm(u))) return { stop: 'Tally did not make the unit "' + u + '": ' + problem(r) }; }
+    for (const u of [...new Set(need.map(i => i.unit))]) if (dec(u) > U.get(norm(u))) return { stop: 'PACT has a quantity with ' + dec(u) + ' decimals in ' + u + ', but this unit in Tally keeps ' + U.get(norm(u)) + '.' };
+    // the items
+    const same = (a, i) => norm(a.unit) === norm(i.unit) && a.gst === i.gst, had = new Map((await pactItems(send, company)).map(i => [i.key, i])), add = need.filter(i => !had.has(i.key));
+    for (const i of need) { const h = had.get(i.key); if (h && (h.name !== i.name || !same(h, i))) return { stop: 'Tally has "' + h.name + '" for this PACT product already. It is used after the items are read again.', reread: true }; }
+    if (add.length) {
+      const all = new Set((await names('PTNam', 'StockItem')).map(norm)), twin = add.find(i => all.has(norm(i.name))); if (twin) return { stop: 'Tally already has an item "' + twin.name + '" that was not made from PACT. It is not changed.' };
+      const r = await send(mastersXml(add.map(i => itemXml(i, from)).join(''), company)), now = new Map((await pactItems(send, company)).map(i => [i.key, i])), bad = add.find(i => { const n = now.get(i.key); return !n || n.name !== i.name || !same(n, i); });
+      if (bad) return { stop: 'Tally did not make the item "' + bad.name + '" as PACT has it: ' + problem(r), made: add.filter(i => now.has(i.key)).length };
+    }
+    return { made: add.length };
   }
 
   const VFETCH = 'Date, GUID, MasterId, VoucherTypeName, VoucherNumber, Reference, PartyLedgerName, Amount, Narration, IsOptional, IsCancelled, PACTDocNo, PACTKind, PACTApprBy';
@@ -274,6 +324,7 @@
     if (c.company.booksFrom && v.date < c.company.booksFrom) return stop('The invoice date is before the books of this company begin.');
     const pre = await reconcile(send, cfg.companyName, v);
     if (!pre.absent) return Object.assign(pre, { sent: false, already: true });
+    const items = await ensureItems(send, cfg.companyName, v, c.company.booksFrom); if (items.stop) return stop(items.stop, { madeItems: items.made || (items.reread ? 1 : 0) });
     if (hooks.before) await hooks.before();
     let reply = null, lost = '';
     try { reply = importReply(await send(envelope(voucherXml(v, { optional: !!cfg.postAsOptional }), cfg.companyName))); }
@@ -282,9 +333,9 @@
     let post;
     try { post = await reconcile(send, cfg.companyName, v); }
     catch (e) { return { outcome: 'unknown', message: 'The voucher was sent but Tally could not be read afterwards (' + String((e && e.message) || e) + '). Check Tally before trying again.', sent: true }; }
-    if (!post.absent) return Object.assign(post, { sent: true, replyLost: !!lost });
-    if (reply && reply.understood && !reply.created) return { outcome: 'failed', message: 'Tally refused it: ' + (reply.lines.join(' | ') || 'no reason given'), sent: true };
+    if (!post.absent) return Object.assign(post, { sent: true, replyLost: !!lost, madeItems: items.made });
+    if (reply && reply.understood && !reply.created) return { outcome: 'failed', message: 'Tally refused it: ' + (reply.lines.join(' | ') || 'no reason given'), sent: true, madeItems: items.made };
     return { outcome: 'unknown', message: 'Tally gave no clear answer' + (lost ? ' (' + lost + ')' : '') + ' and the voucher is not there yet. Check again before trying again.', sent: true };
   }
-  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, ledgers, vouchers, imports, books, isDemo, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importOne };
+  return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, pactItems, ensureItems, ledgers, vouchers, imports, books, isDemo, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importOne };
 });

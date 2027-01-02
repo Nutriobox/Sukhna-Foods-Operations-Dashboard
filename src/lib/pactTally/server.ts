@@ -9,6 +9,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import core from "../../../connector/pact-tally/core.js";
 import { readToolsCookie, verifyToolsSession } from "@/lib/tools-session";
+import { canMakeItems } from "./pactItems";
 import { fillCosts, unitLink, type Recovery } from "./recover";
 import { check, financialYear, fingerprintText, mapping, onlyUnread, itemKey, parseDate, partyKey, readWindow, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
 import { matcher, type Matcher } from "./automatch";
@@ -121,7 +122,19 @@ export async function fetchOne(id: string): Promise<Invoice | null> {
   if (/^SOT-|-TEST\//.test(id)) { const r = await records1(`document_id=eq.${encodeURIComponent(id)}&register=in.(sales,outward)`); if (r.length) return (await current(r))[0]; if (id.startsWith("SOT-")) return null; }
   if (id.startsWith("FSIV-TEST/")) { const t = (await db<any[]>(`pact_tally_samples?select=voucher_no,received_at,raw&voucher_no=eq.${encodeURIComponent(id)}`))[0]; return t ? toInvoice({ ...t, token_ok: true }) : null; }   // made-up, only for a TEST company
   const heads = await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=eq.${encodeURIComponent(id)}&order=id.asc`);
-  return (await newest(heads))[0] || null;
+  return (await newest(heads))[0] || (await oldSales([id])).get(id) || null;
+}
+/**
+ * Sales invoices from before PACT's messages had prices: PACT's own "Detail Factory Sales Invoices" report, read only and kept as it came (pact_tally_sources), one row per invoice in
+ * pact_tally_old_sales. Quantity, unit, value, HSN and GST are the report's own. Only the product code is added, where PACT's Product Master has that exact name once.
+ */
+async function oldSales(ids: string[]): Promise<Map<string, Invoice>> {
+  const out = new Map<string, Invoice>(), want = ids.filter((x) => x.startsWith("FSIV-")); if (!want.length) return out;
+  const nk = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase(), rows: { doc_no: string; raw: any; read_at: string }[] = [];
+  for (let i = 0; i < want.length; i += 40) rows.push(...(await db<typeof rows>(`pact_tally_old_sales?select=doc_no,raw,read_at&doc_no=${inList(want.slice(i, i + 40))}`)));
+  if (!rows.length) return out; const codes = masterCodes(await recoveryData());
+  for (const r of rows) { const raw = { ...r.raw, items: r.raw.items.map((i: any) => (i.code ? i : { ...i, code: codes[nk(i.name)] || "" })) }; out.set(r.doc_no, { ...toInvoice({ voucher_no: r.doc_no, received_at: `${raw.voucher_date}T00:00:00Z`, token_ok: true, raw }), content: sha(contentText(r.raw)), how: "it is in PACT's own detailed invoice report" }); }
+  return out;
 }
 /** PACT's own posted list ("Detail Factory Sales Invoices"), kept by the existing sync. */
 export async function postedList(): Promise<Posted> {
@@ -232,8 +245,8 @@ type Hist = { document_id: string; register: "sales" | "outward"; doc_date: stri
 /** Moves with every voucher that was sent, read back or looked at again. */
 export const mark = async (guid?: string): Promise<string | null> => (guid ? (await db<any[]>(`pact_tally_jobs?select=updated_at&dest_company_guid=eq.${encodeURIComponent(guid)}&order=updated_at.desc&limit=1`))[0]?.updated_at || null : null);
 /** What is known about the older dispatches from..to, for the list. */
-async function histRows(from: string, to: string): Promise<Map<string, Hist>> {
-  const out = new Map<string, Hist>(); for (let off = 0; ; off += 1000) { const p = await db<Hist[]>(`pact_tally_history?select=document_id,register,doc_date,party,total,status,why,checked_at&register=eq.outward&doc_date=gte.${from}&doc_date=lte.${to}&order=document_id.asc&limit=1000&offset=${off}`); for (const x of p) out.set(x.document_id, x); if (p.length < 1000) return out; }
+async function histRows(from: string, to: string, reg = "outward"): Promise<Map<string, Hist>> {
+  const out = new Map<string, Hist>(); for (let off = 0; ; off += 1000) { const p = await db<Hist[]>(`pact_tally_history?select=document_id,register,doc_date,party,total,status,why,checked_at&register=eq.${reg}&doc_date=gte.${from}&doc_date=lte.${to}&order=document_id.asc&limit=1000&offset=${off}`); for (const x of p) out.set(x.document_id, x); if (p.length < 1000) return out; }
 }
 const HIST_LOOK = 120, HIST_SEND = 5;
 /** One small batch of older documents: the same checks as every new one, at most 5 sent per round, and only right after Tally was read. Returns a line for the log. */
@@ -242,12 +255,12 @@ async function runHistory(a: Auto, from: string, l: Link, d: { name: string; gui
   if (!due.length) return "";
   const first = plus(from, -1), last = plus(iso(0).slice(0, 10), 15), had = l.vouchers?.companyGuid === d.guid ? l.vouchers : null;
   if (!had || !(had.from <= first) || !(had.to >= due.reduce((s, x) => (x.doc_date > s ? x.doc_date : s), ""))) { await queue("vouchers", readWindow({ from: first, to: last }, had, 400)); return ""; }   // Tally's vouchers of the whole period first: no duplicates
-  const past = await pastOutward(due.filter((x) => x.register === "outward").map((x) => x.document_id)), ctx = await context(l, by, { from, to: last }), js = await jobs(l, due.map((x) => x.document_id)), fresh = now - Date.parse(l.vouchersAt || "") < 5 * 60000; let sent = 0, wait = false;
+  const past = await pastOutward(due.filter((x) => x.register === "outward").map((x) => x.document_id)), olds = await oldSales(due.filter((x) => x.register === "sales").map((x) => x.document_id)), ctx = await context(l, by, { from, to: last }), js = await jobs(l, due.map((x) => x.document_id)), fresh = now - Date.parse(l.vouchersAt || "") < 5 * 60000; let sent = 0, wait = false;
   const put: object[] = [];
   for (const h of due) {
     const base = { document_id: h.document_id, register: h.register, doc_date: h.doc_date, party: h.party, checked_at: iso(0) };
     try {
-      const inv = h.register === "outward" ? past.get(h.document_id) : await fetchOne(h.document_id);
+      const inv = h.register === "outward" ? past.get(h.document_id) : olds.get(h.document_id) || (await fetchOne(h.document_id));
       if (!inv) { put.push({ ...base, total: null, status: "pending", why: ["PACT never sent the prices of this document, only its name in a report. It cannot be posted without them."], next_at: iso(7 * 86400000) }); continue; }
       const e = evaluate(inv, ctx), j = js.get(h.document_id), n = next(inv, e, j, { ...a, since: from }, ctx.posted, stop, now), total = e.issues.some((x) => x.code === "tax") ? null : e.total;
       let status = n.green ? "posted" : "pending", why = n.why, at = againIn(n);
@@ -461,11 +474,11 @@ async function newCosts() {
 export async function context(l: Link, approver = "", near?: { from: string; to: string }): Promise<Ctx> {
   const shown = lastDest(l), fits = (x: any) => (shown && x && x.companyGuid === shown.guid ? x : null), v = fits(l.vouchers);
   const [S, parties, recover] = await Promise.all([settings(shown?.guid), partyMap(shown?.guid), recoveryData()]), M = fits(l.masters);
-  return { ...(shown && !/\btest\b/i.test(shown.name) ? { book: near ? await bookCheck(shown.guid, near.from, near.to, S, M) : new Map() } : {}), masters: M, settings: S, parties, recover, vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
+  return { ...(shown && !/\btest\b/i.test(shown.name) ? { book: near ? await bookCheck(shown.guid, near.from, near.to, S, M) : new Map() } : {}), masters: M, settings: S, parties, recover, pactItems: !!shown && canMakeItems(l.tally?.version, shown.name) && writeMode(l) === "test", vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
 }
 export const fingerprint = (inv: Invoice, c: Checked, dest: { guid: string } | null) => createHash("sha256").update(fingerprintText(inv, c, dest)).digest("hex");
 const matchers = new WeakMap<object, Matcher>();
-export const matcherOf = (M: Ctx["masters"]): Matcher | null => { if (!M) return null; let m = matchers.get(M); if (!m) matchers.set(M, (m = matcher(M))); return m; };
+export const matcherOf = (M: Ctx["masters"]): Matcher | null => { if (!M) return null; let m = matchers.get(M); if (!m) matchers.set(M, (m = matcher({ ledgers: M.ledgers, items: M.items.filter((i) => !i.key) }))); return m; };
 /** Saved links first; for the rest only a SURE automatic match is used. `S` = the links this result was made with. */
 export function evaluate(sent: Invoice, ctx: Ctx) {
   const { inv, notes: filled } = fillCosts(sent, ctx.recover);
@@ -672,6 +685,12 @@ export async function records(reg: "sales" | "outward", from: string, to: string
   const [list, ctx, old] = await Promise.all([fetchInvoices(from, to), context(l, "", { from, to }), fetchPast(from, to)]), js = await jobs(l, list.map((x) => x.documentId)), has = new Set(list.map((x) => x.documentId)), stop = writeStop(l);
   const B = ledgerBook(parties, ctx.parties?.size ? (i) => soloMatch(i, ctx) : null, M);
   const sa = { ...a, since: historyFrom(a, l.cfg?.company_name) || a.since }, rows: Row[] = list.map((i) => { const e = evaluate(i, ctx), n = next(i, e, js.get(i.documentId), sa, ctx.posted, stop); return { id: i.documentId, type: "Sales Invoice", date: i.date, party: i.party.name, gstin: i.party.gstin, total: e.total, green: n.green, led: B.sale(i), review: review(e), push: pushOf(n, js.get(i.documentId), e) }; });
+  // older invoices that PACT's detailed report has with prices: checked and posted like the older dispatches
+  const hs = historyFrom(a, l.cfg?.company_name) && old.length ? await histRows(from, to < a.since ? to : a.since, "sales") : new Map<string, Hist>(), hj = hs.size ? await jobs(l, old.map((x) => x.id).filter((x) => !has.has(x) && hs.has(x))) : new Map<string, Job>();
+  for (const x of old) if (!has.has(x.id) && hs.get(x.id)?.checked_at) {
+    const h = hs.get(x.id)!, j = hj.get(x.id), newer = !!j && Date.parse(j.updated_at) > Date.parse(h.checked_at!), green = newer ? j!.status === "verified" : h.status === "posted", why = green ? [] : newer ? [j!.error || "It is on its way to Tally. It turns green after it is read back."] : h.why; has.add(x.id);
+    rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: h.total === null ? null : Number(h.total), green, led: B.name(x.party), review: green || h.status === "ready" ? { status: "ok", issues: [] } : { status: "review", issues: why }, push: { ...pushOf({ go: false, green, why }, j, { inTally: null } as unknown as Eval), why } });
+  }
   for (const x of old) if (!has.has(x.id)) { const b = ctx.book?.get(x.id)?.in; rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: null, green: !!b, led: B.name(x.party), review: b ? { status: "ok", issues: [] } : { status: "review", issues: [OLD_WHY] }, push: { state: b ? "updated" : "pending", why: b ? [] : [OLD_WHY], at: null, voucher: b?.number || null, error: null } }); }
   rows.sort(newestFirst);
   return { rows, ledgers: B.out, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, mark: await mark(lastDest(l)?.guid), auto: pub(a) };
