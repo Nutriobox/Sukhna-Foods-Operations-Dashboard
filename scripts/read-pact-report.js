@@ -75,7 +75,7 @@ async function visit(NAMES, browser) {
     const b = big(), j = b && json(b.body), rows = j && Array.isArray(j.Tables) ? Math.max(0, ...j.Tables.map((t) => (Array.isArray(t) ? t.length : 0))) : 0;
     const defs = got.filter((g) => g !== b && g.body.length < 3e6).map((g) => ({ path: g.path, ask: g.ask, body: json(g.body) }));
     console.log(`"${name}": ${rows} rows, dates on form ${n}`);
-    await keep(name, 'report', rows, { data: j, defs }, n >= 2 ? `${FROM} to ${TO}` : '');
+    await keep(process.env.READ_KEEP === 'period' && n >= 2 ? `${name} ${FROM}` : name, 'report', rows, { data: j, defs }, n >= 2 ? `${FROM} to ${TO}` : '');
   };
   try {
     await login(page); await page.waitForTimeout(2500);

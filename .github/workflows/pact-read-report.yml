@@ -15,6 +15,9 @@ on:
       to:
         description: "To day, YYYY-MM-DD"
         required: false
+      keep:
+        description: "period = keep each period on its own"
+        required: false
 
 concurrency:
   group: pact-read-report
@@ -45,6 +48,7 @@ jobs:
           REPORTS: ${{ inputs.reports }}
           READ_FROM: ${{ inputs.from }}
           READ_TO: ${{ inputs.to }}
+          READ_KEEP: ${{ inputs.keep }}
           PACT_USER: ${{ secrets.PACT_USER }}
           PACT_PASS: ${{ secrets.PACT_PASS }}
           PACT_URL: ${{ secrets.PACT_URL }}
