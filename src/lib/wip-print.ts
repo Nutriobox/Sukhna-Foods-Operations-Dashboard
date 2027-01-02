@@ -8,7 +8,10 @@
 // (no imports: node --test runs this file directly)
 export const COMPANY = ["Allsure Services Pvt. Ltd.", "Plot A-181, Sector 63, Gautam Buddha", "Nagar, Noida, Uttar Pradesh - 201301"];
 export const SLIP_COLS = 48;   // 80 mm roll Font A; also fits a 4 in label at 16 dots a letter
-export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean; qr?: string[] };
+export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean; qr?: string[]; qrDot?: number };
+/** Owner 2 Jan 2027 ("reduce the QR Code size by approximately another 15%", WIP slip only): 4 printer dots a module
+ *  (was 5) with the stronger level M (53 modules): 212 dots against 245 = 13.5 % smaller, 26.5 mm, 2 mm white around. */
+export const WIP_QR_DOT = 4;
 const pad2 = (n: number) => String(n).padStart(2, "0");
 /** India time "12/12/2026 12:26:45". */
 export function slipDateTime(iso: string | null | undefined): string {
@@ -144,7 +147,7 @@ export function wipSlipLines(v: WipValues): SlipLine[] {
   field("UOM", v.uom);
   rule();
   // the QR code of the Slip ID (exactly the ID) with the ID under it; the same block as the FG slip (fg-print.ts slipQrLines)
-  if (v.slip_id && Array.isArray(v.slip_qr) && v.slip_qr.length >= 21) L.push({ text: "", qr: v.slip_qr }, { text: v.slip_id, bold: true, center: true }, { text: "-".repeat(SLIP_COLS) });
+  if (v.slip_id && Array.isArray(v.slip_qr) && v.slip_qr.length >= 21) L.push({ text: "", qr: v.slip_qr, qrDot: WIP_QR_DOT }, { text: v.slip_id, bold: true, center: true }, { text: "-".repeat(SLIP_COLS) });
   L.push({ text: "" }, { text: "" });
   L.push({ text: "  " + "-".repeat(16) + "        " + "-".repeat(16) });
   L.push({ text: "  " + "MIS".padStart(9).padEnd(16) + "        " + "Production".padStart(13).padEnd(16) });

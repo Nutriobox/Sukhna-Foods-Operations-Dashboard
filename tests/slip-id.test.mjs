@@ -62,7 +62,7 @@ test("a slip with an ID: the ID line, the QR code of exactly that ID, the ID und
     // printer bytes: the old text bytes + one picture (GS v 0), 576 dots wide, (21 + 8) * 5 rows (owner 2 Jan 2027: QR code smaller, 5 dots a module)
     const b = Buffer.from(slipEscPos(L)), at = b.indexOf(Buffer.from([0x1d, 0x76, 0x30, 0]));
     assert.ok(at > 0);
-    assert.deepEqual([...b.subarray(at + 4, at + 8)], [72, 0, 145, 0]);
+    assert.deepEqual([...b.subarray(at + 4, at + 8)], [72, 0, kind === "WIP" ? 116 : 145, 0]);   // WIP: 4 dots a module (29 * 4)
     assert.equal(qrRaster(rows).length, 8 + 72 * 145);
     assert.ok(b.includes(Buffer.from(id)));
   }
@@ -228,6 +228,38 @@ test("formatting: the company name fits one line; the QR code is about a quarter
   const cut = 1 - (n * 5) / was;
   assert.ok(cut >= 0.2 && cut <= 0.25, String(cut));
   assert.ok(/qrRaster\(rows: string\[\], dot = QR_DOT/.test(readFileSync(new URL("../src/lib/fg-print.ts", import.meta.url), "utf8")));
-  assert.ok(/errorCorrectionLevel: "L"/.test(readFileSync(new URL("../src/lib/slip-id-server.ts", import.meta.url), "utf8")));
+  assert.ok(/level: "L" \| "M" = "L"/.test(readFileSync(new URL("../src/lib/slip-id-server.ts", import.meta.url), "utf8")));
   assert.ok(/Round\(5 \* \$k\)/.test(readFileSync(new URL("../pact-worker/wip-print/slip-picture.ps1", import.meta.url), "utf8")));
+});
+
+// Owner 2 Jan 2027: "Use the same WIP slip template across" all screens (standard = the text slip of a receipt entered
+// in PACT), QR code "approximately another 15%" smaller on the WIP slip.
+test("WIP: one slip template for every screen, made by the dashboard; QR about 15 % smaller than before", () => {
+  const route = readFileSync(new URL("../src/app/api/wip-print/route.ts", import.meta.url), "utf8");
+  const agent = readFileSync(new URL("../pact-worker/wip-print/wip_print_agent.js", import.meta.url), "utf8");
+  // the challan slip's bytes come from the same two functions as the receipt slip's
+  assert.ok(/const escpos = d\.ready && screen \? Buffer\.from\(slipEscPos\(wipSlipLines\(values\)\)\)\.toString\("base64"\)/.test(route));
+  assert.ok(/const bytes = slipEscPos\(lines\);/.test(route));
+  // the print program passes them on as they are (picture only with no bytes, or with the slip-picture.txt file)
+  assert.ok(/const ready = !pictureOn\(\) && typeof job\.escpos === 'string'/.test(agent));
+  // a challan slip and a receipt slip: the same header, fonts and QR block, byte for byte
+  const text = qrText("WIP-WP0080-20270102-000008", qrBody({ code: "WP0080", product: "Created by AI - ORIGINAL VEG MOMOS(32 GMS/500 GMS)", batch: "Batch 1", qty: "1344.000", uom: "Pcs", date: "02/01/2027 12:30:59" }));
+  const rows = (() => { const q = QRCode.create(text, { errorCorrectionLevel: "M" }); const n = q.modules.size; return Array.from({ length: n }, (_, y) => Array.from({ length: n }, (_, x) => (q.modules.get(y, x) ? "1" : "0")).join("")); })();
+  const v = { rfp: "RFP-26-27/12380", product: "Created by AI - ORIGINAL VEG MOMOS(32 GMS/500 GMS)", code: "WP0080", batch_alloc: "Batch 1", lot: "", mfg: "", exp: "", qty: "1344.000", uom: "Pcs", date_time: "02/01/2027 12:30:59", ref: "DASH-WIP-1494", slip_id: "WIP-WP0080-20270102-000008", slip_qr: rows };
+  const L = wipSlipLines(v), b = Buffer.from(slipEscPos(L));
+  assert.equal(b.indexOf(Buffer.from([0x1b, 0x61, 1, 0x1b, 0x45, 1, 0x1b, 0x4d, 1, 0x1d, 0x21, 0x11, ...Buffer.from("Allsure Services Pvt. Ltd."), 10])), 2);   // one line
+  const q = L.find((l) => l.qr);
+  assert.equal(q.qrDot, 4);
+  const n = rows.length, side = (n + 8) * 4, at = b.indexOf(Buffer.from([0x1d, 0x76, 0x30, 0, 72, 0, side & 255, side >> 8]));
+  assert.ok(at > 0);
+  // size: n modules * 4 dots against the 49 * 5 of the slip before = 13.5 % smaller; 4 white modules on every side
+  const before = QRCode.create(text, { errorCorrectionLevel: "L" }).modules.size * 5, cut = 1 - (n * 4) / before;
+  assert.ok(cut > 0.12 && cut < 0.18, String(cut));
+  const r = b.subarray(at), px = (x, y) => (r[8 + y * 72 + (x >> 3)] >> (7 - (x & 7))) & 1, left = Math.floor((576 - side) / 2);
+  for (let i = 0; i < side; i++) for (const k of [0, 15, side - 16, side - 1]) { assert.equal(px(left + i, k), 0); assert.equal(px(left + k, i), 0); }
+  assert.equal(px(left + 16, 16), 1);                                                  // the corner square starts right after the white border
+  assert.equal(left, 576 - side - left);                                               // centred
+  // the FG slip's QR is not changed by this (5 dots)
+  assert.ok(Buffer.from(slipEscPos(slipLines({ fgrn: "F", product: "P", batch_alloc: "B", batch_no: "L", mfg: "", exp: "", mfg_iso: "", exp_iso: "", net_weight: "", qty: "1", uom: "Kg", date_time: "", qr: "", slip_id: "FG-20270101-000001", slip_qr: rowsFor("FG-20270101-000001") })))
+    .includes(Buffer.from([0x1d, 0x76, 0x30, 0, 72, 0, 145, 0])));
 });

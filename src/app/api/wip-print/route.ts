@@ -180,7 +180,13 @@ export async function GET(req: Request) {
           product: d.values.product, job: q.job_name || "", batch: d.values.batch_alloc, qty: d.values.qty, uom: d.values.uom, receipt: d.values.rfp, lots: d.values.lot, entry_id: j.entry_id,
           code: d.values.code, date: d.values.date_time })   // the product code as PACT has it on the receipt (the slip's Product Code line)
           : withSlipQty(d.values, typed);
-        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values, slip: typed || values.slip_id ? wipSlipLines(values) : d.slip, ...(screen ? { screen } : {}) });
+        // Owner 2 Jan 2027 ("use the same WIP slip template across" all screens; standard = the slip of a receipt
+        // entered in PACT, which this route makes as text): the challan slip's printer bytes are made HERE, by the same
+        // two functions (wipSlipLines + slipEscPos), and the print program sends them on as they are. Before, the print
+        // program drew the challan slip as a picture in another font, so the two kinds of slip looked different.
+        const lines = typed || values.slip_id ? wipSlipLines(values) : d.slip;
+        const escpos = d.ready && screen ? Buffer.from(slipEscPos(wipSlipLines(values))).toString("base64") : undefined;
+        out.push({ entry_id: j.entry_id, ref: j.ref, ready: d.ready, problems: d.problems, values, slip: lines, ...(screen ? { screen } : {}), ...(escpos ? { escpos } : {}) });
       }
       return json({ ok: true, settings: s, jobs: out });
     }

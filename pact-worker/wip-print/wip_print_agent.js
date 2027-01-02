@@ -101,6 +101,7 @@ const bytesFor = (lines, settings) => (settings.format === 'receipt' ? slipEscPo
 // before. A file named slip-text.txt next to this program switches the picture off (old slip, no restart).
 let SP = null;
 try { SP = require('./slip_picture.js'); } catch (e) { SP = null; }
+const pictureOn = () => { try { return fs.existsSync(path.join(HERE, 'slip-picture.txt')); } catch (e) { return false; } };
 const pictureOff = () => { try { return fs.existsSync(path.join(HERE, 'slip-text.txt')); } catch (e) { return false; } };
 async function pictureSlip(job) {
   if (!SP) return { ok: false, error: 'slip_picture.js is not next to this program' };
@@ -150,7 +151,11 @@ async function printJob(job, settings, sender = send, picture = pictureSlip, toS
   // Owner 2026-12-25: the slip goes to the screen the challan was entered on, through that screen's own app
   // (the dashboard puts it in its print queue). The common printer address is not used and not a fallback.
   if (job.screen) {
-    const s = await slipBytesFor(job, { format: 'receipt' }, picture);
+    // Owner 2 Jan 2027: one WIP slip template on every screen. The dashboard sends the slip's printer bytes ready
+    // (job.escpos, the same text slip as for a receipt entered in PACT); they are passed on as they are. The picture
+    // slip is drawn only when the dashboard sent none, or while a file named slip-picture.txt is next to this program.
+    const ready = !pictureOn() && typeof job.escpos === 'string' && job.escpos.length > 20 ? Buffer.from(job.escpos, 'base64') : null;
+    const s = ready && ready.length > 10 && ready[0] === 0x1b ? { bytes: ready, picture: false, why: '' } : await slipBytesFor(job, { format: 'receipt' }, picture);
     if (s.why) log((job.ref || 'slip') + ' picture slip not drawn (' + s.why + '): the text slip is printed instead');
     const d = await toScreen({ action: 'slip', entry_id: job.entry_id, b64: s.bytes.toString('base64') });
     return d && d.ok ? { ok: true, sent: job.screen } : { ok: false, sent: job.screen, error: (d && d.error) || 'no answer' };
