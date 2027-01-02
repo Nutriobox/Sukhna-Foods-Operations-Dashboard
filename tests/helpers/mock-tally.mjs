@@ -30,7 +30,7 @@ export function mockTally(o = {}) {
     if (id === "PTCmp") return env(T.companies.map((c) => `<COMPANY NAME="${x(c.name)}"><NAME>${x(c.name)}</NAME><GUID>${c.guid}</GUID><STARTINGFROM>20260401</STARTINGFROM><BOOKSFROM>20260401</BOOKSFROM><STATENAME>Uttar Pradesh</STATENAME></COMPANY>`).join(""));
     if (id === "PTLed") return env(T.ledgers.map((l) => `<LEDGER NAME="${x(l.name)}"><PARENT>${x(l.parent)}</PARENT><PARTYGSTIN>${l.gstin || ""}</PARTYGSTIN><LEDSTATENAME>${l.state || ""}</LEDSTATENAME></LEDGER>`).join(""));
     if (id === "PTItm") return env(T.items.map((i) => `<STOCKITEM NAME="${x(i.name)}"><BASEUNITS>${i.unit}</BASEUNITS><GSTDETAILS.LIST><RATEDETAILS.LIST><GSTRATEDUTYHEAD>IGST</GSTRATEDUTYHEAD><GSTRATE> ${i.gst}</GSTRATE></RATEDETAILS.LIST></GSTDETAILS.LIST></STOCKITEM>`).join(""));
-    if (id === "PTVt") return env('<VOUCHERTYPE NAME="Sales"><PARENT>Sales</PARENT><NUMBERINGMETHOD>Manual</NUMBERINGMETHOD></VOUCHERTYPE>');
+    if (id === "PTVt" || id === "PTVz") return env(`<VOUCHERTYPE NAME="Sales"><PARENT>Sales</PARENT><NUMBERINGMETHOD>Manual</NUMBERINGMETHOD><USEZEROENTRIES TYPE="Logical">${T.zero ? "Yes" : "No"}</USEZEROENTRIES></VOUCHERTYPE>`);
     if (id === "PTSgr") return env(T.groups.map((g) => `<STOCKGROUP NAME="${x(g)}"></STOCKGROUP>`).join(""));
     if (id === "PTUnd") return env(T.units.map((u) => `<UNIT NAME="${x(u.name)}"><DECIMALPLACES> ${u.dec}</DECIMALPLACES></UNIT>`).join(""));
     if (id === "PTNam") return env(T.items.map(itemX).join("")); if (id === "PTNew") return env(T.items.filter((i) => i.parent === "All PACT New Data").map(itemX).join(""));

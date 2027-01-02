@@ -73,12 +73,12 @@
     const q = async (id, t, f) => blocks(await send(collection(id, t, f, '', company)), t.toUpperCase());
     const I = await q('PTItm', 'StockItem', 'Name, Parent, BaseUnits, GSTDetails');
     const own = new Map((await pactItems(send, company)).map(i => [i.name, i.key]));
-    const V = await q('PTVt', 'VoucherType', 'Name, Parent, NumberingMethod');
+    const V = await q('PTVt', 'VoucherType', 'Name, Parent, NumberingMethod, UseZeroEntries');
     const U = await q('PTUn', 'Unit', 'Name');
     return {
       ledgers: await ledgers(send, company),
       items: I.map(b => { const n = nameOf(b), key = own.get(n); return Object.assign({ name: n, unit: tg(b, 'BASEUNITS'), gst: gstOf(b) }, key ? { key } : {}); }),
-      voucherTypes: V.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), numbering: tg(b, 'NUMBERINGMETHOD') })),
+      voucherTypes: V.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), numbering: tg(b, 'NUMBERINGMETHOD'), ...(/^yes$/i.test(tg(b, 'USEZEROENTRIES')) ? { zero: true } : {}) })),
       units: U.map(nameOf)
     };
   }
@@ -244,7 +244,7 @@
     if (opt.optional) x.push('<ISOPTIONAL>Yes</ISOPTIONAL>');
     const L = inv ? 'LEDGERENTRIES.LIST' : 'ALLLEDGERENTRIES.LIST';
     x.push('<' + L + '><LEDGERNAME>' + esc(v.party) + '</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>Yes</ISPARTYLEDGER><AMOUNT>' + amt(-v.total) + '</AMOUNT>' +
-      '<BILLALLOCATIONS.LIST><NAME>' + esc(v.docNo) + '</NAME><BILLTYPE>New Ref</BILLTYPE><AMOUNT>' + amt(-v.total) + '</AMOUNT></BILLALLOCATIONS.LIST></' + L + '>');
+      (opt.bare ? '' : '<BILLALLOCATIONS.LIST><NAME>' + esc(v.docNo) + '</NAME><BILLTYPE>New Ref</BILLTYPE><AMOUNT>' + amt(-v.total) + '</AMOUNT></BILLALLOCATIONS.LIST>') + '</' + L + '>');
     if (!inv) {
       const by = new Map(); for (const l of v.lines) by.set(l.ledger, r2((by.get(l.ledger) || 0) + l.amount));
       for (const [n, a] of by) x.push('<' + L + '><LEDGERNAME>' + esc(n) + '</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>' + amt(a) + '</AMOUNT></' + L + '>');
@@ -252,7 +252,7 @@
     for (const l of v.ledgers || []) x.push('<' + L + '><LEDGERNAME>' + esc(l.ledger) + '</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>' + amt(l.amount) + '</AMOUNT></' + L + '>');
     if (inv) for (const l of v.lines) {
       const q = ' ' + Math.round(l.qty * 10000) / 10000 + ' ' + esc(l.unit), a = amt(l.amount);
-      x.push('<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>' + esc(l.item) + '</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><RATE>' + Math.round(l.amount / l.qty * 1e6) / 1e6 + '/' + esc(l.unit) + '</RATE>' +
+      x.push('<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>' + esc(l.item) + '</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>' + (opt.bare ? '' : '<RATE>' + Math.round(l.amount / l.qty * 1e6) / 1e6 + '/' + esc(l.unit) + '</RATE>') +
         '<AMOUNT>' + a + '</AMOUNT><ACTUALQTY>' + q + '</ACTUALQTY><BILLEDQTY>' + q + '</BILLEDQTY>' +
         '<ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>' + esc(l.ledger) + '</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>' + a + '</AMOUNT></ACCOUNTINGALLOCATIONS.LIST></ALLINVENTORYENTRIES.LIST>');
     }
@@ -264,7 +264,7 @@
   function importReply(xml) {
     const g = t => +(new RegExp('<' + t + '>\\s*(\\d+)').exec(xml || '') || [])[1] || 0;
     return { created: g('CREATED'), errors: g('ERRORS') + g('EXCEPTIONS'), understood: /<CREATED>/.test(xml || ''),
-      lines: [...String(xml || '').matchAll(/<LINEERROR>([^<]*)<\/LINEERROR>/g)].map(m => unesc(m[1]).trim()) };
+      raw: String(xml || '').replace(/\s+/g, ' ').slice(0, 600), lines: [...String(xml || '').matchAll(/<LINEERROR>([^<]*)<\/LINEERROR>/g)].map(m => unesc(m[1]).trim()) };
   }
 
   /** Does the voucher in Tally say the same as the invoice? '' = yes. */
@@ -328,18 +328,28 @@
     if (c.company.booksFrom && v.date < c.company.booksFrom) return stop('The invoice date is before the books of this company begin.');
     const pre = await reconcile(send, cfg.companyName, v);
     if (!pre.absent) return Object.assign(pre, { sent: false, already: true });
+    if (v.optional && v.entry === 'inventory' && v.lines.some(l => l.free)) {   // Tally drops lines without a value, without saying so, unless the voucher type allows them
+      const t = blocks(await send(collection('PTVz', 'VoucherType', 'Name, UseZeroEntries', '', cfg.companyName)), 'VOUCHERTYPE').find(b => nameOf(b) === v.voucherType);
+      if (!t || !/^yes$/i.test(tg(t, 'USEZEROENTRIES'))) return stop('Tally does not keep product lines of 0, because "Allow zero-valued transactions" is off in the voucher type "' + v.voucherType + '". Nothing was sent.');
+    }
     const items = await ensureItems(send, cfg.companyName, v, c.company.booksFrom); if (items.stop) return stop(items.stop, { madeItems: items.made || (items.reread ? 1 : 0) });
     if (hooks.before) await hooks.before();
     let reply = null, lost = '';
     try { reply = importReply(await send(envelope(voucherXml(v, { optional: !!cfg.postAsOptional || v.optional === true }), cfg.companyName))); }
     catch (e) { lost = String((e && e.message) || e); }
     // whatever Tally answered, only what can be read back counts
-    let post;
+    let post, tried = '';
     try { post = await reconcile(send, cfg.companyName, v); }
     catch (e) { return { outcome: 'unknown', message: 'The voucher was sent but Tally could not be read afterwards (' + String((e && e.message) || e) + '). Check Tally before trying again.', sent: true }; }
+    // PACT has no price at all: Tally may refuse the first form. Only when it answered "not created" AND the voucher is not there, the leaner form is tried once.
+    if (post.absent && v.optional && v.total === 0 && reply && reply.understood && !reply.created) {
+      tried = reply.raw; lost = ''; reply = null;
+      try { reply = importReply(await send(envelope(voucherXml(v, { optional: true, bare: true }), cfg.companyName))); } catch (e) { lost = String((e && e.message) || e); }
+      try { post = await reconcile(send, cfg.companyName, v); } catch (e) { return { outcome: 'unknown', message: 'The voucher was sent but Tally could not be read afterwards (' + String((e && e.message) || e) + '). Check Tally before trying again.', sent: true }; }
+    }
     if (!post.absent && v.optional && post.outcome === 'verified' && !post.voucher.optional) Object.assign(post, { outcome: 'review', message: 'Tally has ' + v.docNo + ', but not as an Optional voucher.' });
     if (!post.absent) return Object.assign(post, { sent: true, replyLost: !!lost, madeItems: items.made });
-    if (reply && reply.understood && !reply.created) return { outcome: 'failed', message: 'Tally refused it: ' + (reply.lines.join(' | ') || 'no reason given'), sent: true, madeItems: items.made };
+    if (reply && reply.understood && !reply.created) return { outcome: 'failed', message: 'Tally refused it: ' + (reply.lines.join(' | ') || (v.total === 0 ? 'it does not save a voucher in which every amount is 0' : 'no reason given')), sent: true, madeItems: items.made, answer: reply.raw, firstAnswer: tried || undefined };
     return { outcome: 'unknown', message: 'Tally gave no clear answer' + (lost ? ' (' + lost + ')' : '') + ' and the voucher is not there yet. Check again before trying again.', sent: true };
   }
   return { r2, norm, esc, tagOf, DOC_RE, collection, check, masters, pactItems, ensureItems, ledgers, vouchers, imports, books, isDemo, findDoc, reference, voucherProblems, voucherXml, envelope, importReply, differs, reconcile, writeBlock, importOne };

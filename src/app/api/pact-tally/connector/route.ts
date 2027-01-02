@@ -55,6 +55,8 @@ export async function POST(req: Request) {
       if (r.masters && r.companyGuid) Object.assign(patch, { masters: { ...r.masters, companyGuid: s(r.companyGuid, 80) }, masters_at: now });
       if (Array.isArray(r.vouchers) && r.companyGuid) Object.assign(patch, { vouchers: { list: r.vouchers, from: s(r.from, 10), to: s(r.to, 10), companyGuid: s(r.companyGuid, 80) }, vouchers_at: now });
       if (Object.keys(patch).length) await db(`pact_tally_connector?id=eq.${CONNECTOR}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify(patch) });
+      // "Allow zero-valued transactions" was switched on: the invoices that wait for it are looked at again now
+      if (r.masters && r.companyGuid && (r.masters.voucherTypes || []).some((x: any) => x?.zero)) await db(`pact_tally_history?register=eq.sales&status=eq.pending&why->>0=like.${encodeURIComponent("Tally does not keep product lines*")}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ next_at: now }) }).catch(() => undefined);
       const short = { ...r }; delete short.masters; if (Array.isArray(short.ledgers)) short.ledgers = short.ledgers.length; if (Array.isArray(short.vouchers)) short.vouchers = short.vouchers.length;
       const done = await rpc("pact_tally_finish", { p_command: b.command, p_connector: CONNECTOR, p_result: short });
       if (r.masters && r.companyGuid) await remap(s(r.companyGuid, 80), r.masters.ledgers).catch((e) => console.error("pact-tally remap", (e as Error).message)); else if (!done?.repeat) await ledgersArrived(b.command, r);

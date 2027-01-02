@@ -17,7 +17,7 @@ export type Invoice = {
   hold?: string; how?: string; content?: string; log?: { id: number; at: string; n: number; kind: string }[];
 };
 export type Issue = { code: string; message: string; action?: "party" | "item" | "role" | "choice" | "reference" };
-export type Masters = { ledgers: { name: string; parent: string; gstin: string; state: string; addr?: string[]; pin?: string; terms?: string }[]; items: { name: string; unit: string; gst: number | null; /** PACT product and unit, only on the items made in "All PACT New Data" */ key?: string }[]; voucherTypes: { name: string; parent: string; numbering: string }[]; units: string[] };
+export type Masters = { ledgers: { name: string; parent: string; gstin: string; state: string; addr?: string[]; pin?: string; terms?: string }[]; items: { name: string; unit: string; gst: number | null; /** PACT product and unit, only on the items made in "All PACT New Data" */ key?: string }[]; voucherTypes: { name: string; parent: string; numbering: string; /** "Allow zero-valued transactions" is on */ zero?: boolean }[]; units: string[] };
 export type TallyVoucher = { guid: string; masterId: string; date: string; type: string; number: string; party: string; amount: number; optional: boolean; cancelled: boolean; tagRegister: string; tagDoc: string; udfDoc: string; udfKind: string };
 import type { MapRow } from "./ledgerMap";
 import type { Recovery } from "./recover";
@@ -214,6 +214,7 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   if (!vt) add("choice", transfer ? "The Tally voucher type for branch transfers is not chosen." : "The Tally voucher type for sales is not chosen.", "choice");
   else if (M && !M.voucherTypes.some((v) => v.name === vt)) add("choice", `Voucher type "${vt}" is not in Tally.`, "choice");
   else if (ref?.type && ref.type !== vt && !transfer) add("reference", `The confirmed pattern is a "${ref.type}" voucher, not "${vt}".`, "reference");
+  if (opt && zero.length && entry === "inventory" && M && !M.voucherTypes.find((v) => v.name === vt)?.zero) add("zero", `Tally does not keep product lines of ₹0: "Allow zero-valued transactions" is off in the voucher type "${vt}". PACT has no price on ${zero.length} product(s). It goes in by itself when that setting is on or PACT has the prices.`);
   if (!numbering) add("choice", "Voucher numbering is not chosen (PACT number or Tally's own).", "choice");
   const vtNo = M?.voucherTypes.find((v) => v.name === vt)?.numbering || "";
   if (!transfer && numbering === "pact" && vtNo && !/manual/i.test(vtNo)) add("choice", `Tally's "${vt}" voucher type gives its own numbers, so the PACT number would not be kept. Choose Tally numbering, or a voucher type with manual numbering.`, "choice");
