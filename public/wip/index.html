@@ -2517,6 +2517,12 @@
         var p = d.report || {}, h = close + '<h3 style="margin:0 0 4px">What the robot saw &middot; ' + esc(ref) + '</h3>'
           + '<div style="color:#555;font-size:12px;margin-bottom:10px">' + (kind === 'wip' ? 'Run started ' + esc(p.time) : 'Run finished ' + esc(p.time) + ' (AWS desktop time) &middot; ' + esc(p.job_name)) + '</div>';
         h += '<p style="margin:0 0 10px"><b>' + (p.ok ? 'Posted' + (p.doc ? ' as ' + esc(p.doc) : '') : 'Stopped:') + '</b> ' + (p.ok ? '' : esc(p.reason || 'no reason given')) + '</p>';
+        // owner 2 Jan 2027 ("i want take less time"): the whole run's time and its slowest steps (FG robot report)
+        if (typeof p.run_s === 'number'){
+          h += '<div style="margin:0 0 10px"><b>Run time</b> ' + Math.floor(p.run_s / 60) + ' min ' + (p.run_s % 60) + ' s'
+            + ((p.slow_steps || []).length ? '<div style="font-size:12px;color:#555;margin-top:3px">Slowest steps: ' + p.slow_steps.slice(0, 8).map(function(x){
+                return '<div>' + esc(x.s) + ' s &middot; ' + esc(x.step) + '</div>'; }).join('') + '</div>' : '') + '</div>';
+        }
         if (kind === 'wip'){
           if (p.runs > 1) h += '<p style="color:#777;margin:0 0 10px">Latest of ' + esc(p.runs) + ' runs for this challan.</p>';
         } else if (p.batch_list_seen){
