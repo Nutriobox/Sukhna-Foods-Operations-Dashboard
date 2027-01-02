@@ -12,7 +12,7 @@
 #   { "t": "sign",   "left": "MIS", "right": "Production" }   room to sign, two lines, a bold name under each
 #   { "t": "note",   "text": "..." }                  small centred line
 #   { "t": "qr",     "rows": ["0101...", ...], "text": "WIP-20270101-000001" }   QR code (rows of 0 / 1, 1 = black,
-#                                                     6 dots a module, 4 modules white around it), the text bold under it
+#                                                     5 dots a module, 4 modules white around it), the text bold under it
 # -Out gets the picture as packed bits, one row after another, <stride> bytes a row, bit 1 = black.
 # Prints one line: "OK <width> <height> <stride>" or "ERR <reason>". Draws only; sends nothing to a printer.
 param([Parameter(Mandatory = $true)][string]$Json, [string]$Out = "", [string]$Png = "")
@@ -150,7 +150,7 @@ try {
                 $n = $rows.Count
                 if ($n -lt 21 -or $n -gt 77) { throw "QR code has $n rows" }
                 foreach ($r in $rows) { if ($r.Length -ne $n -or $r -notmatch '^[01]+$') { throw "QR code row is not $n modules of 0 / 1" } }
-                $dot = [int][Math]::Max(4, [Math]::Round(6 * $k))
+                $dot = [int][Math]::Max(4, [Math]::Round(5 * $k))   # owner 2 Jan 2027: QR code smaller, 5 dots a module (was 6)
                 $quiet = 4 * $dot
                 $x0 = [int][Math]::Floor(($W - $n * $dot) / 2)
                 $y0 = [int][Math]::Ceiling($y) + $quiet

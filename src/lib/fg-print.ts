@@ -333,8 +333,10 @@ export function qrRowsOk(rows: unknown): rows is string[] {
     && rows.every((r) => typeof r === "string" && r.length === rows.length && /^[01]+$/.test(r));
 }
 /** The QR code as an ESC/POS raster picture (GS v 0, the command the WIP picture slip already prints with on the
- *  TVS), centred on an 80 mm roll (576 dots), `dot` printer dots a module, 4-module quiet zone. */
-export function qrRaster(rows: string[], dot = 6, width = 576): number[] {
+ *  TVS), centred on an 80 mm roll (576 dots), `dot` printer dots a module, 4-module quiet zone.
+ *  Owner 2 Jan 2027: the QR code 20-25 % smaller: 5 dots a module (was 6) and fewer modules (slip-id-server.ts). */
+export const QR_DOT = 5;
+export function qrRaster(rows: string[], dot = QR_DOT, width = 576): number[] {
   if (!qrRowsOk(rows)) return [];
   const n = rows.length, quiet = 4, side = (n + 2 * quiet) * dot;
   const stride = width / 8, left = Math.max(0, Math.floor((width - side) / 2));
@@ -359,11 +361,14 @@ export function slipEscPos(lines: SlipLine[]): Uint8Array {
   const out: number[] = [0x1b, 0x40];
   for (const ln of lines) {
     if (ln.qr) { for (const b of qrRaster(ln.qr)) out.push(b); continue; }   // the Slip ID's QR code (owner 1 Jan 2027)
-    out.push(0x1b, 0x61, ln.center ? 1 : 0, 0x1b, 0x45, ln.bold ? 1 : 0, 0x1d, 0x21, ln.big ? 0x11 : 0);
+    // Owner 2 Jan 2027: the company name on ONE line. A big line was Font A double size = 24 letters a line, so the
+    // 26 letters of "Allsure Services Pvt. Ltd." wrapped ("d." alone on line 2). Now the printer's smaller Font B
+    // (ESC M 1) in double size = 32 letters a line: a little smaller, still bold and centred. Font A again after it.
+    out.push(0x1b, 0x61, ln.center ? 1 : 0, 0x1b, 0x45, ln.bold ? 1 : 0, 0x1b, 0x4d, ln.big ? 1 : 0, 0x1d, 0x21, ln.big ? 0x11 : 0);
     for (const ch of String(ln.text || "")) { const c = ch.charCodeAt(0); out.push(c >= 32 && c < 127 ? c : 63); }
     out.push(10);
   }
-  out.push(0x1b, 0x61, 0, 0x1b, 0x45, 0, 0x1d, 0x21, 0, 10, 10, 10, 10, 0x1d, 0x56, 0x42, 0);
+  out.push(0x1b, 0x61, 0, 0x1b, 0x45, 0, 0x1b, 0x4d, 0, 0x1d, 0x21, 0, 10, 10, 10, 10, 0x1d, 0x56, 0x42, 0);
   return Uint8Array.from(out);
 }
 

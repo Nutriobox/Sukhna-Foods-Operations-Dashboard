@@ -180,8 +180,8 @@ test("slip as ESC/POS bytes (Reprint slip on a screen, owner 2026-12-22)", () =>
   const b = P.slipEscPos([{ text: "Allsure", bold: true, center: true, big: true }, { text: "Qty : 2.000" }, { text: "caf\u00e9" }]);
   const hex = Buffer.from(b).toString("latin1");
   assert.ok(hex.startsWith("\x1b@"));
-  assert.ok(hex.includes("\x1ba\x01\x1bE\x01\x1d!\x11Allsure\n"));
-  assert.ok(hex.includes("\x1ba\x00\x1bE\x00\x1d!\x00Qty : 2.000\n"));
+  assert.ok(hex.includes("\x1ba\x01\x1bE\x01\x1bM\x01\x1d!\x11Allsure\n"));
+  assert.ok(hex.includes("\x1ba\x00\x1bE\x00\x1bM\x00\x1d!\x00Qty : 2.000\n"));
   assert.ok(hex.includes("caf?\n"));                    // non-ASCII never breaks the slip
   assert.ok(hex.endsWith("\x1dVB\x00"));               // feed + cut
   const d = P.buildPrintData(row(), slip(), null, S);
