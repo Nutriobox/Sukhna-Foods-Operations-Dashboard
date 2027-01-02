@@ -34,7 +34,16 @@ const keep = async (name, kind, rows, data, period) => {
     } catch { await route.continue().catch(() => {}); }
   });
   const json = (t) => { try { let j = JSON.parse(t); if (typeof j === 'string') j = JSON.parse(j); return j; } catch { return null; } };
+  // PACT shows "Failed to execute 'send' ..." for a call refused here: that box is closed, as the worker does.
+  const calm = async () => {
+    for (let i = 0; i < 6; i++) {
+      const box = page.getByText(/Failed to execute 'send' on 'XMLHttpRequest'/).filter({ visible: true });
+      if (!(await box.count())) { await page.waitForTimeout(700); if (!(await box.count())) return; }
+      await page.keyboard.press('Escape'); await page.waitForTimeout(600);
+    }
+  };
   const openList = async () => {
+    await calm();
     const first = async (list, what) => { for (const l of list) { try { await l.first().click({ timeout: 6000 }); return; } catch { /* next */ } } throw new Error('could not click ' + what); };
     if (!(await page.getByText('List of Reports').filter({ visible: true }).count())) {
       await first([page.getByRole('listitem', { name: 'BI' }).locator('i'), page.getByRole('listitem', { name: 'BI' }), page.getByText('BI', { exact: true }).filter({ visible: true })], 'BI');
@@ -48,7 +57,7 @@ const keep = async (name, kind, rows, data, period) => {
     const search = page.getByPlaceholder('Search...').filter({ visible: true }).first();
     await search.fill(name); await search.press('Enter'); await page.waitForTimeout(1500);
     await page.getByText(name, { exact: true }).filter({ visible: true }).first().dblclick();
-    await page.waitForTimeout(6000);
+    await page.waitForTimeout(6000); await calm();
     await page.getByText('Select All', { exact: true }).filter({ visible: true }).first().click({ timeout: 2500 }).catch(() => {});
     const dates = page.locator('input.date_input').filter({ visible: true }), n = await dates.count();
     if (n >= 2 && FROM && TO) for (const [i, d] of [[0, FROM], [1, TO]]) {
