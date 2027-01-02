@@ -88,6 +88,7 @@ const keep = async (name, kind, rows, data, period) => {
     console.log('refused calls: ' + refused);
   } catch (e) {
     console.log('on screen: ' + (await page.evaluate(() => [...document.querySelectorAll('span.PACTtxt, a.link, span.page-title, .modal-title')].filter((x) => x.getClientRects().length).map((x) => x.innerText.trim().slice(0, 30)).slice(0, 30).join(' | ')).catch(() => '?')));
+    await keep('(screen)', 'screen', 0, { png: (await page.screenshot({ scale: 'css', type: 'jpeg', quality: 40 })).toString('base64'), text: await page.evaluate(() => document.body.innerText.slice(0, 3000)) }).catch(() => {});
     throw e;
   } finally {
     await page.getByText('Signout', { exact: true }).filter({ visible: true }).first().click({ timeout: 4000 }).catch(() => {});
