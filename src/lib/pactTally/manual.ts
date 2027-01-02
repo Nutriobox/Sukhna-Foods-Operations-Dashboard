@@ -8,7 +8,7 @@ import { gstinOk, itemKey, parseDate, partyKey, STATES, type Checked, type Invoi
 import { GST_RATES, pactKey, pactName, PACT_GROUP, rateOf, type NewItem } from "./pactItems.ts";
 import { EDU_DAYS } from "./auto.ts";
 
-export const MANUAL_COMPANY = "PACT Test Company", MANUAL_FROM = "1.9.0";
+export const MANUAL_COMPANY = "PACT Test Company", MANUAL_FROM = "1.9.0", /** the connector that saves an automatic Sales Invoice as Optional */ OPTIONAL_FROM = "1.10.0";
 export type Kind = "" | "intra" | "inter" | "transfer";
 export const KINDS: Record<Exclude<Kind, "">, string> = { intra: "Sale, same state", inter: "Sale, other state", transfer: "Branch transfer" };
 export type FormLine = { n: number; code: string; name: string; hsn: string; unit: string; qty: number; amount: number; gst: number | null; tally: string };

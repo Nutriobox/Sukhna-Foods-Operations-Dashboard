@@ -71,6 +71,14 @@ export function salesFinal(inv: { id: string; branch: string; fy: string; code: 
   if (bigger && !later) return { final: false, how: "", why: `It equals sales order ${o.no}, but it could also be the start of ${bigger.no}. It is confirmed when PACT starts the next invoice.` };
   return { final: true, how: `all goods of sales order ${o.no} are on it`, why: "" };
 }
+/**
+ * PACT sends no finished sign, and an invoice can hold only a part of a sales order. Then PACT's own posted invoice list decides, in the same way as for a dispatch: nothing
+ * changed for 24 hours, and the list read AFTER that has exactly as many lines as the message. Never the waiting time alone.
+ */
+export function listFinal(f: Final, raw: any, lastAt: string, list: { items: number } | undefined, readAt: string | null | undefined): Final {
+  if (f.final || finalFlag(raw) === false || !list || !(items(raw).length > 0) || list.items !== items(raw).length || !(Date.parse(readAt || "") >= Date.parse(lastAt) + CALM_H * 3600000)) return f;
+  return { final: true, how: `PACT's own invoice list has the same ${list.items} lines, and nothing changed for ${CALM_H} hours`, why: "" };
+}
 /** rep = PACT's outward report for this voucher; fresh = the report was read after PACT's last message. */
 export function outwardFinal(raw: any, rep: { qty: number } | null, fresh: boolean): Final {
   const f = finalFlag(raw); if (f === true) return { final: true, how: "PACT marks it as finished", why: "" }; if (f === false) return { final: false, how: "", why: "Dispatch is not finished: PACT marks this voucher as still open." };

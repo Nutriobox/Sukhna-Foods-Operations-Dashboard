@@ -25,11 +25,12 @@ import { PACT_GROUP, pactKey, pactLinks, type NewItem } from "./pactItems.ts";
 export type Settings = Record<string, any>;
 export type Posted = { docs: Map<string, { party: string; date: string; items: number }>; from: string; to: string; syncedAt: string } | null;
 export type Ctx = { masters: Masters | null; settings: Settings; vouchers: TallyVoucher[] | null; vouchersFrom?: string; vouchersTo?: string; posted: Posted; dest: { name: string; guid: string } | null; companyState: string; approver?: string; testMode?: boolean; parties?: Map<string, MapRow> | null; /** PACT's own pack sizes and batch costs (recover.ts) */ recover?: Recovery | null; /** Sales Invoice in the TEST company: items come from PACT (pactItems.ts) */ pactItems?: boolean;
+  /** Sales Invoice in PACT Test Company: what is missing in PACT or Tally makes it an Optional voucher instead of stopping it (owner, 2 Jan 2027) */ optional?: boolean; /** PACT's own HSN list: code or name -> HSN */ hsn?: Record<string, string>;
   /** Books that people also fill by hand: what the comparison (books.ts) says about each sales invoice. Missing for the TEST company, whose vouchers all carry a PACT number. */
   book?: Map<string, { stop: string; in?: { type: string; number: string; date: string; amount: number; party: string; guid: string; how: string } }> };
-export type Voucher = { register: "sales" | "outward"; src?: string; docNo: string; date: string; voucherType: string; number: string; party: string; gstin: string; state: string; entry: "inventory" | "accounting"; lines: { item: string; qty: number; unit: string; amount: number; ledger: string; free?: boolean }[]; ledgers: { ledger: string; amount: number; role: string }[]; total: number; newItems?: NewItem[]; approvedBy: string; testNote?: string };
+export type Voucher = { register: "sales" | "outward"; src?: string; docNo: string; date: string; voucherType: string; number: string; party: string; gstin: string; state: string; entry: "inventory" | "accounting"; lines: { item: string; qty: number; unit: string; amount: number; ledger: string; free?: boolean }[]; ledgers: { ledger: string; amount: number; role: string }[]; total: number; newItems?: NewItem[]; approvedBy: string; testNote?: string; /** saved as Optional: these points are for Accounts to verify */ optional?: boolean; verify?: string[] };
 export type Status = "ready" | "review" | "in_tally";
-export type Checked = { status: Status; issues: Issue[]; notes: string[]; voucher: Voucher | null; supply: "intra" | "inter" | ""; roundOff: number; total: number; inTally: TallyVoucher | null; /** what Tally should hold, also when it is there already */ proposal?: Voucher };
+export type Checked = { status: Status; issues: Issue[]; notes: string[]; voucher: Voucher | null; supply: "intra" | "inter" | ""; roundOff: number; total: number; inTally: TallyVoucher | null; /** what Tally should hold, also when it is there already */ proposal?: Voucher; /** what Accounts has to verify; then the voucher is an Optional one */ verify?: string[] };
 
 const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const num = (v: unknown) => { const n = Number(String(v ?? "").replace(/,/g, "")); return Number.isFinite(n) ? n : 0; };
@@ -110,6 +111,10 @@ export const oddCost = (l: Pick<Line, "name" | "unit" | "qty" | "baseQty" | "amo
 export function check(inv: Invoice, ctx: Ctx): Checked {
   const issues: Issue[] = [], notes: string[] = [], S = ctx.settings || {}, M = ctx.masters;
   const add = (code: string, message: string, action?: Issue["action"]) => { if (!issues.some((x) => x.message === message)) issues.push(action ? { code, message, action } : { code, message }); };
+  const opt = inv.register === "sales" && !!ctx.optional && !!ctx.pactItems, verify: string[] = [];
+  /** Stops it, or only makes it Optional. */
+  const may = (code: string, message: string) => { if (!opt) add(code, message); else if (!verify.includes(message)) verify.push(message); };
+  if (opt && ctx.hsn) { const lines = inv.lines.map((l) => { const h = /^(\d{4}|\d{6}|\d{8})$/.test(l.hsn) ? "" : ctx.hsn![l.code] || ctx.hsn![norm(l.name)] || ""; return h ? { ...l, hsn: h } : l; }), n = lines.filter((l, i) => l !== inv.lines[i]).length; if (n) { inv = { ...inv, lines }; notes.push(`The HSN code of ${n} item(s) is from PACT's own product list.`); } }
   const X: TestException = (ctx.testMode && ctx.dest && (/\btest\b/i.test(ctx.dest.name) || ctx.dest.name === "Allsure PACT Import") && S["test:" + inv.documentId]) || {};
   const vDate = X.date && parseDate(X.date) ? X.date : inv.date;
   if (vDate !== inv.date) notes.push(`${TEST_ONLY}the Tally entry is dated ${vDate}, because this Tally is in Educational mode. The real invoice date is ${inv.date}; it is written in the narration.`);
@@ -124,12 +129,14 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   else if (inv.financialYear && financialYear(inv.date) !== inv.financialYear) add("date", `Date ${inv.date} is not in financial year ${inv.financialYear} of the invoice number.`);
   if (/^\d{1,2}\//.test(inv.rawDate)) notes.push(`PACT sent the date as ${inv.rawDate}; read as day/month/year.`);
   if (!inv.sourceLines) add("lines", "PACT sent no item lines.");
-  if (inv.badRows.length) add("lines", `${inv.badRows.length} line(s) not complete: ${inv.badRows.slice(0, 3).join("; ")}`);
-  if (inv.amountErrors.length) add("amount", `Amount is not rate x quantity on ${inv.amountErrors.length} line(s): ${inv.amountErrors.slice(0, 3).join("; ")}`);
-  const free = (l: Line) => !l.amount && !!X.zeroItems?.includes(l.code), zero = inv.lines.filter((l) => !l.amount && !free(l));
-  for (const l of inv.lines.filter(free)) notes.push(`${TEST_ONLY}${l.name} has no price in PACT and goes in with its quantity at 0.`);
-  if (inv.sourceLines && zero.length === inv.lines.length) add("amount", "PACT sent no price: every line is 0.");
-  else if (zero.length) add("amount", `${zero.length} item(s) have no price in PACT: ${zero.slice(0, 3).map((l) => l.name).join("; ")}`);
+  const empty = (l: Line) => opt && !(l.qty > 0) && !l.amount && !!l.name, left = inv.lines.filter(empty);   // PACT's empty placeholder lines: no quantity and no value
+  if (left.length && inv.badRows.every((x) => x.endsWith("quantity is 0")) && inv.lines.every((l) => l.qty > 0 || empty(l)) && left.length < inv.lines.length) { inv = { ...inv, lines: inv.lines.filter((l) => !empty(l)) }; may("lines", `PACT has line(s) with quantity 0 and no value, they are left out: ${[...new Set(left.map((l) => l.name))].slice(0, 3).join("; ")}.`); }
+  else if (inv.badRows.length) add("lines", `${inv.badRows.length} line(s) not complete: ${inv.badRows.slice(0, 3).join("; ")}`);
+  if (inv.amountErrors.length) may("amount", `Amount is not rate x quantity on ${inv.amountErrors.length} line(s): ${inv.amountErrors.slice(0, 3).join("; ")}`);
+  const free = (l: Line) => !l.amount && (opt || !!X.zeroItems?.includes(l.code)), zero = inv.lines.filter((l) => !l.amount && (opt || !free(l)));
+  if (!opt) for (const l of inv.lines.filter(free)) notes.push(`${TEST_ONLY}${l.name} has no price in PACT and goes in with its quantity at 0.`);
+  if (inv.sourceLines && zero.length === inv.lines.length) may("amount", "PACT sent no price: every line is 0.");
+  else if (zero.length) may("amount", `${zero.length} item(s) have no price in PACT: ${zero.slice(0, 3).map((l) => l.name).join("; ")}`);
   const dear = out ? inv.lines.filter(oddCost) : [];
   if (dear.length) add("amount", `${dear.length} item(s) have a cost in PACT that cannot be right: ${dear.slice(0, 3).map((l) => `${l.name} at ${money(r2(l.amount / l.qty))} per ${l.unit || "unit"}`).join("; ")}. Correct the cost in PACT.`);
   const noHsn = inv.lines.filter((l) => l.amount && !/^(\d{4}|\d{6}|\d{8})$/.test(l.hsn)), noCode = inv.lines.filter((l) => !l.code);
@@ -137,9 +144,11 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   const g = inv.party.gstin || (out ? partyLed?.gstin || "" : ""), gOk = !!g && gstinOk(g), stName = partyLed?.state || "", st = gOk ? g.slice(0, 2) : Object.keys(STATES).find((k) => norm(STATES[k]) === norm(stName)) || "";
   const transfer = out && st === ctx.companyState, noTax = !(inv.cgst + inv.sgst + inv.igst);   // same state = the same GST registration: a branch transfer, no GST (owner, 30 Dec 2026)
   const own = !out && !!ctx.pactItems;
-  if (noHsn.length && own) notes.push(`PACT sent no correct HSN code for ${noHsn.length} item(s): ${noHsn.slice(0, 3).map((l) => l.name).join("; ")}. They go in without an HSN code; nothing is made up.`);
+  const noHsn2 = opt ? inv.lines.filter((l) => !/^(\d{4}|\d{6}|\d{8})$/.test(l.hsn)) : [];
+  if (opt) { if (noHsn2.length) may("hsn", `${noHsn2.length} item(s) have no HSN code in PACT: ${noHsn2.slice(0, 3).map((l) => l.name).join("; ")}`); }
+  else if (noHsn.length && own) notes.push(`PACT sent no correct HSN code for ${noHsn.length} item(s): ${noHsn.slice(0, 3).map((l) => l.name).join("; ")}. They go in without an HSN code; nothing is made up.`);
   else if (noHsn.length && !transfer) add("hsn", `${noHsn.length} item(s) have no correct HSN code in PACT: ${noHsn.slice(0, 3).map((l) => l.name).join("; ")}`);
-  if (noCode.length) add("lines", `${noCode.length} item(s) have no product code in PACT: ${noCode.slice(0, 3).map((l) => l.name).join("; ")}`);
+  if (noCode.length) may("lines", `${noCode.length} item(s) have no product code in PACT: ${noCode.slice(0, 3).map((l) => l.name).join("; ")}`);
   if (inv.timesSent > 1) notes.push(`PACT sent this document ${inv.timesSent} times. They are kept as one record, and only the finished copy can be posted.`);
   notes.push("PACT does not send an invoice total, so the total here is the sum of the lines and tax.");
 
@@ -164,17 +173,20 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   }
 
   // ---- place of supply and tax
-  if (g && !gOk) add("gstin", `Customer GSTIN ${g} is not a valid GSTIN. Correct it in PACT.`);
+  if (g && !gOk) may("gstin", `Customer GSTIN ${g} is not a valid GSTIN. Correct it in PACT.`);
   const supply: Checked["supply"] = !st ? X.supply || "" : st === ctx.companyState ? "intra" : "inter";
   if (!st && X.supply) notes.push(`${TEST_ONLY}the customer's state is not known. ${X.supply === "inter" ? "IGST" : "CGST / SGST"} is used, as PACT charged it.`);
-  else if (!st) add("tax", "The customer's state is not known (no valid GSTIN in PACT, no state on the linked Tally ledger), so the GST type cannot be checked.");
+  else if (!st) may("tax", "The customer's state is not known (no valid GSTIN in PACT, no state on the linked Tally ledger), so the GST type cannot be checked.");
   const cs = inv.cgst + inv.sgst;
-  if (cs && inv.igst) add("tax", "PACT charged both IGST and CGST / SGST.");
+  if (cs && inv.igst) may("tax", "PACT charged both IGST and CGST / SGST.");
   if (transfer && !noTax) add("tax", "PACT charged GST on a branch transfer in the same state.");
   if (out && supply === "inter" && noTax) add("tax", "This outlet is in another state, so it is a sale with IGST. PACT sends only the cost of the goods, no sale price and no GST. It is posted when PACT sends both.");
-  if (supply === "intra" && inv.igst) add("tax", `Same-state customer (${STATES[st] || "state not known"}) but PACT charged IGST.`);
-  if (supply === "inter" && cs) add("tax", `Other-state customer (${STATES[st] || "state not known"}) but PACT charged CGST / SGST.`);
-  if (Math.abs(inv.cgst - inv.sgst) > 0.05) add("tax", `CGST ${money(inv.cgst)} and SGST ${money(inv.sgst)} are not equal.`);
+  if (supply === "intra" && inv.igst) may("tax", `Same-state customer (${STATES[st] || "state not known"}) but PACT charged IGST.`);
+  if (supply === "inter" && cs) may("tax", `Other-state customer (${STATES[st] || "state not known"}) but PACT charged CGST / SGST.`);
+  // Tally needs one sales ledger also when the state is not known: by the GST PACT charged, else by the state number PACT sent, else the same-state one. Accounts verifies it.
+  const side: Checked["supply"] = supply || (!opt ? "" : inv.igst ? "inter" : cs ? "intra" : STATES[g.slice(0, 2)] && g.slice(0, 2) !== ctx.companyState ? "inter" : "intra");
+  if (!supply && side) may("tax", `It is on the ledger "${ROLES[side === "intra" ? "sales_intra" : "sales_inter"]}" until the state is verified.`);
+  if (Math.abs(inv.cgst - inv.sgst) > 0.05) may("tax", `CGST ${money(inv.cgst)} and SGST ${money(inv.sgst)} are not equal.`);
 
   // ---- links to Tally, all confirmed by a person
   if (!ctx.dest) add("company", "No Tally company is connected.");
@@ -184,13 +196,13 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   if (!partySet) add("party", `Customer "${inv.party.name}" is not linked to a Tally ledger.${partyWhy ? " " + partyWhy : ""}`, "party");
   else if (M && !partyLed) add("party", `Tally ledger "${partySet}" does not exist any more.`, "party");
   else if (gOk && partyLed?.gstin && partyLed.gstin !== g) add("party", `GSTIN in PACT ${g} is not the one on the Tally ledger ${partyLed.gstin}.`, "party");
-  else if (!inv.party.gstin && partyLed?.gstin && !out) add("gstin", `PACT sent no GSTIN, but the Tally ledger "${partySet}" has ${partyLed.gstin}.`);
+  else if (!inv.party.gstin && partyLed?.gstin && !out) may("gstin", `PACT sent no GSTIN, but the Tally ledger "${partySet}" has ${partyLed.gstin}.`);
   const role = (r: string) => {
     const n = S["role:" + r]?.tally as string | undefined;
     if (!n) add("ledger", `${ROLES[r]} is not chosen.`, "role"); else if (M && !led(n)) add("ledger", `Tally ledger "${n}" (${ROLES[r]}) does not exist.`, "role");
     return n || "";
   };
-  const salesLed = transfer ? role("transfer") : supply ? role(supply === "intra" ? "sales_intra" : "sales_inter") : "";
+  const salesLed = transfer ? role("transfer") : side ? role(side === "intra" ? "sales_intra" : "sales_inter") : "";
   const ledgers: Voucher["ledgers"] = [];
   if (inv.cgst) ledgers.push({ ledger: role("cgst"), amount: inv.cgst, role: "CGST" });
   if (inv.sgst) ledgers.push({ ledger: role("sgst"), amount: inv.sgst, role: "SGST" });
@@ -207,18 +219,18 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
   if (!transfer && numbering === "pact" && vtNo && !/manual/i.test(vtNo)) add("choice", `Tally's "${vt}" voucher type gives its own numbers, so the PACT number would not be kept. Choose Tally numbering, or a voucher type with manual numbering.`, "choice");
   if (!rounding) add("choice", "Round-off is not chosen (exact paise, or to the rupee as in Tally).", "choice");
 
-  const lines: Voucher["lines"] = [], missing: string[] = [], links = own ? pactLinks(inv.lines, S, M, itemKey) : null, make = new Map<string, NewItem>();
+  const lines: Voucher["lines"] = [], missing: string[] = [], links = own ? pactLinks(inv.lines, S, M, itemKey, opt) : null, make = new Map<string, NewItem>();
   for (const l of inv.lines) {
     const p = links?.get(pactKey(l));
     if (p) {   // PACT's own product, quantity and unit
-      if (p.stop) add("item", p.stop, "item"); if (p.make && !p.stop) make.set(p.make.key, p.make);
+      if (p.stop) add("item", p.stop, "item"); if (p.verify) may("item", p.verify); if (p.make && !p.stop) make.set(p.make.key, p.make);
       const it = M?.items.find((x) => x.name === p.tally), tax = l.cgst + l.sgst + l.igst;
-      if (it && l.amount && (it.gst === null || it.gst === undefined)) add("tax", `Tally item "${it.name}" has no GST rate, so the tax on it cannot be checked.`);
-      else if (it && l.amount && Math.abs((l.amount * it.gst!) / 100 - tax) > Math.max(0.05, 0.01 * l.cartons)) add("tax", `${l.name}: PACT GST is ${Math.round((tax / l.amount) * 10000) / 100}%, Tally item has ${it.gst}%.`);
+      if (it && l.amount && (it.gst === null || it.gst === undefined)) { if (opt && tax > 0) notes.push(`Tally item "${it.name}" has no GST rate; the GST of PACT is used.`); else may("tax", `Tally item "${it.name}" has no GST rate, so the tax on it cannot be checked.`); }
+      else if (it && l.amount && Math.abs((l.amount * it.gst!) / 100 - tax) > Math.max(0.05, 0.01 * l.cartons)) may("tax", `${l.name}: PACT GST is ${Math.round((tax / l.amount) * 10000) / 100}%, Tally item has ${it.gst}%.`);
       lines.push({ item: p.tally, qty: l.qty, unit: p.unit, amount: l.amount, ledger: salesLed, ...(free(l) ? { free: true } : {}) }); continue;
     }
     if (own && !l.unit) { add("lines", `${l.name}: PACT sent no unit.`); continue; }
-    if (own && (!l.code || (!l.amount && !free(l)))) continue;   // no code or no price: written above already
+    if (own && ((!l.code && !opt) || (!l.amount && !free(l)))) continue;   // no code or no price: written above already
     const m = S[itemKey(l)] as { tally: string; basis: "pack" | "base"; factor: number; pactUnit?: string } | undefined;
     const it = m ? M?.items.find((x) => x.name === m.tally) : undefined;
     if (!m) { missing.push(l.name); }
@@ -270,9 +282,9 @@ export function check(inv: Invoice, ctx: Ctx): Checked {
     if (b?.in) { inTally = { guid: b.in.guid, masterId: "", date: b.in.date, type: b.in.type, number: b.in.number, party: b.in.party, amount: b.in.amount, optional: false, cancelled: false, tagRegister: "", tagDoc: "", udfDoc: "", udfKind: "" }; notes.push(`Entered in Tally by hand as ${b.in.type} ${b.in.number} of ${b.in.date}, ${money(b.in.amount)} (${b.in.how.toLowerCase()}). It must not be posted again.`); }
     else if (!b || b.stop) add("books", b ? b.stop : "It has not been compared with the Tally books yet.");
   }
-  const voucher: Voucher = { register: inv.register, ...(inv.content ? { src: inv.content } : {}), docNo: inv.documentId, date: vDate, voucherType: vt || "", number: (transfer ? /manual/i.test(vtNo) : numbering === "pact") ? inv.documentId : "", party: partySet || "", gstin: gOk ? g : "", state: st ? STATES[st] : "", entry, lines, ledgers, total, ...(make.size ? { newItems: [...make.values()] } : {}), approvedBy: ctx.approver || "", ...(vDate !== inv.date ? { testNote: `TEST entry. PACT invoice date ${inv.date}.` } : {}) };
+  const voucher: Voucher = { register: inv.register, ...(inv.content ? { src: inv.content } : {}), docNo: inv.documentId, date: vDate, voucherType: vt || "", number: (transfer ? /manual/i.test(vtNo) : numbering === "pact") ? inv.documentId : "", party: partySet || "", gstin: gOk ? g : "", state: st ? STATES[st] : "", entry, lines, ledgers, total, ...(make.size ? { newItems: [...make.values()] } : {}), approvedBy: ctx.approver || "", ...(verify.length ? { optional: true, verify: verify.map((x) => x.slice(0, 300)), testNote: `OPTIONAL, to be verified by Accounts: ${verify.join(" | ")}`.slice(0, 600) } : {}), ...(vDate !== inv.date ? { testNote: `TEST entry. PACT invoice date ${inv.date}.` } : {}) };
   if (inTally) return { status: "in_tally", issues: [], notes, voucher: null, supply, roundOff, total, inTally, proposal: voucher };
-  return { status: issues.length ? "review" : "ready", issues, notes, voucher, supply, roundOff, total, inTally: null, proposal: voucher };
+  return { status: issues.length ? "review" : "ready", issues, notes, voucher, supply, roundOff, total, inTally: null, proposal: voucher, ...(verify.length ? { verify } : {}) };
 }
 
 /** Is every name on the invoice linked to Tally? */

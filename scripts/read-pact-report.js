@@ -28,7 +28,7 @@ async function keepSales(j, period) {
   const rows = [...by].filter(([, l]) => new Set(l.map((r) => r[K.date])).size === 1).map(([doc, l]) => ({ doc_no: doc, doc_date: str(l[0][K.date]).slice(0, 10), party: str(l[0][K.party]), source: 'PACT report Detail Factory Sales Invoices, ' + period, read_at: new Date().toISOString(), report: l,
     raw: { event: 'FACTORY_SALE_INVOICE', company: 'Factory', voucher_no: doc, voucher_date: str(l[0][K.date]).slice(0, 10), warehouse: str(l[0][K.wh]), ref_voucher_no: str(l[0][K.so]).replace(/^-$/, ''), party: { type: 'Customer', name: str(l[0][K.party]), ...who.get(str(l[0][K.party])) },
       items: l.map((r) => ({ name: str(r[K.name]), hsn: str(r[K.hsn]), unit_name: str(r[K.unit]), qty: num(r[K.qty]), base_qty: num(r[K.base]), rate: num(r[K.base]) ? num(r[K.value]) / num(r[K.base]) : 0, amount: num(r[K.value]), sgsttax_amount: num(r[K.sgst]), cgsttax_amount: num(r[K.cgst]), igsttax_amount: num(r[K.igst]), batch_no: str(r[K.batch]) })) } }))
-    .filter((r) => r.doc_date < '2026-10-27');
+    .filter((r) => r.doc_date < '2026-11-06');   // later ones are all in PACT's messages with the new key
   for (let i = 0; i < rows.length; i += 10) { const { error } = await sb.from('pact_tally_old_sales').upsert(rows.slice(i, i + 10)); if (error) throw new Error('not kept: ' + error.message.slice(0, 80)); }
   console.log('invoices kept: ' + rows.length);
 }

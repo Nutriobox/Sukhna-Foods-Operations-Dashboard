@@ -97,8 +97,8 @@
   function itemXml(i, from) {
     const rate = (h, r) => '<RATEDETAILS.LIST><GSTRATEDUTYHEAD>' + h + '</GSTRATEDUTYHEAD><GSTRATEVALUATIONTYPE>Based on Value</GSTRATEVALUATIONTYPE><GSTRATE> ' + r + '</GSTRATE></RATEDETAILS.LIST>';
     return '<STOCKITEM NAME="' + esc(i.name) + '" ACTION="Create"><PARENT>' + GROUP + '</PARENT><GSTAPPLICABLE>&#4; Applicable</GSTAPPLICABLE><GSTTYPEOFSUPPLY>Goods</GSTTYPEOFSUPPLY><BASEUNITS>' + esc(i.unit) + '</BASEUNITS>' +
-      '<GSTDETAILS.LIST><APPLICABLEFROM>' + from + '</APPLICABLEFROM><TAXABILITY>' + (i.gst ? 'Taxable' : 'Nil Rated') + '</TAXABILITY><SRCOFGSTDETAILS>Specify Details Here</SRCOFGSTDETAILS><GSTCALCSLABONMRP>No</GSTCALCSLABONMRP><STATEWISEDETAILS.LIST><STATENAME>&#4; Any</STATENAME>' +
-      rate('CGST', i.gst / 2) + rate('SGST/UTGST', i.gst / 2) + rate('IGST', i.gst) + '</STATEWISEDETAILS.LIST></GSTDETAILS.LIST>' +
+      (i.gst === null ? '' : '<GSTDETAILS.LIST><APPLICABLEFROM>' + from + '</APPLICABLEFROM><TAXABILITY>' + (i.gst ? 'Taxable' : 'Nil Rated') + '</TAXABILITY><SRCOFGSTDETAILS>Specify Details Here</SRCOFGSTDETAILS><GSTCALCSLABONMRP>No</GSTCALCSLABONMRP><STATEWISEDETAILS.LIST><STATENAME>&#4; Any</STATENAME>' +
+      rate('CGST', i.gst / 2) + rate('SGST/UTGST', i.gst / 2) + rate('IGST', i.gst) + '</STATEWISEDETAILS.LIST></GSTDETAILS.LIST>') +
       (i.hsn ? '<HSNDETAILS.LIST><APPLICABLEFROM>' + from + '</APPLICABLEFROM><HSNCODE>' + esc(i.hsn) + '</HSNCODE><SRCOFHSNDETAILS>Specify Details Here</SRCOFHSNDETAILS></HSNDETAILS.LIST>' : '') +
       '<LANGUAGENAME.LIST><NAME.LIST TYPE="String"><NAME>' + esc(i.name) + '</NAME><NAME>' + esc(i.key) + '</NAME></NAME.LIST><LANGUAGEID> 1033</LANGUAGEID></LANGUAGENAME.LIST></STOCKITEM>';
   }
@@ -110,7 +110,7 @@
     const need = v.newItems || []; if (!need.length) return { made: 0 };
     if (v.register !== 'sales' && !v.manual) return { stop: 'New stock items are made for sales invoices only.' };
     if (!/\btest\b/i.test(company || '')) return { stop: 'New stock items are made only in a company with TEST in its name.' };
-    for (const i of need) if (!i || !KEY_RE.test(i.key || '') || !String(i.name || '').trim() || i.name.length > 200 || !UNIT_RE.test(i.unit || '') || !((i.gst > 0 || (v.manual && i.gst === 0)) && i.gst <= 40) || (i.hsn && !/^(\d{4}|\d{6}|\d{8})$/.test(i.hsn)) || !v.lines.some(l => l.item === i.name && norm(l.unit) === norm(i.unit))) return { stop: 'A new stock item is not described completely: ' + ((i && i.name) || '-') + '.' };
+    for (const i of need) if (!i || !KEY_RE.test(i.key || '') || !String(i.name || '').trim() || i.name.length > 200 || !UNIT_RE.test(i.unit || '') || !((i.gst > 0 && i.gst <= 40) || (v.manual && i.gst === 0) || (v.optional && i.gst === null)) || (i.hsn && !/^(\d{4}|\d{6}|\d{8})$/.test(i.hsn)) || !v.lines.some(l => l.item === i.name && norm(l.unit) === norm(i.unit))) return { stop: 'A new stock item is not described completely: ' + ((i && i.name) || '-') + '.' };
     const names = async (id, type) => blocks(await send(collection(id, type, 'Name', '', company)), type.toUpperCase()).map(nameOf), from = (/^\d{4}-\d\d-\d\d$/.test(booksFrom || '') ? booksFrom : v.date).replace(/-/g, '');
     const units = async () => new Map(blocks(await send(collection('PTUnd', 'Unit', 'Name, DecimalPlaces', '', company)), 'UNIT').map(b => [norm(nameOf(b)), num(tg(b, 'DECIMALPLACES'))]));
     const problem = r => { const x = importReply(r); return x.lines.join(' | ') || 'no reason given'; };
@@ -227,7 +227,8 @@
     if (!lines.length) p.push('No lines.');
     for (const l of lines) if (!l.ledger || !(l.amount > 0 || (l.free === true && l.amount === 0)) || (v.entry === 'inventory' && (!l.item || !(l.qty > 0) || !l.unit))) { p.push('A line is not complete.'); break; }
     const cr = r2(lines.reduce((s, l) => s + (+l.amount || 0), 0) + leds.reduce((s, l) => s + (+l.amount || 0), 0));
-    if (!(v.total > 0) || Math.abs(cr - v.total) > 0.005) p.push('Debit and credit do not match (' + amt(v.total) + ' / ' + amt(cr) + ').');
+    const free = v.optional === true && !v.manual && v.total === 0 && !leds.length && lines.every(l => l.free === true);   // PACT has no price at all: quantities only, as Optional
+    if (!(v.total > 0 || free) || Math.abs(cr - v.total) > 0.005) p.push('Debit and credit do not match (' + amt(v.total) + ' / ' + amt(cr) + ').');
     return p;
   }
   function voucherXml(v, opt) {
@@ -319,7 +320,7 @@
     const v = params.voucher, stop = (m, extra) => Object.assign({ outcome: 'failed', message: m, sent: false }, extra || {});
     const no = writeBlock(cfg, params.companyGuid, v && v.docNo); if (no) return stop(no);
     if ((v.testNote || (v.lines || []).some(l => l.free)) && !isDemo(cfg.companyName)) return stop('This entry was prepared for a test. It can only go into a demo company.');
-    if (v.manual && (cfg.companyName !== MANUAL_COMPANY || v.optional !== true)) return stop('A manually approved voucher can only go into ' + MANUAL_COMPANY + ', as an Optional voucher.');
+    if ((v.manual || v.optional) && (cfg.companyName !== MANUAL_COMPANY || v.optional !== true)) return stop('This voucher can only go into ' + MANUAL_COMPANY + ', as an Optional voucher.');
     const bad = voucherProblems(v); if (bad.length) return stop(bad.join(' '));
     if (hooks.otherImporter && await hooks.otherImporter()) return stop('The old PACT Import app is running on this PC (port 5070). Close it first, so that only one program can post.');
     const c = await check(send, { name: cfg.companyName, guid: cfg.companyGuid, port: cfg.tallyPort });

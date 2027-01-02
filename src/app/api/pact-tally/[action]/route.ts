@@ -26,6 +26,7 @@ const LOCKED = "Sign in to see the vouchers and ledgers of this Tally company.";
 const DAY = /^\d{4}-\d{2}-\d{2}$/, DOC = /^[A-Za-z0-9][A-Za-z0-9\/_\-. ]{0,59}$/, UUID = /^[0-9a-f-]{36}$/;
 const YEAR_DAYS = 366, MAX_DAYS = 190, LONG = "Choose 6 months or less.";
 const VOUCHERS_FRESH_MS = 30 * 60_000;
+const SALES_AUTO = "Edit & Approve is only for Stock Outward. A Sales Invoice goes to Tally by itself.";
 const shift = (d: string, n: number) => new Date(Date.parse(d + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
 
 const checksOf = (e: ReturnType<typeof evaluate>) => CHECKS.map(([t, codes]) => { const bad = e.issues.filter((x) => codes.includes(x.code)).map((x) => x.message); return { t, ok: e.status === "in_tally" || !bad.length, why: bad }; });
@@ -67,7 +68,7 @@ export const GET = wrap(async (req, a) => {
     return json({ ok: true, ...d, ledgers: mayLook(me, l.cfg?.company_name) ? d.ledgers : null });
   }
   if (a === "manual" || a === "manual-history") {                     // Edit & Approve: the window, and what was approved before
-    const id = q.get("id") || ""; if (!DOC.test(id) || !/^(FSIV|SOT)-/.test(id)) throw new Fail(400, "Bad document number."); if (!me.signedIn) throw new Fail(401, "Sign in first.");
+    const id = q.get("id") || ""; if (!DOC.test(id) || !/^SOT-/.test(id)) throw new Fail(400, SALES_AUTO); if (!me.signedIn) throw new Fail(401, "Sign in first.");
     const l = await link(); if (a === "manual-history") return json({ ok: true, rows: await manualHistory(id, l) });
     if (!me.canApprove) throw new Fail(403, "Only an approver can edit and approve. Ask an admin."); return json({ ok: true, me, ...(await manualView(id, l, me.email)) });
   }
@@ -169,7 +170,7 @@ export const POST = wrap(async (req, a) => {
   if (!me.canApprove && !me.signedIn) throw new Fail(401, "Sign in to approve or post.");
   if (!me.canApprove) throw new Fail(403, "You can view this page. Approving and changing links needs an admin.");
   if (a === "manual-check" || a === "manual-push") {                    // Edit & Approve: test the edited values / approve and send as an Optional voucher
-    const id = String(b.id || ""); if (!DOC.test(id) || !/^(FSIV|SOT)-/.test(id)) throw new Fail(400, "Bad document number."); return json({ ok: true, ...(await manualPush(id, b, l, me.email, a === "manual-push")) });
+    const id = String(b.id || ""); if (!DOC.test(id) || !/^SOT-/.test(id)) throw new Fail(400, SALES_AUTO); return json({ ok: true, ...(await manualPush(id, b, l, me.email, a === "manual-push")) });
   }
   if (a === "auto") {                                                   // switch automatic posting on or off; the starting day never moves back
     const patch: Record<string, unknown> = {}; if (typeof b.enabled === "boolean") patch.enabled = b.enabled; if (typeof b.edu === "boolean") patch.edu = b.edu; if (!Object.keys(patch).length) throw new Fail(400, "Nothing to change.");

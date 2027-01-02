@@ -17,7 +17,7 @@ export function mockTally(o = {}) {
       T.masterSends++; if (T.mode === "nomasters") return "<RESPONSE><CREATED>0</CREATED><ERRORS>1</ERRORS><LINEERROR>No.</LINEERROR></RESPONSE>";
       for (const m of xml.matchAll(/<STOCKGROUP NAME="([^"]*)"/g)) T.groups.push(un(m[1]));
       for (const m of xml.matchAll(/<UNIT NAME="([^"]*)"[\s\S]*?<DECIMALPLACES>(\d+)/g)) T.units.push({ name: un(m[1]), dec: +m[2] });
-      for (const m of xml.matchAll(/<STOCKITEM NAME="([^"]*)"[\s\S]*?<\/STOCKITEM>/g)) { const n = [...m[0].matchAll(/<NAME>([^<]*)<\/NAME>/g)].map((z) => un(z[1])); T.items.push({ name: un(m[1]), parent: tag(m[0], "PARENT"), unit: tag(m[0], "BASEUNITS"), alias: n[1], hsn: tag(m[0], "HSNCODE"), gst: +/<GSTRATEDUTYHEAD>IGST[\s\S]*?<GSTRATE> ([\d.]+)/.exec(m[0])[1] }); }
+      for (const m of xml.matchAll(/<STOCKITEM NAME="([^"]*)"[\s\S]*?<\/STOCKITEM>/g)) { const n = [...m[0].matchAll(/<NAME>([^<]*)<\/NAME>/g)].map((z) => un(z[1])); T.items.push({ name: un(m[1]), parent: tag(m[0], "PARENT"), unit: tag(m[0], "BASEUNITS"), alias: n[1], hsn: tag(m[0], "HSNCODE"), gst: ((z) => (z ? +z[1] : null))(/<GSTRATEDUTYHEAD>IGST[\s\S]*?<GSTRATE> ([\d.]+)/.exec(m[0])) }); }
       return "<RESPONSE><CREATED>1</CREATED><ERRORS>0</ERRORS></RESPONSE>";
     }
     if (/<TALLYREQUEST>Import Data/.test(xml)) {

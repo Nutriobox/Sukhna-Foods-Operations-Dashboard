@@ -13,11 +13,11 @@ import { canMakeItems } from "./pactItems";
 import { fillCosts, unitLink, type Recovery } from "./recover";
 import { check, financialYear, fingerprintText, mapping, onlyUnread, itemKey, parseDate, partyKey, readWindow, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
 import { matcher, type Matcher } from "./automatch";
-import { calm, contentText, fold, need, outwardFinal, salesFinal, settle, sign, unsign, type Final, type Fold, type Log, type Order, type Other } from "./hits";
+import { calm, contentText, fold, listFinal, need, outwardFinal, salesFinal, settle, sign, unsign, type Final, type Fold, type Log, type Order, type Other } from "./hits";
 import { bookStop, compareBooks, evidence, type Book, type PairSetting, type Src } from "./books";
 import { againIn, historyFrom, next, OLD_WHY, outOld, review, type Auto, type Next, type Review } from "./auto";
 import { decide, joinParties, ledgerChanges, ledgersSame, ledgerUpdates, linkStop, nameKey, nextRun, oneEach, type Ledger, type MapRow, type Party } from "./ledgerMap";
-import { atLeast, changesOf, formOf, MANUAL_COMPANY, MANUAL_FROM, makeVoucher, readForm, type Form } from "./manual";
+import { atLeast, changesOf, formOf, MANUAL_COMPANY, MANUAL_FROM, makeVoucher, OPTIONAL_FROM, readForm, type Form } from "./manual";
 import { historyPost, months, readReport, REGISTERS, type LiveDoc, type Reg } from "./registers";
 
 const SB = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
@@ -123,7 +123,7 @@ export async function fetchOne(id: string): Promise<Invoice | null> {
   if (/^SOT-|-TEST\//.test(id)) { const r = await records1(`document_id=eq.${encodeURIComponent(id)}&register=in.(sales,outward)`); if (r.length) return (await current(r))[0]; if (id.startsWith("SOT-")) return null; }
   if (id.startsWith("FSIV-TEST/")) { const t = (await db<any[]>(`pact_tally_samples?select=voucher_no,received_at,raw&voucher_no=eq.${encodeURIComponent(id)}`))[0]; return t ? toInvoice({ ...t, token_ok: true }) : null; }   // made-up, only for a TEST company
   const heads = await pages<Head>(`pact_events?${SEL}&${EVENTS}&voucher_no=eq.${encodeURIComponent(id)}&order=id.asc`);
-  return (await newest(heads))[0] || (await oldSales([id])).get(id) || null;
+  const one = (await newest(heads))[0]; return one?.authentic ? one : (await oldSales([id])).get(id) || one || null;
 }
 /**
  * Sales invoices from before PACT's messages had prices: PACT's own "Detail Factory Sales Invoices" report, read only and kept as it came (pact_tally_sources), one row per invoice in
@@ -208,7 +208,7 @@ async function current(recs: Rec[]): Promise<Invoice[]> {
       if (!test) f = calm(f, raw, r.last_at, [d?.scraped_at, read].filter(Boolean).sort((a, b) => Date.parse(a!) - Date.parse(b!)).pop() || null);
     } else {
       const list = test ? Number(r.raw?.test_list_lines) || null : after(posted?.syncedAt) ? posted!.docs.get(r.document_id)?.items ?? null : null, s = settle(r, list); raw = s.raw; sure = s.why;
-      f = salesFinal({ id: r.document_id, branch: r.branch, fy: r.financial_year, code: r.party_code, name: r.party_name, at: r.last_at }, raw, orders, others);
+      f = salesFinal({ id: r.document_id, branch: r.branch, fy: r.financial_year, code: r.party_code, name: r.party_name, at: r.last_at }, raw, orders, others); if (!test) f = listFinal(f, raw, r.last_at, posted?.docs.get(r.document_id), posted?.syncedAt);
     }
     return { ...toInvoice({ voucher_no: r.document_id, received_at: r.last_at, token_ok: true, raw, times: r.hits }, r.register === "outward" ? "outward" : "sales"), content: sha(contentText(raw)), log: r.log, ...(sure || !f.final ? { hold: sure || f.why } : { how: f.how }) };
   });
@@ -217,7 +217,8 @@ async function current(recs: Rec[]): Promise<Invoice[]> {
 async function settled(list: Invoice[], newestId: Map<string, number>): Promise<Invoice[]> {
   const ids = list.map((x) => x.documentId), recs: Rec[] = []; for (let i = 0; i < ids.length; i += 40) recs.push(...(await records1(`register=eq.sales&document_id=${inList(ids.slice(i, i + 40))}`)));
   const has = new Map((await current(recs)).map((x) => [x.company + "|" + x.documentId, x]));
-  return list.map((x) => { const r = has.get(x.company + "|" + x.documentId), want = newestId.get(x.documentId); if (!x.authentic) return x; return r && r.log!.some((h) => h.id === want) ? r : { ...x, hold: "PACT's newest message about it is still being read. It is checked again in a minute, while the Tally PC is on." }; });
+  const rep = await oldSales(list.filter((x) => !x.authentic).map((x) => x.documentId));   // sent with the old key only: PACT's own detailed report has them
+  return list.map((x) => { if (!x.authentic) return rep.get(x.documentId) || x; const r = has.get(x.company + "|" + x.documentId), want = newestId.get(x.documentId); return r && r.log!.some((h) => h.id === want) ? r : { ...x, hold: "PACT's newest message about it is still being read. It is checked again in a minute, while the Tally PC is on." }; });
 }
 // ---- older dispatches (TEST company only) ---------------------------------------------------------------------------
 /**
@@ -249,6 +250,8 @@ export const mark = async (guid?: string): Promise<string | null> => (guid ? (aw
 async function histRows(from: string, to: string, reg = "outward"): Promise<Map<string, Hist>> {
   const out = new Map<string, Hist>(); for (let off = 0; ; off += 1000) { const p = await db<Hist[]>(`pact_tally_history?select=document_id,register,doc_date,party,total,status,why,checked_at&register=eq.${reg}&doc_date=gte.${from}&doc_date=lte.${to}&order=document_id.asc&limit=1000&offset=${off}`); for (const x of p) out.set(x.document_id, x); if (p.length < 1000) return out; }
 }
+/** PACT's messages have the sales invoices from this day on. */
+const FEED_FROM = "2026-10-27";
 const HIST_LOOK = 120, HIST_SEND = 5;
 /** One small batch of older documents: the same checks as every new one, at most 5 sent per round, and only right after Tally was read. Returns a line for the log. */
 async function runHistory(a: Auto, from: string, l: Link, d: { name: string; guid: string }, by: string, stop: string, queue: (op: string, params: object) => Promise<void>): Promise<string> {
@@ -256,7 +259,7 @@ async function runHistory(a: Auto, from: string, l: Link, d: { name: string; gui
   if (!due.length) return "";
   const first = plus(from, -1), last = plus(iso(0).slice(0, 10), 15), had = l.vouchers?.companyGuid === d.guid ? l.vouchers : null;
   if (!had || !(had.from <= first) || !(had.to >= due.reduce((s, x) => (x.doc_date > s ? x.doc_date : s), ""))) { await queue("vouchers", readWindow({ from: first, to: last }, had, 400)); return ""; }   // Tally's vouchers of the whole period first: no duplicates
-  const past = await pastOutward(due.filter((x) => x.register === "outward").map((x) => x.document_id)), olds = await oldSales(due.filter((x) => x.register === "sales").map((x) => x.document_id)), ctx = await context(l, by, { from, to: last }), js = await jobs(l, due.map((x) => x.document_id)), fresh = now - Date.parse(l.vouchersAt || "") < 5 * 60000; let sent = 0, wait = false;
+  const past = await pastOutward(due.filter((x) => x.register === "outward").map((x) => x.document_id)), olds = await oldSales(due.filter((x) => x.register === "sales" && x.doc_date < FEED_FROM).map((x) => x.document_id)), ctx = await context(l, by, { from, to: last }), js = await jobs(l, due.map((x) => x.document_id)), fresh = now - Date.parse(l.vouchersAt || "") < 5 * 60000; let sent = 0, wait = false;
   const put: object[] = [];
   for (const h of due) {
     const base = { document_id: h.document_id, register: h.register, doc_date: h.doc_date, party: h.party, checked_at: iso(0) };
@@ -453,6 +456,16 @@ export async function settings(guid: string | undefined): Promise<Settings> {
   for (let off = 0; ; off += 1000) { const p = await db<{ key: string; value: any }[]>(`pact_tally_settings?dest_company_guid=eq.${encodeURIComponent(guid)}&select=key,value&order=key.asc&limit=1000&offset=${off}`); rows.push(...p); if (p.length < 1000) break; }
   return Object.fromEntries(rows.map((r) => [r.key, r.value]));
 }
+let hsns: { at: number; m: Record<string, string> } | null = null;
+/** PACT's own product list with HSN codes (pact_tally_hsn), by code and by exact name; a code or name with two HSNs is left out. Kept for ten minutes. */
+async function hsnBook(): Promise<Record<string, string>> {
+  if (!hsns || Date.now() - hsns.at > 600000) try {
+    const m: Record<string, string> = {}, put = (k: string, h: string) => { if (k) m[k] = k in m && m[k] !== h ? "" : h; };
+    for (let off = 0; ; off += 1000) { const p = await db<{ code: string; name_key: string; hsn: string }[]>(`pact_tally_hsn?select=code,name_key,hsn&order=code.asc,name_key.asc&limit=1000&offset=${off}`); for (const x of p) if (/^(\d{4}|\d{6}|\d{8})$/.test(x.hsn)) { put(x.code, x.hsn); put(x.name_key, x.hsn); } if (p.length < 1000) break; }
+    hsns = { at: Date.now(), m };
+  } catch (e) { console.error("pact-tally hsn", (e as Error).message); }
+  return hsns?.m || {};
+}
 let recovery: { at: number; r: Recovery } | null = null;
 /** PACT's own pack sizes and batch costs (pact_tally_recovery in sql/pact_tally.sql), kept for ten minutes. Without them nothing is filled in. */
 async function recoveryData(): Promise<Recovery | null> {
@@ -475,7 +488,7 @@ async function newCosts() {
 export async function context(l: Link, approver = "", near?: { from: string; to: string }): Promise<Ctx> {
   const shown = lastDest(l), fits = (x: any) => (shown && x && x.companyGuid === shown.guid ? x : null), v = fits(l.vouchers);
   const [S, parties, recover] = await Promise.all([settings(shown?.guid), partyMap(shown?.guid), recoveryData()]), M = fits(l.masters);
-  return { ...(shown && !/\btest\b/i.test(shown.name) ? { book: near ? await bookCheck(shown.guid, near.from, near.to, S, M) : new Map() } : {}), masters: M, settings: S, parties, recover, pactItems: !!shown && canMakeItems(l.tally?.version, shown.name) && writeMode(l) === "test", vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
+  return { ...(shown && !/\btest\b/i.test(shown.name) ? { book: near ? await bookCheck(shown.guid, near.from, near.to, S, M) : new Map() } : {}), masters: M, settings: S, parties, recover, optional: shown?.name === MANUAL_COMPANY && atLeast(l.tally?.version, OPTIONAL_FROM), hsn: await hsnBook(), pactItems: !!shown && canMakeItems(l.tally?.version, shown.name) && writeMode(l) === "test", vouchers: v?.list || null, vouchersFrom: v?.from, vouchersTo: v?.to, posted: await postedList(), dest: destOf(l), companyState: COMPANY_STATE, approver, testMode: writeMode(l) === "test" && !!shown && isDemo(shown.name) };
 }
 export const fingerprint = (inv: Invoice, c: Checked, dest: { guid: string } | null) => createHash("sha256").update(fingerprintText(inv, c, dest)).digest("hex");
 const matchers = new WeakMap<object, Matcher>();
@@ -501,8 +514,8 @@ export function matchCount(party: { name: string; code?: string; gstin?: string 
   return { party: !!S["party:" + (party.code || low(party.name))] || !!m.party(party)?.sure, items: lines.filter((l) => S["item:" + (l.code || low(l.name))] || m.item(l)?.sure).length, of: lines.length };
 }
 
-export type Job = { id: string; document_id: string; status: string; fingerprint: string; approved_by: string; approved_at: string; tally_voucher_no: string | null; tally_master_id: string | null; error: string | null; dest_company: string; dest_company_guid: string; attempts: number; party: string; total: number; invoice_date: string; updated_at: string; src: string | null; manual: string | null };
-const JOB = "select=id,document_id,status,fingerprint,approved_by,approved_at,tally_voucher_no,tally_master_id,error,dest_company,dest_company_guid,attempts,party,total,invoice_date,updated_at,src:voucher->>src,manual:voucher->>manual";
+export type Job = { id: string; document_id: string; status: string; fingerprint: string; approved_by: string; approved_at: string; tally_voucher_no: string | null; tally_master_id: string | null; error: string | null; dest_company: string; dest_company_guid: string; attempts: number; party: string; total: number; invoice_date: string; updated_at: string; src: string | null; manual: string | null; optional: string | null; verify: string[] | null };
+const JOB = "select=id,document_id,status,fingerprint,approved_by,approved_at,tally_voucher_no,tally_master_id,error,dest_company,dest_company_guid,attempts,party,total,invoice_date,updated_at,src:voucher->>src,manual:voucher->>manual,optional:voucher->>optional,verify:voucher->verify";
 export async function jobs(l: Link, ids: string[]): Promise<Map<string, Job>> {
   const d = lastDest(l), out = new Map<string, Job>(); if (!d || !l.tables) return out;
   for (let i = 0; i < ids.length; i += 40) for (const j of await db<Job[]>(`pact_tally_jobs?${JOB}&dest_company_guid=eq.${encodeURIComponent(d.guid)}&document_id=in.(${ids.slice(i, i + 40).map((x) => encodeURIComponent('"' + x.replace(/["\\]/g, "") + '"')).join(",")})`)) out.set(j.document_id, j);
@@ -654,7 +667,7 @@ export async function runAuto(): Promise<string> {
   finally { await db("pact_tally_auto?id=eq.1", { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ lease_until: null, last_run: new Date().toISOString(), ...(say ? { last_result: say.slice(0, 500) } : {}), state: keep }) }).catch(() => undefined); }
 }
 /** The simple table of the page: two statuses only, the reasons are in View. */
-export type Row = { id: string; type: string; date: string; party: string; gstin: string; total: number | null; green: boolean; led?: string; review?: Review; push?: { state: string; why: string[]; at: string | null; voucher: string | null; error: string | null }; manual?: ManualInfo };
+export type Row = { id: string; type: string; date: string; party: string; gstin: string; total: number | null; green: boolean; led?: string; review?: Review; push?: { state: string; why: string[]; at: string | null; voucher: string | null; error: string | null; /** the kind of voucher in Tally now, and what Accounts has to verify in an Optional one */ kind?: "optional" | "regular"; verify?: string[] }; manual?: ManualInfo };
 /** The Ledger Mapping of the parties in a list, once each. Outlets come from PACT's outward report as "Noida" and from its feed as "Nutriobox (Noida)". */
 export type LedView = { key: string; name: string; code: string; gstin: string; status: MapRow["status"]; confirmed: boolean; ledger: string; ledgerGstin: string; how: string; reason: string; hint: string; hintGstin: string; evidence: string[] };
 const outletKey = (n: string) => n.toLowerCase().replace(/^nutriobox/, "").replace(/[^a-z0-9]/g, "");
@@ -693,7 +706,8 @@ export async function records(reg: "sales" | "outward", from: string, to: string
     rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: h.total === null ? null : Number(h.total), green, led: B.name(x.party), review: green || h.status === "ready" ? { status: "ok", issues: [] } : { status: "review", issues: why }, push: { ...pushOf({ go: false, green, why }, j, { inTally: null } as unknown as Eval), why } });
   }
   for (const x of old) if (!has.has(x.id)) { const b = ctx.book?.get(x.id)?.in; rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: null, green: !!b, led: B.name(x.party), review: b ? { status: "ok", issues: [] } : { status: "review", issues: [OLD_WHY] }, push: { state: b ? "updated" : "pending", why: b ? [] : [OLD_WHY], at: null, voucher: b?.number || null, error: null } }); }
-  await manualRows(rows, "sales", l); rows.sort(newestFirst);
+  for (const r of rows) { const j = js.get(r.id) || hj.get(r.id); if (r.green && r.push) { const k = voucherKind(r.id, "sales", j, l); r.push.kind = k; if (k === "optional" && j?.verify?.length) r.push.verify = j.verify; } }
+  rows.sort(newestFirst);
   return { rows, ledgers: B.out, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, mark: await mark(lastDest(l)?.guid), auto: pub(a) };
 }
 export const pub = (a: Auto) => ({ enabled: a.enabled, since: a.since, edu: a.edu, by: a.changed_by || null, lastRun: a.last_run || null, lastResult: a.last_result || null });
@@ -853,6 +867,11 @@ function manualKind(m: ManualRow, reg: string, l: Link): { kind: ManualInfo["kin
   const V = l.vouchers, newer = !!l.vouchersAt && Date.parse(l.vouchersAt) > Date.parse(m.updated) + 60000 && V?.companyGuid === lastDest(l)?.guid && V.from <= m.date && V.to >= m.date;
   const v = newer ? (V.list as any[]).find((x) => !x.cancelled && ((x.tagDoc === m.doc && x.tagRegister === reg) || x.udfDoc === m.doc)) : null;
   return v ? { kind: v.optional ? "optional" : "regular", number: v.number || m.voucher } : { kind: newer ? "gone" : m.optional === false ? "regular" : "optional", number: m.voucher };
+}
+/** An automatic voucher: Optional or Regular, as the newest reading of Tally has it, else as it was sent and read back. */
+function voucherKind(id: string, reg: string, j: Job | undefined, l: Link): "optional" | "regular" {
+  const V = l.vouchers, v = V?.companyGuid === lastDest(l)?.guid && (!j || Date.parse(l.vouchersAt || "") > Date.parse(j.updated_at)) ? (V.list as any[]).find((x) => !x.cancelled && ((x.tagDoc === id && x.tagRegister === reg) || x.udfDoc === id)) : null;
+  return v ? (v.optional ? "optional" : "regular") : j?.optional === "true" ? "optional" : "regular";
 }
 /** What people approved by hand, put over the list: green only when the voucher was read back from Tally. */
 async function manualRows(rows: Row[], reg: "sales" | "outward", l: Link) {
