@@ -278,7 +278,7 @@ export function stickerLayout(v: Values, s: PrintSettings): StickerItem[] {
 }
 
 export const SLIP_COLS = 48;   // 80 mm roll, Font A
-export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean; qr?: string[]; qrDot?: number };   // qrDot: printer dots a QR module (WIP slip 4; none = QR_DOT)
+export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean; qr?: string[]; qrDot?: number; sign?: boolean };   // sign: the QR code on the left, MIS / Production lines on the right (one block)   // qrDot: printer dots a QR module (WIP slip 4; none = QR_DOT)
 function wrap(text: string, width: number): string[] {
   const out: string[] = []; let line = "";
   for (const w0 of String(text ?? "").split(/\s+/).filter(Boolean)) {
@@ -311,20 +311,62 @@ export function slipLines(v: Values): SlipLine[] {
   field("Quantity", v.qty, true);
   field("UOM", v.uom);
   rule();
-  slipQrLines(L, v);
-  L.push({ text: "" }, { text: "" }, { text: "" });
-  L.push({ text: "  " + "-".repeat(16) + "        " + "-".repeat(16) });
-  L.push({ text: "  " + "MIS".padStart(9).padEnd(16) + "        " + "Production".padStart(13).padEnd(16) });
-  L.push({ text: "" });
+  if (!slipQrLines(L, v)) {   // a slip with no ID: the signature lines as before
+    L.push({ text: "" }, { text: "" }, { text: "" });
+    L.push({ text: "  " + "-".repeat(16) + "        " + "-".repeat(16) });
+    L.push({ text: "  " + "MIS".padStart(9).padEnd(16) + "        " + "Production".padStart(13).padEnd(16) });
+    L.push({ text: "" });
+  }
   L.push({ text: "*** verify before sign-off ***", center: true });
   return L;
 }
 
 /** Owner 1 Jan 2027: the slip's QR code with the ID printed under it, after the quantity block. The QR code holds the
  *  ID and the slip's details as plain text (an older slip's: the ID alone); the rows come ready from slip-id-server.ts. Nothing when the slip has no ID. Shared by the WIP slip (wip-print.ts). */
-export function slipQrLines(L: SlipLine[], v: { slip_id?: string; slip_qr?: string[] }): void {
-  if (!v.slip_id || !qrRowsOk(v.slip_qr)) return;
-  L.push({ text: "", qr: v.slip_qr }, { text: v.slip_id, bold: true, center: true }, { text: "-".repeat(SLIP_COLS) });
+/** Owner 2 Jan 2027 ("make the printed slips more compact"): ONE block, the QR code small on the left and the MIS and
+ *  Production signature lines one under the other on the right (SLIP_QR_DOT dots a module). The Slip ID stays on the
+ *  slip's "Slip ID" line. true = the block (with the signatures) was added. */
+export const SLIP_QR_DOT = 3;
+export function slipQrLines(L: SlipLine[], v: { slip_id?: string; slip_qr?: string[] }): boolean {
+  if (!v.slip_id || !qrRowsOk(v.slip_qr)) return false;
+  L.push({ text: "", qr: v.slip_qr, qrDot: SLIP_QR_DOT, sign: true });
+  return true;
+}
+
+/** 5 x 7 letters for the two signature labels drawn in the block (the printer's own font cannot sit beside a picture). */
+const GLYPH: Record<string, string[]> = {
+  C: ["01110", "10001", "10000", "10000", "10000", "10001", "01110"], D: ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
+  I: ["01110", "00100", "00100", "00100", "00100", "00100", "01110"], M: ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
+  N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"], O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+  P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"], R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+  S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"], T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+  U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+};
+
+/** The QR + signature block as one ESC/POS raster picture (GS v 0), 576 dots wide. Pure, tested.
+ *  Left: the QR code (dot printer dots a module, 4 white modules around it) from dot 16. Right: two signature lines
+ *  with MIS and PRODUCTION under them. Height = the QR code's (at least 150 dots). */
+export function qrSignRaster(rows: string[], dot = SLIP_QR_DOT, width = 576): number[] {
+  if (!qrRowsOk(rows)) return [];
+  const n = rows.length, quiet = 4, side = (n + 2 * quiet) * dot, H = Math.max(side, 150);
+  const stride = width / 8, px = new Uint8Array(stride * H);
+  const set = (x: number, y: number) => { if (x >= 0 && x < width && y >= 0 && y < H) px[y * stride + (x >> 3)] |= 0x80 >> (x & 7); };
+  const qx = 16, qy = Math.floor((H - side) / 2);
+  for (let my = 0; my < n; my++) for (let mx = 0; mx < n; mx++) if (rows[my][mx] === "1")
+    for (let dy = 0; dy < dot; dy++) for (let dx = 0; dx < dot; dx++) set(qx + (mx + quiet) * dot + dx, qy + (my + quiet) * dot + dy);
+  const r0 = qx + side + 24, r1 = width - 16, s = 3;
+  const label = (t: string, y: number) => {
+    const w = t.length * 6 * s - s, x0 = Math.floor(r0 + (r1 - r0 - w) / 2);
+    [...t].forEach((ch, i) => (GLYPH[ch] || []).forEach((g, gy) => [...g].forEach((b, gx) => {
+      if (b === "1") for (let dy = 0; dy < s; dy++) for (let dx = 0; dx < s; dx++) set(x0 + i * 6 * s + gx * s + dx, y + gy * s + dy);
+    })));
+  };
+  for (const [frac, t] of [[0.3, "MIS"], [0.72, "PRODUCTION"]] as [number, string][]) {
+    const y = Math.round(H * frac);
+    for (let x = r0 + 8; x < r1 - 8; x++) { set(x, y); set(x, y + 1); }
+    label(t, y + 8);
+  }
+  return [0x1d, 0x76, 0x30, 0, stride & 255, stride >> 8, H & 255, H >> 8, ...px];
 }
 
 /** QR modules as rows of "0" / "1" (1 = dark): square, 21..77 modules (77 at 6 dots + border = 510 of the 576 dots). */
@@ -360,7 +402,7 @@ export function qrRaster(rows: string[], dot = QR_DOT, width = 576): number[] {
 export function slipEscPos(lines: SlipLine[]): Uint8Array {
   const out: number[] = [0x1b, 0x40];
   for (const ln of lines) {
-    if (ln.qr) { for (const b of qrRaster(ln.qr, ln.qrDot === 4 ? 4 : QR_DOT)) out.push(b); continue; }   // the Slip ID's QR code (owner 1 Jan 2027)
+    if (ln.qr) { const dot = ln.qrDot && ln.qrDot >= 3 && ln.qrDot <= 6 ? ln.qrDot : QR_DOT; for (const b of ln.sign ? qrSignRaster(ln.qr, dot) : qrRaster(ln.qr, dot)) out.push(b); continue; }   // the Slip ID's QR code (owner 1 Jan 2027)
     // Owner 2 Jan 2027: the company name on ONE line. A big line was Font A double size = 24 letters a line, so the
     // 26 letters of "Allsure Services Pvt. Ltd." wrapped ("d." alone on line 2). Now the printer's smaller Font B
     // (ESC M 1) in double size = 32 letters a line: a little smaller, still bold and centred. Font A again after it.
@@ -368,7 +410,9 @@ export function slipEscPos(lines: SlipLine[]): Uint8Array {
     for (const ch of String(ln.text || "")) { const c = ch.charCodeAt(0); out.push(c >= 32 && c < 127 ? c : 63); }
     out.push(10);
   }
-  out.push(0x1b, 0x61, 0, 0x1b, 0x45, 0, 0x1b, 0x4d, 0, 0x1d, 0x21, 0, 10, 10, 10, 10, 0x1d, 0x56, 0x42, 0);
+  // Owner 2 Jan 2027 (less blank paper): one line feed instead of four; GS V B 0 itself feeds the last line past the
+  // cutter before it cuts.
+  out.push(0x1b, 0x61, 0, 0x1b, 0x45, 0, 0x1b, 0x4d, 0, 0x1d, 0x21, 0, 10, 0x1d, 0x56, 0x42, 0);
   return Uint8Array.from(out);
 }
 

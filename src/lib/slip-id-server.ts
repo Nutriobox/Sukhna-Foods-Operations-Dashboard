@@ -13,10 +13,10 @@ export type SlipDetails = { product?: string; job?: string; batch?: string; qty?
 export type Issued = { id: string; qr: string };   // qr = the text inside the QR code
 
 /** The QR code of exactly this text, as rows of "0" / "1". Error correction M (about 15 % of the code may be dirty). */
-export function qrRowsFor(text: string, level: "L" | "M" = "L"): string[] {
+export function qrRowsFor(text: string, level: "L" | "M" = "M"): string[] {
   // Owner 2 Jan 2027 (QR code 20-25 % smaller): level L gives fewer modules for the same text (53 -> 49 on a WIP slip);
   // with 5 dots a module instead of 6 the code is about 23 % smaller. The text inside is not changed.
-  // WIP slip (owner 2 Jan 2027, second change): level M at 4 dots a module, see WIP_QR_DOT in wip-print.ts.
+  // Owner 2 Jan 2027 (compact slip, small QR code at 3 dots a module): level M on WIP and FG slips, for a safe scan.
   const q = QRCode.create(text, { errorCorrectionLevel: level });
   const n = q.modules.size, rows: string[] = [];
   for (let y = 0; y < n; y++) { let r = ""; for (let x = 0; x < n; x++) r += q.modules.get(y, x) ? "1" : "0"; rows.push(r); }
@@ -73,7 +73,7 @@ export async function firstPrintAt(printRef: string): Promise<string | null> {
 export async function withSlipId<V extends object>(values: V, kind: SlipKind, printRef: string, issuedAt: string | null | undefined, details: SlipDetails = {}): Promise<V & { slip_id?: string; slip_qr?: string[] }> {
   const x = await slipIssue(kind, printRef, issuedAt, details);
   if (!x) return values;
-  try { return { ...values, slip_id: x.id, slip_qr: qrRowsFor(x.qr, kind === "WIP" ? "M" : "L") }; } catch { return values; }
+  try { return { ...values, slip_id: x.id, slip_qr: qrRowsFor(x.qr, "M") }; } catch { return values; }
 }
 
 /** IDs (and QR texts) of many slips at once (FG job slip, FG Slip History), by print reference. Missing = no ID now. */
