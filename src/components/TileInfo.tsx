@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 type FlowNode = { stage: string; detail?: string; branches?: string[]; edge?: string };
 type Mode = "Automated" | "Semi-automated" | "Manual";
 export type TileKey =
-  | "stock" | "sales" | "dispatch" | "salesorder" | "costing"
+  | "stock" | "sales" | "dispatch" | "salesorder" | "outletscan" | "costing"
   | "consumption" | "salary" | "closing" | "dispatchReport" | "pmr" | "wip" | "pactToTally";
 
 type Info = {
@@ -193,6 +193,40 @@ const INFO: Record<TileKey, Info> = {
       troubleshoot: [
         "Scan not found: the batch isn't in the last snapshot; sync inventory and scan again.",
         "Push didn't appear in PACT: check the `pact_jobs` row status and error; dryRun pushes stop before Post by design.",
+      ],
+    },
+  },
+  outletscan: {
+    title: "Outlet Stock Receiving & Scanning",
+    mode: "Semi-automated",
+    schedule: "Inventory on schedule + Sync now · scanning on demand",
+    users: "Dispatch floor, with the Honeywell scanner",
+    tasks: ["Live inventory", "GS1 barcode scan", "Shared order"],
+    about:
+      "The scan-to-order screen. Packed goods carry GS1 barcodes; scanning one pulls its product, batch, manufacture and expiry dates, and the live PACT stock for that batch, so every order line carries the right batch and price without typing. The order is its own: it is separate from Factory + Outlet Scanning and from the Android scanner app, and nothing is posted to PACT from here.",
+    overview: [
+      { stage: "Live PACT inventory loads", detail: "Batch, warehouse, quantity, price and expiry for every item. Sync inventory from PACT fetches a fresh copy; Load last synced shows the latest saved one." },
+      { stage: "Scan each item", detail: "The barcode gives the product code, batch, manufacture and expiry dates. Plain product codes or names work too. The line is matched to that batch in inventory." },
+      { stage: "Order builds up", detail: "Each line shows product, HSN, warehouse, unit level, quantity, unit price, sales rate, GST type, batch and dates. Every screen with this page open shows the same order within seconds." },
+    ],
+    notes: [
+      "If live inventory isn't available, import PACT's BatchWise Stock Analysis (.xls) instead.",
+      "Clear order empties the shared order for everyone, so use it only when the order is done.",
+    ],
+    tech: {
+      stack: "React (OutletStockScan.tsx, page /outlet-stock-receiving) · Supabase · EC2 PACT worker (Playwright)",
+      nodes: [
+        { stage: "Inventory", detail: "Reads the latest `inventory_snapshots` row. Sync now → POST /api/outlet-scan/sync (joins a read that is already waiting) → `pact_jobs` (__sync: inventory) → worker runs scripts/sync-inventory.js. The worker also refreshes it on a timer when INVENTORY_CRON=1 (default every 15 min)." },
+        { stage: "parseScan", detail: "GS1-128 application identifiers: (01) GTIN, (11) manufacture date, (17) expiry, (10) batch; GS-separated. Falls back to a plain code or name." },
+        { stage: "/api/outlet-scan", detail: "`outlet_scan_lines`, this module's own table. The page polls every 3 s, which is how several screens stay in step." },
+      ],
+      data: [
+        { name: "inventory_snapshots", what: "PACT batch-wise stock" },
+        { name: "outlet_scan_lines", what: "Scanned lines of this module only" },
+        { name: "pact_jobs", what: "Inventory syncs (reading only)" },
+      ],
+      troubleshoot: [
+        "Scan not found: the batch isn't in the last snapshot; sync inventory and scan again.",
       ],
     },
   },

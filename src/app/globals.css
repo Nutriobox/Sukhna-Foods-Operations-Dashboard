@@ -496,7 +496,7 @@
   .ti-overlay{position:fixed;inset:0;z-index:1000;background:rgba(15,23,42,.45);display:flex;align-items:flex-start;justify-content:center;padding:48px 16px;overflow-y:auto;font-family:'Inter',system-ui,sans-serif}
   .ti-card{--acc:#059669;position:relative;width:100%;max-width:640px;background:#fff;border-radius:16px;box-shadow:0 30px 60px -24px rgba(15,23,42,.45);overflow:hidden;text-align:left;color:#0f172a}
   .ti-card::before{content:"";display:block;height:6px;background:var(--acc)}
-  .ti-stock{--acc:#b45309}.ti-sales{--acc:#047857}.ti-dispatch,.ti-dispatchReport{--acc:#1d4ed8}.ti-salesorder{--acc:#6d28d9}.ti-costing{--acc:#b91c1c}.ti-consumption{--acc:#0f766e}.ti-salary{--acc:#4338ca}.ti-closing{--acc:#b45309}
+  .ti-stock{--acc:#b45309}.ti-sales{--acc:#047857}.ti-dispatch,.ti-dispatchReport{--acc:#1d4ed8}.ti-salesorder,.ti-outletscan{--acc:#6d28d9}.ti-costing{--acc:#b91c1c}.ti-consumption{--acc:#0f766e}.ti-salary{--acc:#4338ca}.ti-closing{--acc:#b45309}
   .ti-head{padding:18px 22px 14px;border-bottom:1px solid #e2e8f0;position:sticky;top:0;background:#fff}
   .ti-headrow{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
   .ti-head h2{margin:0;font-family:'Plus Jakarta Sans','Inter',sans-serif;font-size:19px;font-weight:700;letter-spacing:-.015em}

@@ -34,6 +34,7 @@ import { SI_CHECKS, SI_ALWAYS, setChecksOff, checkOn, stampSeen, stampsOn } from
 import { Icon } from "./icons";
 import BillLibrary, { readRecords, vendorOf } from "./BillLibrary";
 import { TileInfoButton } from "./TileInfo";
+import OutletStockScan from "./OutletStockScan";
 import { createPortal } from "react-dom";
 import { noRate } from "@/lib/slip";
 import PRICE_CHART from "@/lib/price-chart.json";
@@ -78,7 +79,7 @@ function billText(b: Bill): string {
   return L.join("\n");
 }
 
-export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
+export default function Dashboard({ initialBills, initialView = "home" }: { initialBills: Bill[]; initialView?: "home" | "outletscan" }) {
   const [bills, setBills] = useState<Bill[]>(initialBills);
   const billsRef = useRef<Bill[]>([]);
   billsRef.current = bills;
@@ -110,7 +111,7 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
   const [priceVer, setPriceVer] = useState(0);
   const [printedIds, setPrintedIds] = useState<Set<number>>(new Set());
   const [printId, setPrintId] = useState<number | null>(null);
-  const [view, setView] = useState<"home" | "stock" | "sales" | "salesorder">("home");
+  const [view, setView] = useState<"home" | "stock" | "sales" | "salesorder" | "outletscan">(initialView);
   const [salesOrders, setSalesOrders] = useState<SalesOrder[]>([]);
   const [soActive, setSoActive] = useState<string | null>(null);
   const soInputRef = useRef<HTMLInputElement | null>(null);
@@ -757,8 +758,8 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
         <div className="topbar">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img className="brandlogo" src="/logo.png" alt="Sukhna Foods" />
-          <button className="homebtn" onClick={() => { if (view === "stock" && siPage !== "home") setSiPage("home"); else setView("home"); }}><Icon n="home" size={15} />{view === "stock" && siPage !== "home" ? "Back" : "Home"}</button>
-          <span className="brand-div">{view === "sales" ? "Factory Sales Order" : view === "salesorder" ? "Factory + Outlet Scanning" : "Stock Inward & Bill Uploader"}</span>
+          <button className="homebtn" onClick={() => { if (view === "stock" && siPage !== "home") setSiPage("home"); else if (view === "outletscan") window.location.assign("/"); else setView("home"); }}><Icon n="home" size={15} />{view === "stock" && siPage !== "home" ? "Back" : "Home"}</button>
+          <span className="brand-div">{view === "sales" ? "Factory Sales Order" : view === "salesorder" ? "Factory + Outlet Scanning" : view === "outletscan" ? "Outlet Stock Receiving & Scanning" : "Stock Inward & Bill Uploader"}</span>
           {view === "stock" && siPage === "inbox" && (
             <div className="search">
               <Icon n="search" />
@@ -825,6 +826,8 @@ export default function Dashboard({ initialBills }: { initialBills: Bill[] }) {
 
         {view === "salesorder"
           ? <SalesOrderScan />
+          : view === "outletscan"
+          ? <OutletStockScan />
           : view === "sales"
           ? <SalesPage key={"so" + priceVer} orders={salesOrders} onUpload={() => soInputRef.current?.click()} supaOk={!!supabase} exportedIds={exportedSO} onExport={markExported} />
           : siPage === "home"
@@ -3143,6 +3146,17 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
             <span className="tile-go">Open {TileSvg.arrow}</span>
           </span>
         </button>
+        <a className="tile salesorder" href="/outlet-stock-receiving">
+          <span className="tile-band" />
+          <TileInfoButton k="outletscan" />
+          <span className="tile-body">
+            <span className="tile-ic">{TileSvg.barcode}</span>
+            <span className="tile-ttl">Outlet Stock Receiving &amp; Scanning</span>
+            <span className="tile-sub">Scan food-item barcodes (Honeywell) against live PACT inventory — batch, warehouse, quantity, price &amp; expiry per line.</span>
+            <span className="tile-meta">Barcode scan · live inventory</span>
+            <span className="tile-go">Open {TileSvg.arrow}</span>
+          </span>
+        </a>
         <a className="tile costing" href="/costing/index.html">
           <span className="tile-band" />
           <TileInfoButton k="costing" />
