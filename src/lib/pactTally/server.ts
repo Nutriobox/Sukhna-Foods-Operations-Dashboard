@@ -11,7 +11,7 @@ import core from "../../../connector/pact-tally/core.js";
 import { readToolsCookie, verifyToolsSession } from "@/lib/tools-session";
 import { check, financialYear, fingerprintText, mapping, onlyUnread, itemKey, parseDate, partyKey, readWindow, toInvoice, type Checked, type Ctx, type Invoice, type Post, type Posted, type Settings } from "./validate";
 import { matcher, type Matcher } from "./automatch";
-import { contentText, fold, need, outwardFinal, salesFinal, settle, sign, unsign, type Final, type Fold, type Log, type Order, type Other } from "./hits";
+import { calm, contentText, fold, need, outwardFinal, salesFinal, settle, sign, unsign, type Final, type Fold, type Log, type Order, type Other } from "./hits";
 import { bookStop, compareBooks, evidence, type Book, type PairSetting, type Src } from "./books";
 import { againIn, historyFrom, next, OLD_WHY, outOld, review, type Auto, type Next, type Review } from "./auto";
 import { decide, joinParties, ledgerChanges, ledgersSame, ledgerUpdates, linkStop, nameKey, nextRun, oneEach, type Ledger, type MapRow, type Party } from "./ledgerMap";
@@ -190,6 +190,7 @@ async function current(recs: Rec[]): Promise<Invoice[]> {
       f = outwardFinal(raw, Number.isFinite(qty) ? { qty } : null, test || after(d?.scraped_at) || after(read));
       if (f.final && d && String(d.doc_date).slice(0, 10) !== r.doc_date) f = { final: false, how: "", wait: "list", why: `PACT's outward report has the date ${String(d.doc_date).slice(0, 10)}.` };
       if (r.doubt && !f.final && r.alt) { const g = outwardFinal(r.alt, Number.isFinite(qty) ? { qty } : null, true); if (g.final) { raw = r.alt; f = g; } }
+      if (!test) f = calm(f, raw, r.last_at, [d?.scraped_at, read].filter(Boolean).sort((a, b) => Date.parse(a!) - Date.parse(b!)).pop() || null);
     } else {
       const list = test ? Number(r.raw?.test_list_lines) || null : after(posted?.syncedAt) ? posted!.docs.get(r.document_id)?.items ?? null : null, s = settle(r, list); raw = s.raw; sure = s.why;
       f = salesFinal({ id: r.document_id, branch: r.branch, fy: r.financial_year, code: r.party_code, name: r.party_name, at: r.last_at }, raw, orders, others);
@@ -227,6 +228,8 @@ export async function pastOutward(ids: string[]): Promise<Map<string, Invoice | 
   return out;
 }
 type Hist = { document_id: string; register: "sales" | "outward"; doc_date: string; party: string; total: number | null; status: string; why: string[]; checked_at: string | null };
+/** Moves with every voucher that was sent, read back or looked at again. */
+export const mark = async (guid?: string): Promise<string | null> => (guid ? (await db<any[]>(`pact_tally_jobs?select=updated_at&dest_company_guid=eq.${encodeURIComponent(guid)}&order=updated_at.desc&limit=1`))[0]?.updated_at || null : null);
 /** What is known about the older dispatches from..to, for the list. */
 async function histRows(from: string, to: string): Promise<Map<string, Hist>> {
   const out = new Map<string, Hist>(); for (let off = 0; ; off += 1000) { const p = await db<Hist[]>(`pact_tally_history?select=document_id,register,doc_date,party,total,status,why,checked_at&register=eq.outward&doc_date=gte.${from}&doc_date=lte.${to}&order=document_id.asc&limit=1000&offset=${off}`); for (const x of p) out.set(x.document_id, x); if (p.length < 1000) return out; }
@@ -643,14 +646,14 @@ export async function records(reg: "sales" | "outward", from: string, to: string
     }
     const rows: Row[] = [...r.rep.docs, ...r.newer].map((x) => ({ id: x.id, type: "Stock Outward", date: x.date, party: x.party, gstin: "", total: null, green: false, led: B.outlet(x.party), review: { status: "review", issues: ["Not checked. " + old(x.date)] }, push: { state: "pending", why: [old(x.date)], at: null, voucher: null, error: null }, ...done.get(x.id) }));
     rows.sort(newestFirst);
-    return { rows, ledgers: B.out, readAt: read || r.rep.last, sentAt: r.last, auto: pub(a) };
+    return { rows, ledgers: B.out, readAt: read || r.rep.last, sentAt: r.last, mark: await mark(dg), auto: pub(a) };
   }
   const [list, ctx, old] = await Promise.all([fetchInvoices(from, to), context(l, "", { from, to }), fetchPast(from, to)]), js = await jobs(l, list.map((x) => x.documentId)), has = new Set(list.map((x) => x.documentId)), stop = writeStop(l);
   const B = ledgerBook(parties, ctx.parties?.size ? (i) => soloMatch(i, ctx) : null, M);
   const sa = { ...a, since: historyFrom(a, l.cfg?.company_name) || a.since }, rows: Row[] = list.map((i) => { const e = evaluate(i, ctx), n = next(i, e, js.get(i.documentId), sa, ctx.posted, stop); return { id: i.documentId, type: "Sales Invoice", date: i.date, party: i.party.name, gstin: i.party.gstin, total: e.total, green: n.green, led: B.sale(i), review: review(e), push: pushOf(n, js.get(i.documentId), e) }; });
   for (const x of old) if (!has.has(x.id)) { const b = ctx.book?.get(x.id)?.in; rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: null, green: !!b, led: B.name(x.party), review: b ? { status: "ok", issues: [] } : { status: "review", issues: [OLD_WHY] }, push: { state: b ? "updated" : "pending", why: b ? [] : [OLD_WHY], at: null, voucher: b?.number || null, error: null } }); }
   rows.sort(newestFirst);
-  return { rows, ledgers: B.out, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, auto: pub(a) };
+  return { rows, ledgers: B.out, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, mark: await mark(lastDest(l)?.guid), auto: pub(a) };
 }
 export const pub = (a: Auto) => ({ enabled: a.enabled, since: a.since, edu: a.edu, by: a.changed_by || null, lastRun: a.last_run || null, lastResult: a.last_result || null });
 

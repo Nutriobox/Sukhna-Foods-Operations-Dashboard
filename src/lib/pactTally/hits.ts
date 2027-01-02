@@ -78,6 +78,18 @@ export function outwardFinal(raw: any, rep: { qty: number } | null, fresh: boole
   const q = items(raw).reduce((s, i) => s + num(i?.qty), 0);
   return Math.abs(q - rep.qty) < 0.01 ? { final: true, how: "PACT's outward report has the same quantity", why: "" } : { final: false, how: "", wait: "list", why: `Not confirmed as finished: PACT's outward report has a total quantity of ${Math.round(rep.qty * 100) / 100}, this message has ${Math.round(q * 100) / 100}.` };
 }
+/**
+ * A dispatch whose quantity agrees with PACT's report can still be opened again in PACT. Of 699 dispatches (25 Nov 2026 to 2 Jan 2027) 136 were changed after they
+ * were first saved, 171 changes in all, the latest 22 hours later. So both must be true: nothing changed for 24 hours, and the report read AFTER that still agrees.
+ */
+export const CALM_H = 24;
+const ist = (ms: number) => new Date(ms).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" });
+export function calm(f: Final, raw: any, lastAt: string, readAt: string | null, now = Date.now()): Final {
+  if (!f.final || finalFlag(raw) === true) return f; const end = Date.parse(lastAt) + CALM_H * 3600000;
+  if (!(now >= end)) return { final: false, how: "", why: `PACT can still change this dispatch. It is taken as finished when nothing has changed for ${CALM_H} hours (${ist(end)}).` };
+  if (!readAt || Date.parse(readAt) < end) return { final: false, how: "", wait: "list", why: `Nothing changed for ${CALM_H} hours. PACT's own outward report is read once more to confirm it.` };
+  return { ...f, how: `${f.how}, and nothing changed for ${CALM_H} hours` };
+}
 /** What was posted. Another value later = PACT sent a correction. */
 export function contentText(raw: any): string {
   const m = new Map<string, number[]>(); for (const i of items(raw)) { const k = [product(i), low(i?.unit_name)].join("|"), a = m.get(k) || [0, 0, 0, 0, 0]; [i?.qty, i?.amount, i?.cgsttax_amount, i?.sgsttax_amount, i?.igsttax_amount].forEach((v, x) => (a[x] += num(v))); m.set(k, a); }

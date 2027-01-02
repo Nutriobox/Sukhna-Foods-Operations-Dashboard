@@ -1,7 +1,7 @@
 // node --test tests/pact-tally-hits.test.mjs    Many PACT messages, one document; and when it is finished.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { contentText, finalFlag, fold, need, outwardFinal, salesFinal, settle, sign, unsign } from "../src/lib/pactTally/hits.ts";
+import { calm, contentText, finalFlag, fold, need, outwardFinal, salesFinal, settle, sign, unsign } from "../src/lib/pactTally/hits.ts";
 const I = (name, qty = 1, o = {}) => ({ name, code: "C" + name, batch_no: "b1", qty, unit_name: "Box", base_qty: qty * 100, amount: qty * 10, ...o }), D = (...items) => ({ voucher_no: "FSIV-AF/26-27/1", voucher_date: "2026-12-31", party: { code: "9", name: "OM" }, items });
 const run = (...hits) => hits.reduce((f, h) => fold(f, h), null), names = (raw) => raw.items.map((x) => x.name).join();
 const momos = I("Momos"), pasta = I("Pasta"), pizza = I("Pizza");
@@ -45,4 +45,11 @@ test("stock outward: finished when PACT's report, read afterwards, has the same 
 test("quantities survive being stored, also with odd names", () => { const n = need(D(I("A = b | c (1 Kg)", 3), pasta)); assert.deepEqual([...unsign(sign(n))].sort(), [...n].sort()); });
 test("a correction gives another content; another order of lines does not", () => {
   assert.equal(contentText(D(momos, pasta)), contentText(D(pasta, momos))); assert.notEqual(contentText(D(momos)), contentText(D({ ...momos, qty: 2 }))); assert.notEqual(contentText(D(momos)), contentText(D({ ...momos, amount: 11 })));
+});
+
+test("a dispatch PACT can still change is not finished yet: 24 quiet hours AND the report read after them (SOT-AF/26-27/5277)", () => {
+  const H = 3600000, t0 = Date.parse("2027-01-01T18:08:10Z"), f = { final: true, how: "PACT's outward report has the same quantity", why: "" }, d = D(momos), z = (h) => new Date(t0 + h * H).toISOString(), go = (readH, nowH, x = d) => calm(f, x, z(0), z(readH), t0 + nowH * H);
+  assert.equal(go(0.1, 0.2).final, false); assert.match(go(0.1, 0.2).why, /can still change/); assert.equal(go(0.1, 0.2).wait, undefined, "PACT is not asked again every minute meanwhile"); assert.equal(go(23.9, 23.95).final, false);
+  const late = go(23, 24.5); assert.equal(late.final, false); assert.equal(late.wait, "list"); assert.equal(calm(f, d, z(0), null, t0 + 30 * H).final, false); assert.equal(go(24.2, 24.5).final, true); assert.match(go(24.2, 24.5).how, /24 hours/);
+  assert.equal(go(0.1, 0.2, { ...d, is_final: true }).final, true, "PACT's own finished sign needs no waiting"); const no = { final: false, how: "", why: "x" }; assert.equal(calm(no, d, z(0), z(30), t0 + 31 * H), no);
 });

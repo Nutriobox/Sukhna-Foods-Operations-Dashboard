@@ -1,6 +1,6 @@
 import core from "../../../../../connector/pact-tally/core.js";
 import { CHECKS, next, OLD_WHY, outOld } from "@/lib/pactTally/auto";
-import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, hsnOf, invoiceFoot, outletReq, saleOrderOf } from "@/lib/pactTally/server";
+import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, mark, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, hsnOf, invoiceFoot, outletReq, saleOrderOf } from "@/lib/pactTally/server";
 import { toImported } from "@/lib/pactTally/imports";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, months, REGISTERS, regOf } from "@/lib/pactTally/registers";
@@ -41,7 +41,7 @@ export const GET = wrap(async (req, a) => {
     const open = l.tables ? await db<any[]>("pact_tally_commands?select=op,status,result,created_at&op=neq.imports&order=created_at.desc&limit=12") : [];
     const ref = open.find((x) => x.op === "reference" && x.status === "done" && x.result?.companyGuid === d?.guid);
     const lastRead = open.find((x) => x.op === "vouchers" && !["queued", "running"].includes(x.status));
-    return json({ ok: true, me, now: new Date().toISOString(), pact: { ...pact, postedTo: posted?.to || null, postedSyncedAt: posted?.syncedAt || null },
+    return json({ ok: true, me, now: new Date().toISOString(), mark: await mark(d?.guid), pact: { ...pact, postedTo: posted?.to || null, postedSyncedAt: posted?.syncedAt || null },
       connector: { status: l.status, message: l.message, next: l.next || null, seenAt: l.seenAt, version: l.tally?.version || null, otherImporter: !!l.tally?.otherImporter },
       tally: l.status !== "connected" ? { status: l.status === "offline" ? "offline" : "not_configured", message: "Not known while the connector is not connected.", company: null, checkedAt: l.seenAt }
         : { status: l.tally.ok ? "connected" : l.tally.code === "not_configured" ? "not_configured" : "offline", message: l.tally.message, company: l.tally.company, checkedAt: l.seenAt },

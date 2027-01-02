@@ -77,7 +77,7 @@ export function joinParties(raw: { code?: string; name: string; gstin?: string; 
   return [...by.values()];
 }
 
-export function decide(parties: Party[], all: Ledger[], S: Record<string, any>, prev: Map<string, Pick<MapRow, "status" | "ledger_guid" | "ledger"> & { confirmed?: boolean }> = new Map()): MapRow[] {
+export function decide(parties: Party[], all: Ledger[], S: Record<string, any>, prev: Map<string, Pick<MapRow, "status" | "ledger_guid" | "ledger"> & { confirmed?: boolean; reason?: string }> = new Map()): MapRow[] {
   const L = all.filter(isParty), group = (k: (l: Ledger) => string) => { const m = new Map<string, Ledger[]>(); for (const l of L) { const x = k(l); if (x) m.set(x, [...(m.get(x) || []), l]); } return m; };
   const gst = group((l) => validGst(l.gstin)), name = group((l) => plain(l.name)), pan = group((l) => panOf(l.pan, l.gstin)), guid = new Map(L.map((l) => [idOf(l), l])), names = new Map(L.map((l) => [l.name, l]));
   const list = (l: Ledger[]) => l.slice(0, 4).map((x) => `"${x.name}"`).join(", ");
@@ -129,6 +129,8 @@ export function decide(parties: Party[], all: Ledger[], S: Record<string, any>, 
     if (near.length) return row("review", null, "", `Similar name: ${list(near.map((x) => x.l))}.`, near.length === 1 || near[0].s > near[1].s ? near[0].l.name : "");
     return row("unmatched", null, "", q.kinds.length === 1 && q.kinds[0] === "outlet" && !O ? "PACT uses this name only in stock movements, and Tally has no ledger with it. If it is an internal location, it needs none." : "No Tally ledger with this GSTIN, PAN or name.");
   });
+  // the ledger this party had is not in Tally any more: a person should know, until the party has a ledger again
+  const there = new Set(all.map(idOf)); for (const r of rows) if (r.status !== "matched" && !r.confirmed) { const was = prev.get(r.key), gone = was?.status === "matched" && was.ledger && !there.has(was.ledger_guid) ? `Its ledger "${was.ledger}" was deleted in Tally.` : /^Its ledger ".*?" was deleted in Tally\./.exec(was?.reason || "")?.[0]; if (gone) { r.status = "review"; r.reason = `${gone} ${r.reason}`.trim(); } }
   // one ledger, one party: a confirmed link keeps it, an automatic one gives way
   const own = new Map<string, MapRow[]>(); for (const r of rows) if (r.ledger_guid) own.set(r.ledger_guid, [...(own.get(r.ledger_guid) || []), r]);
   for (const l of own.values()) if (l.length > 1) for (const r of l) if (!r.confirmed && !(r.outlet && outletOf(r.ledger)?.outlet?.id === r.outlet)) { const o = l.find((x) => x !== r && x.confirmed) || l.find((x) => x !== r)!; r.status = "review"; r.reason = `Tally ledger "${r.ledger}" also fits the PACT party "${o.name}" (${o.key.slice(6)}).`; r.hint = r.ledger; r.ledger = r.ledger_guid = r.ledger_gstin = r.how = ""; }

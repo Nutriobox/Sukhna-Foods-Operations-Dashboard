@@ -54,5 +54,5 @@ A person's links are in `pact_tally_settings` (`party:<key>`) and always win; th
 
 ## Every ledger of Tally (1.7.0, 1 Jan 2027)
 
-The `ledgers` operation also reads the ledger's own number (MasterId), its main group and the GST registration type. It only asks Tally for exports. It runs about every 5 minutes, at 4:00 AM and on Sync again; Ledger Mapping > Total Ledgers lists all of them. Balances, phone numbers and e-mail addresses are not read.
+The `ledgers` operation also reads the ledger's own number (MasterId), its main group and the GST registration type. It only asks Tally for exports. It runs every 15 minutes (only what changed is stored), at 4:00 AM and on Sync again; Ledger Mapping > Total Ledgers lists all of them. Balances, phone numbers and e-mail addresses are not read.
 New program files in this folder: the connector starts again by itself between two commands.

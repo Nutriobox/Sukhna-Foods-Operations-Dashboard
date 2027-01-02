@@ -91,3 +91,9 @@ test("the connector also reads ledger id, main group and registration type, stil
   const asked = [], send = async (x) => { asked.push(x); return /<TYPE>Group</.test(x) ? '<GROUP NAME="Current Assets" R=""><PARENT>&#4; Primary</PARENT></GROUP><GROUP NAME="Sundry Debtors" R=""><PARENT TYPE="String">Current Assets</PARENT></GROUP><GROUP NAME="Delhi Parties" R=""><PARENT>Sundry Debtors</PARENT></GROUP>' : '<LEDGER NAME="Om" R=""><GUID>g-1</GUID><MASTERID TYPE="Number"> 503</MASTERID><PARENT>Delhi Parties</PARENT><GSTREGISTRATIONTYPE></GSTREGISTRATIONTYPE><LEDGSTREGDETAILS.LIST><GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE></LEDGSTREGDETAILS.LIST></LEDGER>'; };
   const [l] = await C.ledgers(send, "PACT Test Company"); assert.deepEqual([l.id, l.main, l.reg, l.party], ["503", "Current Assets", "Regular", true]); assert.ok(asked.every((x) => /<TALLYREQUEST>Export</.test(x) && !/Import/.test(x)));
 });
+
+test("a deleted ledger is flagged and stays flagged until the party has one again", () => {
+  const prev = (o) => new Map([["party:1", { status: "matched", ledger_guid: "a", ledger: "Om", ...o }]]), r = one(P(1, "Zeta Foods"), [L("b", "Quite Other")], {}, prev({})); assert.equal(r.status, "review"); assert.match(r.reason, /^Its ledger "Om" was deleted in Tally\./);
+  const again = one(P(1, "Zeta Foods"), [L("b", "Quite Other")], {}, prev({ status: "review", ledger: "", ledger_guid: "", reason: r.reason })); assert.deepEqual([again.status, again.reason], ["review", r.reason]);
+  assert.equal(one(P(1, "Zeta Foods"), [L("c", "Zeta Foods")], {}, prev({ status: "review", ledger: "", ledger_guid: "", reason: r.reason })).status, "matched"); assert.match(one(P(1, "Zeta Foods"), [L("b", "X")], { "party:1": { tally: "Om", guid: "a" } }).reason, /not in Tally any more/);
+});

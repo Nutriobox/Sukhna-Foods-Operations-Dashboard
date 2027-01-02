@@ -7,7 +7,7 @@ import { back, Box, Conn, day, Facts, History, live, MAP_ST, MapInfo, money, Pop
  * PACT to Tally (owner, 30 Dec 2026): two registers, nine columns; Ledger Match and Tally Push are icons that open their details (owner, 31 Dec: no Review column, posting note or settings button; checks, posting and the report go on unseen). Checking and posting run by themselves on the server and the
  * Windows connector (src/lib/pactTally/auto.ts), also when no browser is open; this page only shows the result.
  */
-const PAGE = 100, REFRESH_MS = 60000, REGS: [string, string][] = [["sales", "Sales Invoice"], ["outward", "Stock Outward"]];
+const PAGE = 100, REFRESH_MS = 15000, /** What the list was made from: PACT's newest message, the last automatic round and the last voucher that moved. */ face = (last: string | null, x: Any) => `${Date.parse(last || "") || 0}|${x.auto?.lastResult}|${x.mark}`, REGS: [string, string][] = [["sales", "Sales Invoice"], ["outward", "Stock Outward"]];
 export const RED = "Pending for Tally", GREEN = "Tally Updated";
 const Points = ({ l }: { l: string[] }) => <ul className="p2t-pl">{l.map((x) => <li key={x}>{x}</li>)}</ul>;
 
@@ -15,7 +15,7 @@ export default function PactToTally() {
   const [st, setSt] = useState<Any>(null), [reg, setReg] = useState("sales"), [from, setFrom] = useState(""), [to, setTo] = useState(""), [data, setData] = useState<Any>(null);
   const [tab, setTab] = useState<"all" | "red" | "green">("all"), [find, setFind] = useState(""), [show, setShow] = useState(PAGE), [busy, setBusy] = useState(""), [err, setErr] = useState(""), [msg, setMsg] = useState(""), [at, setAt] = useState(""), [hist, setHist] = useState(false), [map, setMap] = useState<{ sync: boolean; focus: string; choose?: boolean } | null>(null);
   const run = useRef(0), seen = useRef({ key: "", at: 0 }), status = useCallback(async () => { const s = await live("GET", "status"); setSt(s); return s; }, []);
-  const load = useCallback(async (f: string, t: string, r: string, mine: () => boolean = () => true) => { const d = await live("GET", `records?from=${f}&to=${t}&register=${r}`); if (!mine()) return; setData({ ...d, from: f, to: t, reg: r }); setAt(new Date().toISOString()); if (r === "sales") seen.current = { key: `${d.sentAt}|${d.auto?.lastResult}`, at: Date.now() }; else seen.current = { key: seen.current.key, at: Date.now() }; }, []);
+  const load = useCallback(async (f: string, t: string, r: string, mine: () => boolean = () => true) => { const d = await live("GET", `records?from=${f}&to=${t}&register=${r}`); if (!mine()) return; setData({ ...d, from: f, to: t, reg: r }); setAt(new Date().toISOString()); seen.current = { key: face(d.sentAt, d), at: Date.now() }; }, []);
   /** One action at a time; a newer one takes over. */
   const go = useCallback(async (name: string, fn: (mine: () => boolean) => Promise<void>) => { const id = ++run.current, mine = () => run.current === id; setBusy(name); setErr(""); setMsg(""); try { await fn(mine); } catch (e) { if (mine()) setErr((e as Error).message); } finally { if (mine()) setBusy(""); } }, []);
   const open = useCallback((f: string, t: string, r: string) => {
@@ -28,9 +28,9 @@ export default function PactToTally() {
   }, [open, status]);
   useEffect(() => {   // the list stays current by itself
     if (!data || busy || hist || map) return;
-    const k = setInterval(async () => {   // a light look every minute; the whole list only when something changed, or after five minutes
-      if (document.visibilityState !== "visible") return; const id = run.current;
-      try { const s = await status(), now = `${s.pact?.last}|${s.auto?.lastResult}`; if (now === seen.current.key && Date.now() - seen.current.at < 5 * 60000) return; await load(data.from, data.to, data.reg, () => run.current === id); } catch { /* the next look tries again */ }
+    let on = false; const k = setInterval(async () => {   // a light look every 15 seconds; the whole list only when something changed, or after five minutes
+      if (on || document.visibilityState !== "visible") return; const id = run.current; on = true;
+      try { const s = await status(), now = face(s.pact?.last, s); if (now === seen.current.key && Date.now() - seen.current.at < 5 * 60000) return; await load(data.from, data.to, data.reg, () => run.current === id); } catch { /* the next look tries again */ } finally { on = false; }
     }, REFRESH_MS);
     return () => clearInterval(k);
   }, [data, busy, hist, map, load, status]);
