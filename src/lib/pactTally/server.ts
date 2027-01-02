@@ -17,6 +17,7 @@ import { calm, contentText, fold, need, outwardFinal, salesFinal, settle, sign, 
 import { bookStop, compareBooks, evidence, type Book, type PairSetting, type Src } from "./books";
 import { againIn, historyFrom, next, OLD_WHY, outOld, review, type Auto, type Next, type Review } from "./auto";
 import { decide, joinParties, ledgerChanges, ledgersSame, ledgerUpdates, linkStop, nameKey, nextRun, oneEach, type Ledger, type MapRow, type Party } from "./ledgerMap";
+import { atLeast, changesOf, formOf, MANUAL_COMPANY, MANUAL_FROM, makeVoucher, readForm, type Form } from "./manual";
 import { historyPost, months, readReport, REGISTERS, type LiveDoc, type Reg } from "./registers";
 
 const SB = () => ({ url: (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, ""), key: process.env.SUPABASE_SERVICE_KEY || "" });
@@ -500,8 +501,8 @@ export function matchCount(party: { name: string; code?: string; gstin?: string 
   return { party: !!S["party:" + (party.code || low(party.name))] || !!m.party(party)?.sure, items: lines.filter((l) => S["item:" + (l.code || low(l.name))] || m.item(l)?.sure).length, of: lines.length };
 }
 
-export type Job = { id: string; document_id: string; status: string; fingerprint: string; approved_by: string; approved_at: string; tally_voucher_no: string | null; tally_master_id: string | null; error: string | null; dest_company: string; dest_company_guid: string; attempts: number; party: string; total: number; invoice_date: string; updated_at: string; src: string | null };
-const JOB = "select=id,document_id,status,fingerprint,approved_by,approved_at,tally_voucher_no,tally_master_id,error,dest_company,dest_company_guid,attempts,party,total,invoice_date,updated_at,src:voucher->>src";
+export type Job = { id: string; document_id: string; status: string; fingerprint: string; approved_by: string; approved_at: string; tally_voucher_no: string | null; tally_master_id: string | null; error: string | null; dest_company: string; dest_company_guid: string; attempts: number; party: string; total: number; invoice_date: string; updated_at: string; src: string | null; manual: string | null };
+const JOB = "select=id,document_id,status,fingerprint,approved_by,approved_at,tally_voucher_no,tally_master_id,error,dest_company,dest_company_guid,attempts,party,total,invoice_date,updated_at,src:voucher->>src,manual:voucher->>manual";
 export async function jobs(l: Link, ids: string[]): Promise<Map<string, Job>> {
   const d = lastDest(l), out = new Map<string, Job>(); if (!d || !l.tables) return out;
   for (let i = 0; i < ids.length; i += 40) for (const j of await db<Job[]>(`pact_tally_jobs?${JOB}&dest_company_guid=eq.${encodeURIComponent(d.guid)}&document_id=in.(${ids.slice(i, i + 40).map((x) => encodeURIComponent('"' + x.replace(/["\\]/g, "") + '"')).join(",")})`)) out.set(j.document_id, j);
@@ -653,7 +654,7 @@ export async function runAuto(): Promise<string> {
   finally { await db("pact_tally_auto?id=eq.1", { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ lease_until: null, last_run: new Date().toISOString(), ...(say ? { last_result: say.slice(0, 500) } : {}), state: keep }) }).catch(() => undefined); }
 }
 /** The simple table of the page: two statuses only, the reasons are in View. */
-export type Row = { id: string; type: string; date: string; party: string; gstin: string; total: number | null; green: boolean; led?: string; review?: Review; push?: { state: string; why: string[]; at: string | null; voucher: string | null; error: string | null } };
+export type Row = { id: string; type: string; date: string; party: string; gstin: string; total: number | null; green: boolean; led?: string; review?: Review; push?: { state: string; why: string[]; at: string | null; voucher: string | null; error: string | null }; manual?: ManualInfo };
 /** The Ledger Mapping of the parties in a list, once each. Outlets come from PACT's outward report as "Noida" and from its feed as "Nutriobox (Noida)". */
 export type LedView = { key: string; name: string; code: string; gstin: string; status: MapRow["status"]; confirmed: boolean; ledger: string; ledgerGstin: string; how: string; reason: string; hint: string; hintGstin: string; evidence: string[] };
 const outletKey = (n: string) => n.toLowerCase().replace(/^nutriobox/, "").replace(/[^a-z0-9]/g, "");
@@ -679,7 +680,7 @@ export async function records(reg: "sales" | "outward", from: string, to: string
       done.set(h.document_id, { total: h.total === null ? null : Number(h.total), green, led: B.outlet(h.party), review: green || h.status === "ready" ? { status: "ok", issues: [] } : { status: "review", issues: why }, push: { ...pushOf({ go: false, green, why }, j, { inTally: null } as unknown as Eval), why } });
     }
     const rows: Row[] = [...r.rep.docs, ...r.newer].map((x) => ({ id: x.id, type: "Stock Outward", date: x.date, party: x.party, gstin: "", total: null, green: false, led: B.outlet(x.party), review: { status: "review", issues: ["Not checked. " + old(x.date)] }, push: { state: "pending", why: [old(x.date)], at: null, voucher: null, error: null }, ...done.get(x.id) }));
-    rows.sort(newestFirst);
+    await manualRows(rows, "outward", l); rows.sort(newestFirst);
     return { rows, ledgers: B.out, readAt: read || r.rep.last, sentAt: r.last, mark: await mark(dg), auto: pub(a) };
   }
   const [list, ctx, old] = await Promise.all([fetchInvoices(from, to), context(l, "", { from, to }), fetchPast(from, to)]), js = await jobs(l, list.map((x) => x.documentId)), has = new Set(list.map((x) => x.documentId)), stop = writeStop(l);
@@ -692,7 +693,7 @@ export async function records(reg: "sales" | "outward", from: string, to: string
     rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: h.total === null ? null : Number(h.total), green, led: B.name(x.party), review: green || h.status === "ready" ? { status: "ok", issues: [] } : { status: "review", issues: why }, push: { ...pushOf({ go: false, green, why }, j, { inTally: null } as unknown as Eval), why } });
   }
   for (const x of old) if (!has.has(x.id)) { const b = ctx.book?.get(x.id)?.in; rows.push({ id: x.id, type: "Sales Invoice", date: x.date, party: x.party, gstin: "", total: null, green: !!b, led: B.name(x.party), review: b ? { status: "ok", issues: [] } : { status: "review", issues: [OLD_WHY] }, push: { state: b ? "updated" : "pending", why: b ? [] : [OLD_WHY], at: null, voucher: b?.number || null, error: null } }); }
-  rows.sort(newestFirst);
+  await manualRows(rows, "sales", l); rows.sort(newestFirst);
   return { rows, ledgers: B.out, readAt: posted?.syncedAt || null, sentAt: (await feedPing().catch(() => ({ last: null }))).last, mark: await mark(lastDest(l)?.guid), auto: pub(a) };
 }
 export const pub = (a: Auto) => ({ enabled: a.enabled, since: a.since, edu: a.edu, by: a.changed_by || null, lastRun: a.last_run || null, lastResult: a.last_result || null });
@@ -840,3 +841,73 @@ export async function saveLink(guid: string, key: string, tally: string | null, 
 }
 /** The mapped ledger of a document that is only looked at (Stock Outward). */
 export async function ledgerFor(guid: string | undefined, party: { code: string; name: string }) { const m = await partyMap(guid), r = (party.code && m.get("party:" + party.code)) || m.get(nameKey(party.name)); return r ? { status: r.status, ledger: r.status === "matched" ? r.ledger : "", reason: r.reason } : null; }
+
+// ---- "Edit & Approve": one pending document, corrected and approved by a person, as an Optional voucher (manual.ts) ---------------------------------
+/** kind: what the voucher is in Tally now; "gone" = it was there and the newest reading of Tally does not have it. */
+export type ManualInfo = { kind: "" | "optional" | "regular" | "gone"; by: string; at: string; reason: string };
+type ManualRow = { doc: string; by: string; at: string; reason: string; last: boolean; command: string; status: string; error: string | null; updated: string; voucher: string | null; type: string | null; optional: boolean | null; date: string; changes?: unknown; overridden?: unknown; original?: unknown; edited?: unknown };
+const manualList = (guid: string, reg: string, doc?: string) => rpc<ManualRow[]>("pact_tally_manual_list", { p_guid: guid, p_register: reg, p_doc: doc || null });
+/** Optional or Regular, from the newest reading of Tally; before that reading, from the moment it was read back. */
+function manualKind(m: ManualRow, reg: string, l: Link): { kind: ManualInfo["kind"]; number: string | null } {
+  if (m.status !== "verified") return { kind: "", number: m.voucher };
+  const V = l.vouchers, newer = !!l.vouchersAt && Date.parse(l.vouchersAt) > Date.parse(m.updated) + 60000 && V?.companyGuid === lastDest(l)?.guid && V.from <= m.date && V.to >= m.date;
+  const v = newer ? (V.list as any[]).find((x) => !x.cancelled && ((x.tagDoc === m.doc && x.tagRegister === reg) || x.udfDoc === m.doc)) : null;
+  return v ? { kind: v.optional ? "optional" : "regular", number: v.number || m.voucher } : { kind: newer ? "gone" : m.optional === false ? "regular" : "optional", number: m.voucher };
+}
+/** What people approved by hand, put over the list: green only when the voucher was read back from Tally. */
+async function manualRows(rows: Row[], reg: "sales" | "outward", l: Link) {
+  const d = l.cfg; if (!d?.company_guid || d.company_name !== MANUAL_COMPANY) return; const by = new Map((await manualList(d.company_guid, reg)).map((m) => [m.doc, m])); if (!by.size) return;
+  for (const r of rows) {
+    const m = by.get(r.id); if (!m) continue; const { kind, number } = manualKind(m, reg, l), green = m.status === "verified" && kind !== "gone", moving = ["queued", "posting"].includes(m.status);
+    r.green = green; r.manual = { kind, by: m.by, at: m.at, reason: m.reason }; if (green) r.review = { status: "ok", issues: [] };
+    r.push = { state: green ? "updated" : moving ? "sending" : "problem", why: green ? [] : moving ? ["It is on its way to Tally. It turns green after it is read back."] : kind === "gone" ? ["The manually approved voucher is not in Tally any more. Open Edit & Approve to send it again."] : r.push?.why || [], at: m.status === "verified" ? m.updated : null, voucher: number, error: green || moving || kind === "gone" ? null : m.error };
+  }
+}
+/** '' = a manual approval may be sent now. Posting in test mode, into exactly this company, by a connector that knows optional vouchers. */
+export function manualStop(l: Link): string {
+  if (l.cfg?.company_name !== MANUAL_COMPANY || writeMode(l) !== "test") return `Edit & Approve works only for ${MANUAL_COMPANY}.`;
+  const stop = writeStop(l); if (stop) return stop; if (destOf(l)?.name !== MANUAL_COMPANY) return "Another company is open in Tally.";
+  return atLeast(l.tally?.version, MANUAL_FROM) ? "" : "The connector on the Tally PC is an older version. It must be updated first.";
+}
+/** One document as PACT has it, also when PACT never sent its prices. Only read. */
+async function manualSource(id: string): Promise<{ inv: Invoice; note: string } | null> {
+  const one = await fetchOne(id); if (one) return { inv: one, note: "" };
+  if (id.startsWith("SOT-")) {
+    const old = (await pastOutward([id])).get(id); if (old) return { inv: old, note: "" };
+    const d = await fetchDoc("outward", id); return d ? { inv: { ...d.inv, register: "outward" }, note: "PACT sent only the products and quantities of this dispatch, no price." } : null;
+  }
+  const p = (await fetchPast("2000-01-01", "2999-12-31", id))[0]; if (!p) return null;
+  return { inv: toInvoice({ voucher_no: id, received_at: "", token_ok: true, raw: { company: "", voucher_no: id, voucher_date: p.date, party: { name: p.party }, items: p.items.map((x) => ({ name: x.name })) } }), note: "PACT sent only the product names of this invoice. Quantity, UOM and price must be entered." };
+}
+async function manualOpen(id: string, l: Link, by: string) {
+  const src = await manualSource(id); if (!src) throw new Fail(404, "PACT has not sent the items of this document."); const g = l.cfg?.company_guid, reg = src.inv.register;
+  if (!g || l.cfg?.company_name !== MANUAL_COMPANY) throw new Fail(409, `Edit & Approve works only for ${MANUAL_COMPANY}.`);
+  const ctx = await context(l, by, { from: src.inv.date, to: src.inv.date }), { inv: filled } = fillCosts(src.inv, ctx.recover), e = evaluate(src.inv, ctx), [hist, js, au] = await Promise.all([manualList(g, reg, id), jobs(l, [id]), autoRow()]), j = js.get(id), last = hist.find((x) => x.last);
+  const original = formOf(src.inv, e, e.S, ctx.masters), start = formOf(filled, e, e.S, ctx.masters), gone = !!last && manualKind(last, reg, l).kind === "gone";
+  // one voucher per document: whatever is in Tally or on its way is never sent a second time
+  const block = gone ? "" : j?.status === "verified" ? `It is already in Tally as voucher ${j.tally_voucher_no || "-"}.` : j && ["queued", "posting"].includes(j.status) ? "It is on its way to Tally." : j && ["unknown", "review"].includes(j.status) ? `A voucher of this document was already sent. ${j.error || ""} Correct it in Tally; a second one is not made.`
+    : e.inTally ? `It is already in Tally as ${e.inTally.type} ${e.inTally.number}${e.inTally.optional ? " (Optional)" : ""}.` : e.issues.find((x) => x.code === "existing" && !x.message.startsWith("Tally has not been checked"))?.message || "";
+  return { ...src, filled, ctx, e, hist, job: j, edu: au.edu, original, start, gone, block, hash: sha(JSON.stringify([src.inv.content || contentText0(src.inv), start])) };
+}
+const contentText0 = (i: Invoice) => JSON.stringify([i.date, i.party, i.lines.map((x) => [x.code, x.name, x.unit, x.qty, x.amount])]);
+const face1 = (h: ManualRow[], reg: string, l: Link) => h.map((x) => ({ ...x, kind: x.last ? manualKind(x, reg, l).kind : x.status === "verified" ? "earlier" : "" }));
+/** What the Edit & Approve window shows. */
+export async function manualView(id: string, l: Link, by: string) {
+  const o = await manualOpen(id, l, by), M = o.ctx.masters, c = o.inv.party;
+  return { id, register: o.inv.register, type: REGISTERS[o.inv.register].one, company: MANUAL_COMPANY, party: c, note: o.note, original: o.original, start: o.start, hash: o.hash, edu: o.edu, block: o.block, stop: manualStop(l), why: [...new Set(o.e.issues.map((x) => x.message))], checked: makeVoucher(o.filled, o.start, { masters: M, settings: o.e.S, edu: o.edu, approver: by }),
+    ledgers: (M?.ledgers || []).map((x) => ({ name: x.name, gstin: x.gstin || "" })), items: (M?.items || []).map((x) => ({ name: x.name, unit: x.unit, gst: x.gst ?? null })), units: M?.units || [], history: face1(o.hist, o.inv.register, l) };
+}
+export async function manualHistory(id: string, l: Link) { const g = l.cfg?.company_guid, reg = id.startsWith("SOT-") ? "outward" : "sales"; return g ? face1(await manualList(g, reg, id), reg, l) : []; }
+/** Check only, or approve and send. The document is read from PACT again; what the browser says PACT had is never used. */
+export async function manualPush(id: string, b: { form?: unknown; hash?: unknown; reason?: unknown; company?: unknown }, l: Link, by: string, send: boolean) {
+  const f = readForm(b.form); if (!f) throw new Fail(400, "The form is not complete."); const o = await manualOpen(id, l, by), made = makeVoucher(o.filled, f, { masters: o.ctx.masters, settings: o.e.S, edu: o.edu, approver: by }), changes = changesOf(o.original, f);
+  const out = { errors: made.errors, warnings: made.warnings, total: made.total, changes, newItems: made.voucher?.newItems || [] }; if (!send) return { ...out, sent: false };
+  const stop = manualStop(l); if (stop) throw new Fail(409, stop); if (o.block) throw new Fail(409, o.block); if (b.company !== MANUAL_COMPANY) throw new Fail(400, "Confirm the destination company first.");
+  if (b.hash !== o.hash) throw new Fail(409, "PACT or the Tally lists changed since you opened this window. Close it and open it again."); const reason = String(b.reason || "").replace(/\s+/g, " ").trim().slice(0, 1000); if (reason.length < 5) throw new Fail(400, "Write the reason for the manual approval.");
+  if (!made.voucher) return { ...out, sent: false }; const bad = core.voucherProblems(made.voucher); if (bad.length) throw new Fail(400, bad.join(" "));
+  const d = destOf(l)!, v = made.voucher, twin = (o.ctx.vouchers || []).find((x) => !x.cancelled && !x.tagDoc && !x.udfDoc && x.party.toLowerCase() === v.party.toLowerCase() && x.date === v.date && Math.abs(x.amount - v.total) < 1); if (twin) throw new Fail(409, `May be a duplicate: Tally has ${twin.type} ${twin.number} for the same party, date and amount.`);
+  const old = (await db<any[]>(`pact_tally_jobs?select=source_company,branch,financial_year&dest_company_guid=eq.${encodeURIComponent(d.guid)}&register=eq.${o.inv.register}&document_id=eq.${encodeURIComponent(id)}&limit=1`))[0];
+  const r = await rpc("pact_tally_manual_push", { p: { source_company: old?.source_company ?? o.inv.company, branch: old?.branch ?? o.inv.branch, financial_year: old?.financial_year ?? o.inv.financialYear, register: o.inv.register, document_id: id, dest_company_guid: d.guid, dest_company: d.name, invoice_date: v.date, party: v.party, total: v.total,
+    fingerprint: sha(JSON.stringify(v)), voucher: v, actor: by, reason, gone: o.gone, original: { ...o.original, total: o.inv.total, party: o.inv.party }, edited: { ...f, total: v.total }, changes, overridden: [...new Set(o.e.issues.map((x) => x.message))] } });
+  if (!r.ok) throw new Fail(409, r.job?.status === "verified" ? "It is already in Tally." : "It is already on its way to Tally."); return { ...out, sent: true };
+}

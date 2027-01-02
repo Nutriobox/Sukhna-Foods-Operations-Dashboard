@@ -1,6 +1,7 @@
 import core from "../../../../../connector/pact-tally/core.js";
 import { CHECKS, next, OLD_WHY, outOld } from "@/lib/pactTally/auto";
 import { audit, autoRow, booksHave, comparison, context, db, destOf, evaluate, Fail, feedPing, feedReady, ledgerFor, ledgerView, saveLink, fetchDoc, fetchOne, fetchPast, jobs, json, lastDest, lastReceived, mark, link, matcherOf, postedList, pub, pull, pullState, records, rpc, sameOrigin, settings, shown, submitJob, who, writeMode, writeStop, hsnOf, invoiceFoot, outletReq, saleOrderOf } from "@/lib/pactTally/server";
+import { manualHistory, manualPush, manualView } from "@/lib/pactTally/server";
 import { toImported } from "@/lib/pactTally/imports";
 import { listDocs } from "@/lib/pactTally/list";
 import { isReg, months, REGISTERS, regOf } from "@/lib/pactTally/registers";
@@ -8,6 +9,7 @@ import { itemKey, partyKey, readWindow, ROLES } from "@/lib/pactTally/validate";
 /**
  * /api/pact-tally/<action> : the PACT to Tally page. Every action checks the person again on the server.
  *   GET  status | invoices?from&to | invoice?id | history?id            open
+ *   GET  manual?id | manual-history?id   POST manual-check | manual-push {id, form, hash, reason, company}     Edit & Approve, approvers only
  *   GET  pull?register   POST pull {register}                           ask PACT's reader for a fresh list / how far it is (PACT is only read)
  *   POST imports {from,to}   GET imports?id                              read the vouchers the PACT import made in Tally (looks only)
  *   POST refresh {from,to}                                              ask the connector to read Tally again (reads only)
@@ -61,7 +63,13 @@ export const GET = wrap(async (req, a) => {
     const from = q.get("from") || "", to = q.get("to") || "", reg = q.get("register") || "sales";
     if (!DAY.test(from) || !DAY.test(to) || from > to) throw new Fail(400, "Choose a correct From and To date."); if (Date.parse(to) - Date.parse(from) > YEAR_DAYS * 86400000) throw new Fail(400, "Choose 1 year or less.");
     if (reg !== "sales" && reg !== "outward") throw new Fail(400, "Choose Sales Invoice or Stock Outward.");
-    const l = await link(), d = await records(reg, from, to, l); return json({ ok: true, ...d, ledgers: mayLook(me, l.cfg?.company_name) ? d.ledgers : null });
+    const l = await link(), d = await records(reg, from, to, l); if (!me.signedIn) for (const r of d.rows) if (r.manual) r.manual = { ...r.manual, by: "", reason: "" };
+    return json({ ok: true, ...d, ledgers: mayLook(me, l.cfg?.company_name) ? d.ledgers : null });
+  }
+  if (a === "manual" || a === "manual-history") {                     // Edit & Approve: the window, and what was approved before
+    const id = q.get("id") || ""; if (!DOC.test(id) || !/^(FSIV|SOT)-/.test(id)) throw new Fail(400, "Bad document number."); if (!me.signedIn) throw new Fail(401, "Sign in first.");
+    const l = await link(); if (a === "manual-history") return json({ ok: true, rows: await manualHistory(id, l) });
+    if (!me.canApprove) throw new Fail(403, "Only an approver can edit and approve. Ask an admin."); return json({ ok: true, me, ...(await manualView(id, l, me.email)) });
   }
   if (a === "daily") {                                                 // the daily runs and their reports
     const l = await link(); if (!mayLook(me, l.cfg?.company_name)) throw new Fail(403, LOCKED); const id = q.get("id") || "", list = await db<any[]>("pact_tally_daily?select=id,day,kind,status,started_at,finished_at&order=started_at.desc&limit=30"), pick = UUID.test(id) ? id : list[0]?.id;
@@ -160,6 +168,9 @@ export const POST = wrap(async (req, a) => {
   }
   if (!me.canApprove && !me.signedIn) throw new Fail(401, "Sign in to approve or post.");
   if (!me.canApprove) throw new Fail(403, "You can view this page. Approving and changing links needs an admin.");
+  if (a === "manual-check" || a === "manual-push") {                    // Edit & Approve: test the edited values / approve and send as an Optional voucher
+    const id = String(b.id || ""); if (!DOC.test(id) || !/^(FSIV|SOT)-/.test(id)) throw new Fail(400, "Bad document number."); return json({ ok: true, ...(await manualPush(id, b, l, me.email, a === "manual-push")) });
+  }
   if (a === "auto") {                                                   // switch automatic posting on or off; the starting day never moves back
     const patch: Record<string, unknown> = {}; if (typeof b.enabled === "boolean") patch.enabled = b.enabled; if (typeof b.edu === "boolean") patch.edu = b.edu; if (!Object.keys(patch).length) throw new Fail(400, "Nothing to change.");
     await db("pact_tally_auto?id=eq.1", { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ ...patch, changed_by: me.email, changed_at: new Date().toISOString() }) });

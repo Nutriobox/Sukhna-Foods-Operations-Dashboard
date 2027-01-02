@@ -5,7 +5,7 @@
 import type { Checked, Invoice, Posted } from "./validate";
 
 export type Auto = { enabled: boolean; since: string; /** older documents may be posted from this day on; counts only for a TEST company */ history_from?: string | null; edu: boolean; changed_by?: string | null; last_run?: string | null; last_result?: string | null };
-export type AutoJob = { status: string; attempts: number; updated_at?: string; error?: string | null; tally_voucher_no?: string | null; tally_master_id?: string | null; src?: string | null } | undefined;
+export type AutoJob = { status: string; attempts: number; updated_at?: string; error?: string | null; tally_voucher_no?: string | null; tally_master_id?: string | null; src?: string | null; /** "true" = an approver edited and approved it (manual.ts) */ manual?: string | null } | undefined;
 /** That a document is finished is proven in hits.ts, never by waiting. */
 export const MAX_TRIES = 5;
 /** Waiting time before try 2, 3, 4, 5: 2, 5, 15 and 60 minutes. */
@@ -17,6 +17,9 @@ export type Next = { go: boolean; green: boolean; why: string[]; wait?: "list" |
 export function next(inv: Invoice, e: Pick<Checked, "status" | "issues" | "inTally">, job: AutoJob, a: Auto, posted: Posted, stop: string, now = Date.now()): Next {
   const no = (why: string[], wait?: Next["wait"]): Next => ({ go: false, green: false, why, wait });
   const changed = e.issues.filter((x) => /^Already in Tally \(.*but different|carry this PACT number|cancelled in Tally/.test(x.message)).map((x) => x.message);
+  // Edited and approved by a person: its values may differ from PACT on purpose, and the automatic posting never takes it over.
+  if (job?.manual && job.status === "verified") { const two = changed.filter((x) => !/but different/.test(x)); return two.length ? no(two) : { go: false, green: true, why: [] }; }
+  if (job?.manual && job.status === "failed") return no([`The manually approved voucher is not in Tally: ${job.error || "no reason given"} Open Edit & Approve to try again.`]);
   // Posted, and PACT sent something else later: a person corrects it in Tally. Never a second voucher.
   if (job && job.src && inv.content && job.src !== inv.content && ["verified", "review", "unknown"].includes(job.status)) return { ...no([`PACT sent a correction after this was posted as voucher ${job.tally_voucher_no || "-"}. Correct that voucher in Tally. No second voucher is made, and it turns green when Tally has the same values.`, ...(inv.hold ? [inv.hold] : [])]), recheck: !inv.hold && job.status !== "unknown" };
   if (job?.status === "verified" && !changed.length) return { go: false, green: true, why: [] };

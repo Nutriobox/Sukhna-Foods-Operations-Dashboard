@@ -650,3 +650,73 @@ revoke all on function public.pact_tally_recovery() from public, anon, authentic
 -- 2 Jan 2027: sales invoices before 27 Oct 2026, from PACT's own "Detail Factory Sales Invoices" report (scripts/read-pact-report.js, READ_KEEP=sales)
 create table if not exists public.pact_tally_old_sales(doc_no text primary key, doc_date date not null, party text, raw jsonb not null, report jsonb, source text not null, read_at timestamptz not null);
 alter table public.pact_tally_old_sales enable row level security; revoke all on public.pact_tally_old_sales from anon, authenticated;
+-- ---------------------------------------------------------------------------------------------------------------------
+-- "Edit & Approve" (owner, 2 Jan 2027): one row for every manual approval, never changed or deleted afterwards. The result stays with the command and the job.
+create table if not exists public.pact_tally_manual (
+  id                uuid primary key default gen_random_uuid(),
+  job_id            uuid not null references public.pact_tally_jobs(id),
+  command_id        uuid not null references public.pact_tally_commands(id),
+  register          text not null,
+  document_id       text not null,
+  dest_company_guid text not null,
+  dest_company      text not null,
+  approved_by       text not null,
+  approved_at       timestamptz not null default now(),
+  reason            text not null check (length(btrim(reason)) >= 5),
+  original          jsonb not null,         -- what PACT sent
+  edited            jsonb not null,         -- what was approved
+  changes           jsonb not null,
+  overridden        jsonb not null          -- what the automatic checks had said
+);
+create index if not exists pact_tally_manual_doc_idx on public.pact_tally_manual (dest_company_guid, register, document_id, approved_at desc);
+alter table public.pact_tally_manual enable row level security;
+revoke all on public.pact_tally_manual from public;
+create or replace function public.pact_tally_manual_keep() returns trigger language plpgsql set search_path = public as $$
+begin raise exception 'The approval history cannot be changed.'; end $$;
+drop trigger if exists pact_tally_manual_keep on public.pact_tally_manual;
+create trigger pact_tally_manual_keep before update or delete on public.pact_tally_manual for each row execute function public.pact_tally_manual_keep();
+
+-- Approve and send in one step, so that neither a second click nor the automatic posting can come between. ok = false: there is a voucher, or one is on its way.
+-- p.gone = the server has just read Tally and the earlier manual voucher is not there any more.
+create or replace function public.pact_tally_manual_push(p jsonb) returns jsonb language plpgsql set search_path = public as $$
+declare j pact_tally_jobs; c uuid; m uuid;
+begin
+  perform pg_advisory_xact_lock(hashtext('pact_tally ' || (p->>'dest_company_guid') || (p->>'document_id')));
+  if coalesce(p#>>'{voucher,optional}', '') <> 'true' or coalesce(p#>>'{voucher,manual}', '') <> 'true' then raise exception 'Only an optional voucher.'; end if;
+  if not exists (select 1 from pact_tally_config where id = 1 and write_mode = 'test' and company_guid = p->>'dest_company_guid' and company_name = p->>'dest_company') then raise exception 'This company is not allowed.'; end if;
+  select * into j from pact_tally_jobs t where t.dest_company_guid = p->>'dest_company_guid' and t.register = p->>'register' and t.document_id = p->>'document_id'
+    and not (t.status in ('approved','changed','failed') or (t.status = 'verified' and coalesce(p->>'gone', '') = 'true' and coalesce(t.voucher->>'manual', '') = 'true')) limit 1;
+  if j.id is not null then return jsonb_build_object('ok', false, 'job', to_jsonb(j)); end if;
+  insert into pact_tally_jobs as t (source_company, branch, financial_year, register, document_id, dest_company_guid, dest_company, invoice_date, party, total, fingerprint, voucher, approved_by, status, submitted_by, submitted_at, attempts)
+  values (p->>'source_company', p->>'branch', p->>'financial_year', p->>'register', p->>'document_id', p->>'dest_company_guid', p->>'dest_company', (p->>'invoice_date')::date, p->>'party', (p->>'total')::numeric,
+      p->>'fingerprint', p->'voucher', p->>'actor', 'queued', p->>'actor', now(), 1)
+  on conflict on constraint pact_tally_jobs_one_per_invoice do update
+    set fingerprint = excluded.fingerprint, voucher = excluded.voucher, party = excluded.party, total = excluded.total, invoice_date = excluded.invoice_date, dest_company = excluded.dest_company,
+        approved_by = excluded.approved_by, approved_at = now(), status = 'queued', submitted_by = excluded.submitted_by, submitted_at = now(), attempts = t.attempts + 1,
+        tally_guid = null, tally_master_id = null, tally_voucher_no = null, error = null, updated_at = now()
+  returning * into j;
+  insert into pact_tally_commands (op, job_id, params, asked_by) values ('import', j.id, jsonb_build_object('voucher', j.voucher, 'companyGuid', j.dest_company_guid), p->>'actor') returning id into c;
+  insert into pact_tally_manual (job_id, command_id, register, document_id, dest_company_guid, dest_company, approved_by, reason, original, edited, changes, overridden)
+    values (j.id, c, j.register, j.document_id, j.dest_company_guid, j.dest_company, p->>'actor', p->>'reason', p->'original', p->'edited', p->'changes', p->'overridden') returning id into m;
+  insert into pact_tally_audit (actor, event, document_id, dest_company, job_id, status, detail)
+    values (p->>'actor', 'manually approved, sent as Optional', j.document_id, j.dest_company, j.id, 'queued', jsonb_build_object('manual', m, 'reason', p->>'reason'));
+  return jsonb_build_object('ok', true, 'job', to_jsonb(j), 'manual', m);
+end $$;
+
+-- The approvals of one document with what came of each (p_doc), or the last one of every document of a register for the list (p_doc null).
+create or replace function public.pact_tally_manual_list(p_guid text, p_register text, p_doc text default null) returns jsonb language sql stable set search_path = public as $$
+  with m as (select m.*, row_number() over (partition by m.document_id order by m.approved_at desc) k from pact_tally_manual m where m.dest_company_guid = p_guid and m.register = p_register and (p_doc is null or m.document_id = p_doc))
+  select coalesce(jsonb_agg(jsonb_build_object('doc', m.document_id, 'by', m.approved_by, 'at', m.approved_at, 'reason', m.reason, 'last', m.k = 1, 'command', c.status,
+      'status', case when m.k = 1 then j.status else coalesce(c.result->>'outcome', c.status) end, 'error', case when m.k = 1 then j.error else c.result->>'message' end, 'updated', coalesce(case when m.k = 1 then j.updated_at end, c.finished_at),
+      'voucher', coalesce(case when m.k = 1 then j.tally_voucher_no end, c.result#>>'{voucher,number}'), 'type', c.result#>>'{voucher,type}', 'optional', c.result#>'{voucher,optional}', 'date', j.invoice_date, 'total', m.edited->'total')
+      || case when p_doc is null then '{}'::jsonb else jsonb_build_object('changes', m.changes, 'overridden', m.overridden, 'original', m.original, 'edited', m.edited) end order by m.approved_at desc), '[]'::jsonb)
+    from m join pact_tally_jobs j on j.id = m.job_id left join pact_tally_commands c on c.id = m.command_id where p_doc is not null or m.k = 1;
+$$;
+revoke all on function public.pact_tally_manual_push(jsonb), public.pact_tally_manual_list(text, text, text), public.pact_tally_manual_keep() from public;
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    revoke all on public.pact_tally_manual from anon, authenticated; grant select, insert on public.pact_tally_manual to service_role;
+    revoke all on function public.pact_tally_manual_push(jsonb), public.pact_tally_manual_list(text, text, text), public.pact_tally_manual_keep() from anon, authenticated;
+    grant execute on function public.pact_tally_manual_push(jsonb), public.pact_tally_manual_list(text, text, text) to service_role;
+  end if;
+end $$;
