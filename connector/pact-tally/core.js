@@ -78,7 +78,7 @@
     return {
       ledgers: await ledgers(send, company),
       items: I.map(b => { const n = nameOf(b), key = own.get(n); return Object.assign({ name: n, unit: tg(b, 'BASEUNITS'), gst: gstOf(b) }, key ? { key } : {}); }),
-      voucherTypes: V.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), numbering: tg(b, 'NUMBERINGMETHOD'), ...(/^yes$/i.test(tg(b, 'USEZEROENTRIES')) ? { zero: true } : {}) })),
+      voucherTypes: V.map(b => ({ name: nameOf(b), parent: tg(b, 'PARENT'), numbering: tg(b, 'NUMBERINGMETHOD'), ...(tg(b, 'USEZEROENTRIES') ? { zero: /^yes$/i.test(tg(b, 'USEZEROENTRIES')) } : {}) })),
       units: U.map(nameOf)
     };
   }
