@@ -32,7 +32,7 @@ RETRY_HOURS = float(os.environ.get("BOM_RETRY_HOURS", "20"))
 REFRESH_HOURS = float(os.environ.get("BOM_REFRESH_HOURS", "20"))
 
 _SUFFIX = re.compile(
-    r"\s+(?:\d{1,2}-[\d`-]*\d{2}\b|\d+(?:\.\d+)?\s*-?\s*batch|batch|\d+\s*-?\s*carton|carton\s+second|secondary\s+carton).*$",
+    r"\s+(?:\d{1,2}(?:-|\s*/\s*)[\d`/-]*\d{2}\b|\d+(?:\.\d+)?\s*-?\s*batch|batch|\d+\s*-?\s*carton|carton\s+second|secondary\s+carton).*$",
     re.I)
 
 

@@ -37,7 +37,7 @@ export const nameKey = (s: unknown): string => String(s == null ? "" : s).replac
  *  then everything from the first date / batch word on. A name with neither is taken whole. */
 export function productOfJob(jobName: unknown): string {
   const s = String(jobName == null ? "" : jobName).replace(/^\s*created by ai\s*-\s*/i, "")
-    .replace(/\s+(?:\d{1,2}-[\d`-]*\d{2}\b|\d+(?:\.\d+)?\s*-?\s*batch|batch|\d+\s*-?\s*carton|carton\s+second|secondary\s+carton).*$/i, "");
+    .replace(/\s+(?:\d{1,2}(?:-|\s*\/\s*)[\d`\/-]*\d{2}\b|\d+(?:\.\d+)?\s*-?\s*batch|batch|\d+\s*-?\s*carton|carton\s+second|secondary\s+carton).*$/i, "");
   return nameKey(s);
 }
 /** Pure. A search pattern for PACT's FG report: the words of the product, anything between them ("" = too little
