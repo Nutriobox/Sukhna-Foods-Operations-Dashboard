@@ -8,7 +8,9 @@
  * A slip without an ID prints exactly as before.
  */
 export type SlipKind = "WIP" | "FG";
-export const SLIP_ID_RE = /^(WIP|FG)-(?:[A-Z0-9]{2,16}-)?\d{8}-\d{6}$/;
+// owner 2 Jan 2027 (third form): DDMMYYYY-XXXXX, one running number shared by WIP and FG (sql/slip_ids_ddmmyyyy.sql);
+// the two earlier forms stay valid for slips issued before it.
+export const SLIP_ID_RE = /^(?:(WIP|FG)-(?:[A-Z0-9]{2,16}-)?\d{8}-\d{6}|\d{8}-\d{5})$/;
 export const isSlipId = (v: unknown): v is string => typeof v === "string" && SLIP_ID_RE.test(v);
 
 /** The key of one slip = its print reference (print_requests ref), upper case: the same for every reprint / retry. */

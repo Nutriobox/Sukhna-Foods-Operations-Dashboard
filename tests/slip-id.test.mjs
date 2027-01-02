@@ -25,6 +25,11 @@ test("the ID: KIND-YYYYMMDD-NNNNNN, India day, one key per print reference", () 
   assert.equal(formatSlipId("WIP", "20270101", 1), "WIP-20270101-000001");
   assert.equal(formatSlipId("FG", "20270101", 123456), "FG-20270101-123456");
   assert.ok(isSlipId("WIP-20270101-000001") && isSlipId("FG-20270101-000001"));
+  // owner 2 Jan 2027: DDMMYYYY-XXXXX, one running number for WIP and FG; the earlier forms stay valid
+  assert.ok(isSlipId("01012027-00021") && isSlipId("02012027-00022") && isSlipId("WIP-WP0261-20270101-000047"));
+  for (const bad of ["0101202-00021", "01012027-0002", "01012027-000021", "WIP-01012027-00021", "01012027_00021"]) assert.ok(!isSlipId(bad), bad);
+  const SP0 = createRequire(import.meta.url)("../pact-worker/wip-print/slip_picture.js");
+  assert.ok(SP0.SLIP_ID_RE.test("02012027-00022") && SP0.SLIP_ID_RE.test("FG-FGO501-20270101-000019") && !SP0.SLIP_ID_RE.test("02012027-022"));
   for (const bad of ["SP-20270101-000001", "WIP-2027011-000001", "WIP-20270101-00001", "wip-20270101-000001", " WIP-20270101-000001", "WIP-20270101-000001\n", 5, null]) assert.ok(!isSlipId(bad), String(bad));
   assert.equal(istDay("2026-12-31T18:29:59Z"), "20261231");       // 23:59:59 in India
   assert.equal(istDay("2026-12-31T18:30:00Z"), "20270101");       // midnight in India
@@ -132,12 +137,12 @@ test("FG job slip: gets its ID when it is issued, prints it with its QR code, an
   const { io, db } = seed();
   const r1 = await jobSlipPrint(io, { job: JOB, qty: 350, device_id: DEV, operator: "rahul", now: "2027-01-01T09:00:00.000Z" });
   assert.ok(r1.ok);
-  assert.equal(r1.values.slip_id, "FG-FG0356-20270101-000001");                      // with the receipts' PACT product code
+  assert.equal(r1.values.slip_id, "01012027-00001");                      // owner 2 Jan 2027: DDMMYYYY-XXXXX (the code stays in the QR text)
   const p = db.printed[0];
-  assert.equal(p.values.slip_id, "FG-FG0356-20270101-000001");
-  assert.ok(Buffer.from(p.bytes).includes(Buffer.from("Slip ID         : FG-FG0356-20270101-000001")));
+  assert.equal(p.values.slip_id, "01012027-00001");
+  assert.ok(Buffer.from(p.bytes).includes(Buffer.from("Slip ID         : 01012027-00001")));
   // the QR code holds the ID and the slip's own details, as plain text
-  const text = "Slip ID: FG-FG0356-20270101-000001\nProduct Code: FG0356\nProduct Name: Test Jamun\nBatch: Batch 1, Batch 2\nQuantity: 350 Pcs\nDate: 01/01/2027";
+  const text = "Slip ID: 01012027-00001\nProduct Code: FG0356\nProduct Name: Test Jamun\nBatch: Batch 1, Batch 2\nQuantity: 350 Pcs\nDate: 01/01/2027";
   assert.equal(db.slipQr.get("FGJS-" + r1.ref.slice(5)), text);
   assert.deepEqual(p.values.slip_qr, rowsFor(text));
   const n = p.values.slip_qr.length;
@@ -147,10 +152,10 @@ test("FG job slip: gets its ID when it is issued, prints it with its QR code, an
   assert.deepEqual(db.slipAsked[0].details, { job: JOB, product: "Test Jamun", batch: "Batch 1, Batch 2", qty: "350.000", uom: "Pcs", receipt: "FGRN-26-27/9404, FGRN-26-27/9410", lots: "FN0356/01012701, FN0356/01012702",
     date: r1.values.date_time, code: "FG0356" });
   const r2 = await jobSlipPrint(io, { job: JOB, qty: 100, device_id: DEV, operator: "rahul", now: "2027-01-01T09:05:00.000Z" });
-  assert.equal(r2.values.slip_id, "FG-FG0356-20270101-000002");
+  assert.equal(r2.values.slip_id, "01012027-00002");
   for (let i = 0; i < 3; i++) {                                                       // History read again and again: the same IDs
     const v = await jobSlipView(io, JOB, true);
-    assert.deepEqual(v.rows.map((x) => [x.slip_id, x.qty]), [["FG-FG0356-20270101-000002", 100], ["FG-FG0356-20270101-000001", 350]]);
+    assert.deepEqual(v.rows.map((x) => [x.slip_id, x.qty]), [["01012027-00002", 100], ["01012027-00001", 350]]);
     assert.deepEqual([v.count, v.issued, v.available, v.punched], [2, 450, 250, 700]);  // the summary is as before
   }
   assert.equal(db.slipIds.size, 2);
@@ -175,10 +180,10 @@ test("slips issued before the ID existed: a stable ID in History, with its own i
   const files = db.files.size, reqs = db.requests.length;
   const v = await jobSlipView(io, JOB, true);
   const old = v.rows.find((x) => x.ref === "DASH-FG-10-SLIP"), failed = v.rows.find((x) => x.ref === "DASH-FG-11-SLIP");
-  assert.equal(old.slip_id, "FG-20270101-000001");          // posted 31 Dec 18:40 UTC = 1 Jan 00:10 in India
+  assert.equal(old.slip_id, "01012027-00001");          // posted 31 Dec 18:40 UTC = 1 Jan 00:10 in India
   assert.equal(failed.slip_id, "");                          // a slip that never printed has no ID
   assert.equal(v.rows.filter((x) => x.ref === "DASH-FG-10-SLIP").length, 1);   // original + reprint = one slip, one ID
-  assert.equal((await jobSlipView(io, JOB, true)).rows.find((x) => x.ref === "DASH-FG-10-SLIP").slip_id, "FG-20270101-000001");
+  assert.equal((await jobSlipView(io, JOB, true)).rows.find((x) => x.ref === "DASH-FG-10-SLIP").slip_id, "01012027-00001");
   assert.deepEqual([db.files.size, db.requests.length, db.printed.length], [files, reqs, 0]);
   // the Jobs List totals and a view without ids never take an ID
   const { io: io2, db: db2 } = seed({ requests: [{ ref: "DASH-FG-10-SLIP", status: "printed", created_at: "2026-12-31T18:41:00Z", device_id: DEV, note: null }] });

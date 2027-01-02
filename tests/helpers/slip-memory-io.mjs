@@ -62,9 +62,9 @@ export function memoryIO(seed = {}) {
         db.slipAsked.push({ ...it });
         if (!db.slipIds.has(k)) {
           const d = new Date(Date.parse(it.at) + 330 * 60000), day = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
-          const n = (db.slipSeq.get(day) || 0) + 1; db.slipSeq.set(day, n);
+          const n = (db.slipSeq.get("all") || 0) + 1; db.slipSeq.set("all", n);   // owner 2 Jan 2027: one shared number
           const code = String(it.details.code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-          const id = `FG-${code ? code + "-" : ""}${day}-${String(n).padStart(6, "0")}`, body = code ? qrBody(it.details) : "";
+          const id = `${day.slice(6)}${day.slice(4, 6)}${day.slice(0, 4)}-${String(n).padStart(5, "0")}`, body = code ? qrBody(it.details) : "";
           db.slipIds.set(k, id); db.slipQr.set(k, qrText(id, body));          // kept for ever, as the database does
         }
         out.set(k, { id: db.slipIds.get(k), qr: seed.slipIds(db.slipQr.get(k)) });
