@@ -35,9 +35,13 @@ const keep = async (name, kind, rows, data, period) => {
   });
   const json = (t) => { try { let j = JSON.parse(t); if (typeof j === 'string') j = JSON.parse(j); return j; } catch { return null; } };
   const openList = async () => {
-    const link = page.locator('ul.Submenu_Ul a.link').filter({ hasText: /^\s*List of Reports\s*$/ }).filter({ visible: true }).first();
-    if (!(await link.count())) await page.locator('app-sidemenu span.PACTtxt').filter({ hasText: /^\s*BI\s*$/ }).first().click();
-    await link.click(); await page.waitForTimeout(3500);
+    const first = async (list, what) => { for (const l of list) { try { await l.first().click({ timeout: 6000 }); return; } catch { /* next */ } } throw new Error('could not click ' + what); };
+    if (!(await page.getByText('List of Reports').filter({ visible: true }).count())) {
+      await first([page.getByRole('listitem', { name: 'BI' }).locator('i'), page.getByRole('listitem', { name: 'BI' }), page.getByText('BI', { exact: true }).filter({ visible: true })], 'BI');
+      await page.waitForTimeout(1200);
+    }
+    await first([page.getByRole('link', { name: 'List of Reports' }), page.getByText('List of Reports').filter({ visible: true })], 'List of Reports');
+    await page.waitForTimeout(4000);
   };
   const run = async (name) => {
     got = [];
