@@ -14,7 +14,7 @@ import { createPortal } from "react-dom";
 type FlowNode = { stage: string; detail?: string; branches?: string[]; edge?: string };
 type Mode = "Automated" | "Semi-automated" | "Manual";
 export type TileKey =
-  | "stock" | "sales" | "dispatch" | "salesorder" | "costing"
+  | "stock" | "sales" | "dispatch" | "dispatch2" | "salesorder" | "costing"
   | "consumption" | "salary" | "closing" | "dispatchReport" | "pmr" | "wip" | "pactToTally";
 
 type Info = {
@@ -34,7 +34,7 @@ type Info = {
   };
 };
 
-const INFO: Record<TileKey, Info> = {
+const BASE: Record<Exclude<TileKey, "dispatch2">, Info> = {
   stock: {
     title: "Stock Inward & Bill Uploader",
     mode: "Semi-automated",
@@ -491,6 +491,22 @@ const INFO: Record<TileKey, Info> = {
         { name: "pact_tally_audit", what: "Who approved what, when, and the result" },
       ],
       troubleshoot: ["Offline: switch on the Tally PC and run `start-connector.bat`.", "Needs review: open the invoice, every reason is written there."],
+    },
+  },
+};
+
+// Outlet Order Creation 2 (owner 2 Jan 2027): an independent copy of the tool, so the same guide with its own storage.
+const INFO: Record<TileKey, Info> = {
+  ...BASE,
+  dispatch2: {
+    ...BASE.dispatch,
+    title: "Outlet Order Creation 2",
+    notes: ["A separate copy of Outlet Order Creation: its files, settings and history are its own, and changes here never reach the first one.", ...BASE.dispatch.notes],
+    tech: {
+      ...BASE.dispatch.tech,
+      stack: BASE.dispatch.tech.stack.replace("outlet-dispatch/", "outlet-dispatch-2/"),
+      nodes: BASE.dispatch.tech.nodes.map((n) => (n.stage === "/api/dispatch-ref" ? { ...n, stage: "/api/dispatch-ref-2" } : n)),
+      data: BASE.dispatch.tech.data.map((x) => (x.name === "dispatch_ref" ? { ...x, name: "dispatch_ref_2" } : x)),
     },
   },
 };

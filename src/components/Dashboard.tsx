@@ -3132,6 +3132,17 @@ function HomeScreen({ onOpen, counts }: { onOpen: (v: "stock" | "sales" | "sales
             <span className="tile-go">Open {TileSvg.arrow}</span>
           </span>
         </a>
+        <a className="tile dispatch" href="/outlet-dispatch-2/index.html">
+          <span className="tile-band" />
+          <TileInfoButton k="dispatch2" />
+          <span className="tile-body">
+            <span className="tile-ic">{TileSvg.truck}</span>
+            <span className="tile-ttl">Outlet Order Creation 2</span>
+            <span className="tile-sub">Build the day&rsquo;s outlet dispatch challans and the PACT ERP upload from the order sheets. Fully manual.</span>
+            <span className="tile-meta">Manual · opens the dispatch app</span>
+            <span className="tile-go">Open {TileSvg.arrow}</span>
+          </span>
+        </a>
         <button className="tile salesorder" onClick={() => onOpen("salesorder")}>
           <span className="tile-band" />
           <TileInfoButton k="salesorder" />
