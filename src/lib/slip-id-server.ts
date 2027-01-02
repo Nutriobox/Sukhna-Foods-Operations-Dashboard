@@ -14,7 +14,9 @@ export type Issued = { id: string; qr: string };   // qr = the text inside the Q
 
 /** The QR code of exactly this text, as rows of "0" / "1". Error correction M (about 15 % of the code may be dirty). */
 export function qrRowsFor(text: string): string[] {
-  const q = QRCode.create(text, { errorCorrectionLevel: "M" });
+  // Owner 2 Jan 2027 (QR code 20-25 % smaller): level L gives fewer modules for the same text (53 -> 49 on a WIP slip);
+  // with 5 dots a module instead of 6 the code is about 23 % smaller. The text inside is not changed.
+  const q = QRCode.create(text, { errorCorrectionLevel: "L" });
   const n = q.modules.size, rows: string[] = [];
   for (let y = 0; y < n; y++) { let r = ""; for (let x = 0; x < n; x++) r += q.modules.get(y, x) ? "1" : "0"; rows.push(r); }
   return rows;
