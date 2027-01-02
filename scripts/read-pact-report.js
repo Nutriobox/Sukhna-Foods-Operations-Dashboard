@@ -44,10 +44,13 @@ const keep = async (name, kind, rows, data, period) => {
   };
   const openList = async () => {
     await calm();
-    const link = page.locator('a.link, li, a').filter({ hasText: /^\s*List of Reports\s*$/ }).filter({ visible: true }).first();
-    for (let t = 0; t < 4 && !(await link.count()); t++) {
-      await page.locator('app-sidemenu span.PACTtxt').filter({ hasText: /^\s*BI\s*$/ }).first().click({ timeout: 8000 }).catch((e) => console.log('BI: ' + short(e)));
-      await page.waitForTimeout(2500);
+    const link = page.getByText(/^\s*List of Reports\s*$/i).filter({ visible: true }).first();
+    const ways = [page.getByRole('listitem', { name: 'BI' }).locator('i').first(), page.locator('app-sidemenu span.PACTtxt').filter({ hasText: /^\s*BI\s*$/ }).first(), page.getByText('BI', { exact: true }).filter({ visible: true }).first()];
+    for (const [i, w] of ways.entries()) {
+      if (await link.count()) break;
+      await w.click({ timeout: 6000 }).catch(() => console.log('BI: way ' + i + ' not clickable'));
+      for (let t = 0; t < 12 && !(await link.count()); t++) await page.waitForTimeout(500);
+      if (!(await link.count())) await keep('(menu ' + i + ')', 'screen', 0, { html: await page.evaluate(() => (document.querySelector('app-sidemenu') || document.body).outerHTML.slice(0, 60000)), png: (await page.screenshot({ type: 'jpeg', quality: 40 })).toString('base64') });
     }
     await link.click(); await page.waitForTimeout(4000);
   };
