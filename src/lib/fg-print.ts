@@ -278,7 +278,7 @@ export function stickerLayout(v: Values, s: PrintSettings): StickerItem[] {
 }
 
 export const SLIP_COLS = 48;   // 80 mm roll, Font A
-export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean; qr?: string[] };
+export type SlipLine = { text: string; bold?: boolean; center?: boolean; big?: boolean; qr?: string[]; qrDot?: number };   // qrDot: printer dots a QR module (WIP slip 4; none = QR_DOT)
 function wrap(text: string, width: number): string[] {
   const out: string[] = []; let line = "";
   for (const w0 of String(text ?? "").split(/\s+/).filter(Boolean)) {
@@ -360,7 +360,7 @@ export function qrRaster(rows: string[], dot = QR_DOT, width = 576): number[] {
 export function slipEscPos(lines: SlipLine[]): Uint8Array {
   const out: number[] = [0x1b, 0x40];
   for (const ln of lines) {
-    if (ln.qr) { for (const b of qrRaster(ln.qr)) out.push(b); continue; }   // the Slip ID's QR code (owner 1 Jan 2027)
+    if (ln.qr) { for (const b of qrRaster(ln.qr, ln.qrDot === 4 ? 4 : QR_DOT)) out.push(b); continue; }   // the Slip ID's QR code (owner 1 Jan 2027)
     // Owner 2 Jan 2027: the company name on ONE line. A big line was Font A double size = 24 letters a line, so the
     // 26 letters of "Allsure Services Pvt. Ltd." wrapped ("d." alone on line 2). Now the printer's smaller Font B
     // (ESC M 1) in double size = 32 letters a line: a little smaller, still bold and centred. Font A again after it.
