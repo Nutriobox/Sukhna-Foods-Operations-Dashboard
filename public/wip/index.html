@@ -509,6 +509,132 @@
             <button class="btn" onclick="showView('fg')">Open FG receipts</button>
           </div>
         </div>
+
+        <!-- ===== Live Usage Monitor (owner 2 Jan 2027): read-only, reads /api/usage-monitor every 15 s while this view is open ===== -->
+        <style>
+          #lum .lumf{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin:10px 0 12px}
+          #lum .lumf label{display:flex;flex-direction:column;gap:3px;font-size:11.5px;font-weight:700;color:var(--mut)}
+          #lum .lumf select,#lum .lumf input{font:inherit;font-size:13px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
+          #lum .lumc{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:14px}
+          #lum .lumc .stat{padding:10px 12px}#lum .lumc .stat .v{font-size:20px}
+          #lum table{width:100%;border-collapse:collapse;font-size:12.5px}
+          #lum th{text-align:left;font-size:11px;letter-spacing:.3px;text-transform:uppercase;color:#9aa29b;font-weight:800;padding:6px 8px;border-bottom:1px solid var(--line)}
+          #lum td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+          #lum td small{display:block;color:var(--mut);font-size:11px}
+          #lum .pill{display:inline-block;font-size:11px;font-weight:800;border-radius:999px;padding:2px 9px;white-space:nowrap}
+          #lum .p-ok{background:var(--brand-tint);color:var(--brand)}#lum .p-run{background:var(--warnbg);color:var(--warn)}#lum .p-bad{background:#fdecec;color:#b42318}
+          #lum .p-dash{background:var(--wipbg);color:var(--wip)}#lum .p-pact{background:#f1f3f1;color:var(--mut)}
+          #lum .na{color:var(--mut);font-weight:700;font-size:13px}
+          @media (max-width:1100px){#lum .lumc{grid-template-columns:repeat(3,minmax(0,1fr))}}
+        </style>
+        <div id="lum" class="card" style="padding:14px 18px 12px">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <div style="font-weight:800;font-size:15px">Live usage monitor</div>
+            <span class="chip">read-only</span>
+            <span class="refreshnote" id="lumSync" style="margin-left:auto"></span>
+          </div>
+          <div id="lumStale" class="banner" style="display:none;margin:10px 0 0"></div>
+          <div class="lumf">
+            <label>Date<select id="lumDay" onchange="lumRange()"><option value="today">Today</option><option value="yday">Yesterday</option><option value="custom">Custom range</option></select></label>
+            <label id="lumFromL" style="display:none">From<input type="date" id="lumFrom" onchange="lumLoad()"></label>
+            <label id="lumToL" style="display:none">To<input type="date" id="lumTo" onchange="lumLoad()"></label>
+            <label>Module<select id="lumMod" onchange="lumDraw()"><option value="">All</option><option value="wip">WIP</option><option value="fg">FG</option><option value="sp">Secondary</option></select></label>
+            <label>Factory screen<select id="lumScr" onchange="lumDraw()"><option value="">All</option><option>MIS</option><option>Cold Section</option><option>Momo Area</option><option value="PACT">PACT (no screen)</option></select></label>
+            <label>Source<select id="lumSrc" onchange="lumDraw()"><option value="">All</option><option>Dashboard</option><option>Direct PACT</option></select></label>
+            <span class="refreshnote" id="lumNote"></span>
+          </div>
+          <div class="lumc" id="lumCards"></div>
+          <table id="lumCmp"><thead><tr><th>Module</th><th>Dashboard</th><th>Direct PACT</th><th>Total</th><th>Dashboard usage</th></tr></thead><tbody></tbody></table>
+          <div style="font-weight:800;font-size:13.5px;margin:16px 0 4px">Live activity</div>
+          <table id="lumAct"><thead><tr><th>Date / time</th><th>Product</th><th>Module</th><th>Posted qty</th><th>Stickers</th><th>Slips (qty)</th><th>Factory screen</th><th>Operator</th><th>Source</th><th>Status</th></tr></thead><tbody></tbody></table>
+          <p class="foot" id="lumFoot"></p>
+        </div>
+        <script>
+        (function(){
+          var DATA = null, busy = false, again = false, lastOk = 0;
+          var MOD = { wip: 'WIP', fg: 'FG', sp: 'Secondary' };
+          function $(id){ return document.getElementById(id); }
+          function esc(s){ var d = document.createElement('span'); d.textContent = s == null ? '' : String(s); return d.innerHTML; }
+          function ist(iso, opt){ try { return new Date(iso).toLocaleString('en-IN', Object.assign({ timeZone: 'Asia/Kolkata' }, opt)); } catch (e) { return ''; } }
+          function dayOf(ms){ return new Date(ms + 330 * 60000).toISOString().slice(0, 10); }
+          function num(v, d){ return v == null ? null : Number(v).toLocaleString('en-IN', { maximumFractionDigits: d == null ? 3 : d }); }
+          function na(v, suffix){ return v == null ? '<span class="na">Unavailable</span>' : esc(v) + (suffix || ''); }
+          function range(){
+            var sel = $('lumDay').value, now = Date.now();
+            if (sel === 'yday') { var y = dayOf(now - 86400000); return { from: y, to: y }; }
+            if (sel === 'custom') { var f = $('lumFrom').value, t = $('lumTo').value || f; return f ? { from: f, to: t } : null; }
+            var d = dayOf(now); return { from: d, to: d };
+          }
+          window.lumRange = function(){
+            var c = $('lumDay').value === 'custom';
+            $('lumFromL').style.display = c ? '' : 'none'; $('lumToL').style.display = c ? '' : 'none';
+            if (c && !$('lumFrom').value) { $('lumFrom').value = dayOf(Date.now()); $('lumTo').value = dayOf(Date.now()); }
+            lumLoad();
+          };
+          window.lumLoad = function(){
+            var r = range(); if (!r) return;
+            if (busy) { again = true; return; }                       // a filter changed while reading: read again after
+            busy = true; again = false; $('lumNote').textContent = 'Reading…';
+            fetch('/api/usage-monitor?from=' + r.from + '&to=' + r.to, { cache: 'no-store', credentials: 'same-origin' })
+              .then(function(res){ return res.json().catch(function(){ return { ok: false, error: 'HTTP ' + res.status }; }); })
+              .then(function(j){
+                busy = false;
+                if (again) { lumLoad(); return; }
+                var now = range();
+                if (j && j.ok && now && (j.from !== now.from || j.to !== now.to)) { lumLoad(); return; }
+                if (!j || !j.ok) { $('lumNote').textContent = 'Could not read the monitor data (' + esc(j && j.error || 'no answer') + '). Shown numbers are from the last good read.'; if (!DATA) lumDraw(); return; }
+                DATA = j; lastOk = Date.now(); $('lumNote').textContent = ''; lumDraw();
+              })
+              .catch(function(){ busy = false; if (again) { lumLoad(); return; } $('lumNote').textContent = 'Could not reach the server. Shown numbers are from the last good read.'; });
+          };
+          window.lumDraw = function(){
+            var j = DATA;
+            if (!j) { $('lumCards').innerHTML = ''; $('lumCmp').tBodies[0].innerHTML = ''; $('lumAct').tBodies[0].innerHTML = '<tr><td colspan="10" class="na">Loading…</td></tr>'; return; }
+            var s = j.sync || {};
+            $('lumSync').textContent = s.last_ok ? 'PACT last synced ' + ist(s.last_ok, { hour: '2-digit', minute: '2-digit' }) + ' (' + s.age_min + ' min ago) · updated ' + ist(j.now, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' · every 15 s' : 'PACT sync time not known';
+            var st = $('lumStale');
+            if (s.stale) { st.style.display = ''; st.textContent = s.last_ok ? 'PACT data last synced ' + s.age_min + ' min ago. Direct PACT numbers may be behind until the next sync.' : 'The time of the last PACT sync is not known. Direct PACT numbers may be incomplete.'; }
+            else st.style.display = 'none';
+            var c = j.comparison || {}, sm = j.summary || {};
+            function card(k, v, cls){ return '<div class="stat"><div class="k">' + esc(k) + '</div><div class="v ' + (cls || '') + '">' + v + '</div></div>'; }
+            $('lumCards').innerHTML =
+              card('WIP receipts', na(c.wip && c.wip.total), 'w') + card('FG receipts', na(c.fg && c.fg.total), 'w') + card('Secondary packing', na(c.sp && c.sp.total), 'w') +
+              card('Total Dashboard entries', na(sm.dashboard), 'g') + card('Total Direct PACT entries', na(sm.direct), 'a') +
+              card('Dashboard usage', sm.usage == null ? (sm.dashboard === 0 && sm.direct === 0 ? '<span class="na">No entries</span>' : na(null)) : esc(sm.usage.toFixed(1)) + '%', 'g');
+            $('lumCmp').tBodies[0].innerHTML = ['wip', 'fg', 'sp'].map(function(m){
+              var x = c[m] || {};
+              return '<tr><td><b>' + MOD[m] + '</b></td><td>' + na(x.dashboard) + '</td><td>' + na(x.direct) + '</td><td>' + na(x.total) + '</td><td>' +
+                (x.usage == null ? (x.total === 0 ? '<span class="na">No entries</span>' : na(null)) : esc(x.usage.toFixed(1)) + '%') + '</td></tr>';
+            }).join('');
+            var fm = $('lumMod').value, fs = $('lumScr').value, fsrc = $('lumSrc').value;
+            var multi = j.from !== j.to;
+            var rows = (j.rows || []).filter(function(r){ return (!fm || r.module === fm) && (!fs || (r.screen || '') === fs) && (!fsrc || r.source === fsrc); });
+            var shown = rows.slice(0, 300);
+            $('lumAct').tBodies[0].innerHTML = shown.length ? shown.map(function(r){
+              var otherDay = dayOf(Date.parse(r.at)) !== j.from;
+              var when = r.time_known ? (multi || otherDay ? ist(r.at, { day: '2-digit', month: 'short' }) + ' ' : '') + ist(r.at, { hour: '2-digit', minute: '2-digit' }) : ist(r.at, { day: '2-digit', month: 'short' }) + '<small>time not recorded</small>';
+              var stk = r.stickers == null ? '—' : esc(num(r.stickers, 0)) + (r.stickers_pending ? '<small>counting…</small>' : '');
+              var slip = r.slips ? esc(r.slips) + (r.slip_qty != null ? ' (' + esc(num(r.slip_qty)) + ')' : '') : '0';
+              var pill = r.status === 'Successful' ? 'p-ok' : r.status === 'Failed' ? 'p-bad' : 'p-run';
+              return '<tr><td>' + when + '</td><td>' + esc(r.product || '—') + '<small>' + esc(r.code || '') + (r.doc ? ' · ' + esc(r.doc) : '') + (r.batch ? ' · Batch ' + esc(r.batch) : '') + '</small></td><td>' + esc(MOD[r.module]) + (r.kind === 'job_slip' ? '<small>job slip</small>' : '') +
+                '</td><td>' + (r.qty == null ? '—' : esc(num(r.qty)) + ' ' + esc(r.uom || '')) + '</td><td>' + stk + '</td><td>' + slip + '</td><td>' + esc(r.screen || '—') +
+                '</td><td>' + esc(r.operator || '—') + '</td><td><span class="pill ' + (r.source === 'Dashboard' ? 'p-dash' : 'p-pact') + '">' + esc(r.source) + '</span>' + (r.note ? '<small>' + esc(r.note) + '</small>' : '') +
+                '</td><td><span class="pill ' + pill + '">' + esc(r.status) + '</span></td></tr>';
+            }).join('') : '<tr><td colspan="10" class="na">No activity for these filters.</td></tr>';
+            var foot = [];
+            if (rows.length > shown.length) foot.push('Showing the newest ' + shown.length + ' of ' + rows.length + ' rows.');
+            if (j.unavailable && j.unavailable.length) foot.push('Could not read: ' + j.unavailable.join(', ') + ' (shown as Unavailable, not 0).');
+            foot.push('Dashboard = posted by the Dashboard robot; Direct PACT = in PACT with no Dashboard entry, or entered by hand and linked. Each voucher counts once; Processing and Failed rows are not counted. Operator shows "—" where no operator record exists.');
+            $('lumFoot').textContent = foot.join(' ');
+          };
+          var view = $('view-overview');
+          function open(){ return view && view.classList.contains('on') && !document.hidden; }
+          if (view && window.MutationObserver) new MutationObserver(function(){ if (open() && Date.now() - lastOk > 5000) lumLoad(); }).observe(view, { attributes: true, attributeFilter: ['class'] });
+          document.addEventListener('visibilitychange', function(){ if (open()) lumLoad(); });
+          setInterval(function(){ if (open()) lumLoad(); }, 15000);
+          if (open()) lumLoad();
+        })();
+        </script>
       </section>
 
       <section id="view-wip" class="view on tidy">

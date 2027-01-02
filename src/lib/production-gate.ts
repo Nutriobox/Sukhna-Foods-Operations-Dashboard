@@ -113,6 +113,7 @@ export const PROTECTED_API = [
   "/api/sp-inbox", "/api/sp-jobs", "/api/sp-punched", "/api/sp-reprint", "/api/sp-sync", "/api/sp-fg-map",
   "/api/print-devices", "/api/printer-calibrate", "/api/production-tx",
   "/api/pact-sync", "/api/pact-reports", "/api/pact-dry-store",
+  "/api/usage-monitor",   // Live Usage Monitor on the Overview page (read-only, 2 Jan 2027)
 ];
 const API_SET = new Set(PROTECTED_API);
 /** Routes where the body says what is asked (action / cmd), so the gate reads it. */
