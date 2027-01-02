@@ -42,6 +42,9 @@ test("WIP and Secondary pages: unchanged by the PM state", () => {
   }
 });
 
-test("the PM tag stays as information", () => {
-  assert.ok(html.includes("PM not issued</div>"));
+// Owner 2 Jan 2027: the "PM not issued" text under the batch status is removed (text only); "PM issued" stays.
+test("the PM tag: PM issued stays, the PM not issued text is not shown", () => {
+  assert.ok(!html.includes("PM not issued</div>"));
+  assert.ok(html.includes("b.pm_issued === 'no' ? ''"));
+  assert.ok(html.includes('">PM issued\''));
 });

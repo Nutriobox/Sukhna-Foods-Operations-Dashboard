@@ -1779,7 +1779,9 @@
   }
   function fgPmTag(b){
     if (WK !== 'fg' || !b.pm_issued) return '';
-    return b.pm_issued === 'no' ? '<div class="pmtag no">PM not issued</div>'
+    // Owner 2 Jan 2027: the "PM not issued" text under the batch status is not shown any more (text only: the PM
+    // check itself, the "PM issued" tag and every lock stay as they are).
+    return b.pm_issued === 'no' ? ''
       : '<div class="pmtag" title="' + (b.pm_note || '') + '">PM issued' + (b.pm_issued === 'job' ? ' (job)' : '') + '</div>';
   }
   /* ---- FG sample stickers before the Batch 1 quantity (owner 2026-12-26: "keep the FG Batch 1 quantity input locked.
