@@ -40,6 +40,11 @@ test("the product of a job is its name without the prefix, the date and the batc
   assert.equal(R.productOfJob(JOB), "ALOO SAMOSA (125 GMS)");
   assert.equal(R.productOfJob("created by ai -  Veg  Momos (1 Kg) *Frozen* 01-01-2027 10BATCH"), "VEG MOMOS (1 KG) *FROZEN*");
   assert.equal(R.productOfJob("PANEER TIKKA"), "PANEER TIKKA");
+  // 2 Jan 2027: job names with the date written with slashes ("02/01/2027") cut the same way
+  assert.equal(R.productOfJob("Created by AI - ORIGINAL VEG MOMOS(32 GMS/500 GMS) 02/01/2027 3BATCH"), "ORIGINAL VEG MOMOS(32 GMS/500 GMS)");
+  assert.equal(R.productOfJob("MUTTON ROGAN JOSH (1 KG) 30/09/26 Batch - 2.5"), "MUTTON ROGAN JOSH (1 KG)");
+  assert.equal(R.productOfJob("PIZZA BASE (150 GMS/4 PCS) 26-06-2026 Batch - 2"), "PIZZA BASE (150 GMS/4 PCS)");   // a size with a slash stays
+  assert.equal(R.productOfJob("CHICKEN FRIED FOR CHICKEN 65 - 16-04-2026 - 2 Batches"), "CHICKEN FRIED FOR CHICKEN 65 -");   // "65 - 16" is no date (as before)
   // names typed by hand in PACT (real ones): the same cut as the jobs list makes
   assert.equal(R.productOfJob("MUTTON GALOUTI - SUKHAN -(40 GMS/480 GMS) 23-12-2026 Batch - 3"), "MUTTON GALOUTI - SUKHAN -(40 GMS/480 GMS)");
   assert.equal(R.productOfJob("SHAHI PANEER GRAVY - APNI MANDI (1 KG) 24-12-2026 2-batch"), "SHAHI PANEER GRAVY - APNI MANDI (1 KG)");

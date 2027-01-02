@@ -8,7 +8,7 @@
 function productKey(name) {
   let s = String(name || '').replace(/^\s*created by ai\s*-\s*/i, '');
   s = s.replace(
-    /\s+(?:\d{1,2}-[\d`-]*\d{2}\b|\d+(?:\.\d+)?\s*-?\s*batch|batch|\d+\s*-?\s*carton|carton\s+second|secondary\s+carton).*$/i,
+    /\s+(?:\d{1,2}(?:-|\s*\/\s*)[\d`\/-]*\d{2}\b|\d+(?:\.\d+)?\s*-?\s*batch|batch|\d+\s*-?\s*carton|carton\s+second|secondary\s+carton).*$/i,
     '',
   );
   const open = (s.match(/\(/g) || []).length - (s.match(/\)/g) || []).length;
