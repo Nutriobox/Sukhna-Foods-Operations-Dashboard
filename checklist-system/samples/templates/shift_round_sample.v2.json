@@ -1,0 +1,68 @@
+{
+  "template_id": "tpl-shift-round-sample",
+  "version": 2,
+  "status": "published",
+  "title": "Shift round check (SAMPLE, synthetic)",
+  "note": "Synthetic sample for agent tests. The limits below (5 C, 50 ppm) are test values, not Sukhna Foods standards.",
+  "verification": {"levels": 2, "separation_of_duties": true},
+  "sections": [
+    {
+      "section_id": "s1", "title": "Who is filling",
+      "questions": [
+        {"question_id": "q01_filler_name", "text": "Name of the person doing this round", "type": "text", "mandatory": true,
+         "identity_role": "filler", "evidence_rule": {"kind": "run_field", "field": "executor.name"}}
+      ]
+    },
+    {
+      "section_id": "s2", "title": "Cold room",
+      "questions": [
+        {"question_id": "q02_cold_temp_c", "text": "Cold room temperature (C)", "type": "number", "mandatory": true,
+         "evidence_rule": {"kind": "reading", "metric": "cold_room_temp_c"}},
+        {"question_id": "q03_cold_temp_ok", "text": "Is the cold room at or below 5 C?", "type": "yes_no", "mandatory": true,
+         "choices": [{"value": "yes", "label": "Yes", "score": 1}, {"value": "no", "label": "No", "score": 0}],
+         "evidence_rule": {"kind": "threshold", "metric": "cold_room_temp_c", "op": "<=", "value": 5},
+         "proof": {"photo": "required", "photo_when": ["no"], "photo_tag": "cold_room_display"},
+         "action_on": ["no"], "action_priority": "high"},
+        {"question_id": "q04_cold_deviation_reason", "text": "Reason for the high temperature", "type": "text", "mandatory": true,
+         "show_if": {"question_id": "q03_cold_temp_ok", "in": ["no"]},
+         "evidence_rule": {"kind": "observation", "tag": "cold_deviation_reason"}}
+      ]
+    },
+    {
+      "section_id": "s3", "title": "Hygiene",
+      "questions": [
+        {"question_id": "q05_floor_clean", "text": "Is the floor clean and dry?", "type": "yes_no_na", "mandatory": true,
+         "choices": [{"value": "yes", "label": "Yes", "score": 1}, {"value": "no", "label": "No", "score": 0}, {"value": "na", "label": "N/A", "score": null}],
+         "evidence_rule": {"kind": "observation", "tag": "floor_clean"},
+         "proof": {"photo": "required", "photo_tag": "floor_photo", "comment": "required", "comment_when": ["no"]},
+         "action_on": ["no"]},
+        {"question_id": "q06_handwash_stocked", "text": "Is the hand wash station stocked (soap, sanitizer, towels)?", "type": "yes_no", "mandatory": true,
+         "choices": [{"value": "yes", "label": "Yes", "score": 1}, {"value": "no", "label": "No", "score": 0}],
+         "evidence_rule": {"kind": "observation", "tag": "handwash_stocked"},
+         "proof": {"comment": "required", "comment_when": ["no"]},
+         "action_on": ["no"]},
+        {"question_id": "q07_sanitizer_ppm_ok", "text": "Is the sanitizer strength at or above 50 ppm?", "type": "yes_no", "mandatory": true,
+         "choices": [{"value": "yes", "label": "Yes", "score": 1}, {"value": "no", "label": "No", "score": 0}],
+         "evidence_rule": {"kind": "threshold", "metric": "sanitizer_ppm", "op": ">=", "value": 50},
+         "action_on": ["no"]}
+      ]
+    },
+    {
+      "section_id": "s4", "title": "Opening and closing only",
+      "questions": [
+        {"question_id": "q08_cash_tally", "text": "Does the cash count match the system?", "type": "yes_no_na", "mandatory": true,
+         "applicable_slots": ["09:00", "21:00"],
+         "choices": [{"value": "yes", "label": "Yes", "score": 1}, {"value": "no", "label": "No", "score": 0}, {"value": "na", "label": "N/A", "score": null}],
+         "evidence_rule": {"kind": "record", "source": "cash_count", "field": "tallied"},
+         "action_on": ["no"]}
+      ]
+    },
+    {
+      "section_id": "s5", "title": "Review on the floor",
+      "questions": [
+        {"question_id": "q09_reviewer_name", "text": "Name of the person who reviewed this round on the floor", "type": "text", "mandatory": true,
+         "identity_role": "reviewer", "evidence_rule": {"kind": "observation", "tag": "reviewer_signoff"}}
+      ]
+    }
+  ]
+}

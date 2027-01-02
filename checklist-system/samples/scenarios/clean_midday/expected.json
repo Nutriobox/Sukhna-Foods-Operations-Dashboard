@@ -1,0 +1,18 @@
+{
+  "agent1_status": "ready_for_verification",
+  "agent1_missing": [],
+  "agent1_score": {
+    "earned": 4,
+    "possible": 4,
+    "percent": 100.0
+  },
+  "agent2_result": "passed",
+  "agent2_found": [],
+  "agent3_result": "verified",
+  "agent3_found": [],
+  "final_result": "verified",
+  "missed_by_first": [],
+  "verified_checkpoints": 7,
+  "not_verified_checkpoints": 0,
+  "about": "All evidence present and valid. Cold room 3.4 C. Cash count does not apply at 13:00."
+}
