@@ -62,6 +62,15 @@ export async function slipPdf(v: Values, guide: boolean): Promise<Uint8Array> {
   if (guide) page.drawRectangle({ x: 0.5, y: 0.5, width: W * MM - 1, height: H * MM - 1, borderColor: rgb(0.75, 0.75, 0.75), borderWidth: 0.8, opacity: 0 });
   let y = margin + 4;
   for (const l of lines) {
+    if (l.qr && l.sign) {   // compact slip (owner 2 Jan 2027): QR code left, MIS / Production right
+      drawQr(page, v.slip_id || "", margin + 2, y + 3, 18, H);
+      for (const [dy, t] of [[7, "MIS"], [16, "Production"]] as [number, string][]) {
+        page.drawLine({ start: { x: (margin + 30) * MM, y: (H - y - dy) * MM }, end: { x: (W - margin - 2) * MM, y: (H - y - dy) * MM }, thickness: 0.6, color: rgb(0, 0, 0) });
+        const tw = mono.widthOfTextAtSize(t, pt) / MM;
+        page.drawText(t, { x: (margin + 30 + (W - 2 * margin - 32 - tw) / 2) * MM, y: (H - y - dy - 3.5) * MM, size: pt, font: mono, color: rgb(0, 0, 0) });
+      }
+      y += qrMm; continue;
+    }
     if (l.qr) { drawQr(page, v.slip_id || "", (W - 18) / 2, y + 3, 18, H); y += qrMm; continue; }
     const size = l.big ? pt * 1.5 : pt;
     const f = l.bold ? monoB : mono;

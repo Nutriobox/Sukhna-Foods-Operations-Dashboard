@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import QRCode from "qrcode";
 import { SLIP_ID_RE, cleanCode, formatSlipId, isSlipId, istDay, plainQty, qrBody, qrText, slipKey } from "../src/lib/slip-id.ts";
-import { qrRaster, qrRowsOk, slipEscPos, slipLines } from "../src/lib/fg-print.ts";
+import { qrRaster, qrRowsOk, qrSignRaster, slipEscPos, slipLines } from "../src/lib/fg-print.ts";
 import { wipSlipLines } from "../src/lib/wip-print.ts";
 import { jobSlipPrint, jobSlipTotals, jobSlipView } from "../src/lib/fg-job-slip.ts";
 import { memoryIO } from "./helpers/slip-memory-io.mjs";
@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 const SP = require("../pact-worker/wip-print/slip_picture.js");
 const src = (p) => readFileSync(new URL("../" + p, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 // the same rows slip-id-server.ts qrRowsFor makes (that file needs the server's env, so the test builds them itself)
-const rowsFor = (text) => { const q = QRCode.create(text, { errorCorrectionLevel: "L" }); const n = q.modules.size; return Array.from({ length: n }, (_, y) => Array.from({ length: n }, (_, x) => (q.modules.get(y, x) ? "1" : "0")).join("")); };
+const rowsFor = (text) => { const q = QRCode.create(text, { errorCorrectionLevel: "M" }); const n = q.modules.size; return Array.from({ length: n }, (_, y) => Array.from({ length: n }, (_, x) => (q.modules.get(y, x) ? "1" : "0")).join("")); };
 
 const FG = { fgrn: "FGRN-26-27/9455", product: "Amritsari Chole (1 Kg)", batch_alloc: "Batch 1", batch_no: "FN0412/01012701", mfg: "", exp: "", mfg_iso: "", exp_iso: "",
   net_weight: "", qty: "138.000", uom: "Kg", date_time: "01/01/2027 15:08:10", qr: "" };
@@ -46,7 +46,7 @@ test("a slip without an ID is exactly the slip of before (lines and printer byte
   assert.deepEqual(SP.wipItems(WIP), SP.wipItems({ ...WIP, slip_id: "nonsense", slip_qr: rowsFor("nonsense") }));
 });
 
-test("a slip with an ID: the ID line, the QR code of exactly that ID, the ID under it; all other lines unchanged", () => {
+test("a slip with an ID: the ID line, then ONE block (QR left, MIS / Production right) in place of the signature lines", () => {
   for (const [kind, id, base, lines] of [["FG", "FG-20270101-000001", FG, slipLines], ["WIP", "WIP-20270101-000001", WIP, wipSlipLines]]) {
     const rows = rowsFor(id);
     assert.ok(qrRowsOk(rows) && rows.length === 21, kind);                            // the smallest QR code (21 x 21) holds the ID
@@ -54,16 +54,18 @@ test("a slip with an ID: the ID line, the QR code of exactly that ID, the ID und
     const iRule = L.findIndex((l) => /^-+$/.test(l.text));
     assert.match(L[iRule + 1].text, new RegExp("^Slip ID\\s+: " + id + "$"));       // first line of the voucher block
     const iq = L.findIndex((l) => l.qr);
-    assert.deepEqual(L[iq].qr, rows);
-    assert.deepEqual([L[iq + 1].text, L[iq + 1].center, L[iq + 1].bold], [id, true, true]);
-    assert.ok(iq > L.findIndex((l) => /^UOM/.test(l.text)) && iq < L.findIndex((l) => /MIS/.test(l.text)));   // after the quantity block, above the signatures
-    const extra = new Set([iRule + 1, iq, iq + 1, iq + 2]);
-    assert.deepEqual(L.filter((_, i) => !extra.has(i)), L0);
-    // printer bytes: the old text bytes + one picture (GS v 0), 576 dots wide, (21 + 8) * 5 rows (owner 2 Jan 2027: QR code smaller, 5 dots a module)
+    assert.deepEqual([L[iq].qr, L[iq].qrDot, L[iq].sign], [rows, 3, true]);
+    assert.ok(iq > L.findIndex((l) => /^UOM/.test(l.text)));                          // after the quantity block
+    assert.ok(!L.some((l) => /MIS/.test(l.text)));                                    // the signatures are inside the block
+    // every other line as on the slip without an ID, the text signature lines (and their blank lines) left out
+    const sig = (l) => /MIS|^\s+-{16}\s+-{16}$/.test(l.text);
+    const iSig = L0.findIndex(sig);
+    const L0kept = L0.filter((l, i) => !sig(l) && !(i >= iSig - 3 && i < iSig && !l.text) && !(i === iSig + 2 && !l.text));
+    assert.deepEqual(L.filter((_, i) => i !== iRule + 1 && i !== iq), L0kept);
+    // printer bytes: one picture (GS v 0), 576 dots wide, height = the QR code's at 3 dots (at least 150)
     const b = Buffer.from(slipEscPos(L)), at = b.indexOf(Buffer.from([0x1d, 0x76, 0x30, 0]));
     assert.ok(at > 0);
-    assert.deepEqual([...b.subarray(at + 4, at + 8)], [72, 0, kind === "WIP" ? 116 : 145, 0]);   // WIP: 4 dots a module (29 * 4)
-    assert.equal(qrRaster(rows).length, 8 + 72 * 145);
+    assert.deepEqual([...b.subarray(at + 4, at + 8)], [72, 0, 150, 0]);             // (21 + 8) * 3 = 87 -> 150
     assert.ok(b.includes(Buffer.from(id)));
   }
 });
@@ -139,7 +141,8 @@ test("FG job slip: gets its ID when it is issued, prints it with its QR code, an
   assert.equal(db.slipQr.get("FGJS-" + r1.ref.slice(5)), text);
   assert.deepEqual(p.values.slip_qr, rowsFor(text));
   const n = p.values.slip_qr.length;
-  assert.ok(n > 21 && n <= 77 && Buffer.from(p.bytes).includes(Buffer.from([0x1d, 0x76, 0x30, 0, 72, 0, ((n + 8) * 5) & 255, ((n + 8) * 5) >> 8])));
+  const hh = Math.max((n + 8) * 3, 150);
+  assert.ok(n > 21 && n <= 77 && Buffer.from(p.bytes).includes(Buffer.from([0x1d, 0x76, 0x30, 0, 72, 0, hh & 255, hh >> 8])));
   // linked to the slip's own details
   assert.deepEqual(db.slipAsked[0].details, { job: JOB, product: "Test Jamun", batch: "Batch 1, Batch 2", qty: "350.000", uom: "Pcs", receipt: "FGRN-26-27/9404, FGRN-26-27/9410", lots: "FN0356/01012701, FN0356/01012702",
     date: r1.values.date_time, code: "FG0356" });
@@ -222,13 +225,8 @@ test("formatting: the company name fits one line; the QR code is about a quarter
   // every other line: Font A, normal size, as before
   assert.equal(b.subarray(2 + name.length, 2 + name.length + 12).toString("hex"), Buffer.from([0x1b, 0x61, 1, 0x1b, 0x45, 0, 0x1b, 0x4d, 0, 0x1d, 0x21, 0]).toString("hex"));
   assert.equal(b.toString("latin1").split("\x1bM\x01").length, 2);                    // Font B once only
-  // QR: the same text, 49 modules at 5 dots (was 53 at 6): 245 dots against 318 = 23 % smaller
-  const text = qrText("WIP-WP0261-20270101-000047", qrBody({ code: "WP0261", product: "Created by AI - VEG. SPRING ROLL - APNI MANDI (36 GMS/500 GMS)", batch: "Batch 4", qty: "200.000", uom: "Pcs", date: "01/01/2027 18:26:29" }));
-  const n = rowsFor(text).length, was = QRCode.create(text, { errorCorrectionLevel: "M" }).modules.size * 6;
-  const cut = 1 - (n * 5) / was;
-  assert.ok(cut >= 0.2 && cut <= 0.25, String(cut));
   assert.ok(/qrRaster\(rows: string\[\], dot = QR_DOT/.test(readFileSync(new URL("../src/lib/fg-print.ts", import.meta.url), "utf8")));
-  assert.ok(/level: "L" \| "M" = "L"/.test(readFileSync(new URL("../src/lib/slip-id-server.ts", import.meta.url), "utf8")));
+  assert.ok(/level: "L" \| "M" = "M"/.test(readFileSync(new URL("../src/lib/slip-id-server.ts", import.meta.url), "utf8")));
   assert.ok(/Round\(5 \* \$k\)/.test(readFileSync(new URL("../pact-worker/wip-print/slip-picture.ps1", import.meta.url), "utf8")));
 });
 
@@ -249,17 +247,41 @@ test("WIP: one slip template for every screen, made by the dashboard; QR about 1
   const L = wipSlipLines(v), b = Buffer.from(slipEscPos(L));
   assert.equal(b.indexOf(Buffer.from([0x1b, 0x61, 1, 0x1b, 0x45, 1, 0x1b, 0x4d, 1, 0x1d, 0x21, 0x11, ...Buffer.from("Allsure Services Pvt. Ltd."), 10])), 2);   // one line
   const q = L.find((l) => l.qr);
-  assert.equal(q.qrDot, 4);
-  const n = rows.length, side = (n + 8) * 4, at = b.indexOf(Buffer.from([0x1d, 0x76, 0x30, 0, 72, 0, side & 255, side >> 8]));
-  assert.ok(at > 0);
-  // size: n modules * 4 dots against the 49 * 5 of the slip before = 13.5 % smaller; 4 white modules on every side
-  const before = QRCode.create(text, { errorCorrectionLevel: "L" }).modules.size * 5, cut = 1 - (n * 4) / before;
-  assert.ok(cut > 0.12 && cut < 0.18, String(cut));
-  const r = b.subarray(at), px = (x, y) => (r[8 + y * 72 + (x >> 3)] >> (7 - (x & 7))) & 1, left = Math.floor((576 - side) / 2);
-  for (let i = 0; i < side; i++) for (const k of [0, 15, side - 16, side - 1]) { assert.equal(px(left + i, k), 0); assert.equal(px(left + k, i), 0); }
-  assert.equal(px(left + 16, 16), 1);                                                  // the corner square starts right after the white border
-  assert.equal(left, 576 - side - left);                                               // centred
-  // the FG slip's QR is not changed by this (5 dots)
-  assert.ok(Buffer.from(slipEscPos(slipLines({ fgrn: "F", product: "P", batch_alloc: "B", batch_no: "L", mfg: "", exp: "", mfg_iso: "", exp_iso: "", net_weight: "", qty: "1", uom: "Kg", date_time: "", qr: "", slip_id: "FG-20270101-000001", slip_qr: rowsFor("FG-20270101-000001") })))
-    .includes(Buffer.from([0x1d, 0x76, 0x30, 0, 72, 0, 145, 0])));
+  assert.deepEqual([q.qrDot, q.sign], [3, true]);
+  assert.ok(b.indexOf(Buffer.from([0x1d, 0x76, 0x30, 0, 72, 0])) > 0);
+});
+
+// Owner 2 Jan 2027: "make the printed slips more compact": QR code small on the left, MIS and Production signature lines
+// one under the other on the right, in the same block; less blank paper; the same on WIP and FG slips.
+test("compact slip: QR left, signature lines right, one block; the QR code is whole and white around; less paper", () => {
+  const text = qrText("WIP-WP0314-20270102-000022", qrBody({ code: "WP0314", product: "Created by AI - PANEER PARANTHA - APNI MANDI (330 GMS/1000 GMS)", batch: "Batch 1", qty: "24.000", uom: "Gms", date: "02/01/2027 13:58:44" }));
+  const rows = rowsFor(text), n = rows.length;
+  assert.ok(n >= 49 && n <= 57, String(n));
+  const r = qrSignRaster(rows), H = Math.max((n + 8) * 3, 150);
+  assert.deepEqual(r.slice(0, 8), [0x1d, 0x76, 0x30, 0, 72, 0, H & 255, H >> 8]);
+  assert.equal(r.length, 8 + 72 * H);
+  const px = (x, y) => (r[8 + y * 72 + (x >> 3)] >> (7 - (x & 7))) & 1, side = (n + 8) * 3, qy = Math.floor((H - side) / 2);
+  // every module where the QR code has it, 3 x 3 dots, from dot 16 + 4 white modules
+  for (let my = 0; my < n; my++) for (let mx = 0; mx < n; mx++) for (const [dx, dy] of [[0, 0], [2, 2]])
+    assert.equal(px(16 + (mx + 4) * 3 + dx, qy + (my + 4) * 3 + dy), Number(rows[my][mx]), `${mx},${my}`);
+  for (let i = 0; i < side; i++) for (const k of [0, 11]) { assert.equal(px(16 + i, qy + k), 0); assert.equal(px(16 + k, qy + i), 0); }   // white border
+  for (let y = 0; y < H; y++) for (let x = 0; x < 16; x++) assert.equal(px(x, y), 0);
+  // right side: two signature lines (2 dots thick) and dark label dots under each; nothing between the QR code and them
+  const r0 = 16 + side + 24;
+  const y1 = Math.round(H * 0.3), y2 = Math.round(H * 0.72);
+  for (const y of [y1, y1 + 1, y2, y2 + 1]) assert.equal(px(r0 + 20, y), 1);
+  const dark = (y0, y1_) => { let c = 0; for (let y = y0; y < y1_; y++) for (let x = r0; x < 560; x++) c += px(x, y); return c; };
+  assert.ok(dark(y1 + 8, y1 + 30) > 40 && dark(y2 + 8, y2 + 30) > 100);             // MIS / PRODUCTION
+  for (let y = 0; y < H; y++) for (let x = 16 + side; x < r0; x++) assert.equal(px(x, y), 0);
+  // both slips use it; a slip without an ID keeps its text signature lines
+  const W0 = { rfp: "R", product: "P", code: "WP0314", batch_alloc: "Batch 1", lot: "", mfg: "", exp: "", qty: "24.000", uom: "Gms", date_time: "02/01/2027 13:58:44", ref: "DASH-WIP-1508" };
+  for (const L of [wipSlipLines({ ...W0, slip_id: "WIP-WP0314-20270102-000022", slip_qr: rows }), slipLines({ ...FG, slip_id: "FG-FGO501-20270102-000001", slip_qr: rows })]) {
+    assert.equal(L.filter((l) => l.sign).length, 1);
+    assert.ok(Buffer.from(slipEscPos(L)).includes(Buffer.from(r)));
+  }
+  assert.ok(wipSlipLines(W0).some((l) => /MIS/.test(l.text)) && slipLines(FG).some((l) => /MIS/.test(l.text)));
+  // less paper: one line feed before the cut (GS V B 0 feeds past the cutter itself), was four
+  const b = Buffer.from(slipEscPos(wipSlipLines(W0)));
+  assert.equal(b.subarray(b.length - 5).toString("hex"), "0a1d564200");
+  assert.notEqual(b[b.length - 6], 10);
 });
